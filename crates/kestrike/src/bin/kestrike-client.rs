@@ -230,7 +230,7 @@
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //! The arena's backing pages are the page-rounded bytes of the `--pool` words over the bytes of the `--page` size. The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality and no bound: a start whose arena's stage took no page of that size, another number of them or a page of another size ends at 1 and says so, and so does a start on a host where a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
-//! No count is read between the receive view's drop and the arena's release, so which of the returned pages come back ahead of the arena's unmap and which at it is subtraction over the counts and no reading.
+//! One count is read between the receive view's drop and the arena's release, with every release step run but the arena's unmap: the `end` record holds it as `view`, or as `noview` for a start that made no view. It shows which of the returned pages came back ahead of the unmap and which from it on, so a deficit that `check` reports behind the exit can be told to the stage that held the page. It is one observation and no bound: no exit status, no `stop` and no `check` reads it, and within the environment's share the rule still cannot tell a page the environment keeps from another stage's.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
 //! unit, whatever the records read, so a unit that is still coming up gets
@@ -446,9 +446,9 @@
 //! space in a value, one to a line in a record and space-separated behind
 //! `READY` or `END` on a line. A count reads `<size>kB:<pages>` for each
 //! page size, joined by commas, and `unread` where the host showed none.
-//! In an `end` record `arena`, `environment`, `share` and `second` read
+//! In an `end` record `arena`, `environment`, `share`, `second` and `view` read
 //! `unasked` where the start ended ahead of the place that count is read
-//! at, and `share` and `stayed` read `unread` where their two counts give
+//! at, or, for `view`, where its release held ahead of that place, and `share` and `stayed` read `unread` where their two counts give
 //! no difference: one is unread, they name other page sizes, or the later
 //! is above the earlier. The `ready` record holds `format`, `word`, `run` (the
 //! start's identity, which no other start has), `first`, `second`,
@@ -473,7 +473,7 @@
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
 //! words give the arena no valid configuration), `first`,
-//! `arena`, `environment`, `share`, `second`, `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
+//! `arena`, `environment`, `share`, `second`, `view` (the count read between the view's drop and the arena's release; `noview` in its place for a start that made no view), `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
 //! a record takes only one the program can have written: a regular file
 //! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
@@ -484,7 +484,7 @@
 //! `backing` of `0`, which no valid `--pool` words give, with a `backing`
 //! whose pages of the `page` size pass the largest backing the program
 //! admits for an arena, 2^63 - 1 bytes, or whose
-//! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
+//! `ok` is not what those two pairs and its counts give, reads as none too. An `end` record with neither `view` nor `noview`, as a build of the program that makes no such reading writes it under the same `format`, reads as one with `view=unasked`, and one with both reads as none. No step judges the stages' times: they are for the
 //! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!

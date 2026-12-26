@@ -451,7 +451,8 @@ pub struct Ended<R, E> {
 /// The caller's own device beside the port, on the one registration: none
 /// for a client, the volume's controller for an owner. A start runs its
 /// claim ahead of every acquisition and its four other places in order
-/// around the port's.
+/// around the port's, and tells the stage once where the arena's release
+/// is next ([`ahead_of_arena_release`](Self::ahead_of_arena_release)).
 pub trait CallerStage<P: Platform> {
     type Error;
 
@@ -533,6 +534,23 @@ pub trait CallerStage<P: Platform> {
     /// two included, in the start's order: a caller that records its start
     /// reads its clock here. The default records nothing.
     fn completed(&mut self, _stage: Stage) {}
+
+    /// Down, once, between the finish and the arena's release: behind the
+    /// environment's finish and the drop of the receive view, and ahead of
+    /// the arena's unmap, so every release stage of the start ran but the
+    /// arena's. `view`
+    /// says whether the start made a receive view, which the finish then
+    /// dropped. A start whose environment's stage refused gets the call
+    /// too, behind no finish and with no view. A start refused at its
+    /// arena's stage or ahead of it gets none, and neither does a start
+    /// whose release held at the environment's finish or ahead of it. The
+    /// teardown watchdog has ended by then, so the call stands under no
+    /// deadline. It returns nothing: it can neither hold nor fail the
+    /// release, it is no stage, and no report names it. An unwind out of it
+    /// leaves the arena mapped and the start's reservation kept, as an
+    /// unwind out of [`completed`](Self::completed) behind the arena's
+    /// stage does. The default does nothing.
+    fn ahead_of_arena_release(&mut self, _view: bool) {}
 }
 
 /// No device beside the port: a client's stage.
@@ -1151,7 +1169,9 @@ impl<P: Platform> Stages<P> for Native {
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
 /// claim that unwinds does so ahead of the start's reservation, with nothing
-/// acquired. A started port stops as
+/// acquired. A caller's `ahead_of_arena_release` that unwinds does so
+/// behind every release stage but the arena's: the arena stays mapped, the
+/// reservation is kept and no result returns. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
@@ -1230,7 +1250,8 @@ where
 /// [`bring_up`] over `stages`. The arena and the environment are this
 /// frame's: every stage between them borrows one or both, so those stages
 /// and their release run inside [`Start::devices`], and the environment's
-/// finish, the view's drop and the arena's release follow here.
+/// finish, the view's drop, the caller's place ahead of the arena's
+/// release and that release follow here.
 ///
 /// `reserved` is the start's reservation of the process's one environment
 /// where the caller took it ahead of this call, as a start does that
@@ -1340,6 +1361,10 @@ where
             (body, ended)
         }
     };
+    // The caller's place between the finish and the arena's release: behind a finish that returned, and where the environment's stage refused, behind which no finish runs. A release that held gets no call. The finish records the view's drop last, and only for a view the start made. An unwind out of the call leaves the arena mapped and the reservation kept.
+    if ended.is_ok() {
+        caller.ahead_of_arena_release(start.ran.last() == Some(&ReleaseStage::ViewDrop));
+    }
     let released = ended.and_then(|()| start.release_arena(ManuallyDrop::into_inner(arena)));
     let release = match released {
         Ok(()) => Ok(ReleaseReport { stages: start.ran }),

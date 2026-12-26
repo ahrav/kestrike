@@ -1191,6 +1191,24 @@ impl CallerStage<TestPlatform> for Caller {
         }
         self.script.reached.borrow_mut().push(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        // The call stands between the finish and the arena's release: the arena's release is not recorded, and the last release step recorded is the view's drop for a start that made a view and the environment's finish for one that made none. Where the environment's stage refused, no finish ran and no release step is recorded.
+        let log = self.script.log.borrow();
+        let (ups, downs) = (ups(&log), downs(&log));
+        assert!(
+            !downs.contains(&ReleaseStage::ArenaRelease),
+            "the call ahead of the arena's release: {downs:?}"
+        );
+        let place = match downs.last() {
+            Some(ReleaseStage::ViewDrop) => view,
+            Some(ReleaseStage::EnvironmentFinish) => !view,
+            None => !view && ups.last() == Some(&Stage::Environment),
+            Some(_) => false,
+        };
+        assert!(place, "the call behind the finish, told {view}: {log:?}");
+        self.script.arena_next.borrow_mut().push(view);
+    }
 }
 
 /// Source buffers, packet receive buffers and header buffers, eight of each.

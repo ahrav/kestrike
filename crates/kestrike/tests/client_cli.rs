@@ -1137,7 +1137,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             "PortStop",
             false,
             format!(
-                "kestrike-client: {freed}the release held: END format=1 word=serve run=0f8fad5b-d9cb-469f-a165-70867728950a ready=true failed=none held=PortStop page=2048kB backing=1 first={ten} arena={nine} environment={nine} share={zero} second={six} third={ten} stayed={zero} ok=false\n"
+                "kestrike-client: {freed}the release held: END format=1 word=serve run=0f8fad5b-d9cb-469f-a165-70867728950a ready=true failed=none held=PortStop page=2048kB backing=1 first={ten} arena={nine} environment={nine} share={zero} second={six} view=unasked third={ten} stayed={zero} ok=false\n"
             ),
         ),
         (

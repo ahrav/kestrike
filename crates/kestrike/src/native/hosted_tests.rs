@@ -1,5 +1,6 @@
 //! The program's steps over scripted stages and a scripted count reader:
-//! the words, the three counts with the place each is read at and the
+//! the words, the three counts and the reading ahead of the arena's
+//! release with the place each is read at, the
 //! status each step ends at, the arena's backing pages the count behind the
 //! arena's stage is held to, the two records, the check's line, and, each
 //! in a process of its own, the service manager's ready and stop reaching a
@@ -263,12 +264,30 @@ fn free(pages: u64) -> Option<Free> {
 
 /// The counts of a start whose arena's stage takes the one page the cases'
 /// arena backs and whose environment's stage takes none, around `first`,
-/// `second` and `third`.
-fn no_share(first: Option<Free>, second: Option<Free>, third: Option<Free>) -> [Option<Free>; 5] {
+/// `second` and `third`, for a start whose release reaches its arena: the
+/// reading ahead of the arena's release finds that one page still out.
+fn no_share(first: Option<Free>, second: Option<Free>, third: Option<Free>) -> Vec<Option<Free>> {
+    vec![first, free(9), free(9), second, free(9), third]
+}
+
+/// [`no_share`] without the reading ahead of the arena's release: the five counts of a start whose release holds ahead of its arena's release, or stays contained there, and so makes no reading at that place, and the five a helper takes that scripts that reading itself.
+fn no_share_five(
+    first: Option<Free>,
+    second: Option<Free>,
+    third: Option<Free>,
+) -> [Option<Free>; 5] {
     [first, free(9), free(9), second, third]
 }
 
-const SERVED_READS: [(usize, usize); 5] = [(0, 0), (1, 0), (2, 0), (UPS, 0), (UPS, DOWNS)];
+/// The acquisition and release steps the scripted stages had recorded at each read of a served start: the reading ahead of the arena's release stands where every release step is recorded but the arena's.
+const SERVED_READS: [(usize, usize); 6] = [
+    (0, 0),
+    (1, 0),
+    (2, 0),
+    (UPS, 0),
+    (UPS, DOWNS - 1),
+    (UPS, DOWNS),
+];
 
 /// The pairs of `state`'s record `name`, in the file's order.
 fn record(state: &Path, name: &str) -> Vec<(String, String)> {
@@ -784,7 +803,7 @@ fn the_records_spell_each_stage_by_the_name_format_one_holds() {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
+fn a_serve_that_comes_up_and_stops_records_its_counts_and_ends_at_zero() {
     let state = scratch("serve");
     let counts = no_share(free(10), free(6), free(10));
     let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
@@ -831,6 +850,7 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
         "environment",
         "share",
         "second",
+        "view",
         "third",
         "stayed",
     ];
@@ -1284,7 +1304,7 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
             (no_share(free(10), free(6), None), None, true, "none"),
             (no_share(free(10), free(6), free(10)), None, false, "none"),
             (
-                no_share(free(10), free(6), free(10)),
+                no_share_five(free(10), free(6), free(10)).to_vec(),
                 refused_pool,
                 true,
                 "HeaderPool",
@@ -1347,7 +1367,7 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
 #[test]
 fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped() {
     crate::exact_child::run(HELD_REFUSED, DEADLINE, || {
-        let counts = no_share(free(10), free(6), free(10));
+        let counts = no_share_five(free(10), free(6), free(10));
         // A start refused ahead of the caller's attach reads no second count.
         let unattached = [free(10), free(9), free(9), free(10)];
         let refuse = |stage| (None, Some(Plant::Refuse(stage)));
@@ -1516,7 +1536,7 @@ fn unstopped() -> [Unstopped; 5] {
         (
             "an environment whose initialization failed",
             (Some(Stage::Environment), None),
-            vec![free(10), free(9), free(10)],
+            vec![free(10), free(9), free(9), free(10)],
             ["Environment", "none"],
             "Init(",
             false,
@@ -1744,16 +1764,8 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
             ..Scene::default()
         };
         let uninitialized = (Some(Stage::Environment), None);
-        let three = [free(10), free(9), free(10)];
-        let ended = started_over(
-            unheld,
-            false,
-            start,
-            &state,
-            UNROUTED,
-            uninitialized,
-            &three,
-        );
+        let four = [free(10), free(9), free(9), free(10)];
+        let ended = started_over(unheld, false, start, &state, UNROUTED, uninitialized, &four);
         let Ended::Parked(parked) = ended else {
             panic!(
                 "a failed initialization over a live function: the start ended in place of parking"
@@ -1860,7 +1872,7 @@ fn a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_beh
             ..Scene::default()
         };
         let held_pool = (None, Some(Plant::Refuse(ReleaseStage::HeaderPool)));
-        let counts = no_share(free(10), free(6), free(10));
+        let counts = no_share_five(free(10), free(6), free(10));
         let ended = started_over(
             unwritable, false, "serve", &state, ROUTED, held_pool, &counts,
         );
@@ -1927,7 +1939,7 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
     crate::exact_child::run(UNWOUND_READY, DEADLINE, || {
         let state = scratch("unwound-ready");
         // The start comes up over a live function, and its ready step panics once it is entered. The unwind stops the start: the port's own stop clears bus mastering and reads the clear back, the release then holds at the header pool, and the clear the start owes behind that hold fails at its write. A count stands ready for each read of a start that came up and stopped, so a start that did not enter its ready step fails for no missing count.
-        let counts = no_share(free(10), free(6), free(10));
+        let counts = no_share_five(free(10), free(6), free(10));
         let unshown = Scene {
             unwritable: true,
             ready_panics: true,
@@ -1982,7 +1994,7 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
             ),
             (
                 unconfigured,
-                vec![free(10), free(9), free(10)],
+                vec![free(10), free(9), free(9), free(10)],
                 "Environment",
             ),
         ];
@@ -2016,7 +2028,14 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     assert!(shown.ok && !shown.reported);
     // Twelve acquisition steps through the stations' refusal; the release
     // records as many steps as that of a start that came up.
-    let reads = [(0, 0), (1, 0), (2, 0), (12, 0), (12, DOWNS)];
+    let reads = [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (12, 0),
+        (12, DOWNS - 1),
+        (12, DOWNS),
+    ];
     assert_eq!(shown.reads, reads);
     assert!(
         !state.join("ready").exists(),
@@ -2050,7 +2069,7 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
         (
             UNROUTED,
             environment,
-            &[free(10), free(9), free(10)],
+            &[free(10), free(9), free(9), free(10)],
             "Environment",
             "unasked",
         ),
@@ -2381,7 +2400,7 @@ fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Optio
     run_heard_over(step, state, &NINE_PAGES, counts)
 }
 
-/// [`run_heard`] with `pools` as the arena's pools, under the unit's budget.
+/// [`run_heard`] with `pools` as the arena's pools, under the unit's budget. `counts` are the five the start's rule reads. The start's release reaches its arena, so it reads one count more between the fourth and the fifth, which no rule reads: the helper scripts it as the count behind the environment's stage, with the arena's pages and the environment's share still out.
 fn run_heard_over(
     step: &str,
     state: &Path,
@@ -2390,7 +2409,9 @@ fn run_heard_over(
 ) -> (Shown, Option<String>) {
     let peer = if step == "serve" { ROUTED } else { UNROUTED };
     let (kind, start) = start_over(step, state, peer, pools, &[UNIT_BUDGET]);
-    let shown = run_in(kind, &start, &held(state), (None, None), counts, true);
+    let mut counts = counts.to_vec();
+    counts.insert(4, counts[2].clone());
+    let shown = run_in(kind, &start, &held(state), (None, None), &counts, true);
     let rule = "the start ended otherwise than at 0: ";
     let unmet = shown.said.iter().rev();
     let reason = unmet.filter_map(|line| line.strip_prefix(rule)).next();
@@ -2415,6 +2436,7 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
         "environment",
         "share",
         "second",
+        "view",
         "third",
         "stayed",
         "ok",
@@ -2433,6 +2455,7 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
             "2048kB:1014,1048576kB:0",
             one,
             "2048kB:1013,1048576kB:0",
+            "2048kB:1014,1048576kB:0",
             "2048kB:1023,1048576kB:0",
             one,
             "true",
@@ -2530,7 +2553,7 @@ fn a_start_whose_arena_s_stage_did_not_take_its_backing_pages_ends_at_one() {
     let (nine, cases) = ((&NINE_PAGES[..], "9"), (&POOLS[..], "1"));
     let met = [
         (nine, ONE_PAGE_SHARE.map(free)),
-        (cases, no_share(free(10), free(6), free(10))),
+        (cases, no_share_five(free(10), free(6), free(10))),
         // A page size the words do not name whose count stays where it was.
         (
             nine,
@@ -2836,6 +2859,12 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             let line = line(&served, free(10));
             assert_eq!(line, result(false, "\"check:record\""), "{what}");
         }
+        // A record of this format without the reading's key, as a program that makes no such reading writes it: the reader takes it, and the check reads as it does with the key.
+        let keyless = other("view=2048kB:9,1048576kB:0\n", "");
+        std::fs::write(served.join("end"), keyless).unwrap();
+        assert_eq!(line(&served, free(10)), result(true, "null"), "no view");
+        let unequal = line(&served, free(9));
+        assert_eq!(unequal, result(false, "\"check:unequal\""), "no view");
         // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, a cut inside it leaves no verdict, and a cut of the record's last line feed alone leaves a record that does not end as the writer ends it.
         let pairs: Vec<&str> = whole.lines().collect();
         let last = pairs.last().expect("the record holds pairs");
@@ -2896,7 +2925,9 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
 
         // The start's own rule passes with one page of the environment's share allocated; `check` passes only when the host's count equals the first count.
         for (step, peer) in [("serve", ROUTED), ("start-fail", UNROUTED)] {
-            let counts = ONE_PAGE_SHARE.map(free);
+            // The reading ahead of the arena's release finds the arena's pages and the environment's share still out.
+            let mut counts = ONE_PAGE_SHARE.map(free).to_vec();
+            counts.insert(4, free(1014));
             let shared = scratch("check-share");
             let (kind, words) = start_over(step, &shared, peer, &NINE_PAGES, &[UNIT_BUDGET]);
             run_in(kind, &words, &held(&shared), (None, None), &counts, true);
@@ -2911,7 +2942,8 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let held = scratch("check-held");
         let refused = (None, Some(Plant::Refuse(ReleaseStage::Undo)));
         // A wrong form of the rule parks this start, which the child's deadline then ends.
-        let shown = run_start("serve", &held, ROUTED, refused, &three, true);
+        let five = no_share_five(free(10), free(6), free(10));
+        let shown = run_start("serve", &held, ROUTED, refused, &five, true);
         assert!(!shown.ok && shown.reported, "a release held at the undo");
         assert_eq!(
             (shown.function, shown.clears),
@@ -2934,7 +2966,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
 
         // A release that ran to its end behind a start that did not meet its rule. The last row's arena's stage took no page of the pools' one, which `check` holds through the start's rule and under no code of its own.
         let flat = no_share(free(10), free(10), free(10));
-        let untaken = [free(10), free(10), free(10), free(6), free(10)];
+        let untaken = vec![free(10), free(10), free(10), free(6), free(10), free(10)];
         for (step, peer, counts, ready) in [
             ("serve", ROUTED, &three, false),
             ("serve", ROUTED, &flat, true),
@@ -4407,7 +4439,7 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
         let read = move || {
             // The first read stands under the guard, ahead of the first stage, and the start then waits for the stop's flag. The third stands behind the release, where the guard still holds the signal: it is raised on this thread, so that its handler has run before the guard ends.
             match counts.len() {
-                5 => stop_the_unit(),
+                6 => stop_the_unit(),
                 // SAFETY: `raise` takes a valid signal number and reads no memory; the guard's handler stands.
                 1 => assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0),
                 _ => {}

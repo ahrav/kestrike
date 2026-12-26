@@ -607,6 +607,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the

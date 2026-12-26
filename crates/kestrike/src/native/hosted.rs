@@ -48,16 +48,23 @@
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
 //!   runtime up and no release step run; where the release begins for every
-//!   other start that got behind the caller's attach), and behind the
+//!   other start that got behind the caller's attach), between the
+//!   bring-up's finish and the arena's release (view: behind the view's
+//!   drop, where the start made a view, and ahead of the arena's unmap,
+//!   with every release step run but that one), and behind the
 //!   release (third: behind the stop's return, or the failed start's). The
 //!   starter's thread reads the first count, the second of a start that
 //!   came up and the third. The polling thread of the start's runtime,
 //!   which runs the stages, reads the count behind the arena's and the
-//!   environment's stage, and the second where the release begins. The
+//!   environment's stage, the second where the release begins, and the
+//!   count ahead of the arena's release. The
 //!   starter is inside the start's call or the stop's whenever the polling
 //!   thread reads, so the reads stand in one order.
 //!   A start refused ahead of the caller's attach holds no
-//!   device and asks for no second count; a start the hosted
+//!   device and asks for no second count; a start refused at its arena's
+//!   stage or ahead of it, and one whose release holds at the environment's
+//!   finish or ahead of it, makes no reading ahead of the arena's release;
+//!   a start the hosted
 //!   configuration's checks refuse calls no stage and reads its first and
 //!   third count alone. The counts are the host's: they
 //!   are evidence of this start only while no other user of hugepages
@@ -68,12 +75,13 @@
 //!   that time), since a surplus page leaves the free count where it was.
 //!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) is the drop across the environment's stage, which the rule takes for the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay.
 //!   The arena's stage maps the validated configuration's backing and populates every page of it, in pages of the words' size, so the first count less the arena count is the backing pages for that size and nothing for every other size; the end record holds the size as `page` and the pages as `backing`.
-//!   No count stands between the view's drop and the arena's release, so which pages return ahead of the final unmap and which at it is subtraction over these counts and no reading.
-//!   The rule cannot tell a page the environment keeps from another stage's page within that share.
+//!   One count stands between the view's drop and the arena's release: it shows the pages still out with every release step run but the arena's unmap, so a deficit that `check` reports behind the exit can be told to the stage that held the page: that reading less the second count is what the release steps ahead of the unmap returned, and the third count less that reading is what came back from the unmap on.
+//!   That reading is one observation and no bound: no status, no verdict and no `check` reads it, an unread or unasked reading changes none, and the rule still cannot tell a page the environment keeps from another stage's page within that share.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
+//!   It holds the reading ahead of the arena's release between `second` and `third`, as `view` for a start that made a view and as `noview` for one that made none, and `view` as `unasked` for a start whose release made no such reading; a record of this format that holds neither key, as a program that makes no such reading writes it, reads as unasked.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the arena count is the first count less the arena's backing pages, the third count is at or above the level and the second count is lower than the level.
 //!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
@@ -988,7 +996,7 @@ fn less(count: &Free, taken: &Free) -> Option<Free> {
 
 /// A count as one record value: `<size>kB:<pages>` for each page size,
 /// joined by commas, or `unread`. An end record writes `unasked` for a
-/// second count its start never asked for.
+/// count its start never asked for.
 fn counted(free: Option<&Free>) -> String {
     let Some(free) = free else {
         return "unread".to_owned();
@@ -1269,6 +1277,12 @@ pub(crate) struct End {
     /// `None` for a start that asked for no second count; `Some(None)` for
     /// one whose second count was unreadable.
     second: Option<Option<Free>>,
+    /// The count read between the finish and the arena's release, beside
+    /// whether the start made a view, which the record's key tells: `view`
+    /// or `noview`. The count is `None` where it was unreadable, and the
+    /// whole is `None` for a start whose release made no such reading. No
+    /// verdict reads it.
+    view: Option<(bool, Option<Free>)>,
     third: Option<Free>,
 }
 
@@ -1386,6 +1400,12 @@ impl End {
             Some(count) => counted(count.as_ref()),
             None => "unasked".to_owned(),
         };
+        // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
+        let (key, view) = match &self.view {
+            Some((false, count)) => ("noview", counted(count.as_ref())),
+            Some((true, count)) => ("view", counted(count.as_ref())),
+            None => ("view", "unasked".to_owned()),
+        };
         Record::default()
             .with("format", FORMAT)
             .with("word", self.kind.word())
@@ -1404,6 +1424,7 @@ impl End {
             .with("environment", asked(&self.environment))
             .with("share", self.share())
             .with("second", asked(&self.second))
+            .with(key, view)
             .with("third", counted(self.third.as_ref()))
             .with("stayed", self.stayed())
             .timed(times)
@@ -1446,6 +1467,18 @@ impl End {
             let value = text(key)?;
             value.parse::<bool>().map_err(|_| spelled(key, value))
         };
+        // RECORDS: the writer writes the reading under one of its two keys. A record of this format may hold neither, as a program that makes no such reading writes it, and reads as a start that made none.
+        let reading = |key: &'static str| pairs.get(key).map(|value| (key, value.as_str()));
+        let viewed = || match (reading("view"), reading("noview")) {
+            (Some(_), Some(_)) => {
+                Err("holds view and noview, where the writer writes one of the two".to_owned())
+            }
+            (None | Some((_, "unasked")), None) => Ok(None),
+            (Some((key, value)), None) | (None, Some((key, value))) => {
+                let count = count_of(value).ok_or_else(|| spelled(key, value))?;
+                Ok(Some((key == "view", count)))
+            }
+        };
         let (size, word, run) = (text("page")?, text("word")?, text("run")?);
         let page = page_of(size).ok_or_else(|| spelled("page", size))?;
         if run.is_empty() {
@@ -1467,6 +1500,7 @@ impl End {
             arena: asked("arena")?,
             environment: asked("environment")?,
             second: asked("second")?,
+            view: viewed()?,
             third: count("third")?,
         };
         let ok = flag("ok")?;
@@ -1523,6 +1557,8 @@ struct Seen {
     environment: Option<Option<Free>>,
     /// The second count once asked for; an unreadable count reads `Some(None)`.
     second: Option<Option<Free>>,
+    /// The count read between the finish and the arena's release, once read, beside whether the start had made a view; an unreadable count reads `None` beside it.
+    view: Option<(bool, Option<Free>)>,
     /// The time from behind the first count to the end of the last stage that completed.
     took: Option<Duration>,
     /// The environment's native log, where the stages kept it and the release has run or holds.
@@ -1540,8 +1576,12 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
 
 /// The program's observer of its start, on the polling thread. It reads
 /// the start's clock behind each acquisition stage, the count behind the
-/// arena's and the environment's stage, and the second count where the
-/// release begins, for a start whose starter read none.
+/// arena's and the environment's stage, the second count where the
+/// release begins, for a start whose starter read none, and one count
+/// between the finish and the arena's release, for a start whose release
+/// got that far. That last count shows what is still out with every
+/// release stage run but the arena's unmap; it is one observation, and no
+/// verdict reads it.
 struct Probe {
     /// The starter's clock read behind its first count.
     began: Instant,
@@ -1565,6 +1605,12 @@ impl Observer for Probe {
     /// Where the release begins, everything the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
+    }
+
+    /// COUNTS: one read behind the view's drop and ahead of the arena's unmap, kept with whether the start made a view. The teardown watchdog has ended, and SIGNAL holds: the read writes no line.
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        let read = count(&self.counts);
+        shared(&self.seen).view = Some((view, read));
     }
 
     fn released(&mut self, native_log: Option<String>) {
@@ -2088,6 +2134,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         arena: seen.arena,
         environment: seen.environment,
         second: seen.second,
+        view: seen.view,
         third,
     };
     let record = end.record(&times);

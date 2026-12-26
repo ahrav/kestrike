@@ -426,6 +426,9 @@ pub(crate) trait Observer {
     /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told.
     fn release_begins(&mut self) {}
 
+    /// Between the bring-up's finish and the arena's release, with every release stage run but the arena's and the teardown watchdog ended: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it.
+    fn ahead_of_arena_release(&mut self, _view: bool) {}
+
     /// Behind the release, with the environment's native log where the stages kept it for their caller.
     fn released(&mut self, _native_log: Option<String>) {}
 }
@@ -935,7 +938,7 @@ where
     release
 }
 
-/// The runtime's own stage beside the port: it leases no device, reads its clock behind each acquisition stage, and tells the start's observer of each stage and of the release's beginning.
+/// The runtime's own stage beside the port: it leases no device, reads its clock behind each acquisition stage, and tells the start's observer of each stage, of the release's beginning and of the place ahead of the arena's release.
 struct Timed {
     clock: Instant,
     times: Vec<(bringup::Stage, u64)>,
@@ -969,6 +972,10 @@ impl<P: Platform> CallerStage<P> for Timed {
         self.observer.completed(stage);
         // The next stage's time runs from behind what the observer did.
         self.clock = Instant::now();
+    }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.observer.ahead_of_arena_release(view);
     }
 }
 
