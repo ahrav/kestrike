@@ -4275,7 +4275,8 @@ entry of the base's as it is written, or where the base's `project.yaml`
 gives no list to compare, which a repair of the head's file does not lift;
 a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
-`open` or `unchecked`; and a status that rises beside another edit of an
+`open` or `unchecked`; a row of the base that comes to read neither `open`
+nor `credited`; and a status that rises beside another edit of an
 entry of a ledger the run reads. A property with no link is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
@@ -4300,8 +4301,9 @@ the command `row` gives no verdict on either. The rule holds a row to
 that command's reading of its five members and of its mutant's one line:
 a row that lacks `statement.path`, `mutant.path`, `mutant.old`,
 `mutant.new` or `mutant.expect`, states one of them as no text or a path
-as none below the top, or holds an old or a new text with a line feed, is
-refused by the member's name, as `row` refuses it. The rule reads no file
+as none below the top or with white space in it, or holds an old or a new
+text with a line feed, an empty old text or a new text that is the old
+one, is refused by the member's name, as `row` refuses it. The rule reads no file
 at a row's two paths: a `statement.path` or a `mutant.path` that names no
 regular file of the judged commit passes the admission, and `row` ends on
 it at exit 2, naming the member. The
@@ -4337,13 +4339,18 @@ there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
 lane's whole time. A stored run of the `workspace` lane is made outside
 the workflow at the commit that `row` judges, in a clean checkout, by the
-three steps of the workflow's `workspace` job under one `EVIDENCE` and the
-workflow's `env` values: `bash scripts/rust-lane.sh workspace` with
+commands of the workflow's `workspace` job under one `EVIDENCE` and the
+workflow's `env` values, with `SPDK_PKG_CONFIG_PATH` naming the host's own
+install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
+pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. Each row of a ledger is then judged with
-`EVIDENCE` naming that directory, so a ledger of several rows costs one
-lane run. A scratch copy stands under `TMPDIR`, which names a
+which saves the receipt there. The evidence names no commit: the receipt
+takes the `HEAD` of the `credit` step, and neither `credit` nor `row` sees
+that the lane ran on another commit or on changed files. Make no edit,
+commit or checkout between the lane's start and the `credit` step. Each
+`workspace` row of a ledger is then judged with `EVIDENCE` naming that
+directory, so those rows cost one lane run. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under

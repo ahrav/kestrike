@@ -31,8 +31,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     With no --ledger, admit reads each ledger that a line\n\
     of verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n\
     --base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\n\
-    base of REF and HEAD, and refuses a row of the base whose status is neither open nor\n\
-    credited.\n\n\
+    base of REF and HEAD, and refuses a row that the base holds and that now reads neither\n\
+    open nor credited.\n\n\
     row --ledger PATH [--project PATH] --row ID --job LANE, with --module MODULE behind the job\n\
     for the jobs loom, genmc, kani and tlc alone, and with --record ID, or with --package\n\
     NAME --target TARGET and --test ID once or more, judges one row of a verification ledger\n\
@@ -43,15 +43,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
     native install that HEAD's workflow states. A stored run of the workspace lane is made\n\
-    outside the workflow at the commit that row judges, in a clean checkout, by the three\n\
-    steps of the workflow's workspace job under one EVIDENCE and the workflow's env values:\n\
-    bash scripts/rust-lane.sh workspace, with CARGO_BUILD_JOBS=2, then bash\n\
-    scripts/rust-lane.sh summary workspace, then bash scripts/tool.sh verify-receipts credit\n\
-    --job workspace --evidence with that directory, which saves the receipt there. Each row\n\
-    of a ledger is then judged with EVIDENCE naming that directory, so a ledger of several\n\
-    rows costs one lane run. An EVIDENCE at which no directory stands, or whose directory\n\
-    holds no receipt.json, is exit 2 ahead of the admission. A run whose lane left no\n\
-    report.json says beside its refusal how the lane's first step ended its error stream.\n\
+    outside the workflow at the commit that row judges, in a clean checkout, by the commands\n\
+    of the workflow's workspace job under one EVIDENCE and the workflow's env values, with\n\
+    SPDK_PKG_CONFIG_PATH naming the host's own install: bash scripts/rust-lane.sh toolchains\n\
+    where the host lacks a pinned toolchain, then bash scripts/rust-lane.sh workspace, with\n\
+    CARGO_BUILD_JOBS=2, then bash scripts/rust-lane.sh summary workspace, then bash\n\
+    scripts/tool.sh verify-receipts credit --job workspace --evidence with that directory,\n\
+    which saves the receipt there. The evidence names no commit, so make no edit, commit or\n\
+    checkout between the lane's start and the credit step. Each workspace row of a ledger is\n\
+    then judged with EVIDENCE naming that directory, so those rows cost one lane run. An\n\
+    EVIDENCE at which no directory stands, or whose directory holds no receipt.json, is exit\n\
+    2 ahead of the admission. A run from a clean tree whose lane left no report.json says\n\
+    beside its refusal how the lane's first step ended its error stream.\n\
     HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files. The admission\n\
     reads a package's sources in the checkout, so an entry that Git does not track, an\n\

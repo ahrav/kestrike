@@ -75,7 +75,7 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
-use crate::text::is_line_break;
+use crate::text::{is_line_break, text};
 
 #[cfg(test)]
 #[path = "row_tests.rs"]
@@ -115,7 +115,7 @@ const STATED: [&str; 5] = [
     "mutant.new",
     "mutant.expect",
 ];
-const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top, and the texts mutant.old, mutant.new and mutant.expect";
+const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -797,15 +797,28 @@ fn live(
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
             None => {
-                let mut judged = judged_from(&evidence, true)?;
+                let judged = judged_from(&evidence, true);
+                let failed = match &judged {
+                    Ok(judged) => judged.outcome == Outcome::Failure,
+                    Err(_) => true,
+                };
                 let report = fs::symlink_metadata(named(&evidence, "report.json"));
                 let unreported = report.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-                if judged.outcome == Outcome::Failure && unreported {
-                    let tree = copy.tree();
-                    let ended = first_ended(tree.parent().unwrap_or(&tree));
-                    judged.said = format!("{}; {ended}", judged.said);
+                if !(failed && unreported) {
+                    return judged;
                 }
-                Ok(judged)
+                let tree = copy.tree();
+                let ended = first_ended(tree.parent().unwrap_or(&tree));
+                match judged {
+                    Ok(mut judged) => {
+                        judged.said = format!("{}; {ended}", judged.said);
+                        Ok(judged)
+                    }
+                    Err(fault) => Err(Fault::new(
+                        fault.class(),
+                        text!(fault.reason(), "; ", ended),
+                    )),
+                }
             }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
@@ -923,6 +936,16 @@ pub(super) fn formed(row: &Object) -> Result<(&str, Mutant<'_>), String> {
         return Err(format!(
             "holds a mutant whose {member} holds a line feed: a mutant is one line"
         ));
+    }
+    if old.is_empty() {
+        return Err(
+            "holds a mutant whose mutant.old is empty, which stands once in no file".to_owned(),
+        );
+    }
+    if old == new {
+        return Err(
+            "holds a mutant whose mutant.new is its mutant.old, so it changes nothing".to_owned(),
+        );
     }
     let mutant = Mutant {
         path,
