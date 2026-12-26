@@ -3856,13 +3856,8 @@ fn nest<'c>(
             (storage, setup.attach, drawn)
         })
         .collect();
-    // Partitions on the fixture's storage run under `FOUR_SLOTS`: a profile's minima need two requests of one client live beside its setup GET. Partitions on an attach shape run under the standard owner, over that shape's storage.
-    let config = if numbered().any(|(_, setup)| setup.attach.is_some()) {
-        OWNER
-    } else {
-        FOUR_SLOTS
-    };
-    scenes_drawn(drawn, config, &PRINCIPALS, |scenes| {
+    // Partitions run under `FOUR_SLOTS`, on the fixture's storage and on an attach shape's alike: a profile's minima need two requests of one client live beside its setup GET.
+    scenes_drawn(drawn, FOUR_SLOTS, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
         for ((cell, setup), mut scene) in numbered().zip(scenes) {
             // `install_coverage` accepts a fencing only before the owner's
