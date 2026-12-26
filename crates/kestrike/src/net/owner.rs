@@ -2305,17 +2305,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 && seen.1.is_some()
                 && seen.1 == self.authority_seen.1;
             for peer in 0..self.peers {
-                let challenge = self.replies[usize::from(peer)].filter(|reply| {
-                    let named = (
-                        reply.epoch,
-                        reply.owner_nonce,
-                        reply.client_nonce,
-                        reply.caps,
-                    );
-                    kept_edge
-                        && reply.kind == Kind::Challenge
-                        && self.sessions.pending(PeerId(peer)) == Some(named)
-                });
+                let challenge = self.pending_challenge(PeerId(peer)).filter(|_| kept_edge);
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
                 if let Some(challenge) = challenge {
                     self.reply(challenge);
@@ -4373,7 +4363,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             header.sequence = match self.sessions.next_sequence(peer) {
                 Ok(sequence) => sequence,
                 Err(SessionReject::Exhausted) => {
-                    self.retire_peer(peer, now_us, None);
+                    self.retire_spent(peer, now_us);
                     return Spent(0);
                 }
                 Err(_) => return Spent(0),
@@ -4448,9 +4438,36 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             });
         // A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
         for at in 0..self.exhausted.len() {
-            self.retire_peer(self.exhausted[at], now_us, None);
+            self.retire_spent(self.exhausted[at], now_us);
         }
         self.exhausted.clear();
+    }
+
+    /// The CHALLENGE that waits for `peer`, where it names the peer's pending handshake by its epoch, its nonces and its caps.
+    fn pending_challenge(&self, peer: PeerId) -> Option<Bootstrap> {
+        self.replies[usize::from(peer.0)].filter(|reply| {
+            let named = (
+                reply.epoch,
+                reply.owner_nonce,
+                reply.client_nonce,
+                reply.caps,
+            );
+            reply.kind == Kind::Challenge && self.sessions.pending(peer) == Some(named)
+        })
+    }
+
+    /// Retires `peer` behind the end of its active session at a spent send sequence. A handshake the peer has pending is no part of that session, so the CHALLENGE that names it waits on, and so does an ownership reply bound to no tenure, which answers under no session. A READY and a reply bound to the tenure leave with the session.
+    fn retire_spent(&mut self, peer: PeerId, now_us: u64) {
+        let at = usize::from(peer.0);
+        let challenge = self.pending_challenge(peer);
+        let unbound = self.ownership[at].filter(|(_, binding)| binding.is_none());
+        self.retire_peer(peer, now_us, None);
+        if let Some(challenge) = challenge {
+            self.reply(challenge);
+        }
+        if let Some(unbound) = unbound {
+            self.queue_ownership(at, unbound);
+        }
     }
 
     fn retire_peer(&mut self, peer: PeerId, now_us: u64, cause: Option<FillFailure>) {
