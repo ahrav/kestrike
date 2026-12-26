@@ -2481,7 +2481,9 @@ impl Host {
     /// between the two is outside the answer. A read that must not follow
     /// such a mount keeps its file ahead of the table's read and holds it
     /// to the mount the rule accepted, as [`evidence`](Self::evidence)
-    /// does for the entries below `proc` that a bind or a start rests on.
+    /// does for the four entries a bind or a start rests on: the instance
+    /// ID below `sys`, and the boot ID, the kernel's release and the
+    /// default IPv6 switch below `proc`.
     ///
     /// # Errors
     ///
@@ -2587,7 +2589,8 @@ impl Host {
     /// [`shown`](Self::shown) or cannot be read.
     /// The verdict is on the table as read: the text is read by the entry's
     /// name behind it, so a mount placed between the two changes what is
-    /// read. [`evidence`](Self::evidence) reads through a file it kept.
+    /// read. [`evidence`](Self::evidence) reads through a file it kept, and
+    /// the binder's evidence entries are read through it alone.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
     }

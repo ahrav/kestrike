@@ -218,7 +218,14 @@
 //!   determines what the namespace check sees when the host's `proc` root is
 //!   `/proc`. A bind and a release resolve every other path they read under
 //!   `proc` and `sys` through `Host::shown` and refuse a covered one as
-//!   unreadable; their writes under `sys` name their paths directly. The
+//!   unreadable; their writes under `sys` name their paths directly. Four
+//!   reads are evidence a bind or a start rests on, the instance ID, the
+//!   boot ID, the kernel's release and the default IPv6 switch, and go
+//!   through `Host::evidence` in the place of `Host::shown`: each opens its
+//!   file ahead of the read of the mount table, is judged by the same rule
+//!   under that table, and is read through the file it opened, so a mount
+//!   placed behind the verdict changes nothing of what is read. That open
+//!   goes through `openat2`, Linux 5.6 or later. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
