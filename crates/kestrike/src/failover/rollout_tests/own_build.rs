@@ -271,19 +271,23 @@ fn a_release_lists_one_set_for_its_target_ahead_of_the_comparison_of_the_gate_s_
     let other = with_row(above, Family::Probe, Versions::both(1, 9));
     let digest = Some(Reason::Digest);
     let unread = Some(Reason::Incompatible);
+    let unlisted = Some(Detail::Digest {
+        host: None,
+        digest: NEW,
+    });
     let cases = [
-        ("no set", vec![(OLD, current)], digest, None),
+        ("no set", vec![(OLD, current)], digest, unlisted),
         (
             "two sets that differ",
             vec![(OLD, current), (NEW, current), (NEW, present)],
             digest,
-            None,
+            unlisted,
         ),
         (
             "two unread sets that differ",
             vec![(OLD, present), (NEW, above), (NEW, other)],
             digest,
-            None,
+            unlisted,
         ),
         (
             "one set twice",

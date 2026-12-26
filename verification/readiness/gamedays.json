@@ -45,7 +45,7 @@
     "the cooperative transfer of D19 and the restart arm of D20 in the staging build: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the handoff request's deadline `{handoff_deadline}`, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-handoff"],
@@ -453,7 +453,7 @@
     "the readback of the gate's unreleased action ids and of each command's decision (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
     "a method that makes one host's restart fail in staging, with its readback: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-wave"],
@@ -493,7 +493,7 @@
     "the readback that shows a host's report fresh in the gate's view of the zone at a tick, with the digest it names, which the reach's showing ahead of the first submission reads at every tick that can take the command: TBD - BLOCKS EXECUTION",
     "the readback of a gate command's decision, which holds the refusal RB-rollback step 2 reads: TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids, which the abort's `Abandon` names (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-rollback", "RB-wave"],

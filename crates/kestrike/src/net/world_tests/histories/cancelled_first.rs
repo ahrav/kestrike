@@ -99,7 +99,7 @@ const _: () = assert!(ARRIVAL_BOUND_US + QUIET_US < WAIT_US);
 
 /// The link rules of the history's GET, whose request ID is `wire`: each GET frame toward the owner
 /// arrives `turns` link turns late, and each CANCEL toward the owner without delay.
-fn identity_rules(wire: u64, turns: u64) -> Vec<Rule> {
+fn identity_rules(wire: u64, turns: u64, cancel: Effect) -> Vec<Rule> {
     let toward_owner = |kind| {
         Selector::All(vec![
             Selector::Kind(kind),
@@ -109,13 +109,18 @@ fn identity_rules(wire: u64, turns: u64) -> Vec<Rule> {
     };
     vec![
         Rule::new(toward_owner(Kind::Get), Effect::Delay(turns)),
-        Rule::new(toward_owner(Kind::Cancel), Effect::Prompt),
+        Rule::new(toward_owner(Kind::Cancel), cancel),
     ]
 }
 
 /// Issues the history's GET of key 1 and installs its link rules. The bounded wait for its first
 /// frame starts here.
-fn issue(world: &mut Mixed<'_, '_, '_>, now: u64, turns: u64, witness: &'static str) -> u64 {
+fn issue(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (turns, cancel): (u64, Effect),
+    witness: &'static str,
+) -> u64 {
     let Ok(id) = world.scene.clients[READER].get(key(1), 0, 1 << 20, now, WAIT_US) else {
         return STAY;
     };
@@ -126,16 +131,20 @@ fn issue(world: &mut Mixed<'_, '_, '_>, now: u64, turns: u64, witness: &'static 
     world.history.peer = Some(id);
     world.history.since = now;
     world.history.wake = Some(now + CANCEL_BOUND_US + 1);
-    set_rules(world, identity_rules(wire, turns));
+    set_rules(world, identity_rules(wire, turns, cancel));
     mark(world, witness)
 }
 
 fn issue_delayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    issue(world, now, GET_TURNS, DELAYED)
+    issue(world, now, (GET_TURNS, Effect::Prompt), DELAYED)
 }
 
 fn issue_prompt(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    issue(world, now, 0, PROMPT)
+    issue(world, now, (0, Effect::Prompt), PROMPT)
+}
+
+fn issue_ahead_of_a_late_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    issue(world, now, (0, Effect::Delay(GET_TURNS)), PROMPT)
 }
 
 /// The place in the link's delivery log of the first whole delivery to the owner of a frame of `kind`
@@ -191,31 +200,44 @@ fn both_landed_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
         || now > world.history.since + ARRIVAL_BOUND_US
 }
 
+fn get_landed_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    landed(world, Kind::Get).is_some() || now > world.history.since + ARRIVAL_BOUND_US
+}
+
 /// The order premise: the link handed the owner both frames, the CANCEL first when `behind` and the
 /// GET first otherwise. The client retires the cancelled request, and the history waits `QUIET_US`.
-fn order(world: &mut Mixed<'_, '_, '_>, now: u64, behind: bool) -> u64 {
+fn order(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    premise: &'static str,
+    formed: fn(Option<usize>, Option<usize>) -> bool,
+) -> u64 {
     if let Some(id) = world.history.peer {
         world.collect_get(READER, id);
         let _ = world.scene.clients[READER].retire(id);
     }
     world.history.deadline = now + QUIET_US;
     world.history.wake = Some(world.history.deadline + 1);
-    let places = landed(world, Kind::Cancel).zip(landed(world, Kind::Get));
-    if behind {
-        let formed = places.is_some_and(|(cancel, get)| cancel < get);
-        premised(world, formed, BEHIND)
-    } else {
-        let formed = places.is_some_and(|(cancel, get)| get < cancel);
-        premised(world, formed, AHEAD)
-    }
+    let formed = formed(landed(world, Kind::Cancel), landed(world, Kind::Get));
+    premised(world, formed, premise)
 }
 
 fn order_behind(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    order(world, now, true)
+    order(world, now, BEHIND, |cancel, get| {
+        cancel.zip(get).is_some_and(|(cancel, get)| cancel < get)
+    })
 }
 
 fn order_ahead(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    order(world, now, false)
+    order(world, now, AHEAD, |cancel, get| {
+        cancel.zip(get).is_some_and(|(cancel, get)| get < cancel)
+    })
+}
+
+fn order_ahead_of_a_late_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    order(world, now, AHEAD, |cancel, get| {
+        get.is_some() && cancel.is_none()
+    })
 }
 
 /// The cancelled GET's wire identity and the owner's slot of it.
@@ -309,9 +331,13 @@ const AHEAD_STEPS: [Step; 7] = [
 /// stands ahead of the release, with the sibling's GET and order premise. The owner admitted that GET
 /// and the device holds its read.
 const JUDGED_WITH_ITS_READ_HELD: [Step; 7] = replaced(
-    replaced(BEHIND_STEPS, "get", step("get", always, issue_prompt)),
+    replaced(
+        BEHIND_STEPS,
+        "get",
+        step("get", always, issue_ahead_of_a_late_cancel),
+    ),
     "order",
-    step("order", both_landed_or_late, order_ahead),
+    step("order", get_landed_or_late, order_ahead_of_a_late_cancel),
 );
 
 const JUDGED_AS_ADMITTED: [Step; 7] = replaced(

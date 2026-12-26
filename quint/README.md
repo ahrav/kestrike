@@ -6745,7 +6745,7 @@ Abstractions:
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
 | `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 150 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 151 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
@@ -6852,20 +6852,20 @@ cap on versions guards a refused write of the client as it guards a
 committed one, so at five versions no drop is offered behind the fifth;
 `watermark-run-refused-drop-keeps-the-adopted-floor`, at six versions, the
 same recipe, whose outcome adds to that run's the floor the client's bump
-adopted, the same floor in the log and the observation of the bump's
-record, each as it stood before the refused drop;
+adopted, the same floor in the log, the observation of the bump's
+record and `obs`, each as it stood before the refused drop;
 `watermark-run-drop-timeout-behind-another-writers-fifth-version`, at six
 versions, the same recipe with the drop's reply lost, in which the store
 appends nothing behind the other writer's fifth version and the client
-keeps the value it held, its mark, its floor in the process and in the log
-and its observation;
+keeps the value it held, its mark, its floor in the process and in the log,
+its observation and `obs`;
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
 adopts by its bump a capture of value 0, which no tenure activated, the
 record then loses that checkpoint one value above the capturing session's,
 and the next process, which holds the floor and no observation, refuses the
 record; and `watermark-run-clear-of-a-capture-at-the-flips-zero-refused`,
 the same behind a flip, in which the capture is of the flipped record's own
-value, the attempt counter zero of the second generation. Eighteen recipe mutations break the checkpoint invariants,
+value, the attempt counter zero of the second generation. Nineteen recipe mutations break the checkpoint invariants,
 each first at the last step of its recipe: `floor-admits-any-clear`, a rule
 that takes every record without a checkpoint as a clear, under which another
 tenure's drop clears a capture at the capturing session's own value, breaks
@@ -6900,8 +6900,8 @@ and breaks `ClearFollowsPresence`; `clears-ignores-the-generation`, a clear
 that asks no generation, at six versions, under which another tenure drops
 behind a flip a capture of value 1 that the flipped record names again,
 breaks `DropClearsActivated`.
-Eight of the eighteen close terms of an invariant that no other mutation
-breaks alone. Six each break one term. The two of `ClearIsAdmitted` each
+Nine of the nineteen close terms of an invariant that no other mutation
+breaks alone. Seven each break one term. Two of `ClearIsAdmitted` each
 rest on a pair of terms: the removal of either term of the pair ends that
 mutation's violation, and its verdict does not say which of the two was
 removed. Of `ClearFollowsPresence`:
@@ -6917,11 +6917,16 @@ above the capturing session's, admits a record that lost a capture of value
 `floor-refuses-the-clear` in a process that holds the floor and no
 observation, refuses a clear of the floor's checkpoint, so the invariant
 fails through its term on a clear of the floor and its term on a process
-with no observation; and `floor-binds-every-generation`, a floor that binds
+with no observation; `floor-binds-every-generation`, a floor that binds
 results of every generation, refuses the flip's record behind the client's
 adoption of a capture of value 1, so the invariant fails through its two
 terms on a record of another generation, the floor's and the observed
-record's. Of `DropClearsActivated`, each by the client's own acknowledged
+record's; and `floor-binds-every-generation-behind-a-restart`, the same
+rule in the next process, which holds the floor from the log and no
+observation, refuses the flip's record, so the invariant fails through its
+term on a record of another generation than the floor's alone: the removal
+of that term ends the violation, and the removal of either term on the
+observation leaves it. Of `DropClearsActivated`, each by the client's own acknowledged
 drop: `drop-clears-an-unactivated-capture`, the rule of
 `clears-ignores-activation` over a capture of value 0;
 `drop-clears-a-capture-at-the-flips-zero`, the same rule over a capture of
