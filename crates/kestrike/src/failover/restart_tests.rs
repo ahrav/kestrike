@@ -214,6 +214,77 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
     }
 }
 
+/// `record` with one coverage page fewer and every other field kept: a page count no writer of the tree lowers,
+/// since `Record::succeeds` refuses a changed count in a replacement.
+pub(crate) fn one_page_fewer(record: ShardRecord) -> ShardRecord {
+    let pages = std::num::NonZeroU16::new(record.pages.get() - 1)
+        .expect("the record holds two pages or more");
+    ShardRecord { pages, ..record }
+}
+
+/// The session of `record`'s own tenure, `g * 2^32 + 2E`.
+fn own_session(record: &ShardRecord) -> u64 {
+    crate::net::ownership::session_of(record.generation.get() as u32, 2 * record.attempts)
+}
+
+/// `record`, which names no checkpoint and no suffix, with one suffix of its own tenure's session: a suffix-only
+/// record, which the warm read cannot replay, in a form `Record::succeeds` admits after `record`.
+pub(crate) fn suffix_only(record: ShardRecord) -> ShardRecord {
+    assert!(record.checkpoint.is_none() && record.ancestry.as_slice().is_empty());
+    let suffix = crate::failover::records::Suffix {
+        session: own_session(&record),
+        start: 0,
+        certified: 2,
+        end: 2,
+    };
+    ShardRecord {
+        ancestry: crate::failover::records::Ancestry::new(&[suffix]).unwrap(),
+        ..record
+    }
+}
+
+/// `record`, which names a checkpoint, with that checkpoint named again under the next capture in its own slot,
+/// the cut at `LSN_LIMIT - 7` and one suffix of the record's own tenure's session from that cut to
+/// `LSN_LIMIT + 2`, one past the bound of `ShardRecord::within_limit`: a record past the limit in a form
+/// `Record::succeeds` admits after `record`. The checkpoint is no earlier than `record`'s, so a store client that
+/// last saw `record` admits it on its next read.
+pub(crate) fn past_the_limit(record: ShardRecord) -> ShardRecord {
+    use crate::storage::LSN_LIMIT;
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    let cut = LSN_LIMIT - 7;
+    let suffix = crate::failover::records::Suffix {
+        session: own_session(&record),
+        start: cut,
+        certified: cut,
+        end: LSN_LIMIT + 2,
+    };
+    ShardRecord {
+        cut,
+        ancestry: crate::failover::records::Ancestry::new(&[suffix]).unwrap(),
+        ..named_later_at(record, named.slot)
+    }
+}
+
+/// The fence of each of the fixture shard's two coverage pages, each read by its own index from the store's
+/// committed state. [`fences`] takes its page count from the stored shard record, so it reads no page past a count
+/// that a replaced record lowered.
+pub(crate) fn both_fences(store: &Shared) -> [u64; 2] {
+    use crate::storage::store_tests::page;
+    [page(store, 0).fence, page(store, 1).fence]
+}
+
+/// The refusal of a sequence run over row `at` of a table of replaced records. A run that completes panics with
+/// the row and the record the run completed over, the one its last shard read returned.
+pub(crate) fn refused_at<R>(at: usize, result: Result<Restarted, R>) -> R {
+    match result {
+        Err(refused) => refused,
+        Ok(completed) => panic!(
+            "row {at}: the sequence completes over the replaced record {:?}",
+            completed.read().value()
+        ),
+    }
+}
+
 /// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
 /// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
 /// freshly seeded store fenced no page.
