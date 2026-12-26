@@ -596,9 +596,13 @@ declaration alone and can be read. Neither the root nor a file it
 reaches is a file the kernel package includes. Where one of these fails,
 the root's construct stands as it does for every other binary root, and
 the check exits 1 where the catalog lacks a file the stop makes
-production. One failure gives no stop: a path attribute of a reached
-file whose target leaves the checkout ends the check with exit 2, as a
-crate source's attribute does. An ordering in a reached
+production. One failure gives no stop: in each reached file the check
+reads, a path attribute whose target leaves the checkout ends the check
+with exit 2, as a crate source's attribute does, whatever else that
+file holds. The check reads the reached files one at a time and ends at
+the first load that keeps the root's construct: it reads no file behind
+that load, so a target that leaves the checkout there is not found and
+the root's construct stands. An ordering in a reached
 file is no site: the scoped files are those the kernel package includes.
 A macro that another crate defines and whose expansion declares a
 module is not read, in a reached file as in a file under

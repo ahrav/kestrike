@@ -63,7 +63,8 @@
 //! nor a file it reaches. An ordering in a reached file is no site: the classification lists
 //! the files the package includes and no other. A judged path attribute whose target leaves the
 //! checkout ends the classification in every source the classifier tokenizes and in every file
-//! [`walked`] reads. For a judged attribute inside an
+//! [`walked`] reads; the walk ends at the first load that keeps the root's stop and reads no
+//! file behind it. For a judged attribute inside an
 //! inline module, [`scope_files`] scans the crate's source directory and resolves
 //! the target from the file's directory and from its stem directory, each extended by the inline
 //! modules' names, and a placement outside the checkout ends the classification; for a file
@@ -2346,20 +2347,25 @@ fn linked(root: &Path, path: &str) -> bool {
 /// reached file under `tree`, where the survey lists the root, and reads it through `read`,
 /// which holds each read to the checkout.
 ///
+/// The walk reads one file at a time and ends at the first load that keeps the stop, with every
+/// file behind it unread. In each file it reads, [`aimed`] places every judged path attribute
+/// before any other test of that file: an attribute at the file's top from the file's own
+/// directory, and one inside inline modules from the directory the file's bare declarations
+/// load from, extended by the modules' names.
+///
 /// Each file read holds no construct of [`Held::stop`], no `include!` and no other use of that
 /// macro's name ([`Held::aliased`]), and each of its module declarations with no body stands at
-/// its top and is followed, whatever `cfg` it stands under.
-/// [`aimed`] places a path attribute's target from the file's own directory, and its name ends
-/// in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that exists, from
-/// the file's own directory in a file a path attribute loads and from `HOME/name` in the file
-/// that a bare `mod name;` loads from `HOME`. Each file followed is a regular file, has no
-/// symbolic link among the components of its path as written, stands outside the crate's source
-/// directory, is reached by one declaration alone, is read, and holds no lone `\r`.
+/// its top and is followed, whatever `cfg` it stands under. A path attribute's target has a name
+/// that ends in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that
+/// exists, from the file's own directory in a file a path attribute loads and from `HOME/name`
+/// in the file that a bare `mod name;` loads from `HOME`. Each file followed is a regular file,
+/// has no symbolic link among the components of its path as written, stands outside the crate's
+/// source directory, is reached by one declaration alone, is read, and holds no lone `\r`.
 ///
 /// # Errors
 ///
-/// The error of [`Outside::into_error`] for a path attribute whose target [`aimed`] refuses, and
-/// the error of a read that `read` refuses as outside the checkout.
+/// The error of [`Outside::into_error`] for a path attribute whose target [`aimed`] refuses, in
+/// each file the walk reads, and the error of a read that `read` refuses as outside the checkout.
 fn walked(
     tree: &Path,
     read: Reader<'_>,
@@ -2367,19 +2373,35 @@ fn walked(
     shim: &Arc<Held>,
 ) -> io::Result<Option<BTreeSet<String>>> {
     let mut reached = BTreeSet::from([module.to_owned()]);
-    let mut open = vec![(module.to_owned(), String::new(), Arc::clone(shim))];
-    while let Some((file, home, held)) = open.pop() {
-        if held.stop.is_some() || !held.includes.is_empty() || held.aliased || !held.flat {
-            return Ok(None);
-        }
-        let base = parent(&file);
-        let mut loads = Vec::new();
-        for (line, _, target) in &held.paths {
-            let placed = aimed(tree, &file, *line, &base, target).map_err(Outside::into_error)?;
-            let Some(place) = placed.filter(|_| name(target).ends_with(".rs")) else {
-                return Ok(None);
+    let mut open = vec![(module.to_owned(), String::new())];
+    while let Some((file, home)) = open.pop() {
+        let held = if file == module {
+            Arc::clone(shim)
+        } else {
+            let text = match read(&file) {
+                Ok(text) if lone_return(&text).is_none() => newlines(text),
+                Err(error) if Outside::of(&error).is_some() => return Err(error),
+                _ => return Ok(None),
             };
-            loads.push((under(&base, target), parent(&place), place));
+            Arc::clone(&judged(&[(Sha256::digest(text.as_bytes()).into(), text)], 1)[0])
+        };
+        let mut kept =
+            held.stop.is_some() || !held.includes.is_empty() || held.aliased || !held.flat;
+        let mut loads = Vec::new();
+        for (line, nested, target) in &held.paths {
+            let base = if nested.is_empty() {
+                parent(&file)
+            } else {
+                joined(&home, nested)
+            };
+            let placed = aimed(tree, &file, *line, &base, target).map_err(Outside::into_error)?;
+            match placed.filter(|_| name(target).ends_with(".rs")) {
+                Some(place) => loads.push((under(&base, target), parent(&place), place)),
+                None => kept = true,
+            }
+        }
+        if kept {
+            return Ok(None);
         }
         for bare in &held.bare {
             let files = [format!("{bare}.rs"), format!("{bare}/mod.rs")];
@@ -2398,13 +2420,7 @@ fn walked(
             if !regular || inside || linked(tree, &written) || !reached.insert(place.clone()) {
                 return Ok(None);
             }
-            let text = match read(&place) {
-                Ok(text) if lone_return(&text).is_none() => newlines(text),
-                Err(error) if Outside::of(&error).is_some() => return Err(error),
-                _ => return Ok(None),
-            };
-            let held = judged(&[(Sha256::digest(text.as_bytes()).into(), text)], 1);
-            open.push((place, home, Arc::clone(&held[0])));
+            open.push((place, home));
         }
     }
     Ok(Some(reached))
