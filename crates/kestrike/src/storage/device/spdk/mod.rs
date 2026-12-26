@@ -116,6 +116,8 @@ mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod quiet;
+#[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
 mod record_tests;
