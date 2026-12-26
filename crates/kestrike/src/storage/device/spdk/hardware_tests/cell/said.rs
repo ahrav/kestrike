@@ -110,6 +110,7 @@ pub(crate) const UNWIND_WAIT: Duration = Duration::from_secs(1);
 thread_local! {
     /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
     pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(crate) static UNFLAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 enum Sent {
@@ -118,15 +119,47 @@ enum Sent {
     Failed,
 }
 
-/// `sent` maps `WouldBlock` and `Interrupted` to `Full`. If `RWF_NOWAIT` yields `EOPNOTSUPP`, reopening `out` gives `own` a separate open file description, so `out` retains its original status flags.
-fn sent(out: libc::c_int, own: &mut Option<File>, bytes: &[u8]) -> Sent {
+enum Second {
+    Direct,
+    Own(File),
+}
+
+/// After `out` rejects `RWF_NOWAIT`, regular-file writes use `out` so successful writes advance its offset. For a character device or FIFO, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
+fn second(out: libc::c_int) -> Option<Second> {
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `found` is writable for one `stat` record.
+    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let kind = unsafe { found.assume_init() }.st_mode & libc::S_IFMT;
+    match kind {
+        libc::S_IFREG => Some(Second::Direct),
+        libc::S_IFCHR | libc::S_IFIFO => {
+            let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+            let again = format!("/proc/self/fd/{out}");
+            let opened = OpenOptions::new()
+                .write(true)
+                .custom_flags(flags)
+                .open(again);
+            opened.ok().map(Second::Own)
+        }
+        _ => None,
+    }
+}
+
+fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
     let retried = |error: &io::Error| {
         matches!(
             error.kind(),
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
         )
     };
-    if own.is_none() {
+    #[cfg(test)]
+    let flagged = !UNFLAGGED.get();
+    #[cfg(not(test))]
+    let flagged = true;
+    if own.is_none() && flagged {
         let part = libc::iovec {
             iov_base: bytes.as_ptr().cast_mut().cast(),
             iov_len: bytes.len(),
@@ -142,20 +175,22 @@ fn sent(out: libc::c_int, own: &mut Option<File>, bytes: &[u8]) -> Sent {
             }
             _ => {}
         }
-        let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
-        let again = format!("/proc/self/fd/{out}");
-        match OpenOptions::new()
-            .append(true)
-            .custom_flags(flags)
-            .open(again)
-        {
-            Ok(file) => *own = Some(file),
-            Err(_) => return Sent::Failed,
-        }
     }
-    match own.as_mut().map(|file| file.write(bytes)) {
-        Some(Ok(wrote)) if wrote > 0 => Sent::Wrote(wrote),
-        Some(Err(error)) if retried(&error) => Sent::Full,
+    if own.is_none() {
+        *own = second(out);
+    }
+    let wrote = match own {
+        Some(Second::Own(file)) => file.write(bytes),
+        Some(Second::Direct) => {
+            // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
+            let wrote = unsafe { libc::write(out, bytes.as_ptr().cast(), bytes.len()) };
+            usize::try_from(wrote).map_err(|_| io::Error::last_os_error())
+        }
+        None => return Sent::Failed,
+    };
+    match wrote {
+        Ok(wrote) if wrote > 0 => Sent::Wrote(wrote),
+        Err(error) if retried(&error) => Sent::Full,
         _ => Sent::Failed,
     }
 }

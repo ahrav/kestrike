@@ -21016,6 +21016,38 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
 }
 
 #[test]
+fn an_unwinding_scope_s_write_to_a_file_that_refuses_the_flag_moves_the_stream_s_own_offset() {
+    use super::said::{UNFLAGGED, written_until};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+    const ROOMY: Duration = Duration::from_secs(40);
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    let scratch = Scratch::new();
+    let taking = scratch.path().join("taking");
+    let mut sink = std::fs::File::create(&taking).unwrap();
+    sink.write_all(b"written ahead of the unwind\n").unwrap();
+    UNFLAGGED.set(true);
+    let taken = written_until(sink.as_raw_fd(), &lines, ROOMY);
+    let (near, far) = std::os::unix::net::UnixStream::pair().unwrap();
+    let dropped = written_until(near.as_raw_fd(), &lines, ROOMY);
+    UNFLAGGED.set(false);
+    assert_eq!(taken, 2, "a regular file takes both lines");
+    sink.write_all(b"written behind the unwind\n").unwrap();
+    let text = format!(
+        "written ahead of the unwind\n{}\n{}\nwritten behind the unwind\n",
+        lines[0], lines[1]
+    );
+    let held = std::fs::read_to_string(&taking).unwrap();
+    assert!(
+        held == text,
+        "the stream's next write stands behind the lines"
+    );
+    assert_eq!(dropped, 0, "a socket that refuses the flag takes no line");
+    drop((near, far));
+}
+
+#[test]
 fn a_nested_scope_dropped_in_a_caught_unwind_leaves_the_outer_queue_open() {
     use super::commands::told;
     use std::io::Write;
