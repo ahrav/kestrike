@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::VolumeEntry;
+use crate::failover::serving::Cause;
 use crate::failover::zone_loop::tests::world::{AttachFault, Event, World as ZoneDouble};
 use crate::host::link::Status;
 use crate::storage::Readiness;
@@ -43,6 +44,7 @@ pub(crate) struct Case {
     pub(crate) grace: Option<u64>,
     /// The number of rounds the crashed host stays down in the restart scenario.
     pub(crate) down: Option<u64>,
+    pub(crate) rerun: Option<u64>,
     /// The member the restart scenario crashes.
     pub(crate) member: Option<usize>,
     pub(crate) plain: bool,
@@ -53,6 +55,9 @@ pub(crate) struct Case {
     /// For `(cell, rounds)`, [`dropped`] clears the entry of `cell`'s status starting at round `event + rounds`.
     pub(crate) drops: Option<(usize, u64)>,
     pub(crate) unlisted: Option<(usize, usize, u64)>,
+    /// For `(member, lead, rounds)`, [`cut`] returns `Some(member)`, [`loss_due`] takes `lead` as its lead when
+    /// `unlisted` is `None`, and [`cut_due`] returns true from round `event + rounds`.
+    pub(crate) cut: Option<(usize, u64, u64)>,
     pub(crate) unlanded: bool,
     pub(crate) owner_gone: bool,
     pub(crate) sync: Option<u64>,
@@ -76,6 +81,8 @@ pub(crate) struct Case {
     /// Each nomination records `(round, shard)`.
     pub(crate) nominated: Vec<(u64, u32)>,
     pub(crate) flips: Vec<usize>,
+    /// [`closed`] records `(authority.withdrawal, detail)` when `authority.flip` is `Some`.
+    pub(crate) retired: Vec<(Option<Cause>, String)>,
     pub(crate) tables: Vec<String>,
     pub(crate) trace: Vec<String>,
     pub(crate) last: String,
@@ -109,9 +116,43 @@ pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
 }
 
 pub(super) fn loss_due(fleet: &Fleet<'_>) -> bool {
-    let lead = with(|case| Some((case.armed, case.unlisted?.2))).flatten();
+    let lead = with(|case| {
+        let unlisted = case.unlisted.map(|(.., lead)| lead);
+        Some((case.armed, unlisted.or(case.cut.map(|(_, lead, _)| lead))?))
+    })
+    .flatten();
     let due = lead.is_none_or(|(armed, lead)| armed.is_some_and(|at| fleet.round >= at + lead));
     super::hosts::booted(fleet) && due
+}
+
+pub(super) fn cut() -> Option<usize> {
+    with(|case| case.cut.map(|(member, ..)| member)).flatten()
+}
+
+pub(super) fn cut_due(fleet: &Fleet<'_>) -> bool {
+    let due = with(|case| {
+        let (.., rounds) = case.cut?;
+        Some(fleet.round >= case.event?.checked_add(rounds)?)
+    });
+    due.flatten().unwrap_or(false)
+}
+
+pub(super) fn closed(serving: &super::Serving<'_>, authority: &crate::storage::AuthorityReport) {
+    if authority.flip.is_none() {
+        return;
+    }
+    with(|case| {
+        let detail = format!(
+            "shard {} tenure {:?} state {:?} withdrawal {:?} registrants {:?} bring-up {:?}",
+            serving.shard.get(),
+            serving.tenure,
+            authority.state,
+            authority.withdrawal,
+            authority.registrants,
+            serving.risen,
+        );
+        case.retired.push((authority.withdrawal, detail));
+    });
 }
 
 pub(super) fn silent() -> bool {
@@ -120,6 +161,10 @@ pub(super) fn silent() -> bool {
 
 pub(super) fn down() -> Option<u64> {
     with(|case| case.down).flatten()
+}
+
+pub(super) fn rerun() -> Option<u64> {
+    with(|case| case.rerun).flatten()
 }
 
 pub(super) fn member() -> Option<usize> {
