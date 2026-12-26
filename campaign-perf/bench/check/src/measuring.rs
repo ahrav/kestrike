@@ -590,7 +590,8 @@ pub(crate) fn quarantined_by(
             && !stale(&held, boot)
         {
             return Err(format!(
-                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind",
+                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind; \
+                 a mark that states no boot's id holds through the reboot, until the archive and removal of its run directory behind it",
                 mark.display()
             ));
         }
@@ -601,7 +602,9 @@ pub(crate) fn quarantined_by(
             {
                 return Err(format!(
                     "{} holds a bind of this boot, or of no boot, whose release is unproven: run the \
-                     cell's pass that empties the state directory, or reboot the host, before the next bind",
+                     cell's pass that empties the state directory, or reboot the host, before the next bind; \
+                     an entry that states no single boot's id holds through both, until a reboot and then \
+                     the archive and removal of its run directory",
                     record.display()
                 ));
             }

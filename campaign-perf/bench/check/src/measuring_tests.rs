@@ -59,7 +59,8 @@ fn a_stop_mark_of_this_boot_or_of_no_boot_holds_the_next_run_and_a_stale_one_pas
     assert!(quarantined(&scratch.0, BOOT).is_err_and(|refusal| refusal.contains("reboot")));
     let scratch = Scratch::new("malformed");
     marked(&scratch.0, "malformed", b"no boot");
-    assert!(quarantined(&scratch.0, BOOT).is_err());
+    let archived = |refusal: String| refusal.contains("archive and removal of its run directory");
+    assert!(quarantined(&scratch.0, BOOT).is_err_and(archived));
     let scratch = Scratch::new("unread-boot");
     marked(&scratch.0, "stale", OTHER_BOOT.as_bytes());
     assert!(quarantined(&scratch.0, "").is_err());
@@ -610,7 +611,9 @@ fn a_bind_record_parked_at_the_discard_name_holds_the_next_run_as_one_at_the_map
         assert!(refusal.contains("cell-discard holds a bind"), "{refusal}");
         assert!(refusal.contains("release is unproven"), "{refusal}");
         fs::write(&parked, b"format=4\n").expect("written");
-        assert!(quarantined(&root, BOOT).is_err(), "a record of no boot");
+        let bootless = quarantined(&root, BOOT).expect_err("a record of no boot");
+        let archived = "archive and removal of its run directory";
+        assert!(bootless.contains(archived), "{bootless}");
         fs::remove_file(&parked).expect("removed");
         run_dir(&run, "cell-discard");
         assert!(quarantined(&root, BOOT).is_err(), "a directory at the name");
