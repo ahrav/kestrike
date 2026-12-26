@@ -3966,6 +3966,7 @@
             "failover::rollout::tests::order::a_gate_opened_unread_refuses_each_command_at_or_below_the_floor_of_its_open",
             "failover::rollout::tests::order::a_stale_record_behind_an_unread_open_holds_the_higher_of_its_order_and_the_floor",
             "failover::rollout::tests::order::a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_record_s_order",
+            "failover::rollout::tests::order::a_copy_reads_the_detail_of_its_first_answer",
             "failover::rollout::tests::release::a_successor_whose_clock_stands_three_days_below_takes_a_new_rollback_at_once",
             "failover::rollout::tests::release::a_command_under_a_new_order_installs_under_an_end_below_at_or_above_the_held_one",
             "failover::zone_loop::tests::deploy::an_open_that_names_its_predecessor_unread_refuses_each_command_at_or_below_its_started_s",

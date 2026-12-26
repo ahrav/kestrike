@@ -7586,7 +7586,8 @@
         "failover::rollout::tests::release::a_command_under_a_new_order_installs_under_an_end_below_at_or_above_the_held_one",
         "failover::zone_loop::tests::deploy::an_open_that_names_its_predecessor_unread_refuses_each_command_at_or_below_its_started_s",
         "failover::zone_loop::tests::deploy::a_reopen_and_an_open_that_names_its_predecessor_read_take_the_highest_order_and_set_no_floor",
-        "failover::rollout::tests::order::a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_record_s_order"
+        "failover::rollout::tests::order::a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_record_s_order",
+        "failover::rollout::tests::order::a_copy_reads_the_detail_of_its_first_answer"
       ],
       "controls": [
         {
