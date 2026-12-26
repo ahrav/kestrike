@@ -605,14 +605,33 @@ fn mapped() -> (std::path::PathBuf, Mappings) {
     (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
-/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
-/// ([`locked_as_read`]) before the environment is given their address.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller:
+/// [`locked`], then [`started`] over the mappings it returns.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
+    let (lock, mappings) = locked();
+    let env = started(&mappings);
+    (lock, env)
+}
+
+/// The half of [`bound`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
+/// the mappings read through the variable's path, ahead of the lock, held to the ones the lock reads
+/// ([`locked_as_read`]). It reads the mappings file and the host's instance and boot and takes the lock: it
+/// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
+/// lock ahead of [`started`] ends a refused check with the function untouched.
+#[cfg(test)]
+fn locked() -> (OwnerLock, Mappings) {
     let (path, mappings) = mapped();
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
     locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    (lock, mappings)
+}
+
+/// The half of [`bound`] behind the lock: an environment allowing only the controller of `mappings`, which are
+/// the ones [`locked`] returned, so the environment is given the address of the function that the locked
+/// mappings file names.
+#[cfg(test)]
+fn started(mappings: &Mappings) -> Environment {
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -622,13 +641,12 @@ fn bound() -> (OwnerLock, Environment) {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    let env = Environment::initialize(&EnvConfig {
+    Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
-    .unwrap();
-    (lock, env)
+    .unwrap()
 }
 
 /// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
@@ -3135,8 +3153,11 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
     let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let clock = crate::storage::BootClock::default();
+    let record = crate::failover::restart::LocalSource::local(&lock)
+        .expect("the local record a production attach wrote");
+    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
     let (restarted, released, _) =
-        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, limits);
+        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, &enrolled);
     let watchdog = stop_released(released, registration, Duration::from_secs(30))
         .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
     env.finish(&watchdog).unwrap();
@@ -3167,9 +3188,80 @@ fn stop_released<N: Native>(
     }
 }
 
-/// The same-host restart through the host fencer and `connect_restart` on the bound volume, under `limits` and the
-/// local record a production attach wrote, over the unmapped `registration`: the one sequence of the standing
-/// restart case and of the fence premise's restart form. Every device step passes through a
+/// What the restart's fixture holds for one local record, in the store's place: the record, the holder it
+/// binds, and a volume record that enrolls the record's pair for the holder's live attach under the bounds of
+/// `limits`. [`enrolled`] is its one constructor, and [`restart_through_the_fencer`] runs over it.
+#[cfg(test)]
+struct Enrolled {
+    record: crate::failover::record::LocalRecord,
+    holder: crate::failover::poll::Holder,
+    volume: crate::failover::records::VolumeRecord,
+    limits: crate::storage::ReservationLimits,
+}
+
+/// The fixture's enrollment of `record` for a same-host restart under `limits`. The fixture's volume record
+/// holds one live attach of its host, at entry 0, and a volume record enrolls a pair for a live attach only
+/// under that entry's own key: the fixture enrolls the pair of a record whose key is the key of attach entry
+/// 0, as the records of the production attach case carry it where that case wrote them, and of no other. It
+/// reads the record it is given and nothing of the device or of a state directory, so a case calls it ahead of
+/// its first attach.
+///
+/// # Errors
+///
+/// In words, with nothing attached: a record whose volume or instance is no ID of its form, and a pair the
+/// fixture's volume record refuses to enroll, with the refusal.
+#[cfg(test)]
+fn enrolled(
+    record: crate::failover::record::LocalRecord,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Enrolled, String> {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::Holder;
+    use crate::failover::records::{VolumeId, VolumeRecord};
+    use crate::failover::restart::tests as restart_tests;
+    let binding = record.binding();
+    let volume = VolumeId::new(&binding.volume).ok_or_else(|| {
+        let named = &binding.volume;
+        format!("the local record's volume {named:?} is no volume ID; nothing is attached")
+    })?;
+    let instance = InstanceId::new(&binding.instance).ok_or_else(|| {
+        let named = &binding.instance;
+        format!("the local record's instance {named:?} is no instance ID; nothing is attached")
+    })?;
+    let holder = Holder {
+        volume,
+        host: restart_tests::host(),
+        instance,
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits);
+    let unenrolled = VolumeRecord {
+        volume,
+        pairs: Vec::new(),
+        ..restart_tests::volume_record()
+    };
+    let enrolling = unenrolled.enroll(holder.host, record.pair(), &bounds);
+    let volume = enrolling.map_err(|refused| {
+        format!(
+            "the restart's fixture does not enroll the local record's pair: {refused:?}; nothing is attached"
+        )
+    })?;
+    // The record enrolled into holds no pair, so the enrollment is no replay of a pair it already holds.
+    let volume = volume.expect("a volume record with no pair enrolls the pair it admits");
+    Ok(Enrolled {
+        record,
+        holder,
+        volume,
+        limits,
+    })
+}
+
+/// The same-host restart through the host fencer and `connect_restart` on the bound volume, over what
+/// [`enrolled`] holds for the local record a production attach wrote, and over the unmapped `registration`: the
+/// one sequence of the standing restart case and of the fence premise's restart form. The store it runs over
+/// holds the enrolled volume record, and the connect takes the enrolled record. It reads no local record
+/// itself: the sequence's own second step reads the record of `lock` and holds it to the pair enrolled here,
+/// so a record whose pair, instance or volume changed behind the caller's enrollment is refused there, ahead
+/// of the connect. Every device step passes through a
 /// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
 /// the caller's proven stop, and what the wrapper saw.
 #[cfg(test)]
@@ -3178,45 +3270,25 @@ fn restart_through_the_fencer<'a, 'l>(
     host: &Host,
     (arena, clock): (&'a BufferArena<TestPlatform>, &'a crate::storage::BootClock),
     registration: &mut ArenaRegistration<'_>,
-    limits: crate::storage::ReservationLimits,
+    enrolled: &Enrolled,
 ) -> (
     Result<crate::failover::restart::Restarted, crate::failover::restart::Refused>,
     crate::host::fencer::Release<'a, SpdkDisk<'l>>,
     fence_premise::tap::Taps,
 ) {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::LocalSource;
+    use crate::failover::records::ShardRecord;
     use crate::failover::restart::tests::{self as restart_tests, store};
     use crate::host::fencer::Fencer;
     use crate::host::inputs::{Inputs, restart};
     use crate::storage::store_tests::{client, shard};
-    let record = lock
-        .local()
-        .expect("the local record a production attach wrote");
-    let own = record.pair();
-    let volume = VolumeId::new(&record.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&record.binding().instance).unwrap(),
-    };
+    let (record, holder, limits) = (enrolled.record.clone(), enrolled.holder, enrolled.limits);
     let bounds = crate::storage::gate_fixture::bounds_of(limits);
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    }
-    .enroll(holder.host, own, &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
     let records = store(
         ShardRecord {
-            active: volume,
+            active: holder.volume,
             ..restart_tests::shard_record(1)
         },
-        enrolled,
+        enrolled.volume.clone(),
     );
     let mut fencer = Fencer::new(
         &crate::host::HostGate::qualified(),
