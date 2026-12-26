@@ -118,6 +118,10 @@ mod grant_exhausted_tests;
 mod grant_tests;
 #[cfg(test)]
 mod handoff_span_tests;
+#[cfg(test)]
+mod held;
+#[cfg(test)]
+mod held_tests;
 mod helpers;
 #[cfg(test)]
 mod helpers_adoption_tests;
