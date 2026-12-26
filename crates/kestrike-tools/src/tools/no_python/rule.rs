@@ -1230,11 +1230,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     stops = Some(valued(pieces.len(), kind, interpreter, &mut room)?);
                 }
                 let mut ends = stops.as_ref()?;
-                let held = mark(ends[name], b'=')
+                let stands = mark(ends[name], b'=')
                     && text(ends[name] + 1).is_some()
                     && mark(ends[name] + 2, b';');
-                if !held {
+                if !stands {
                     if passed.is_none() {
+                        // The matching is made here where no reader has asked for it.
                         group(&mut groups, &mut room, name, true)?;
                         if openers.is_none() {
                             openers = Some(opening(&groups, &mut room)?);
@@ -1456,8 +1457,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     if apart.is_none() {
                         let ends = groups.as_deref().unwrap_or_default();
                         let (mut counts, mut count) = (Vec::new(), 0_usize);
-                        for (at, [alone, read]) in ends.iter().enumerate() {
-                            count += usize::from(mark(at, b'<') && alone != read);
+                        for (opener, [alone, bracketed]) in ends.iter().enumerate() {
+                            count += usize::from(mark(opener, b'<') && alone != bracketed);
                             kept(&mut counts, count, &mut room)?;
                         }
                         apart = Some(counts);

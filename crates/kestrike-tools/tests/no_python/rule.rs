@@ -2949,6 +2949,40 @@ fn the_lists_of_a_use_with_a_repetition_are_charged_to_the_source_s_room() {
     assert_eq!(launches(source, all - 1), None);
 }
 
+/// The lists that the reader makes for a declaration whose value the first search finds no
+/// literal for, and for a start behind a receiver that is no path, are lists of the
+/// source's room. The first source declares a constant whose type holds a binding in angle
+/// brackets and starts the interpreter by it. Its 26 pieces take the first request of 32
+/// slots of four words. The first search for the constant's value takes 32 entries of one
+/// word and 32 more each for the braces and for the round brackets that wait; the second
+/// takes as many again and 32 for the square brackets that wait, since the `>` of the type
+/// stands as one in its view. The matching takes 32 slots of two words and the piece that
+/// opens each group 32 of one, the constant 32 slots of three words, the names 32 of two,
+/// and the finding 32 offsets of one word and 32 lines of two. In the second source a
+/// function pointer stands ahead of a list that the count of `<` and `>` alone ends by a
+/// miscount, and no line is drawn. Its 37 pieces take the reader's second request, 63
+/// slots of four words; the matching takes 64 slots of two words, and the piece that opens
+/// each group and the count of the `<` that the two readings close apart 64 slots of one
+/// word each. Each limit holds its requests to the byte: a reader that charges the second
+/// record of the search, the matching made for it, the openers or that count to nothing
+/// gives its list with one byte less.
+#[test]
+fn the_lists_of_a_second_search_and_of_a_miscounted_list_are_charged_to_the_source_s_room() {
+    let word = size_of::<usize>();
+    let bound = b"const P: Foo<A = B> = \"python3\";\nfn run() {\n    Command::new(P);\n}\n";
+    let line: &[u8] = b"    Command::new(P);";
+    let searches = 32 * 3 + 32 * 4;
+    let lists = 32 * (2 + 1 + 3 + 2) + 32 * (1 + 2);
+    let all = (32 * 4 + searches + lists) * word;
+    assert_eq!(launches(bound, all), Some(vec![line]));
+    assert_eq!(launches(bound, all - 1), None);
+    let miscounted =
+        b"fn run() {\n    <fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>(\"python3\");\n}\n";
+    let all = (63 * 4 + 64 * 2 + 64 + 64) * word;
+    assert_eq!(launches(miscounted, all), Some(Vec::new()));
+    assert_eq!(launches(miscounted, all - 1), None);
+}
+
 /// `spread` takes each rename once, whatever order the renames stand in. The chain here is
 /// 32 renames, each of which brings the name that the one ahead of it brought another under,
 /// given in the chain's order and in the reverse, and `spread` reaches all 33 names from the
