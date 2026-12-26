@@ -466,6 +466,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let due = now >= capture.start_at
             && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
         if ready && due && !planned && !serving_due {
+            let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
                 Ok(true) => {
                     let capture = self.counts();
@@ -474,7 +475,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     return Pass::Idle;
                 }
                 Err(CaptureError::Unavailable) => return Pass::Idle,
-                Ok(false) if !self.viewed_behind_look() => return Pass::Idle,
+                Ok(false) if free && !self.viewed_behind_look() => return Pass::Idle,
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(false) | Err(_) => {}
             }

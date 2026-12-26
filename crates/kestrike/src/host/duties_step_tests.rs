@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use super::capture::{Pass, Unit, nanos};
 use super::capture_tests::{
     CaptureDuties, Unanswered, capture_duties_under, change_behind, cut_covers_the_log,
-    policy_bounded, policy_every, published, replaced, shard_record,
+    owe_each_slot, policy_bounded, policy_every, published, replaced, shard_record,
 };
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
@@ -725,6 +725,69 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
     assert!(!left.roll_due);
 }
 
+/// With all checkpoint slots spent, `duties.views` has the same value when the start comes due and when
+/// `roll_due` signals refusal.
+#[test]
+fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let (mut spent_at, mut changed) = (None, false);
+        let (mut due_views, mut refused_views) = (None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let looking = changed
+                    && due_views.is_none()
+                    && idle(&duties)
+                    && duties.capture_due(now) == Some(true);
+                owe_each_slot(&mut duties);
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if looking {
+                    due_views = Some(duties.views);
+                }
+                if published(&duties) == u64::from(layout().slots) && idle(&duties) {
+                    let since = now - *spent_at.get_or_insert(now);
+                    if !changed && since >= 2 * CEILING_US {
+                        let mut budget = WorkBudget::new(1 << 20);
+                        let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                        let removed =
+                            invalidated.map(|invalidation| invalidation.removed.is_some());
+                        assert_eq!(removed, Ok(true), "object 4 is resident");
+                        changed = true;
+                    }
+                    ended.set(since >= 5 * CEILING_US);
+                }
+                if duties.roll_due() && refused_views.is_none() {
+                    assert!(changed, "premise: the idle ceilings refuse no start");
+                    refused_views = Some(duties.views);
+                    ended.set(true);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(duties.captures().refused, Some(1));
+        assert!(
+            due_views.is_some(),
+            "premise: a ceiling came due behind the removal"
+        );
+        assert_eq!(
+            refused_views, due_views,
+            "the refused start waits for no view submitted behind the due turn"
+        );
+    });
+}
+
 /// What a planted stage refusal left: `roll_due` and the refused count on the turn of the plant, the turn time the
 /// refused pass ended, and the turn time the next pass started.
 struct Planted {
@@ -1150,6 +1213,9 @@ pub(super) fn run_cycle_as(
                 }
             },
             |owner, now| {
+                if roll == Some(Trigger::Slot) {
+                    owe_each_slot(&mut duties);
+                }
                 let exit = duties.turn(owner, now);
                 let planned = exit == Some(Exit::Rerun(crate::host::Rerun::Planned));
                 let transferred = roll == Some(Trigger::Transfer) && exit == Some(Exit::Stopped);
