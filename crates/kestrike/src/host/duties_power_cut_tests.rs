@@ -2830,26 +2830,41 @@ fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
         let Some(block) = block_of(landed).filter(|&block| lands(landed, block)) else {
             continue;
         };
-        let others = |row: &Row| -> Vec<bool> {
-            (row.waits.iter())
-                .filter(|&&wait| wait != block)
-                .map(|&wait| lands(row, wait))
-                .collect()
+        let beside = |row: &Row| -> Vec<u64> {
+            let mut units: Vec<u64> = (row.changed.iter().copied())
+                .filter(|unit| !(block.0..block.0 + block.1).contains(unit))
+                .collect();
+            units.sort_unstable();
+            units
         };
         let kept = |row: &&Row| {
             row.round == landed.round
                 && row.waits == landed.waits
                 && !lands(row, block)
-                && others(row) == others(landed)
+                && beside(row) == beside(landed)
         };
+        let paired = pairs.len();
         for kept in rows.iter().filter(kept) {
-            if landed.prefix <= kept.prefix {
-                return Err(format!(
-                    "the landed block serves prefix {:?}, no longer than the kept block's {:?}: {landed:?} against {kept:?}",
-                    landed.prefix, kept.prefix
-                ));
+            match (landed.prefix, kept.prefix) {
+                (Some(longer), Some(shorter)) if longer > shorter => pairs.push((landed, kept)),
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "the landed block serves prefix {:?}, no longer than the kept block's {:?}: {landed:?} against {kept:?}",
+                        landed.prefix, kept.prefix
+                    ));
+                }
+                (None, _) | (_, None) => {
+                    return Err(format!(
+                        "a draw of the pair served no prefix: {landed:?} against {kept:?}"
+                    ));
+                }
             }
-            pairs.push((landed, kept));
+        }
+        if pairs.len() == paired {
+            return Err(format!(
+                "round {} draw {}: the landed block has no kept draw that changed the same units beside it",
+                landed.round, landed.draw
+            ));
         }
     }
     Ok(pairs)
@@ -2880,32 +2895,57 @@ fn a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead
 
 #[test]
 fn control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_its_pairing() {
-    let block = (0..)
+    let block = (0..layout().units)
         .find(|&unit| region_of(unit).starts_with("delta"))
         .expect("a delta unit");
     let payload = layout().units;
     let row = |round, draw, changed: &[u64], prefix| Row {
         round,
         draw,
-        waits: vec![(block, 1), (payload, 1)],
+        waits: vec![(block, 1), (payload, 2)],
         changed: changed.to_vec(),
         named: true,
         ledger: 12,
-        prefix: Some(prefix),
+        prefix,
         cut: true,
         ..Row::default()
     };
-    let both = [row(5, 0, &[block, payload], 9), row(5, 1, &[payload], 4)];
+    let whole = [block, payload, payload + 1];
+    let both = [row(5, 0, &whole, Some(9)), row(5, 1, &whole[1..], Some(5))];
     assert_eq!(block_pairs(&both).map(|pairs| pairs.len()), Ok(1));
-    let alone = [row(5, 2, &[block], 4), row(5, 3, &[], 4)];
+    let alone = [row(5, 2, &[block], Some(4)), row(5, 3, &[], Some(4))];
     let rows: Vec<Row> = both.into_iter().chain(alone).collect();
     let failure = block_pairs(&rows).expect_err("the second pair's landed block serves prefix 4");
     assert!(
         failure.contains("no longer than the kept block's Some(4)"),
         "{failure}"
     );
-    let apart = [row(5, 0, &[block, payload], 9), row(6, 1, &[payload], 9)];
-    assert_eq!(block_pairs(&apart).map(|pairs| pairs.len()), Ok(0));
+    let unserved = [row(5, 0, &[block], Some(9)), row(5, 1, &[], None)];
+    let failure = block_pairs(&unserved).expect_err("the kept draw served no prefix");
+    assert!(
+        failure.contains("a draw of the pair served no prefix"),
+        "{failure}"
+    );
+    let unpaired =
+        "round 5 draw 0: the landed block has no kept draw that changed the same units beside it";
+    for (name, kept) in [
+        (
+            "the payload write kept its old bytes",
+            row(5, 1, &[], Some(4)),
+        ),
+        (
+            "one unit of the payload write changed",
+            row(5, 1, &whole[2..], Some(4)),
+        ),
+        ("a draw of another round", row(6, 1, &whole[1..], Some(4))),
+    ] {
+        let rows = [row(5, 0, &whole, Some(9)), kept];
+        assert_eq!(
+            block_pairs(&rows).map(|pairs| pairs.len()),
+            Err(unpaired.to_owned()),
+            "{name}"
+        );
+    }
 }
 
 fn under(plant: Planted, shape: Shape) -> Swept {
