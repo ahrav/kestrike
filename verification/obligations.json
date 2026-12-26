@@ -311,7 +311,7 @@
       "job": "workspace",
       "tests": [
         "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer"
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
       ],
       "controls": [
         {
@@ -1166,19 +1166,19 @@
       "id": "a-marked-step-carries-no-agent-signature",
       "property": "P15",
       "transition": "bash scripts/tool.sh activation-records check over a step record of RB-activation and the runbook at a commit",
-      "invariant": "a signer of the marked step's member passes only as one of two different persons that the marked step's Action item names outside braces, so an agent's name is refused by name and, at a runbook whose Action item names role slots alone, every signer is refused; a step ahead of the marked step that holds a signature member is refused; a pass credits no signature. LIMITS: the cases show the checker's rules over fixture records and over the checkout's runbook, and nothing of a real record, which lives outside the repository",
+      "invariant": "a signer of the marked step's member passes only as one of two different persons whom the operator file lists for the role slots of the marked step's Action item, so an agent's name is refused by name, and with no operator file every signer is refused; a step ahead of the marked step that holds a signature member is refused; a pass credits no signature. LIMITS: the cases show the checker's rules over fixture records and over the checkout's runbook, and nothing of a real record, which lives outside the repository",
       "job": "workspace",
       "tests": [
         "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer"
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
       ],
       "controls": [
         {
           "test": "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
-          "violation": "the signer `relay-agent` is no person the step's Action item names outside braces"
+          "violation": "is no person the operator file {file} lists for a role slot of the step's Action item"
         }
       ],
-      "reference": "the names of the fixture runbook's Action item and the signers written into each fixture record, held against the tool's exit status and lines as a caller reads them"
+      "reference": "the role slots of the fixture runbook's Action item, the persons of the operator file and the signers written into each fixture record, held against the tool's exit status and lines as a caller reads them"
     },
     {
       "id": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
