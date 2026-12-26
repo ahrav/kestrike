@@ -24,8 +24,12 @@
  * pages, which the program computes from its words' pools by the library's
  * layout rule, the hugepage directory's page size is the words', so that the
  * counts read the pool the start takes from, and its `end` record was
- * published. Each of the two lines is written only where standard output
- * takes it inside two seconds. The counts are of the words' page size alone:
+ * published. Each of the two lines has two seconds: standard output has that
+ * long to show room for it, and a line whose write and flush returned later
+ * than that reads as one that did not go out, so a `READY` line that went out
+ * late is followed by no datagram and no service, and its start goes on to
+ * its stop. A write that does not return is not bounded: the program waits
+ * for it. The counts are of the words' page size alone:
  * a start with `--page 1G` gives no evidence of the 2 MiB
  * count. The verdict shows that at least the arena's backing pages came back
  * at the third count, and it does not attribute the rest of the shortfall,
@@ -1007,17 +1011,26 @@ static int notified(void)
 }
 
 /*
- * Writes the line `name` with `pairs` to standard output where the stream
- * takes it inside TOLD_MS: one wait for room ahead of the write, with the
- * stream's flags as they stand, so a reader that takes nothing holds no start
- * and no stop back. Returns whether the line went out.
+ * Writes the line `name` with `pairs` to standard output and returns whether
+ * the line went out inside TOLD_MS. One deadline, from a read of the
+ * monotonic clock where the call is entered, spans the wait for room, the
+ * write and the flush, which run with the stream's flags as they stand. A
+ * stream that shows no room in that time gets no line, and holds no start and
+ * no stop back. A LATE LINE IS NO DELIVERED LINE: one whose flush returned
+ * behind the deadline reads as one that did not go out, though the stream
+ * holds it, as where the stream filled from another writer behind the wait
+ * for room. A write or a flush that does not return is not bounded here: the
+ * call lasts until the stream takes the line or refuses it.
  */
 static int printed(const char *name, const char *pairs)
 {
 	struct pollfd room = { STDOUT_FILENO, POLLOUT, 0 };
+	struct timespec began;
 
+	clock_gettime(CLOCK_MONOTONIC, &began);
 	return poll(&room, 1, TOLD_MS) > 0 && (room.revents & POLLOUT) != 0 &&
-	       printf("%s %s\n", name, pairs) > 0 && fflush(stdout) == 0;
+	       printf("%s %s\n", name, pairs) > 0 && fflush(stdout) == 0 &&
+	       since(&began) <= TOLD_MS * 1000;
 }
 
 /* A step that could not run or ended otherwise than at 0: its reason. */

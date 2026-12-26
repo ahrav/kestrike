@@ -167,8 +167,8 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
-    standby_of, target, transfer_entries,
+    Grade, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, in_progress,
+    owner_entry, records, standby_of, target, transfer_entries,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -557,6 +557,7 @@ pub enum Reason {
     /// An action resumed in place on its retry.
     ResumedTwice,
     /// The gate is halted.
+    /// [`Gate::presume`] preserves an existing halt reason and otherwise latches `Reason::Halted`.
     Halted,
     /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a new gate.
     /// The gate of a reopen over a latched halt holds the receipts of the gate it replaces ([`Gate::succeeding`]).
@@ -1518,9 +1519,15 @@ impl Gate {
     /// members from a rebuild. Its next successful rebuild abandons each unverified row that the log leaves out,
     /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
     /// and, for a handoff, its receipt. The caller reopens under bounds that `earlier` fits ([`Gate::fits`]).
+    /// When `earlier` is unseeded, `succeeding` creates a new gate and preserves `earlier.halt`.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         if earlier.halt.is_none() {
             return Self::new(bounds);
+        }
+        if earlier.seeded.is_none() {
+            let mut gate = Self::new(bounds);
+            gate.halt = earlier.halt;
+            return gate;
         }
         let mut gate = earlier.clone();
         gate.bounds = bounds;
@@ -1532,10 +1539,16 @@ impl Gate {
         gate
     }
 
+    /// `Command::Resume` clears the halt, and so does a `Command::Rollback` that installs.
+    pub fn presume(&mut self) {
+        self.halt.get_or_insert(Reason::Halted);
+    }
+
     /// Whether the state that a reopen over this gate's latched halt keeps fits `bounds`. A gate with no halt
     /// fits any bounds, since a reopen over it gives a new gate.
+    /// An unseeded gate fits any bounds: `succeeding` creates a new gate over it.
     pub fn fits(&self, bounds: &Bounds) -> Result<(), Reason> {
-        if self.halt.is_none() {
+        if self.halt.is_none() || self.seeded.is_none() {
             return Ok(());
         }
         self.within(bounds)
@@ -1632,6 +1645,7 @@ impl Gate {
             unkept: self.unkept,
             moves: self.moves.clone(),
             ended: self.ended.clone(),
+            halt: earlier.halt.or(self.halt),
             ..earlier.parted(now_us)
         }
     }
@@ -2396,8 +2410,7 @@ impl Gate {
         Handover(self.seeded.map(|_| Box::new(self.clone())))
     }
 
-    #[cfg(test)]
-    pub(crate) fn logged(&self) -> Vec<Action> {
+    pub fn logged(&self) -> Vec<Action> {
         (self.actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .map(|admitted| Action {
@@ -2561,6 +2574,9 @@ impl Gate {
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
     /// `Takeover`.
     fn note(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) {
+        if self.seeded.is_none() {
+            return;
+        }
         let halted = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
         if self.changed || !halted {
             return;
@@ -2911,6 +2927,9 @@ impl Gate {
                 }
             }
             Command::Resume => {
+                if self.seeded.is_none() && self.halt.is_some() {
+                    return (Decision::Refused(Reason::Rebuilding), None);
+                }
                 self.halt = None;
                 Decision::Accepted
             }
@@ -3142,7 +3161,8 @@ impl Gate {
         }
         let occupied =
             (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
-        if occupied || fact.report.is_some_and(exiting) {
+        let exits = |report| exiting(report, host, records(observation));
+        if occupied || fact.report.is_some_and(exits) {
             return Err(Reason::Busy);
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
@@ -3456,7 +3476,7 @@ impl Gate {
             Ok(()) => Ok(action),
             Err(reason @ Reason::Busy) => {
                 let owner = observation.host(action.host);
-                let fact = owner.and_then(|fact| self.busy(&action, fact));
+                let fact = owner.and_then(|fact| self.busy(&action, fact, observation));
                 Err((reason, fact))
             }
             Err(reason) => Err(plain(reason)),
@@ -4031,11 +4051,11 @@ impl Gate {
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
         for fact in &observation.hosts {
             let Some(report) = fact.report else { continue };
-            if exiting(report) {
+            if exiting(report, fact.host, records(observation)) {
                 hosts.push(fact.host);
             }
             for entry in &report.entries {
-                let Some(exit) = entry.exit.filter(active) else {
+                let Some(exit) = in_progress(entry, fact.host, records(observation)) else {
                     continue;
                 };
                 let known =
@@ -4175,7 +4195,7 @@ impl Gate {
             }
         }
         let fact = observation.host(host).ok_or(Reason::Stale)?;
-        if self.busy(action, fact).is_some() {
+        if self.busy(action, fact, observation).is_some() {
             return Err(Reason::Busy);
         }
         // A held retry satisfied host spacing before admission. Its parent still counts toward spacing for
@@ -4303,7 +4323,12 @@ impl Gate {
     /// host or as its transfer's target; then one that has the transfer's target so. `fact` is the view's row of
     /// the action's host. The check refuses `Busy` exactly where this returns a fact, so the order stands here
     /// alone.
-    fn busy(&self, action: &Action, fact: &HostFact<'_>) -> Option<Detail> {
+    fn busy(
+        &self,
+        action: &Action,
+        fact: &HostFact<'_>,
+        observation: &Observation<'_>,
+    ) -> Option<Detail> {
         // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
         // until the move's `HostMoved`: the controller may be restarting it.
         let moving = |host: Host| {
@@ -4311,9 +4336,9 @@ impl Gate {
             Some(Detail::Move { host, id })
         };
         let reporting = || {
-            let entry = exiting_entry(fact.report?)?;
+            let entry = exiting_entry(fact.report?, fact.host, records(observation))?;
             let (host, shard, fresh) = (fact.host, entry.shard, fact.fresh);
-            Some(match entry.exit.filter(active) {
+            Some(match in_progress(entry, host, records(observation)) {
                 Some(exit) => Detail::Exit {
                     host,
                     shard,

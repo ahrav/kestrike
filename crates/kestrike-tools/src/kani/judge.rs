@@ -7,11 +7,15 @@
 //! several. [`derive`] turns the outcome into the report and the receipt; a credited receipt binds
 //! the digest of every input the judgment read, and a refused one each committed input it can read.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::declaration::{Declaration, batch_files, batches, declaration, gap_assumptions};
+use super::built::{Built, LISTED, batch_record, is_batch_record};
+use super::declaration::{
+    BatchFiles, Declaration, batch_files, batches, declaration, gap_assumptions,
+};
 use super::evidence::{Entry, Evidence};
 use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
@@ -38,12 +42,13 @@ const CATALOGS: [&str; 3] = [
 ];
 
 /// The evidence files a receipt binds where they stand, ahead of the batch files.
-const BOUND: [&str; 7] = [
+const BOUND: [&str; 8] = [
     "identity.json",
     "pins.txt",
     "report.json",
     "cargo-config.json",
     "kani-list.json",
+    LISTED,
     RUN_RECORD,
     "Cargo.lock",
 ];
@@ -79,6 +84,11 @@ pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
             decode_error(pins, &error)
         ))),
     }
+}
+
+/// `binds` identifies candidate evidence-digest keys for [`inputs`].
+pub(super) fn binds(name: &str) -> bool {
+    BOUND.contains(&name) || super::is_batch_file(name) || is_batch_record(name)
 }
 
 fn over_pins(bound: String) -> Error {
@@ -123,7 +133,12 @@ pub fn judge(
         ));
     }
     check_manifests(top)?;
-    let proved = check_surface(top, expected)?;
+    let Some(listed) = Built::read(evidence, LISTED)? else {
+        return Err(tool_failure(format!(
+            "the evidence holds no {LISTED}, Cargo's record of the inputs to the listing's build"
+        )));
+    };
+    let proved = check_surface(top, expected, &listed.below(top)?)?;
     check_config(evidence)?;
     check_kani_config(evidence)?;
     let listing = evidence.json("kani-list.json")?;
@@ -169,8 +184,30 @@ pub fn judge(
         let judged = judge_batch(expected, &version, names, *code, text);
         results.extend(located(judged, at + 1, files.len())?);
     }
+    for (at, batch) in files.iter().enumerate() {
+        located(check_build(evidence, &listed, batch), at + 1, files.len())?;
+    }
     results.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(results)
+}
+
+fn check_build(evidence: &Evidence, listed: &Built, files: &BatchFiles) -> Result<(), Error> {
+    let name = batch_record(files.stem());
+    let Some(built) = Built::read(evidence, &name)? else {
+        return Err(tool_failure(format!(
+            "the evidence holds no {name}, Cargo's record of the inputs to the batch's build"
+        )));
+    };
+    let of = |record: &Built| -> BTreeSet<String> { record.paths().iter().cloned().collect() };
+    let (batch, listing) = (of(&built), of(listed));
+    match batch.symmetric_difference(&listing).next() {
+        None => Ok(()),
+        Some(lone) => Err(tool_failure(format!(
+            "{name} and {LISTED} name different inputs: {} stands in one of them alone, so \
+             the batch's build read other files than the listing's build",
+            Text::from(lone.as_str()).repr()
+        ))),
+    }
 }
 
 /// `located` strips every trailing `.` from a refusal's reason and appends the batch's place,
@@ -197,11 +234,15 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 /// # Errors
 ///
 /// `committed` returns the refusal of [`build_sources`].
-pub fn committed(top: &Path) -> Result<Vec<PathBuf>, Error> {
+pub fn committed(top: &Path, evidence: &Evidence) -> Result<Vec<PathBuf>, Error> {
+    let read = match Built::read(evidence, LISTED)? {
+        Some(listed) => listed.below(top)?,
+        None => Vec::new(),
+    };
     let mut files = vec![top.join(EXPECTED), top.join(VERUS), top.join(INVENTORY)];
     let environ = std::env::vars_os().collect();
     files.extend(
-        build_sources(top, &environ)?
+        build_sources(top, &environ, &read)?
             .into_iter()
             .map(|path| top.join(path)),
     );
@@ -221,19 +262,22 @@ pub fn judge_sources() -> Vec<String> {
 /// `inputs` gives the digests a receipt binds, keyed by evidence name or checkout path. With
 /// `credited` true, `inputs` hashes every committed input. With `credited` false, it skips an
 /// evidence name [`Evidence::entry`] refuses and a checkout file it cannot hash, and where
-/// [`committed`] refuses it hashes the catalogs, the declarations, the inventory and the manifests.
+/// [`committed`] returns an error it hashes the catalogs, the declarations, the inventory and the
+/// manifests.
 ///
 /// # Errors
 ///
-/// `inputs` returns an error of an evidence read other than a refusal and an error of
-/// [`committed`] other than a refusal; with `credited` true, also those refusals and a failed
-/// checkout read.
+/// `inputs` propagates non-refusal errors from evidence reads. With `credited` true it also
+/// propagates those refusals, every error of [`committed`] and a failed checkout read.
 pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object, Error> {
     let mut names: Vec<OsString> = BOUND.iter().map(OsString::from).collect();
     let mut present: Vec<OsString> = evidence
         .names()?
         .into_iter()
-        .filter(|name| super::run::names_batch_file(&Text::from_os(name)))
+        .filter(|name| {
+            let name = Text::from_os(name);
+            super::run::names_batch_file(&name) || name.to_str().is_some_and(is_batch_record)
+        })
         .collect();
     present.sort();
     names.extend(present);
@@ -249,16 +293,15 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
             Err(error) => return Err(error),
         }
     }
-    let files = match committed(top) {
+    let files = match committed(top, evidence) {
         Ok(files) => files,
-        Err(error @ Error::Refusal(_)) if credited => return Err(error),
-        Err(Error::Refusal(_)) => [EXPECTED, VERUS, INVENTORY]
+        Err(error) if credited => return Err(error),
+        Err(_) => [EXPECTED, VERUS, INVENTORY]
             .map(String::from)
             .into_iter()
             .chain(manifests())
             .map(|path| top.join(path))
             .collect(),
-        Err(error) => return Err(error),
     };
     for path in CATALOGS.iter().map(|path| top.join(path)).chain(files) {
         let key = relative(top, &path)?;
