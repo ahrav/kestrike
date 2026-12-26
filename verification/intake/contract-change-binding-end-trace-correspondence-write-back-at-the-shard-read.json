@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binding-end-trace-correspondence-write-back-at-the-shard-read",
+  "kind": "contract-change",
+  "changed": "The invariant of binding-end-trace-correspondence named the version of an end's shard write-back by the order of its reads, as the version of its first read. Reconciler::end reads the volume record first and the shard record second, so the invariant now names the version of its shard read. The requests of the code, of the model and of the committed traces stay as they are.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binding-end-trace-correspondence",
+    "reason": "The invariant states the change in \"the write of the shard record back at the version of its shard read\". The replay of the committed traces in failover::reconcile_tests::endbind_replay compares that version at each write-back."
+  }
+}

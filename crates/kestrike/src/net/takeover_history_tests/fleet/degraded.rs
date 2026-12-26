@@ -370,6 +370,7 @@ fn waiting(
         (entry.shard, entry.volume, entry.phase) == (shard, record.active, Some(Phase::Standby))
             && entry.role == Some(RecordedRole::Standby)
             && entry.serving.is_none()
+            && entry.named == Some(true)
             && entry.tenure.is_some()
             && entry.tenure == held_tenure(Target::of(record))
             && recovery.kind == Some(RecoveryKind::Takeover)
@@ -404,6 +405,7 @@ fn waiting(
     let mut waits = Vec::new();
     for host in hosts.filter(|&host| record.standby != Some(host)) {
         let Some((seq, entry)) = volume.latest_entry(host) else {
+            waits.push((Step::ReleaseAttach { shard, host }, host, u32::MAX));
             continue;
         };
         let behind = host != owner && volume.deposed(owner).is_some();

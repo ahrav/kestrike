@@ -218,7 +218,8 @@ name a policy rule selects by and a link's alias as they stand, so the
 words behind a newline in one print on a line of their own. A bind and
 a release ask each `ip` program for its route listings first and read a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, and
+behind that one that no index opens refuses a bind with `text`, as an
+indexed line behind the ENI's own link line does, and
 fails a release at its `network` step before any route command, with
 the mappings file kept. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -289,8 +290,9 @@ hold:
   a label, a device name or an alias with a newline. `ip` prints each
   as it stands, so the words behind the newline print on a line of
   their own, an alias's with the alternative names of its device.
-  Where no index opens that line, a bind refuses with `text`, and a
-  release counts the line in the listing ahead of its first command as
+  Where no index opens that line, or where one opens it behind the
+  ENI's own link line, a bind refuses with `text`. Where no index
+  opens it, a release counts the line in the listing ahead of its first command as
   holding the word: it fails at its `network` step before any command,
   with the mappings file kept, while the alias stands, whether or not
   that device holds the word. A line behind the newline that is blank
@@ -390,7 +392,10 @@ wait. Behind the bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
-the exit status is the bind's.
+the exit status is the bind's. From ahead of its first check a bind or
+a release ignores a hangup, `SIGINT` and `SIGTERM`, so it ends by its
+own outcome, also behind a lost session, and a kill alone ends it
+sooner.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
@@ -466,7 +471,14 @@ other than one link-local address refuses it with `ipv6`. A route of the
 ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
-unless release replays it as the same route. Where the ENI carries a
+unless release replays it as the same route. A bind reads the ENI's
+routes in two listings of one `ip` run, the listing by device and the
+listing of every table, and refuses with `routes` a route that the second
+names under the ENI and the first does not hold in the same words, apart
+from the kernel's own entries of the ENI's addresses: a route added
+between the two listings is one, and a bind started again reads both
+afresh. A route added behind both listings leaves with the device, and a
+release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
 is, or an IPv6 default route, the bind
 refuses with `Eni(Management)` where it resolves the ENI, since such an
@@ -546,8 +558,8 @@ part; `none` where the run read it whole and found no entry; and
 escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
 volume: a bind takes the ENI only while no class holds an entry, and
 what keeps a network service from writing the routes and the rule again
-is not yet shown. Where all three classes read `none`, no class explains
-the refusal, and the act is the same escalation.
+is not yet shown. Where all three classes read `none`, the listings of
+that run held no entry of them, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4
@@ -713,11 +725,13 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, below an entry that is no directory or named with a
-trailing separator, denied permission at its open, `fstat` or read, not
-UTF-8, owned by another user than root or writable by others, or whose line
-the parser refuses, while another error of its open, `fstat` or read
-prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
+follows, a directory, a FIFO, a socket or a device, below an entry that is no
+directory or named with a trailing separator, denied permission at its
+open, file system type read, `fstat` or read, not UTF-8, owned by another
+user than root or writable by others, or whose line the parser refuses,
+while another error of its open, file system type read, `fstat` or read
+prints `Manifest("file")` alone and a manifest on a file system type
+outside the list prints `Manifest("file system")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Request` for more
@@ -776,7 +790,8 @@ lines:
   state directory the tool could not create prints the error of its
   creation.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
-  could not be opened or read (`file`), grants its group or other users
+  could not be opened or read (`file`), stands on a file system type
+  outside the list above (`file system`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
   a line with no `=` (`line`) or a key other than the four (`key`), holds
   a `kernel`, `config_sha256` or `patch` line that is absent, repeated,
@@ -923,10 +938,11 @@ device, and refuses a device that the record of an `--other-state-dir`
 names, as every release does: on a host with other owners, give it their
 directories as the bind gives them. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
-its record there since the record of the earlier boot was seen, the same
-command restores that record's devices and prints `released`. So keep
-every other bind, release and client start off the directory until the
-release has returned. The state directory's lock refuses ahead of every
+its record there since the read that showed the record of the earlier
+boot, the same command restores that record's devices and prints
+`released`. So keep every other bind, release and client start off the
+directory from that read until the release has returned. The state
+directory's lock refuses ahead of every
 condition, and a device's lock and another owner's record ahead of the
 conditions of the devices, each with its own line and with the record
 kept. Where the release reaches a condition of the boot ID or of a device
@@ -950,7 +966,10 @@ bits are 0600:
 - `assignment`: the host's assignment of 658 bytes, which names the
   instance, the volume and the attachment the host serves.
 - `authority`: the local record of 512 bytes, which binds that
-  instance, volume and attachment to the host's ID and key.
+  instance, volume and attachment to the host's ID and key. An attach
+  needs it in place where the volume's shard record counts an attempt of
+  this attachment, as at a restart; where the record counts none, the
+  owner's fresh path writes it.
 
 No default build of a shipped program writes `host.key` or `assignment`,
 so both reach the directory from the deployment; a lab build of
@@ -970,9 +989,13 @@ reaches this far for each kind a bind takes:
   Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
-- `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
-  S4 refuses for want of a mechanism in every shipped build, so no
-  attach of these kinds reads `accepted`.
+- `nvme`: it judges S1, S2 and, of S3, `shared_namespace=`, and S4
+  reads the label at open in every build. A verdict of `accepted`
+  states that the four supplies judged the device. It does not state
+  that a build serves it: no shipped build serves the kind.
+- `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`. S4 refuses
+  for want of a mechanism in every shipped build, so no attach of this
+  kind reads `accepted`.
 
 On no kind does the verdict judge the shape of a workload's run, its
 queue depth and its largest transfer.

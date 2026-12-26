@@ -60,6 +60,11 @@ impl PrivateDir {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(crate) fn unchecked(dir: HeldDir) -> Self {
+        Self(dir)
+    }
+
     /// Takes the directory's exclusive `flock`, which this handle holds
     /// until it drops.
     ///
@@ -619,7 +624,7 @@ impl NewDir {
     }
 
     pub fn sync_filesystem(&self) -> io::Result<()> {
-        step::call(Step::Sync, || sys::sync_filesystem(&self.held))
+        step::call(Step::SyncFilesystem, || sys::sync_filesystem(&self.held))
     }
 }
 
@@ -1504,7 +1509,7 @@ impl HeldDir {
     /// `sync_filesystem` flushes pending changes on the filesystem
     /// containing the held directory.
     pub fn sync_filesystem(&self) -> io::Result<()> {
-        step::call(Step::Sync, || sys::sync_filesystem(&self.0))
+        step::call(Step::SyncFilesystem, || sys::sync_filesystem(&self.0))
     }
 
     /// `create` makes the file `name` for reading and writing, with
@@ -1524,7 +1529,7 @@ impl HeldDir {
     /// `command` starts its child in the held directory.
     pub(crate) fn spawn_leader(
         &self,
-        command: impl Into<sys::Passed>,
+        command: sys::Passed,
     ) -> Result<std::process::Child, sys::Unstarted> {
         sys::spawn_leader_held(command, self.0.try_clone()?)
     }
@@ -1955,6 +1960,12 @@ impl<'a> ListFile<'a> {
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.append_within(bytes, u64::MAX)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())?;
+        self.named()?;
+        self.standing()
     }
 
     /// # Errors

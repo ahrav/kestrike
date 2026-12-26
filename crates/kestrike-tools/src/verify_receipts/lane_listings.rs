@@ -229,8 +229,8 @@ impl<'a> LaneJudge<'a> {
     /// architecture, followed, when the target omits the unbuilt-module list for that
     /// architecture, by any refusal for the same listing judged without an architecture,
     /// formatted as `<crate>/<target> with no architecture, compiled for <arch>: <reason>`.
-    /// Targets of one root text and one module directory share one lane root, so each scope is
-    /// read once.
+    /// Targets of one root file, one root text and one module directory share one lane root.
+    /// A fault names the target's own root file even when another root file has identical text.
     ///
     /// # Errors
     ///
@@ -239,7 +239,9 @@ impl<'a> LaneJudge<'a> {
     pub fn lane_listings(&self, top: &Path) -> Result<Vec<String>, Fault> {
         let roots = libtest_roots(top, self.inventory)?;
         let same = |left: &LibtestRoot, right: &LibtestRoot| {
-            left.text() == right.text() && left.directory() == right.directory()
+            left.source() == right.source()
+                && left.text() == right.text()
+                && left.directory() == right.directory()
         };
         let first: Vec<usize> = (0..roots.len())
             .map(|at| (0..at).find(|&earlier| same(&roots[earlier].2, &roots[at].2)))

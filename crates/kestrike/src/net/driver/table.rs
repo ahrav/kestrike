@@ -7,7 +7,7 @@
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
-//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
+//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop.
 //!
 //! # What the table trusts
 //!
@@ -15,7 +15,7 @@
 //!
 //! # What the late count rests on
 //!
-//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
+//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on EVERY ACTIVATION IS SEEN of the driver's invariants: the engine's session table refuses a CHALLENGE that echoes a CONFIRM, so the driver misses no activation, and an invalidate sent to an endpoint before an activation of that endpoint's client, where it is still pending, is published `Failed` in the turn that takes that activation's READY. None of the three endings says whether the invalidate applied, and neither does the count.
 
 use std::mem::replace;
 
@@ -121,7 +121,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
+    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one on the ground the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
 }
 
@@ -332,6 +332,17 @@ impl Table {
     /// The entries the table holds, free or not.
     pub fn entries(&self) -> u32 {
         self.entries.len() as u32
+    }
+
+    /// The generation and the deadline of the request entry `at` holds with no terminal written, queued or driven: the request whose ticket a [`take`](Self::take) ahead of that deadline answers `Pending`. `None` for an entry that holds no such request. It writes nothing.
+    ///
+    /// # Panics
+    ///
+    /// For an `at` past the table's entries.
+    pub(crate) fn pending(&self, at: u32) -> Option<(u64, u64)> {
+        let entry = &self.entries[at as usize];
+        matches!(entry.phase, Phase::Queued | Phase::Driven)
+            .then_some((entry.generation, entry.deadline_us))
     }
 
     /// Reserves a free entry and lends its buffer at `now_us`, the time of the caller's call.

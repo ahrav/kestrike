@@ -712,7 +712,7 @@ fn a_command_of_the_aarch64_set_is_held_to_that_set_s_options_and_litmus_directo
 }
 
 #[test]
-fn a_sometimes_result_over_no_final_state_is_refused_and_over_one_is_credited() {
+fn a_sometimes_result_over_fewer_than_two_final_states_is_refused() {
     let declared = declared(SOMETIMES);
     let run = |states| {
         let ok = Herd {
@@ -724,15 +724,17 @@ fn a_sometimes_result_over_no_final_state_is_refused_and_over_one_is_credited() 
         };
         herd(SOMETIMES, field(&declared, "condition"), &ok)
     };
-    assert_eq!(
-        outcome(SOMETIMES, &run("0"), 0),
-        Err((
-            Code::Mismatch,
-            format!("{SOMETIMES} Sometimes needs a final state, not States 0"),
-            "completed"
-        ))
-    );
-    assert_eq!(outcome(SOMETIMES, &run("1"), 0), Ok(()));
+    for states in ["1", "0"] {
+        assert_eq!(
+            outcome(SOMETIMES, &run(states), 0),
+            Err((
+                Code::Mismatch,
+                format!("{SOMETIMES} Sometimes needs two final states, not States {states}"),
+                "completed"
+            ))
+        );
+    }
+    assert_eq!(outcome(SOMETIMES, &run("2"), 0), Ok(()));
 }
 
 type Change<'a> = &'a dyn Fn(&mut crate::json::Object);

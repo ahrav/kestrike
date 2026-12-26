@@ -105,7 +105,7 @@ impl<'s, 'a> Run<'s, 'a> {
         let reader = storage.register().ok()?;
         let mut soak = Soak::new(storage, volume, reader, CONFIG, Vec::new());
         soak.device = Some(control.clone());
-        soak.clock = Some(NOW);
+        soak.clock = Some(super::stepped::Stepped::still(NOW));
         let mut run = Self {
             soak,
             control,
