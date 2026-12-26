@@ -1014,6 +1014,21 @@ fn the_lines_left_for_a_park_are_written_once_ahead_of_its_first_notice() {
     assert_eq!(kept, format!("{LINES}\n{}", NOTICE.repeat(3)));
 }
 
+/// The lines left for a park get one attempt, and a stream that refuses it drops them. Over a stream that refuses
+/// its first write, which is the write of the lines, a park of the storage side with two lines left for it holds
+/// the notice three times and no line of the two: once at the park, behind the refused lines, and once behind
+/// each of two periods. A park that keeps the lines for its next attempt holds them behind its first notice.
+#[test]
+fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_the_notices_alone()
+{
+    const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+    let (kept, _) = scripted_park(true, Some(LINES), || {
+        hold("the volume's stop stayed unproven")
+    });
+    assert_eq!(kept, NOTICE.repeat(3));
+}
+
 /// Instance metadata that rewrites the mappings file to `other` when asked for the availability zone, which the
 /// admission reads after it took the mapped volume from the file.
 struct Remapping {
