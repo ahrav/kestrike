@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -898,8 +898,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Action:** detach the attachment: `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`;
   `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller).
 - **Expected invariant:** no other attachment of the volume changes. Behind step F1, once the zone loop's
-  listings omit the instance, its next fenced end or mark of the displaced host proceeds and
-  `part.events.alarms.foreign` stands still.
+  listings omit the instance, its next fenced end or mark of the displaced host proceeds. No field of the shard's row
+  shows that, so read the active volume's record: a live entry of the host turns ended, and an ended one takes its
+  mark, or turns gone where it holds no recorded pair. `part.events.alarms.foreign` counts every shard of the zone:
+  another shard's alarm moves it, so its rise or its standstill says nothing of this shard alone.
 - **Timeout:** `{detach_wait}`.
 - **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`.
 - **Retry or reconcile:** repeat the whole target proof, and `{approver}`'s check of it, ahead of each further
@@ -1016,30 +1018,32 @@ one page together: step F1 reads every shard of the zone.
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
     nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the owner's end: the
     standby has to report again, or the loop has to name another. Behind the owner's ended entry the end of another
-    displaced host needs the refusal alone, at the record's tenure in a report with `entries.named` true, with an
-    age or without one. The loop
-    counts the wait of an end on each such refusal whose age stays inside the silent window, also on a report whose
-    spacing it did not measure or that came later than the spacing it admits, and such a report sends no end: the
-    guide linked above names those spacings. The host whose entry reads live can also be the next standby on its way
-    in: the loop attached it, and the shard record does not name it yet. The shard's row then reads `Enrolling` with
-    that host; detach nothing of it, since its enrollment, once it completes, ends this reading. The causes that
-    follow are read under a nomination. One of these holds the end: the listing shows the host's instance and omits
-    the standby's, which is also the reading where the standby's entry binds no instance and its directory row names
-    another host's instance, listed or not; the volume record has no room for a mark of each displaced host that
-    still owes one, a free entry or one that a mark removes for each of them, by the rule that [RB-attach-slots step
+    displaced host needs the refusal alone, at the record's tenure in a report with `entries.named` true, with an age
+    or without one. The loop counts the wait of an end on each such refusal whose age stays inside the silent window,
+    also on a report whose spacing it did not measure or that came later than the spacing it admits, and such a report
+    sends no end: the guide linked above names those spacings. The host whose entry reads live can also be the next
+    standby on its way in: the loop attached it, and the shard record does not name it yet. The shard's row then reads
+    `Enrolling` with that host; detach nothing of it, since its enrollment, once it completes, ends this reading. The
+    causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance
+    and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory
+    row names another host's instance, listed or not; the named standby does not read `Live`, since its last report is
+    older than the fresh window, the tick has no whole instance listing, that listing shows its instance stopping,
+    stopped, ended or absent, or the directory retires it (`verdicts` in `status.json` counts such hosts and names
+    none); the volume record has no room for a mark of each displaced host that still owes one, a free entry or one
+    that a mark removes for each of them, by the rule that [RB-attach-slots step
     2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume record's next sequence
-    number is spent (it reads 4294967295); the host's entry binds no instance and the directory lists none for it
-    that is free; another entry of the record holds the host's instance; the owner's live entry has no recorded pair
-    of its own number; another displaced host of the shard holds one of the last three, or an entry that can take no
-    mark; the listing stays unread, or its source reports it late on each survey; the listing shows a stray
-    attachment, which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending
-    at `Created`, held or unheld, and the shard record names its volume spare (`flip_awaits` in
-    `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited flip stops
-    holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the
-    receipt holds no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no
-    fence mark has no lapse, and no build outside the tests writes one: there an awaited flip holds the end until
-    the flip, or until the abandon of the attempt, which under a held receipt follows the release. Behind the
-    owner's mark an awaited flip holds no other host's end.
+    number is spent (it reads 4294967295); the host's entry binds no instance and the directory lists none for it that
+    is free; another entry of the record holds the host's instance; the owner's live entry has no recorded pair of its
+    own number; another displaced host of the shard holds one of the last three, or an entry that can take no mark;
+    the listing stays unread, or its source reports it late on each survey; the listing shows a stray attachment,
+    which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending at `Created`,
+    held or unheld, and the shard record names its volume spare (`flip_awaits` in `failover/zone_loop/plan.rs`). Under
+    an unheld receipt that flip's own bound pages. An awaited flip stops holding the end once the loop's own loss
+    fence of that attempt passed its bound with no detach sent, while the receipt holds no fence mark
+    (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no fence mark has no lapse, and no
+    build outside the tests writes one: there an awaited flip holds the end until the flip, or until the abandon of
+    the attempt, which under a held receipt follows the release. Behind the owner's mark an awaited flip holds no
+    other host's end.
   - An entry that can take no mark: a displaced host's ended entry binds no instance, or its latest event is a detach
     or a force-detach while the record holds an attach, a force-detach or an ended entry of the host with no fence
     mark. The takeover asks more of the owner, a mark behind an entry that holds its pair: his latest entry reads gone,
@@ -1107,7 +1111,9 @@ one page together: step F1 reads every shard of the zone.
     That holds only where every active volume and every replacement volume of the zone read clean, the replacement
     records included. Read them again after one tick of the zone loop; the count stops rising.
   - An end held back: the host keeps its attachment, the standby's takeover waits, and the loop sends the end on the
-    first tick behind the cause. The standby's instance missing: its attachment is gone while its entry reads live, and
+    first tick behind the cause. A standby that does not read `Live`: the end goes on once it does; where it stays so,
+    escalate to `{escalation_owner}` with its last report, its instance's row and `complete.instances`. The standby's
+    instance missing: its attachment is gone while its entry reads live, and
     the loop requests it again where that entry binds the directory's instance (LISTED-STANDBY in
     `failover/zone_loop/actuate.rs`); the end, and behind an ended entry the mark, goes on once the listing shows
     the instance. Where that request is withheld or does not land, escalate to
