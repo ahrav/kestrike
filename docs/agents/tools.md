@@ -1734,9 +1734,9 @@ mode 0700 and, where its parent is missing, makes each missing parent in turn an
 again; each failure names the path whose step failed. A parent that is a regular file, or a link
 loop in a parent's place, fails the first creation, so the run ends with the system's error at the
 output path, `Not a directory` for the file. A dangling link in a parent's place ends the run with
-`File exists` at the link. A name that another process takes while the runner makes the parents
-ends the run with `File exists` at that name, or with the error of the name's status read where
-that read fails for another reason than a missing target. A missing parent that ends in `..`,
+`File exists` at the link. A name that another process takes with another entry than a directory while
+the runner makes the parents ends the run with `File exists` at that name, or with the error of the
+name's status read where that read fails for another reason than a missing target. A missing parent that ends in `..`,
 the output itself included, ends the run with `No such file or directory` and nothing made.
 With no `--output`, it makes the evidence
 directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
