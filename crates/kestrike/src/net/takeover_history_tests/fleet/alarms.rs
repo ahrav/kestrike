@@ -486,6 +486,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     let rows: &'static [&'static str] = match config.scenario {
         Impaired => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-blocked",
@@ -525,6 +526,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         }
         WaveCase(WaveCase::Refused) => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-blocked",
@@ -534,6 +536,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         PlannedHandoff => &["producer-missing", "shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-silent",
@@ -644,6 +647,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
         HandoffEnded => &[
             "fence-overdue",
+            "moved-unserved",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",
