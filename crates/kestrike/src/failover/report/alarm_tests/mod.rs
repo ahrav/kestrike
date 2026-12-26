@@ -552,6 +552,7 @@ fn structural(row: &Value, name: &str) -> bool {
     let condition = &row["condition"];
     match (name, condition["op"].as_str()) {
         ("window.reports", _) => row["window"]["reports"] == 1,
+        ("again.reports", Some("delta")) => row[AGAIN]["reports"] == 0,
         ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
@@ -738,9 +739,15 @@ fn validate_again(
     out: &mut Vec<Refusal>,
 ) -> Option<String> {
     let again = row.get(AGAIN)?;
-    let counted = keys_of(again) == BTreeSet::from(["reports"])
-        && again["reports"].as_u64().is_some_and(|n| n >= 1);
-    if !counted {
+    let clear =
+        (again["reports"].as_u64()).filter(|_| keys_of(again) == BTreeSet::from(["reports"]));
+    if op == Some("delta") && clear == Some(0) {
+        if row["window"]["reports"] != 1 {
+            refuse(out, id, "again 0 reads the rise of one report".into());
+        }
+        return Some("again.reports".to_owned());
+    }
+    if clear.is_none_or(|n| n == 0) {
         refuse(out, id, "again".into());
         return None;
     }
@@ -1372,7 +1379,11 @@ impl<'r> Rule<'r> {
             state.rises.drain(..excess);
         }
         let sum: i128 = state.rises.iter().map(|(_, rise)| rise).sum();
-        state.latch(sum >= self.threshold())
+        let holds = sum >= self.threshold();
+        match self.again {
+            0 => holds,
+            _ => state.latch(holds),
+        }
     }
 
     fn over(&self, value: Option<&Value>) -> bool {
@@ -1775,10 +1786,17 @@ pub(crate) fn fired_on_parts(
     id: &str,
     parts: &[crate::failover::report::status::ZonePart],
 ) -> usize {
+    row_fired_on_parts(&record_row(id, "status"), parts)
+}
+
+pub(crate) fn row_fired_on_parts(
+    row: &Value,
+    parts: &[crate::failover::report::status::ZonePart],
+) -> usize {
     let steps: Vec<controls::Step> = (parts.iter())
         .map(|part| controls::Step::Status(vec![part.clone()]))
         .collect();
-    fired_in(&record_row(id, "status"), "zones", &steps)
+    fired_in(row, "zones", &steps)
 }
 
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
@@ -1870,7 +1888,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 78);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 80);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1923,6 +1941,7 @@ const PAGING: &[&str] = &[
     "wave-halted",
     "fence-foreign",
     "fence-overdue",
+    "shard-unserved",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2924,6 +2943,14 @@ fn each_planted_row_fails_validation() {
             "report-forged",
             "again counts the clear reports of a run",
             &|c| set(c, "report-forged", "again", json!({"reports": 2})),
+        ),
+        (
+            "store-unknown-rate-reconciler",
+            "again 0 reads the rise of one report",
+            &|c| {
+                let id = "store-unknown-rate-reconciler";
+                set(c, id, "again", json!({"reports": 0}))
+            },
         ),
         (
             "volume-lost",
@@ -4317,7 +4344,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 20, "{covered:?}");
+    assert_eq!(covered.len(), 21, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4595,5 +4622,24 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
             at_once.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(fired(&at_once, &history(again - 1, false)).len(), 2, "{id}");
         }
+    }
+}
+
+#[test]
+fn a_row_of_again_0_fires_on_each_rise_and_one_without_it_on_the_first_of_a_run() {
+    let catalog = catalog();
+    let counts = [0, 1, 2, 2, 3, 3];
+    let steps: Vec<controls::Step> = (counts.iter().enumerate())
+        .map(|(at, &count)| {
+            let mut part = part(1, at as u64 + 1);
+            part.events.begun = [count; crate::failover::report::status::ALARMS.len()];
+            controls::Step::Status(vec![part])
+        })
+        .collect();
+    for id in ["fence-foreign", "fence-overdue", "shard-unserved"] {
+        let mut row = row(&catalog, id);
+        assert_eq!(fired(&row, &steps).len(), 3, "{id}: one for each rise");
+        row.as_object_mut().unwrap().remove(AGAIN);
+        assert_eq!(fired(&row, &steps).len(), 2, "{id}: two rises in a row");
     }
 }

@@ -30,7 +30,7 @@ impl Left {
     pub(in crate::rust_lane_checkers) const ALL: [Left; 4] =
         [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo];
 
-    pub(super) fn plant(self, kept: &Path, planted: &Path, text: &str) {
+    pub(in crate::rust_lane_checkers) fn plant(self, kept: &Path, planted: &Path, text: &str) {
         match self {
             Left::Symbolic | Left::Hard => written(kept, text),
             Left::Dangling | Left::Fifo => {}
@@ -46,7 +46,7 @@ impl Left {
         .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
     }
 
-    pub(super) fn intact(self, kept: &Path, text: &str) -> bool {
+    pub(in crate::rust_lane_checkers) fn intact(self, kept: &Path, text: &str) -> bool {
         match self {
             Left::Symbolic | Left::Hard => read_file(kept) == text,
             Left::Dangling | Left::Fifo => absent(kept),
@@ -77,7 +77,7 @@ pub(super) const SUMMARY: &str = "summary.md";
 
 pub(super) const EARLIER_LINE: &str = "- an earlier line\n";
 
-pub(super) fn assert_own_summary_replaced(
+pub(in crate::rust_lane_checkers) fn assert_own_summary_replaced(
     lane: &Lane,
     evidence: &Path,
     kind: Left,
@@ -252,10 +252,10 @@ pub(in crate::rust_lane_checkers) fn assert_stopped_in_the_lock_digest(
 
 /// A directory of mode 0500 refuses the unlink of its entries. The drop restores mode 0700, so
 /// a case that panics leaves a directory its `Lane` can remove.
-pub(super) struct Unwritable<'a>(&'a Path);
+pub(in crate::rust_lane_checkers) struct Unwritable<'a>(&'a Path);
 
 impl<'a> Unwritable<'a> {
-    pub(super) fn new(directory: &'a Path) -> Self {
+    pub(in crate::rust_lane_checkers) fn new(directory: &'a Path) -> Self {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o500))
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         Self(directory)
@@ -276,7 +276,7 @@ const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
 /// A process with effective `CAP_DAC_OVERRIDE` can bypass mode 0500 to unlink directory entries.
 /// When the effective UID is 0, the child drops `CAP_DAC_OVERRIDE` from its bounding set before
 /// `exec`.
-pub(super) fn bound_by_the_mode(command: &mut Command) {
+pub(in crate::rust_lane_checkers) fn bound_by_the_mode(command: &mut Command) {
     // SAFETY: `geteuid` takes no argument and cannot fail.
     if unsafe { libc::geteuid() } != 0 {
         return;
