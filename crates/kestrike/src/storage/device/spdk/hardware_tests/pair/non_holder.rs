@@ -185,18 +185,21 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     let at = console.ms();
     let attached = attached_fields(pending.acceptance().identity());
     console.say(format!("non-holder attached: at-ms {at} {attached}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    pending
-        .check(&registration)
-        .expect("the stage's check passes over the verified registration");
-    let at = console.ms();
-    console.say(format!("non-holder checked: at-ms {at}"));
+    let checked = (registration.map())
+        .and_then(|()| registration.verify().map(drop))
+        .map_err(|error| format!("the registration did not map and verify: {error:?}"))
+        .and_then(|()| {
+            let checked = pending.check(&registration);
+            checked.map_err(|refusal| format!("the stage's check refused: {refusal:?}"))
+        });
+    if checked.is_ok() {
+        let at = console.ms();
+        console.say(format!("non-holder checked: at-ms {at}"));
+    }
     counted(console);
     let mut converted = Ok(());
     let handed = match form {
+        _ if checked.is_err() => Handed::Pending(pending),
         Form::Pending => {
             console.say(
                 "non-holder unread: this form makes no driver, so it reads neither the witness nor the \
@@ -238,7 +241,8 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     };
     // A kill run waits only where its verdict still stands at the wait: one that already handed the seam a counted
     // command, or whose conversion made a native call, goes on to its stop and fails behind its detach.
-    let clean = converted.is_ok() && seam::tally().judged(Counts::default()).is_ok();
+    let clean =
+        checked.is_ok() && converted.is_ok() && seam::tally().judged(Counts::default()).is_ok();
     if end == End::Kill && clean {
         let (at, pid) = (console.ms(), std::process::id());
         console.say(format!(
@@ -287,7 +291,7 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     let at = console.ms();
     console.say(format!("non-holder detached: at-ms {at}"));
     counted(console);
-    let judged = converted.and_then(|()| seam::tally().judged(Counts::default()));
+    let judged = (checked.and(converted)).and_then(|()| seam::tally().judged(Counts::default()));
     Ok(verdict(console, judged))
 }
 
@@ -335,12 +339,11 @@ pub(super) fn register<N: Native>(
             SpdkDisk::<Seam<N>>::attach(host, lock, metadata, registration, config, limits)
         })
         .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    disk.enable_reservations(&registration)
-        .expect("the verified registration enables the reservation commands");
+    if let Err(unready) = super::super::super::connect::ready(&mut registration, &mut disk) {
+        // If `stop` cannot prove the controller disabled within `PATIENCE`, it parks with the registration live.
+        let stop = super::super::super::connect::stop(disk, registration, PATIENCE).map(drop);
+        panic!("the registration's driver did not turn ready: {unready:?}; its stop: {stop:?}");
+    }
     let own = disk.own();
     let at = console.ms();
     console.say(format!(
@@ -396,10 +399,13 @@ pub(super) fn register<N: Native>(
         if matches!(progress, QuiesceProgress::Quiesced(_)) {
             break;
         }
-        assert!(
-            (console.clock)().saturating_sub(started) <= PATIENCE,
-            "the registration's table stayed unquiesced: {progress:?}"
-        );
+        if (console.clock)().saturating_sub(started) > PATIENCE {
+            // The controller may write the buffer of a command the table still owns, so the thread parks with
+            // the table and the registration live.
+            super::super::super::connect::hold(&format!(
+                "the registration's table stayed unquiesced: {progress:?}"
+            ));
+        }
     }
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no command");
