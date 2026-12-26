@@ -5,6 +5,7 @@ use crate::environ::Environ;
 use crate::json::{Object, Value};
 use crate::python::hexdigest;
 use crate::rc11::test_support::{Top, declaration, tests};
+use crate::rc11::{AARCH64, RC11};
 use crate::text::Text;
 
 fn member<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
@@ -16,8 +17,15 @@ fn member<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
 
 fn derived(top: &Top, environ: &Environ) -> Derived {
     let revision = Text::from("0".repeat(40));
-    derive(&top.path, &top.evidence, Some(&revision), true, environ)
-        .unwrap_or_else(|failure| panic!("the judgment derives: {failure}"))
+    derive(
+        &top.path,
+        &RC11,
+        &top.evidence,
+        Some(&revision),
+        true,
+        environ,
+    )
+    .unwrap_or_else(|failure| panic!("the judgment derives: {failure}"))
 }
 
 use super::string;
@@ -197,10 +205,11 @@ fn the_receipt_binds_the_bytes_the_judgment_read() {
     )
     .expect("parses");
     let mut reads = crate::rc11::reads::Reads::new();
-    super::judge(&top.path, &top.evidence, &expected, true, &mut reads).expect("credited");
+    super::judge(&top.path, &RC11, &top.evidence, &expected, true, &mut reads).expect("credited");
     fs::write(&path, b"changed").expect("writes");
     fs::write(&litmus, b"changed").expect("writes");
-    let inputs = super::inputs(&top.path, &top.evidence, &mut reads).expect("the inputs read");
+    let inputs =
+        super::inputs(&top.path, &RC11, &top.evidence, &mut reads).expect("the inputs read");
     assert_eq!(
         inputs.get("herd-L1-both-fences.txt"),
         Some(&string(&hexdigest(&judged)))
@@ -302,6 +311,7 @@ fn derive_binds_the_bytes_its_own_judgment_read() {
     let revision = Text::from("0".repeat(40));
     super::derive_reading(
         &top.path,
+        &RC11,
         &top.evidence,
         Some(&revision),
         true,
@@ -313,6 +323,7 @@ fn derive_binds_the_bytes_its_own_judgment_read() {
     fs::write(&pins, b"- changed\n").expect("writes");
     let Derived { receipt, code, .. } = super::derive_reading(
         &top.path,
+        &RC11,
         &top.evidence,
         Some(&revision),
         true,
@@ -411,6 +422,48 @@ fn a_link_at_pins_txt_is_refused_and_binds_no_target_s_lines_or_digest() {
 }
 
 #[test]
+fn a_pins_txt_past_its_lines_or_its_bytes_is_a_tool_failure_that_states_no_provenance() {
+    let top = Top::new("rc11-pins-bounds");
+    top.evidence_for(&|_, text| text);
+    let pins = top.evidence.join("pins.txt");
+    let at = "- pin\n".repeat(4096);
+    fs::write(&pins, &at).expect("writes");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 0);
+    assert_eq!(
+        member(&receipt, &["tool", "provenance"]),
+        &Value::Array(vec![string("- pin"); 4096])
+    );
+    for (text, bound) in [
+        (format!("{at}- pin\n"), "more than 4096 lines"),
+        ("\u{1}".repeat((1 << 20) + 1), "more than 1048576 bytes"),
+    ] {
+        fs::write(&pins, &text).expect("writes");
+        let Derived {
+            code,
+            reason,
+            receipt,
+            ..
+        } = derived(&top, &Environ::new());
+        assert_eq!(
+            (code, reason),
+            (2, Some(format!("pins.txt holds {bound}"))),
+            "{bound}"
+        );
+        assert_eq!(
+            member(&receipt, &["completion"]),
+            &string("tool failure"),
+            "{bound}"
+        );
+        assert_eq!(
+            member(&receipt, &["tool", "provenance"]),
+            &Value::Array(Vec::new()),
+            "{bound}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_evidence_name_gets_no_digest_in_the_receipt() {
     let top = Top::new("rc11-refused-digest");
     top.evidence_for(&|_, text| text);
@@ -447,4 +500,88 @@ fn a_refused_evidence_name_gets_no_digest_in_the_receipt() {
         member(&receipt, &["inputs", "herd-L1-both-fences.exit"]),
         &string(&hexdigest(&bytes))
     );
+}
+
+#[test]
+fn a_receipt_of_the_aarch64_set_names_its_module_and_binds_that_set_s_declaration_and_litmus_files()
+{
+    let top = Top::of(&AARCH64, "rc11-aarch64-receipt");
+    top.evidence_for(&|_, text| text);
+    let revision = Text::from("0".repeat(40));
+    let Derived { code, receipt, .. } = derive(
+        &top.path,
+        &AARCH64,
+        &top.evidence,
+        Some(&revision),
+        true,
+        &Environ::new(),
+    )
+    .unwrap_or_else(|failure| panic!("the judgment derives: {failure}"));
+    assert_eq!(code, 0);
+    for (key, value) in [
+        ("job", "rc11"),
+        ("lane", "rc11"),
+        ("module", "aarch64"),
+        ("replay", "bash scripts/rust-lane.sh rc11"),
+    ] {
+        assert_eq!(member(&receipt, &[key]), &string(value), "{key}");
+    }
+    assert_eq!(
+        member(&receipt, &["assumptions"]),
+        &Value::Array(vec![
+            string(
+                "finite litmus evidence under herd7's aarch64.cat for the declared instruction sequences only"
+            ),
+            string(
+                "the emitted machine code, the kernel and the processor obligations stay separate"
+            ),
+        ])
+    );
+    assert_eq!(
+        crate::json::text(member(&receipt, &["bounds", "options"])),
+        r#"["-model","aarch64.cat","-speedcheck","false"]"#
+    );
+    let names = [
+        "K0-clock-writer-fenced",
+        "K1-clock-writer-fence-dropped",
+        "K2-clock-opening-barrier-dropped",
+        "K3-clock-closing-barrier-dropped",
+        "K4-clock-even-store-plain",
+        "K5-clock-writer-load-fence",
+        "K6-clock-writer-fenced-two-updates",
+        "K7-clock-second-update-load-fence",
+    ];
+    assert_eq!(
+        member(&receipt, &["executed"]),
+        &Value::Array(names.into_iter().map(string).collect())
+    );
+    let Value::Object(inputs) = member(&receipt, &["inputs"]) else {
+        panic!("the inputs are an object");
+    };
+    let committed: Vec<&str> = inputs
+        .iter()
+        .filter_map(|(name, _)| name.to_str())
+        .filter(|name| name.contains('/'))
+        .collect();
+    let mut wanted = vec![
+        "scripts/test-inventory.json".to_owned(),
+        "scripts/test-registry.json".to_owned(),
+        "verification/obligations.json".to_owned(),
+        "verification/aarch64/expected.json".to_owned(),
+    ];
+    wanted.extend(
+        names
+            .iter()
+            .map(|name| format!("verification/aarch64/litmus/{name}.litmus")),
+    );
+    assert_eq!(committed, wanted);
+    for name in committed {
+        assert_eq!(
+            inputs.get(name),
+            Some(&string(&hexdigest(
+                &fs::read(top.path.join(name)).expect("reads")
+            ))),
+            "{name}"
+        );
+    }
 }

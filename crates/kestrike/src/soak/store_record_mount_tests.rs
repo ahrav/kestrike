@@ -27,6 +27,7 @@ const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the file";
 const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount namespace";
 
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
+type Rows = fn(&Path) -> Result<Vec<String>, i32>;
 
 fn key(shard: u32) -> Key {
     Key::Shard(Shard::new(shard).unwrap())
@@ -181,16 +182,17 @@ fn directory_behind_mounts(root: &Path) -> Result<Vec<String>, i32> {
 }
 
 fn reported(root: &Path, rows: fn(&Path) -> Result<Vec<String>, i32>) -> i32 {
+    let report = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join("report"));
     let rows = match rows(root) {
         Ok(rows) => rows,
         Err(code) => return code,
     };
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(root.join("report"))
-        .and_then(|mut report| io::Write::write_all(&mut report, rows.join("\n").as_bytes()));
+    let written =
+        report.and_then(|mut report| io::Write::write_all(&mut report, rows.join("\n").as_bytes()));
     match written {
         Ok(()) => 0,
         Err(_) => NO_REPORT,
@@ -247,7 +249,7 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
                         mounted("shard-2")
                     ),
                     format!(
-                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}\")"
+                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}; {UNPLACED}\")"
                     ),
                 ],
                 "each file mounted at the name of a record is refused with the mount named and no slot step \
@@ -388,8 +390,9 @@ fn a_record_reopened_under_a_covered_descriptor_directory_is_refused() {
 
 fn logs(name: &str) -> PathBuf {
     let root = state(name);
-    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
-    for dir in [&store, &other, &swept] {
+    let [store, other, swept, unmarked] =
+        ["store", "other", "swept", "unmarked"].map(|dir| root.join(dir));
+    for dir in [&store, &other, &swept, &unmarked] {
         DirBuilder::new().mode(0o700).create(dir).unwrap();
     }
     assert_eq!(
@@ -400,15 +403,22 @@ fn logs(name: &str) -> PathBuf {
     super::staged(&swept.join("watermark"), b"");
     let marks = fs::read(other.join("watermark")).unwrap();
     super::staged(&swept.join("watermark.tmp"), &marks);
+    super::staged(&unmarked.join("watermark"), b"");
+    super::staged(
+        &unmarked.join("watermark.tmp"),
+        &Watermark::default().encode().unwrap(),
+    );
     root
 }
 
 fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
-    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
+    let [store, other, swept, unmarked] =
+        ["store", "other", "swept", "unmarked"].map(|dir| root.join(dir));
     let log = other.join("watermark");
     mount_code(&log, &store.join("watermark"), c"", libc::MS_BIND)?;
     mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    mount_code(&log, &unmarked.join("watermark"), c"", libc::MS_BIND)?;
     let told = |error: io::Error| (error.kind(), error.to_string());
     let loaded = |path: PathBuf| {
         let log = FileLog::new(path).and_then(|log| log.load());
@@ -422,8 +432,11 @@ fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
     let (covered, plain) = (covered.map_err(|_| NO_STORE)?, plain.map_err(|_| NO_STORE)?);
     let through =
         |held: &File| PathBuf::from(format!("/proc/self/fd/{}/watermark", held.as_raw_fd()));
-    let sweep = HeldDir::open(&swept).map_err(|_| NO_STORE)?;
-    let sweep = HeldLog::in_dir(&sweep).map(|_| "swept");
+    let sweep = |dir: &Path| -> Result<Result<&'static str, String>, i32> {
+        let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
+        let swept = HeldLog::in_dir(&held).map(|_| "swept");
+        Ok(swept.map_err(|error| error.to_string()))
+    };
     Ok(vec![
         format!("a run over the store: {:?}", run_over(&store)),
         format!("a load by the store's path: {:?}", loaded(log_of(&store))),
@@ -441,7 +454,11 @@ fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
         ),
         format!(
             "the sweep of a staged watermark that holds marks: {:?}",
-            sweep.map_err(|error| error.to_string())
+            sweep(&swept)?
+        ),
+        format!(
+            "the sweep of a staged watermark that holds no mark: {:?}",
+            sweep(&unmarked)?
         ),
     ])
 }
@@ -569,6 +586,79 @@ fn a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused() {
                 "the open of a store directory whose descriptor path reaches another directory"
             );
             assert!(before == after, "the other store keeps its entries");
+        },
+    );
+}
+
+/// What a soak's open of its directories tells where the descriptor directory is covered behind `step`: whether the
+/// refusal states the state directory's rule, whether it names the cause, and whether it ends in the act.
+fn told_behind(root: &Path, step: Admission) -> Result<String, i32> {
+    let lock = super::locked_under(root)?;
+    let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
+    let lands = Rc::clone(&landed);
+    BEHIND.set(Some((
+        step,
+        Box::new(move || {
+            let beside = Path::new("/beside");
+            lands.set(covered(-1, beside, beside));
+        }),
+    )));
+    let told = store_dir(&lock).map(|_| "opened").map_err(|line| {
+        (
+            line.starts_with("soak store: the state directory must be "),
+            line.contains("the path reached another directory than the held one"),
+            line.ends_with(UNPLACED),
+        )
+    });
+    drop(BEHIND.take());
+    landed.get()?;
+    Ok(format!("{told:?}"))
+}
+
+fn store_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    let told = told_behind(root, Admission::Made)?;
+    Ok(vec![format!("the store directory: {told}")])
+}
+
+/// The rule's check reads the kernel's overflow user ID through the descriptor directory, so the cover goes on
+/// behind that check.
+fn state_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    let told = told_behind(root, Admission::Rule)?;
+    Ok(vec![format!("the state directory: {told}")])
+}
+
+#[test]
+fn a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate() {
+    run_body(
+        "soak::store::tests::record_mount::a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate",
+        DEADLINE,
+        || {
+            let covers: [(&str, Rows); 2] = [
+                ("store-open-cover", store_under_covered_descriptors),
+                ("state-open-cover", state_under_covered_descriptors),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(root.join("beside").join(STORE_DIR))
+                    .unwrap();
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "the store directory: Err((false, true, true))",
+                    "the state directory: Err((true, true, true))",
+                ],
+                "each refusal: (it states the state directory's rule, it names the cause, it ends in the act)"
+            );
         },
     );
 }
@@ -730,12 +820,12 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
             let mounted = format!("the file watermark {OTHER_MOUNT}");
             let unplaced = format!(
                 "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, and \
-                 nothing is removed: {mounted}\")"
+                 nothing is removed: {mounted}; {UNPLACED}\")"
             );
             let unheld = |name: &str| {
                 format!(
                     "Err(\"soak store: an entry of the store directory cannot be held to the directory's \
-                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}\")"
+                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}; {UNPLACED}\")"
                 )
             };
             assert_eq!(
@@ -777,8 +867,10 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             let kept = [
                 root.join("other/watermark"),
                 root.join("swept/watermark.tmp"),
+                root.join("unmarked/watermark.tmp"),
             ];
-            let swept = fs::canonicalize(root.join("swept")).unwrap();
+            let [swept, unmarked] =
+                ["swept", "unmarked"].map(|dir| fs::canonicalize(root.join(dir)).unwrap());
             let before = kept.each_ref().map(|path| fs::read(path).ok());
             let seen = rows_of(&root, file_at_the_watermark_s_name);
             let after = kept.each_ref().map(|path| fs::read(path).ok());
@@ -794,7 +886,7 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                 [
                     format!(
                         "a run over the store: Err({:?})",
-                        format!("soak watermark: {mounted}")
+                        format!("soak watermark: {mounted}; {UNPLACED}")
                     ),
                     format!("a load by the store's path: {refused}"),
                     format!("a load through a held descriptor: {refused}"),
@@ -804,8 +896,15 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                     format!(
                         "the sweep of a staged watermark that holds marks: Err({:?})",
                         format!(
-                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}",
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}; {UNPLACED}",
                             swept.display()
+                        )
+                    ),
+                    format!(
+                        "the sweep of a staged watermark that holds no mark: Err({:?})",
+                        format!(
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}; {UNPLACED}",
+                            unmarked.display()
                         )
                     ),
                 ],
@@ -813,12 +912,163 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             );
             assert!(
                 before == after && before.iter().all(Option::is_some),
-                "the mounted log and the staged watermark keep their bytes"
+                "the mounted log and the two staged watermarks keep their bytes"
             );
             assert_eq!(
                 next,
                 Ok("opened"),
                 "the store whose log was mounted opens its next run"
+            );
+        },
+    );
+}
+
+fn staged_at() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+fn file_at_the_watermark_s_staging_name(root: &Path) -> Result<Vec<String>, i32> {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+    let mut lock = super::locked_under(root)?;
+    let store = Path::new("/state").join(STORE_DIR);
+    let log = store.join("watermark");
+    mount_code(
+        Path::new("/beside/watermark"),
+        &store.join("watermark.tmp"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let written = |log: &Path| fs::metadata(log).and_then(|log| log.modified()).ok();
+    let (opened, reached) = scripted_run(
+        &[],
+        |_| {},
+        || volume_session(&mut lock, "vol-0a").map(|_| "opened"),
+    );
+    let changes = |(step, _): &&(RecordStep, _)| {
+        matches!(
+            step,
+            RecordStep::Write | RecordStep::FileSync | RecordStep::Unlink
+        )
+    };
+    let changes = reached.iter().filter(changes).count();
+    let unwritten = written(&log) == Some(staged_at());
+    let stood = super::names(&store);
+    let reset = emptied(&mut lock, &[]);
+    let stands = super::names(&store) == stood;
+    Ok(vec![
+        format!(
+            "an open: {opened:?}; write, sync and unlink steps reached: {changes}; the log keeps its \
+             modification time: {unwritten}"
+        ),
+        format!("a reset: {reset:?}; every entry of the store directory stands: {stands}"),
+    ])
+}
+
+fn file_at_a_local_record_s_name(root: &Path) -> Result<Vec<String>, i32> {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+    let mut lock = super::locked_under(root)?;
+    let state = Path::new("/state");
+    let store = state.join(STORE_DIR);
+    mount_code(
+        Path::new("/beside/authority"),
+        &state.join("authority"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let stood = [super::names(&store), super::names(state)];
+    let (reset, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    let removals = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .count();
+    let stands = [super::names(&store), super::names(state)] == stood;
+    Ok(vec![format!(
+        "a reset over a full store: {reset:?}; unlink steps reached: {removals}; every entry of the store \
+         and the state directory stands: {stands}"
+    )])
+}
+
+/// The bind mount exposes a copy of the store's own `watermark` at `watermark.tmp`. The open's sweep rejects
+/// `watermark.tmp` on mount identity before any write, file sync, or unlink. The reset rejects the same entry
+/// and preserves every name in the store directory.
+#[test]
+fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_write_and_removal() {
+    run_body(
+        "soak::store::tests::record_mount::a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_write_and_removal",
+        DEADLINE,
+        || {
+            let root = super::mount_root("stage-mount");
+            let state = root.join("state");
+            let mut lock = super::lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            drop(lock);
+            let store = state.join(STORE_DIR);
+            let mounted = root.join("beside/watermark");
+            fs::copy(store.join("watermark"), &mounted).unwrap();
+            super::staged(&store.join("watermark.tmp"), b"");
+            let log = OpenOptions::new()
+                .write(true)
+                .open(store.join("watermark"))
+                .unwrap();
+            log.set_modified(staged_at()).unwrap();
+            drop(log);
+            let kept = [
+                mounted,
+                store.join("watermark.tmp"),
+                store.join("watermark"),
+            ];
+            let before = kept.each_ref().map(|path| fs::read(path).ok());
+            let seen = rows_of(&root, file_at_the_watermark_s_staging_name);
+            let after = kept.each_ref().map(|path| fs::read(path).ok());
+            fs::remove_dir_all(&root).unwrap();
+            let records = super::mount_root("local-record-mount");
+            let state = records.join("state");
+            let mut lock = super::lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            drop(lock);
+            fs::write(state.join("authority"), b"a local record").unwrap();
+            fs::write(records.join("beside/authority"), b"a mounted file").unwrap();
+            let recorded = rows_of(&records, file_at_a_local_record_s_name);
+            fs::remove_dir_all(&records).unwrap();
+            let (Some(seen), Some(recorded)) = (seen, recorded) else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let cause = format!("the file watermark.tmp {OTHER_MOUNT}");
+            let open = format!(
+                "soak watermark: kept the staging entry \"watermark.tmp\" in /state/soak-store: its open failed: \
+                 {cause}; {UNPLACED}"
+            );
+            let reset = format!(
+                "soak store: the entry \"watermark.tmp\" cannot be held to the store directory's mount, and \
+                 nothing is removed: {cause}; {UNPLACED}"
+            );
+            assert_eq!(
+                seen,
+                [
+                    format!(
+                        "an open: Err({open:?}); write, sync and unlink steps reached: 0; the log keeps its \
+                         modification time: true"
+                    ),
+                    format!(
+                        "a reset: Err({reset:?}); every entry of the store directory stands: true"
+                    ),
+                ],
+                "the open and the reset each refuse the mounted file with its placement and change nothing"
+            );
+            assert!(
+                before == after && before.iter().all(Option::is_some),
+                "the mounted file, the entry beneath the mount and the log keep their bytes"
+            );
+            let record = format!(
+                "local records: the entry \"authority\" cannot be held to the state directory's mount, and \
+                 nothing is removed: the file authority {OTHER_MOUNT}; {UNPLACED}"
+            );
+            assert_eq!(
+                recorded,
+                [format!(
+                    "a reset over a full store: Err({record:?}); unlink steps reached: 0; every entry of the \
+                     store and the state directory stands: true"
+                )],
+                "a reset refuses a file mounted at a local record's name ahead of its first removal"
             );
         },
     );

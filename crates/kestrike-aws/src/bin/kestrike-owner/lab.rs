@@ -20,7 +20,7 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
-//!   local records. It keeps the
+//!   local records, and behind them, in place, the supervisor's record and the open file. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
@@ -31,8 +31,9 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!
-//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
-//! stands in this module.
+//! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
+//! and `status` to their own modules and
+//! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
 //! not one of the two forms above and for a configuration that the loader refuses or whose places are not
@@ -47,7 +48,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -73,7 +73,7 @@ const SESSION: u32 = 60;
 
 /// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
 /// open none.
-struct Service;
+pub(crate) struct Service;
 
 impl Metadata for Service {
     fn get(&self, path: &str) -> io::Result<String> {
@@ -95,9 +95,9 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or another of its modules answers.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -107,7 +107,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words)
 }
 
 /// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
@@ -132,8 +132,7 @@ pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
     /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
             "init" => Self::init,

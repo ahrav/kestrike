@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::sys;
 
@@ -29,7 +29,7 @@ pub(crate) fn released(args: &[OsString]) -> io::Result<(&OsString, &[OsString])
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<std::convert::Infallible> {
     let (program, rest) = released(args)?;
-    let mut command = Command::new(program);
+    let mut command = sys::Passed::new(program);
     command.args(rest).stdin(Stdio::null());
     Err(sys::exec_gated(command))
 }

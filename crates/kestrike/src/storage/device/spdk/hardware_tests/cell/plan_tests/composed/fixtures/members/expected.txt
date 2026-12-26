@@ -1,0 +1,16 @@
+array.json refused
+braces.json taken ca468b9171acb34d17aabc1704eeb96358a0d863512530e28f328ee1a6482dc7 531 1/100 1/100 536870912
+budget-odd.json refused
+budget-small.json refused
+escaped.json refused
+first.json refused
+five.json refused
+least.json taken c37a0afd7a3a7e6f1feba5f7239357f799785c63452b36bad414e64ce0cff21e 1 0/1 0/1 268435456
+none.json refused
+retired-zero.json refused
+share-one.json refused
+shares.json refused
+spaced.json taken b56000832bd1b8dd9c4683d684b3b69f3fe8fa665274c40270c469b4dc136fdc 4294967295 5/10 5/10 4294967296
+three.json refused
+trailing.json refused
+twice.json refused

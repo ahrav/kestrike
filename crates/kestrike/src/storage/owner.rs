@@ -89,6 +89,13 @@ pub struct PoolReport {
     pub ledger: Option<PoolLedger>,
     /// Nonblocking gate attempts that found it busy or poisoned.
     pub failed_tries: usize,
+    /// Tries of the capture mutex that takers on the owner thread found held: a fill's publication, a removal, a
+    /// retirement, the delta writer's stage, the capture pass's calls, the warm install, the Headroom stage's read of
+    /// the suffix queue and the owner's own calls of the suffix entry; in a test build, each fired `capture-busy`
+    /// point of the simulation and each such try of a hardware case's rig at the membership lock as well. The read
+    /// of the suffix backlog for the host report's entry raises nothing, and the store lane's lost tries stand in
+    /// its completions and are no part of this count.
+    pub capture_lost: usize,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -129,6 +136,9 @@ pub(super) struct Pool {
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
+    /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A
+    /// try that lands raises nothing here, and the count authorizes nothing.
+    pub(super) capture_lost: AtomicUsize,
     pub(super) control: Mapping,
     pub(super) image: PoolImage,
     /// The expiry sweep's deadline bound as the gate holder last published
@@ -144,6 +154,7 @@ pub(super) struct Pool {
     /// commit, so an attempt that ends before its commit leaves it set for
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
+    pub(super) failed_writes: super::failed_writes::FailedWrites,
 }
 
 impl Pool {
@@ -472,6 +483,12 @@ impl<P: Platform> Storage<P> {
         &self.pool
     }
 
+    /// The pool's count of tries of the capture mutex that takers on the owner thread found held
+    /// ([`PoolReport::capture_lost`]), read with no lock.
+    pub fn capture_lost(&self) -> usize {
+        self.pool.capture_lost.load(Ordering::Relaxed)
+    }
+
     /// Returns `None` once the owner is drained. The `ledger` field locks
     /// the pool's `Gate`; callers must not hold that `Gate` when calling
     /// `pool_report`. A poisoned `Gate` yields a report whose `ledger` is
@@ -486,6 +503,7 @@ impl<P: Platform> Storage<P> {
             control_extent: pool.control.len(),
             ledger: pool.ledger(),
             failed_tries: pool.failed_tries(),
+            capture_lost: pool.capture_lost.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks
@@ -993,6 +1011,15 @@ impl Pool {
         unsafe { self.image.tables.watermarks(&self.control) }
     }
 
+    /// A hold preserves the clean reserve plus space for the largest record. When maintenance is configured, it also keeps placeable units at or above the low watermark; otherwise it keeps the largest record's units placeable.
+    pub(super) fn hold_floor(&self) -> super::extent::HoldFloor {
+        super::extent::HoldFloor {
+            free_units: self.image.reserve_units + self.image.largest_units,
+            placeable_units: (self.watermarks())
+                .map_or(self.image.largest_units, |marks| marks.low_units),
+        }
+    }
+
     /// The volume's pending removal mark.
     pub(super) fn pending_mark(&self) -> &PendingMark {
         // SAFETY: as for `try_lock`; the record holds only atomics.
@@ -1050,6 +1077,12 @@ impl Pool {
     #[inline(always)]
     pub(super) fn prefetch_record_read(&self, slot: usize) {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
+    }
+
+    #[inline(always)]
+    pub(super) fn prefetch_columns_read(&self, slot: usize) {
+        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window

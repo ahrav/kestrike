@@ -27,6 +27,7 @@ use crate::paths::pure_bytes;
 use crate::python::hexdigest;
 use crate::quint_check::Case;
 use crate::text::Text;
+use crate::verify_receipts::pin_lines;
 
 /// The evidence files a receipt binds by name, where each is a regular file below the evidence
 /// directory.
@@ -390,7 +391,8 @@ fn second_turn(
             if let Some(read) = pins {
                 let text = std::str::from_utf8(read.bytes())
                     .map_err(|error| Error::Value(format!("pins.txt: {error}")))?;
-                taken.provenance = texts(Text::from(text).strip().splitlines());
+                let bounded = |bound| Error::Value(format!("pins.txt: it holds {bound}"));
+                taken.provenance = texts(pin_lines(text, true, bounded)?);
             }
         }
     }

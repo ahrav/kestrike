@@ -170,6 +170,25 @@ fn the_systems_read_gives_a_file_systems_magic_number_and_two_of_them_keep_files
     );
 }
 
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn the_systems_read_returns_the_error_of_a_failing_fstatfs() {
+    let status = fs::File::open("/proc/self/status").expect("the status file opens");
+    let read = std::thread::spawn(move || {
+        crate::bounded_start::support::refused(libc::SYS_fstatfs, None, libc::EIO);
+        Disk.file_system(&status)
+    })
+    .join()
+    .expect("the reading thread ends");
+    assert_eq!(
+        read.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
+}
+
 /// The lookup reads a link as an entry: a file and a dangling link stand, a missing name does not, and
 /// a lookup that fails otherwise returns its error.
 #[test]

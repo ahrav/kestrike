@@ -175,7 +175,8 @@ fn decode_sectored(
     fields(block, opened)
 }
 
-fn fields(
+/// The caller passes the format ID, generation and sequence that `block`'s header check returned. `fields` returns `Invalid` for each payload error [`decode`] documents.
+pub(super) fn fields(
     block: &[u8],
     (format, generation, sequence): (FormatId, u64, u64),
 ) -> Result<(FormatId, Root), Undecodable> {
@@ -297,8 +298,6 @@ pub(crate) enum Elsewhere {
     Clear,
     /// A read gap leaves a root possible at a walked position.
     Unread,
-    /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
-    /// refusal.
     Found(Slot, Result<FormatId, Undecodable>),
 }
 
@@ -368,6 +367,8 @@ pub(crate) fn elsewhere(
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + 1);
     let sealed = area.block_write() == BlockWrite::Sealed;
     if wide
         && sealed
@@ -578,6 +579,7 @@ pub(crate) enum Plant {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    pub(crate) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

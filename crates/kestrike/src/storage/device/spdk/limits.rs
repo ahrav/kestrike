@@ -27,7 +27,9 @@ pub struct NamespaceFacts {
     pub(crate) protection_type: u32,
     /// The namespace's largest transfer in bytes.
     pub(crate) max_transfer: u32,
-    /// The optimal I/O boundary in sectors; SPDK splits a command at it. Zero for none.
+    /// The optimal I/O boundary in sectors; zero for none. SPDK reads a command's place inside the boundary from
+    /// its first sector under the bit mask `boundary - 1` and splits the command where that place plus its
+    /// length passes the boundary.
     pub(crate) boundary: u32,
     /// The controller's configured I/O queue size, in entries.
     pub(crate) max_queue_size: u32,
@@ -59,6 +61,10 @@ pub enum LimitsError {
     SectorSize(u32),
     /// The capacity is below 4 KiB or overflows `u64`.
     ZeroCapacity,
+    /// The optimal I/O boundary, in sectors, is neither zero nor a power of two. SPDK's mask then ends a
+    /// command's pieces at other sectors than the boundary's multiples, and a command can split into more child
+    /// requests than the depth counts trackers for.
+    Boundary(u32),
     /// The largest transfer is zero, not sector-aligned, or below 4 KiB.
     Transfer(u32),
     /// The qpair cannot hold one command's trackers, or the requested depth is zero.
@@ -68,16 +74,18 @@ pub enum LimitsError {
 impl NamespaceFacts {
     /// Derives the limits for `requested` outstanding commands.
     ///
-    /// A command splits into at most `ceil(transfer / boundary) + 1` child
-    /// requests when the namespace reports a boundary, each holding a tracker,
-    /// plus its parent request; the depth is capped so every accepted command
-    /// fits the PCIe qpair's trackers and the request pool. The qpair keeps
-    /// [`completion_cap`] entries as completion headroom, so it has that many
-    /// fewer trackers than entries.
+    /// A nonzero boundary that passes is a power of two, so SPDK's mask
+    /// `boundary - 1` splits a command at the boundary's multiples: into at
+    /// most `ceil(transfer / boundary) + 1` child requests, each holding a
+    /// tracker, plus its parent request. The depth is capped so every
+    /// accepted command fits the PCIe qpair's trackers and the request pool.
+    /// The qpair keeps [`completion_cap`] entries as completion headroom, so
+    /// it has that many fewer trackers than entries.
     ///
     /// # Errors
     ///
-    /// In this order: `Inactive`, `Formatted`, `SectorSize`, `ZeroCapacity`, `Transfer`, `Depth`.
+    /// In this order: `Inactive`, `Formatted`, `SectorSize`, `ZeroCapacity`, `Boundary`, `Transfer`,
+    /// `Depth`.
     pub(crate) fn limits(&self, requested: u32) -> Result<Limits, LimitsError> {
         let unit = IO_UNIT as u32;
         if !self.active {
@@ -95,6 +103,9 @@ impl NamespaceFacts {
             .ok_or(LimitsError::ZeroCapacity)?;
         if capacity < u64::from(unit) {
             return Err(LimitsError::ZeroCapacity);
+        }
+        if self.boundary != 0 && !self.boundary.is_power_of_two() {
+            return Err(LimitsError::Boundary(self.boundary));
         }
         if self.max_transfer == 0 || !self.max_transfer.is_multiple_of(self.sector_size) {
             return Err(LimitsError::Transfer(self.max_transfer));

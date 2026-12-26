@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::super::super::link::{Faults, LinkEnd, Net, network};
+use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
@@ -1043,6 +1043,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
 
     fn rx_ring(&self) -> u32 {
         self.under.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.under.rx_drawn()
     }
 
     fn reclaim(&mut self) {
@@ -2888,7 +2892,8 @@ fn crate_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the cases' file reaches the crate through its `use` items alone, which name the port cases'
-/// bring-up with the rule it holds the pools' reports to and the dataplane it lends, the inventory's stations,
+/// bring-up with the rule it holds the pools' reports to, the dataplane it lends and the value under which an
+/// owner case ignores SIGTERM outside its serving loop, the inventory's stations,
 /// the private-directory check, the transport's datagram and packet types, the fragment length, the serving
 /// time and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame
 /// check reads or writes a raw datagram.
@@ -2899,7 +2904,7 @@ fn the_cases_file_names_no_type_of_the_cache() {
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
-use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
+use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::serving::Serving;
@@ -3118,7 +3123,7 @@ const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 const READY_LINE: &str = "observe: raw-wire responder ready\n";
 
 /// The test harness of this executable on the one case `case` of this file, with [`LINE_CHILD`] set to `role`
-/// and the harness's own options, its output captured. The child is spawned while no fixture or lock-holding
+/// and the harness's own options, its output captured. The child is spawned while no fixture or test
 /// membership of the process lives, as the crate's children are.
 fn harness(case: &str, role: &str) -> std::process::Command {
     let case = format!("net::host_pair_tests::raw_wire::tests::{case}");
@@ -5840,6 +5845,12 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
+    // The counting transport gives each datagram its link drew, which its probe counted as handed on. The probe's count is taken and set to zero, so a member that gave that tally in the link's place reads zero.
+    rx_drawn_stands(
+        &mut near.link,
+        near.pool,
+        probes[0].received.replace(0) as u64,
+    );
 }
 
 /// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped
