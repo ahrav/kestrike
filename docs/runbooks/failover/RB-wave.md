@@ -1796,8 +1796,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
     owner lock where it was a release, a soak or a client's start of that directory, so it can have removed
     a staging entry: keep a listing of the directory with the line.
   A host whose directory holds no mappings record, read as an absent entry and not as an unread one, has no
-  binding to carry. It takes items 1, 2, 4 and 5, then items 7 and 8, and then the hand-back of item 9 with
-  no bind.
+  binding to carry. Under the conditions above on the other families, the host's shards, the other owners
+  and the tools, it takes items 1, 2, 4 and 5, then items 7 and 8, and then the hand-back of item 9 with no
+  bind.
 - **Target proof:** reads that take no lock. The format each build holds: `kestrike-bind --version`, run
   from the build's file, installed or not, prints a line `family=Mappings reads=<n>-<n> writes=<n>-<n>`; a
   build with no such word holds the format that the `format=` line of a record it wrote names. The record,
@@ -1871,7 +1872,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      `UnitFileState` item 5 kept. It enables no unit and starts none.
 - **Expected invariant:** a release counts on `released` and exit 0, and a bind on `bound` and exit 0, with
   the read of the record and its devices that RB-bind-volume step 3 states. Between items 6 and 9 the
-  directory holds no mappings record and the controller stands on `nvme`. The step ends with the controller
+  directory holds no mappings record and the controller stands on `nvme`. Ahead of item 6 the binding stands:
+  where the step stops there, the services that item 3 stopped start again by their own procedures where
+  the rule admits a start. From item 6 on they stay stopped to the step's end. The step ends with the controller
   bound under the installed build's record and the services of item 3 stopped: it starts none, the start of
   each is that service's own procedure, made where the rule admits a start, and the start of an owner
   process is `TBD - BLOCKS EXECUTION`. The step runs no `reset`, removes no store entry, no local record and
