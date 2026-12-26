@@ -46,9 +46,23 @@ impl Attached {
 
 fn attached(
     storage: Storage<TestPlatform>,
+    media: (&Media, NamedCheckpoint, Layout),
+    shape: (u32, bool, &[Suffix]),
+    plant: impl FnMut(u64, u32) -> Option<Fault>,
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl),
+) -> Attached {
+    attached_with(storage, media, shape, (|_| {}, plant), body)
+}
+
+/// `prepare` runs on the attached volume before its first tick.
+fn attached_with(
+    storage: Storage<TestPlatform>,
     (store, named, layout): (&Media, NamedCheckpoint, Layout),
     (buffer_len, captures, ancestry): (u32, bool, &[Suffix]),
-    mut plant: impl FnMut(u64, u32) -> Option<Fault>,
+    (prepare, mut plant): (
+        impl FnOnce(&mut TestVolume<'_, '_>),
+        impl FnMut(u64, u32) -> Option<Fault>,
+    ),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl),
 ) -> Attached {
     let buffers = arena_maintaining(4, buffer_len);
@@ -61,6 +75,7 @@ fn attached(
         &storage, &buffers, store, authority,
     )
     .expect("attach");
+    prepare(&mut volume);
     PARK.with(|park| park.set(true));
     to_the_root_gate(&mut volume, &control);
     let slot_reads = |control: &SimControl| {
@@ -454,4 +469,43 @@ fn a_tenure_that_runs_capture_passes_reads_a_clean_slot_as_one_that_runs_none() 
         );
         assert_eq!(capturing.reads, plain.reads, "reads of {buffer_len} bytes");
     }
+}
+
+#[test]
+fn a_load_with_a_lost_unit_and_an_untrusted_clock_holds_and_its_line_prints_the_clock_s_reason_then_the_lost_unit()
+ {
+    let (store, _, named, layout) = wide_checkpoint();
+    let before = store.borrow().clone();
+    let at = slot_start(named, &layout) + 3 * UNIT;
+    let mut line = String::new();
+    let ended = attached_with(
+        wide(|_| {}),
+        (&store, named, layout),
+        (4096, true, &[]),
+        (
+            |volume: &mut TestVolume<'_, '_>| {
+                volume.clock = super::super::super::clock::Clock::new(ScriptedClock::untrusted());
+            },
+            covering(at, UNREADABLE),
+        ),
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    assert_eq!(
+        (ended.outcome, ended.readiness, ended.resident),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            State::Withheld,
+            0
+        )
+    );
+    assert_eq!(
+        (ended.writes, ended.replacing, ended.warm.unread_units),
+        (0, false, 1)
+    );
+    assert_eq!(
+        line,
+        "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot unread_units=1 \
+         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0"
+    );
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
