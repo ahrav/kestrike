@@ -278,8 +278,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
-            let code = Some(libc::EIO);
-            return Err(DatagramError::Failed { code });
+            return Err(DatagramError::RecoveryDue);
         }
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
@@ -3959,7 +3958,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and fails the second at its offer, with an error, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and takes nothing of the second at its offer, which it answers as a poisoned burst does, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
 fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
     let shut = gate.stall();

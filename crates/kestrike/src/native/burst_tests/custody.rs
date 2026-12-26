@@ -447,12 +447,7 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
         header: &header,
         payload: [Payload::Inline(b"poisoned"), Payload::EMPTY],
     };
-    assert_eq!(
-        f.burst.send(&[inline]),
-        Err(DatagramError::Failed {
-            code: Some(libc::EIO)
-        })
-    );
+    assert_eq!(f.burst.send(&[inline]), Err(DatagramError::RecoveryDue));
     assert_eq!(f.burst.port().calls, calls);
     let port = f.burst.port_mut();
     port.cleanup = (99, 0);

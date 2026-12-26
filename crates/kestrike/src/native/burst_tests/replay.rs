@@ -245,9 +245,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                         }
                     }
                     Err(DatagramError::Closed) => "Closed".into(),
-                    Err(DatagramError::Failed {
-                        code: Some(libc::EIO),
-                    }) => "Poisoned".into(),
+                    Err(DatagramError::RecoveryDue) => "Poisoned".into(),
                     Err(error) => return Err(format!("send at {i}: {error:?}")),
                 }
             }

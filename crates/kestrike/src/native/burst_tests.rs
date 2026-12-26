@@ -805,7 +805,7 @@ fn unaccepted_datagrams_hold_nothing_after_send() {
     assert_eq!(f.arena.report(PoolKind::ReadResponse).mismatched, 0);
 }
 
-/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport refuses later sends.
+/// After a native post that failed past its ownership point, the chain the device may hold is quarantined: its buffers and references stay held until the device returns it once, and the transport takes nothing of a later send, which it answers `RecoveryDue`.
 #[test]
 fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
     let mut f = fixture();
@@ -833,12 +833,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         2,
         "the accepted chain and the uncertain one stay held"
     );
-    assert_eq!(
-        f.burst.send(&[datagram]),
-        Err(DatagramError::Failed {
-            code: Some(libc::EIO)
-        })
-    );
+    assert_eq!(f.burst.send(&[datagram]), Err(DatagramError::RecoveryDue));
     f.burst.port_mut().complete();
     assert_eq!(
         held(f.arena, PoolKind::PacketHeader),
@@ -4173,9 +4168,7 @@ impl Driver {
             let expected = if link != Link::Up {
                 Err(DatagramError::Closed)
             } else {
-                Err(DatagramError::Failed {
-                    code: Some(libc::EIO),
-                })
+                Err(DatagramError::RecoveryDue)
             };
             assert_eq!(outcome, expected, "P18 an inert send's result");
             assert_eq!(
@@ -5100,7 +5093,7 @@ fn a_source_frees_once_both_owner_and_device_released_it_in_either_order() {
     d.quiesce();
 }
 
-/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends fail with `EIO` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
+/// An uncertain post after an accepted prefix of two quarantines exactly the two-piece third chain: one quarantine, three header buffers held, and later sends are answered `RecoveryDue` without a port call. The proven stop settles it once, as returned when the device took it, whether it returned before the stop, at the stop or inside the burst, where the record saw no token, and as released when the device never took it; the released case leaves nothing held, so the recorded set was the chain.
 #[test]
 fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
     for (retain, free, early, released) in [
@@ -5132,9 +5125,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
         );
         assert_eq!(
             d.send(&plans[..1], Knobs::OPEN),
-            Err(DatagramError::Failed {
-                code: Some(libc::EIO)
-            })
+            Err(DatagramError::RecoveryDue)
         );
         if early {
             d.complete();

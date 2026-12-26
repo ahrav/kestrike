@@ -41,9 +41,10 @@
 //!   before it returns releases every chain the device definitely did not
 //!   accept, so an unaccepted datagram holds no header buffer and no device
 //!   reference. A chain the device may have kept after a failed native post
-//!   is quarantined instead of released, and the transport refuses later
-//!   sends with `EIO` while the link stays up, until a proven stop settles
-//!   the chain. Quarantine records the chain's segments and its header's
+//!   is quarantined instead of released, and the transport takes nothing of
+//!   a later send while the link stays up, which it answers with
+//!   [`DatagramError::RecoveryDue`], until a proven stop settles the chain.
+//!   Quarantine records the chain's segments and its header's
 //!   armed token. A post that unwinds instead of returning loses the link,
 //!   so every chain it was offered stays held.
 //! - A send returns the length of the prefix it took from its caller: the
@@ -858,9 +859,8 @@ impl<'a, P: Port> Burst<'a, P> {
             return Err(DatagramError::Closed);
         }
         if self.poisoned() {
-            return Err(DatagramError::Failed {
-                code: Some(libc::EIO),
-            });
+            // The quarantined chain waits for the recovery of the next reclaim; nothing of this call was taken or failed.
+            return Err(DatagramError::RecoveryDue);
         }
         // The cached translations are the registration's only while it is verified.
         if !self.registration.ready() {

@@ -20,7 +20,11 @@
 //!   datagram of the prefix may be one the transport's device did not send.
 //!   A taken datagram is in the transport's custody with its transmission
 //!   and its delivery unconfirmed, and the caller covers one that never
-//!   arrives as it covers a datagram lost on the link.
+//!   arrives as it covers a datagram lost on the link. A transport that
+//!   must recover before it sends again, as one whose device may hold a
+//!   datagram is, answers each send until then with
+//!   [`DatagramError::RecoveryDue`]: it took nothing of that call, and
+//!   every datagram of it stays with the caller, none of them failed.
 //! - A send copies the header and every [`Payload::Inline`] piece before it
 //!   returns. For a [`Payload::Retained`] piece it takes a device reference
 //!   to the source buffer's incarnation before publishing the datagram, and
@@ -130,6 +134,11 @@ pub enum DatagramError {
     Closed,
     /// The transport reported an error; `code` is its platform error number when it has one.
     Failed { code: Option<i32> },
+    /// A send met a transport whose recovery is due. The transport took nothing of this call and takes nothing of
+    /// a later one until its recovery ran, which a later [`reclaim`](Datagrams::reclaim) runs; the caller keeps
+    /// every datagram it offered, none of which failed, and offers them again behind that reclaim. Only a send
+    /// returns it.
+    RecoveryDue,
 }
 
 /// A bounded, nonblocking datagram transport over a fixed peer set, whose
@@ -172,6 +181,6 @@ pub trait Datagrams<'a> {
     ///
     /// # Errors
     ///
-    /// `DatagramError` when the transport fails before taking the first datagram.
+    /// `DatagramError` when the transport fails before taking the first datagram, and [`DatagramError::RecoveryDue`] when it takes none because its recovery is due.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError>;
 }
