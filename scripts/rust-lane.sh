@@ -6,9 +6,14 @@
 # The lane clears the shadowing functions and every alias there, so each later call of those names runs
 # the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
 # the script keeps its effects.
-[[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
+# An assignment through a name reference writes the variable that the reference names, so the lane skips
+# the assignment when POSIXLY_CORRECT is a name reference.
+[[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
+[[ :$SHELLOPTS: == *:posix:* ]] ||
+  POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
 \unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
-  \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
+  { \unset -f printf; } 2> /dev/null &&
+    \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
 }
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
@@ -378,7 +383,10 @@ else
   mkdir -p "$EVIDENCE"
   if [ "${1:-}" = tlc ]; then
     rm -f -- "${old_tlc[@]}"
-    rm -rf --one-file-system -- "$EVIDENCE/tlc"
+    rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/tlc" || {
+      printf 'tlc: the old TLC output holds an entry the lane could not remove: %s\n' "$EVIDENCE/tlc" >&2
+      exit 2
+    }
   fi
 fi
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
@@ -1879,8 +1887,9 @@ guest_inputs() {
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0 at
   local what=("the guest inputs file" "the artifact reference") provisioned
-  earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
+  earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json} \
+    "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json} \
+    "$EVIDENCE"/{build.txt,envelope.txt,guest.txt,guest-initrd.img})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   # The lane checks existing `provisioned` files against `earlier` until `provisioned-apart` returns a nonzero
@@ -1894,7 +1903,11 @@ qemu() {
       || apart=$?
     [ "$apart" -ne 1 ] || fail "$refused"
   done
-  rm -f -- "${earlier[@]}"
+  (trap - ERR; set +h; command -p rm -f -- "${earlier[@]}")
+  [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
+    || fail "the old guest output is a mount point: $EVIDENCE/guest"
+  (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
+    || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
   [ "$apart" -eq 0 ] || fail "lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
   [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
@@ -1961,8 +1974,7 @@ qemu() {
   { printf 'KESTRIKE_GUEST_INPUTS=%q ' "$KESTRIKE_GUEST_INPUTS"; printf '%q ' "${RUN[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
   # The harness bounds its own run, so the wrapper allows it one more minute; a refused input leaves the
   # artifacts directory empty, with the harness's reason in guest.txt.
-  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/guest"
-  mkdir -p "$EVIDENCE/guest"
+  mkdir "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
   [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.

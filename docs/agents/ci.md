@@ -1825,7 +1825,7 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. The lane removes thirteen files of an earlier attempt
+  provisioned path. The lane removes eighteen files of an earlier attempt
   from the evidence directory at its start, `envelope.txt` among them. An
   inputs file or a reference at one of those files, by its name or through
   a symbolic link on the way to its target, ends the lane ahead of that
@@ -1833,7 +1833,7 @@ when the step's test selection or the nightly pin changes.
   file stays in place; the script's own start has by then removed
   `report.json` and `failure.txt`, so a file at either name reads as
   missing. Where a start of `provisioned-apart` ends with another status
-  than 0 or 1, the lane removes the thirteen files and then fails with a
+  than 0 or 1, the lane removes the eighteen files and then fails with a
   sentence that names the status. A start of `artifact-rows` that ends so
   fails the lane with such a sentence, in place of a refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
@@ -5245,7 +5245,8 @@ files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the chaos
 libraries', game-day judge, host stop controller, suite tool, links, TLC runner and judge, or cell
-start scan cases. Every check of that tip runs there. The Linux-only rows are skipped on another host.
+start scan cases. Every check of that tip runs there. On a host without `/proc`, macOS among them, the
+hook refuses the push.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
@@ -6283,7 +6284,11 @@ the remote commit of the ref line and each commit that a remote-tracking ref
 of REMOTE reaches, as of this clone's last fetch or push. REMOTE is the hook's
 first argument, the name of the remote the push goes to; a URL or a missing
 name selects no remote-tracking ref, and the remote commit alone bounds the
-history. The refs of another remote whose name starts with `REMOTE/` are left
+history. The first push of a new branch by a URL has no remote commit either,
+so the guard reads the tip's whole history and refuses the push for records of
+the root import that hold absolute paths; fetch the remote and push by its
+name, and its remote-tracking refs bound the history. The refs of another
+remote whose name starts with `REMOTE/` are left
 out, and a REMOTE whose own name starts with another remote's name and `/`
 selects no remote-tracking ref either. A refused record in a commit the
 destination holds therefore refuses no later push. The tool refuses the push
@@ -6545,7 +6550,9 @@ a clone of this repository whose URL names the host with a port or a trailing
 dot, or the path in another case: the destination's remote-tracking refs then
 bound its ranges, with the limit stated for them above, and
 `git remote set-url origin` with the manifest's spelling of the URL makes it a
-clone of this repository again. The test
+clone of this repository again. Fetch `main` from `origin` ahead of the first
+push behind that change: the tool then takes `refs/remotes/origin/main`, which
+still names what the earlier URL held, as a commit the project holds. The test
 reads this clone's configuration and makes no network read, so it shows where
 this clone records `origin` to point and nothing of what that remote holds. A
 tip a bound reaches sends nothing.
@@ -6609,8 +6616,10 @@ the weakened-test scan. A Git read of the sent commits that exits nonzero ends
 the push with exit 2 and Git's words, as the reads of the plan do apart from
 those the list of exit 2 below sets aside, `git remote get-url origin` among
 them; with
-`refs/remotes/origin/main` at an object the clone lacks, that read fails
-where the ref is a bound. A
+`refs/remotes/origin/main` at an object the clone lacks, the first read that
+names the object fails where the ref is a bound: the guard's list of record
+commits for a push to `origin`, whose remote-tracking refs hold it, and the
+sent commits' `git rev-list --max-count=1` for another destination. A
 scan in flight runs to its end before a recorded signal ends the push with
 `128 + n`. The scan reads commits through Git alone and no
 file's content by its path; Git tests one name at the work tree's top, the

@@ -287,6 +287,32 @@ static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 /// The keys whose number is a user's.
 const USER_KEYS: [&str; 5] = ["uid", "euid", "gid", "egid", "user"];
 
+/// `unhosted` returns `text` with `<path>` in place of each absolute path that [`HOST_VALUE`] opens,
+/// up to the next whitespace character, single quote, double quote, or backtick, and `<user>` in place
+/// of the ASCII digits of each number matched by [`HOST_VALUE`]. `unhosted` preserves the path
+/// delimiter and the number's key and separator.
+pub fn unhosted(text: &str) -> String {
+    let quote = |mark: char| mark.is_whitespace() || "\"'`".contains(mark);
+    let mut cleared = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = HOST_VALUE.find_at(text, at) {
+        let (kept, word) = match found.as_str().find('/') {
+            Some(slash) => (found.start() + slash, "<path>"),
+            None => (found.end() - 1, "<user>"),
+        };
+        cleared.push_str(&text[at..kept]);
+        cleared.push_str(word);
+        let rest = &text[kept..];
+        let end = match word {
+            "<path>" => rest.find(quote),
+            _ => rest.find(|digit: char| !digit.is_ascii_digit()),
+        };
+        at = kept + end.unwrap_or(rest.len());
+    }
+    cleared.push_str(&text[at..]);
+    cleared
+}
+
 /// `host_value` holds when a key or a string of the JSON document `text`, at any depth, holds a match of
 /// [`HOST_VALUE`], or a key of [`USER_KEYS`] names an integer or a decimal string. It is false for a text
 /// that is no JSON document.

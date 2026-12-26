@@ -106,7 +106,7 @@ controls, and so does a start of the launcher's file with `--build` behind a sta
 which can replace the proof's `read`; the proof removes an exported function named `mapfile`, `printf` or
 `read` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
 beside a state that keeps posix mode off for the refusal, a readonly or name-reference
-`POSIXLY_CORRECT` or a readonly function named `launch`, can change the status the refusal ends
+`POSIXLY_CORRECT`, can change the status the refusal ends
 with; the caller's shell then goes on in the launcher's file, whose build steps run under `--build` alone, in
 a build's shell that proved its start. The build's shell inherits the caller's open
 descriptors and ignored signals, as every program the caller starts does, and closes the one copy of the
@@ -176,7 +176,9 @@ the releases it ran. On every call the launcher:
    directory, with `<top>` the top level's canonical path. The binary gets the caller's environment as
    bash passes it on: bash, which runs the launcher, may set `PWD`, `OLDPWD`, `SHLVL` and `_`, and leaves
    every other variable as the caller set it, a relative `RUSTUP_HOME` and `CARGO_HOME` included, an
-   exported `SHELLOPTS` aside, which names `posix` among its options.
+   exported `SHELLOPTS` aside, which names `posix` among its options. The launcher removes its two
+   functions, `refuse` and `launch`, ahead of the start, so the binary gets no exported function of
+   either name, the caller's own included.
 
 The build prints nothing unless it fails. Cargo's fingerprint decides whether it compiles anything, and
 Cargo's lock on `target/tools` makes a second caller wait for the first; that wait has no limit of its
@@ -242,9 +244,9 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | --- | --- | --- |
 | 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
 | 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields` or a name reference named `POSIXLY_CORRECT`, and under a readonly `saved`, a disabled `exec` builtin of the caller's or a caller that holds no free descriptor of 10 or more, for which bash adds lines of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
-| 126 | A caller's readonly function named `refuse` or `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition; a caller's errexit ends the call at neither. For a readonly `refuse` the launcher enters posix mode first, where `POSIXLY_CORRECT` is neither readonly nor a name reference, and removes a caller's `printf` function that is not readonly, so a caller's `printf` or `exit` function changes neither that line nor the status; a caller's readonly `printf` function stays and runs in place of the builtin, as caller code that can change both. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named refuse` or `... named launch` |
+| 126 | A caller's readonly function named `refuse` or `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition; a caller's errexit ends the call at neither. For either, as for each refusal of the caller's shell and of the release test, the launcher enters posix mode first, where `POSIXLY_CORRECT` is neither readonly nor a name reference, and removes a caller's `printf` function that is not readonly, so a caller's `printf` or `exit` function changes neither that line nor the status; a caller's readonly `printf` function stays and runs in place of the builtin, as caller code that can change both. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named refuse` or `... named launch` |
 | 126 | The build's shell cannot prove its start: a record cannot be opened there or a read of it fails before the record's end, or a record differs from the launcher's start in a field, in the count of fields or in a last field that no NUL byte ends, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
-| 127 | The first word is `--build`, the word that starts the build's shell, and the words behind it are not a descriptor number of 10 or more or `-`, with at most one more word | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
+| 127 | The first word is `--build`, the word that starts the build's shell, and the words behind it are not the number of an open descriptor of 10 or more or `-`, with at most one more word | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
 | 127 | The top level's physical path holds a line feed, which the one line that names the binary to the caller's shell cannot carry; the build's shell refuses it ahead of rustup, rustc and Cargo, for a fresh build as well | `tool.sh: the top level's path holds a line feed` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
@@ -3293,7 +3295,7 @@ walk is the directory entry of an `ENTRY`; a hard link to the file under another
 entry. For the first name that is one it prints
 `<WHAT> <FILE> is at <ENTRY>, a file the lane removes at its start; provision it under another name`
 and exits 1, and it exits 3 where a directory does not resolve, a name on the walk cannot be read
-or the walk holds more than 40 links. The QEMU lane starts it ahead of its removal of the thirteen
+or the walk holds more than 40 links. The QEMU lane starts it ahead of its removal of the eighteen
 files of an earlier attempt, first on the inputs file `KESTRIKE_GUEST_INPUTS` names and then on the
 reference the inputs name, each where it is a regular file.
 The word `measured-rows ROWS SHA256` reads `ROWS`, the `native-archive-rows.txt` the ASan lane
@@ -3875,9 +3877,9 @@ no regular file, so a FIFO at a record's name fails the scan where a blocking op
 Two things stay outside the check. The listing and each record reach `/proc` by its path, and
 the records are read behind the listing. A mount over `/proc` so passes from the open of the
 scan's descriptor to the read of the last record, and an unmount or a change of the options at
-`/proc` from the table's read to that read. The scan's check that `/proc` shows the tool's own PID namespace reads
-`self/status` with a blocking open, in `own_view` of `crates/kestrike-tools/src/process.rs`, a
-file that the chaos contract freezes, so a FIFO at that name holds the scan and the drain with it.
+`/proc` from the table's read to that read. The scan's check that `/proc` shows the tool's own PID namespace opens
+`self/status` with `O_NONBLOCK` and `O_NOCTTY` too and refuses an opened entry that is no regular
+file (`viewed` of `crates/kestrike-tools/src/process.rs`), so a FIFO at that name fails the scan.
 The case of a procfs mounted with `hidepid=1` runs a tool that may read every
 record of its namespace, and no case runs a member whose record such a mount refuses. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
