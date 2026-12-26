@@ -2024,7 +2024,9 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let (entries, blocks) = (layout.entries as usize, delta_blocks(&layout));
         let limits = LoadLimits {
             payload_start: 0,
-            payload_end: volume / IO_UNIT as u64 - layout.units,
+            payload_end: (volume / IO_UNIT as u64)
+                .checked_sub(layout.units)
+                .expect("the layout fits the volume"),
             reserve_units: 1,
             slot_count: entries,
             n_max: entries,
@@ -2047,12 +2049,15 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
         let sum = read + entries * WARM_ATTACH_BYTES_AN_ENTRY + 2 * guard + side.used();
-        let room = BUDGET - sum;
+        let room = BUDGET.checked_sub(sum);
+        let room = room.expect("the summed terms fit the start's budget");
         assert!(
             copy(START_COVERAGE_ENTRIES) <= room && room < copy(START_COVERAGE_ENTRIES + 1),
             "{volume} {object}: {room} bytes beside {sum}"
         );
-        let at_the_limit = BUDGET - (sum - 2 * guard + 2 * (1 << 26));
+        let at_the_limit = BUDGET.checked_sub(sum - 2 * guard + 2 * (1 << 26));
+        let at_the_limit =
+            at_the_limit.expect("the terms fit with both guards at the plan's limit");
         assert!(
             copy(START_COVERAGE_ENTRIES) <= at_the_limit,
             "{volume} {object}: {at_the_limit}"
