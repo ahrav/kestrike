@@ -115,6 +115,18 @@ const STATE: &str = "the state directory";
 /// What [`locked`] calls the fixture's device lock directory.
 const DEVICE_LOCKS: &str = "the device lock directory";
 
+/// Puts a directory at the route-step lock's entry of the fixture's device
+/// lock directory, in the place of the entry that a bind of the ENI left
+/// there: a bind of an ENI takes the lock and so makes its entry, a
+/// regular file, and no directory is made where an entry stands. It
+/// answers `Ok` only where the directory stands.
+fn directory_at_the_bind_s_entry(fixture: &Fixture) -> Result<(), io::ErrorKind> {
+    let at = fixture.device_locks().join(ROUTE_STEP_LOCK);
+    fs::remove_file(&at)
+        .and_then(|()| fs::create_dir(&at))
+        .map_err(|error| error.kind())
+}
+
 /// Scripts the fixture's kernel so that a bind of the ENI records two
 /// addresses and the routes [`ROUTES`], whose replay takes two route
 /// batches.
@@ -265,17 +277,14 @@ fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
 /// lock's entry, which no acquisition opens: the entry's type is read on
 /// a pin, and an entry that is no regular file is refused with
 /// `PermissionDenied`. The case removes the entry that its own bind left
-/// there first: a bind of an ENI takes the lock and so makes its entry, a
-/// regular file, and no directory is made where an entry stands.
+/// there first ([`directory_at_the_bind_s_entry`]): a bind of an ENI takes
+/// the lock and so makes its entry.
 #[test]
 fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_of_the_route_read() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
-    let at = fixture.device_locks().join(ROUTE_STEP_LOCK);
-    let entry = fs::remove_file(&at)
-        .and_then(|()| fs::create_dir(&at))
-        .map_err(|error| error.kind());
+    let entry = directory_at_the_bind_s_entry(&fixture);
     let recorded = || fs::read(mappings_path(&fixture.state_dir())).ok();
     let bound = recorded();
     binder.kernel.runs.borrow_mut().clear();
@@ -314,18 +323,15 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
 /// The rename tests whether a route-step lock failure triggers a restore
 /// retry under `eth0`. A second address batch or a retry wait exposes that
 /// retry. The directory that refuses the lock is made behind the removal
-/// of the entry that the case's own bind left: a bind of an ENI takes the
-/// lock and so makes its entry, a regular file, and no directory is made
-/// where an entry stands.
+/// of the entry that the case's own bind left
+/// ([`directory_at_the_bind_s_entry`]): a bind of an ENI takes the lock
+/// and so makes its entry.
 #[test]
 fn a_failed_route_step_acquisition_ends_the_restore_under_a_new_device_name() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
-    let at = fixture.device_locks().join(ROUTE_STEP_LOCK);
-    let entry = fs::remove_file(&at)
-        .and_then(|()| fs::create_dir(&at))
-        .map_err(|error| error.kind());
+    let entry = directory_at_the_bind_s_entry(&fixture);
     let net = fixture.root.join("sys/class/net");
     let (named, renamed) = (net.join("ens6"), net.join("eth0"));
     let rename = {

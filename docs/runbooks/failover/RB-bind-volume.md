@@ -1599,9 +1599,10 @@ What the read does not see:
     another node than that path. Under each cause the line is a refusal: the check had no
     answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
     and where the refusal stays escalate to `{escalation_owner}` with the output.
-  - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading or, where it takes the
-    ENI, for the host's route-step lock, with its locks held, and
-    can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
+  - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
+    can still move the controller. Where it takes the ENI it can also be waiting for the host's route-step lock:
+    the controller of a bind that takes both has moved by then, and the tool can still move the ENI, or return
+    the controller to `nvme`. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
     window in which the host starts no task, through 300 windows of one pass over the process table and 100 ms each
     (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): the waits alone are 30 seconds for a reading and 90 seconds for the
@@ -1621,10 +1622,12 @@ What the read does not see:
     wait for the host's route-step lock, 180 s at the most, comes on top as well. The tool bounds none of the
     three driver writes of a device's move, to `driver_override`, `unbind` and `bind`: each returns when the
     kernel has made it. The ENI's three are made under the route-step lock, so a bind whose write to `unbind`
-    does not return keeps that lock, and each release of another owner on `{bind_host}` then waits its 180 s
-    and fails its `network` step with its record kept. A site sets `{bind_wait}` at or above
+    does not return keeps that lock, and each release of another owner on `{bind_host}` that restores an ENI
+    then waits its 180 s and fails its `network` step with its record kept, as each bind of an ENI by another
+    owner fails that step with its ENI unmoved. A site sets `{bind_wait}` at or above
     the fit of four checks and three waits for the largest table of its
-    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    hosts, and 180 s above that where its binds take the ENI, since a shorter wait escalates a bind that can
+    still answer; the fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
@@ -2126,8 +2129,10 @@ What the read does not see:
     that takes the ENI: the tool could not take the host's route-step lock, the entry `route-step.lock` of the
     device lock directory that the line names, which a bind takes ahead of the ENI's second check and holds
     through the ENI's move. The ENI did not move: the tool wrote no driver attribute for it, `<state>` names it
-    on `ena`, and the tool's record is removed. In a bind that takes the volume too the controller had moved to
-    `vfio-pci` by then, and the tool returned it to `nvme` ahead of this line. Where `<error>` reads
+    on `ena`, and the tool's record is removed; where that removal fails the record stays, and the next bind in
+    the directory refuses with `AlreadyBound`, whose item then holds. In a bind that takes the volume too the
+    controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of this line. Where
+    `<error>` reads
     `its holder kept it past the wait's bound of 180s`, a release, a failed bind's rollback or a bind of an ENI
     by another owner on `{bind_host}` held the lock through the tool's whole wait: once that owner's operator
     confirms that its `kestrike-bind` command returned, run step 2 and this step again, with step 1 from its

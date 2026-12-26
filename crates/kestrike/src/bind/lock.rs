@@ -149,12 +149,16 @@
 //!   A replay keeps the lock for one route read and the route commands
 //!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
-//!   device's state. A bind keeps it for the ENI's second check, one
-//!   round of metadata requests and two `ip` listings inside their own
-//!   bounds, the read of the loaded modules and the three driver writes
-//!   of the move, which the kernel alone bounds: a bind whose unbind does
-//!   not return keeps the lock. A holder that is stopped and not ended
-//!   keeps the lock: while it does, each other owner's replay waits its
+//!   device's state. A bind keeps it for the ENI's second check: one
+//!   round of metadata requests and one pair of `ip` listings inside
+//!   their own bounds, a second round and pair where the metadata's
+//!   listing changed behind the first check, and, on a refusal ahead of
+//!   the listings' end, the reap of each `ip` it then kills, which has no
+//!   bound. It keeps it through the read of the loaded modules and the
+//!   three driver writes of the move, which the kernel alone bounds: a
+//!   bind whose unbind does not return keeps the lock. A holder that is
+//!   stopped and not ended keeps the lock: while it does, each other
+//!   owner's replay waits its
 //!   180 seconds and then fails its `network` step with its record kept,
 //!   and each other owner's bind of an ENI fails that step with the
 //!   interface unmoved.

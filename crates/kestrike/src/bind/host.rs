@@ -39,9 +39,9 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
 /// holds to its return, and so do the runs of a bind's last capture of an
 /// ENI and the driver writes of that ENI's move. An implementation starts
-/// and waits for no other replay of that host from the runs and the
-/// writes it is asked for: that replay would wait for the lock its caller
-/// holds.
+/// and waits for no other replay of that host, and for no other bind of
+/// an ENI on it, from the runs and the writes it is asked for: that
+/// replay or bind would wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///

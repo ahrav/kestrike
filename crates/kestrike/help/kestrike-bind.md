@@ -469,6 +469,8 @@ long. A bind that cannot take that lock, or that has waited for it for
 every driver write of the ENI: its line names `the route-step lock in
 <directory>` ahead of the error, the ENI stays on `ena`, a controller
 that the bind had moved returns to `nvme`, and the record is removed.
+Where that removal fails the record stays, and the next bind in the
+directory refuses with `AlreadyBound`.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -601,9 +603,11 @@ the most in each replay of its network state, prints nothing while it
 waits and keeps its owner lock and its
 device locks that long; a release or a bind that is stopped and has not
 ended
-keeps the lock, and while it does each other owner's release waits its
+keeps the lock, and while it does each other owner's release that
+restores an ENI waits its
 180 seconds and then fails its `network` step with the mappings file
-kept. So the
+kept, and each other owner's bind of an ENI fails that step with the
+ENI on `ena`. So the
 route commands of two owners released at once write over no route the
 other's wrote, where both reach that same entry: a
 release whose `/run/kestrike-bind` is another directory than the other

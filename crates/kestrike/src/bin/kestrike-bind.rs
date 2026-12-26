@@ -31,10 +31,11 @@ use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
 /// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
-/// for the ENI a second time behind the volume's second check and its move, and that check is the longest
-/// part of a bind: three readings of the processes that each wait through up to 300 windows of one pass and
-/// 100 ms, 90 seconds of waiting with the time of 900 passes on top. The token outlasts that check while
-/// its passes average under 3.9 seconds.
+/// for the ENI a second time behind the volume's second check and its move and behind its wait for the
+/// host's route-step lock, 180 seconds at the most. That check is the longest part of a bind: three
+/// readings of the processes that each wait through up to 300 windows of one pass and 100 ms, 90 seconds
+/// of waiting with the time of 900 passes on top. The token outlasts that check and that wait while its
+/// passes average under 3.7 seconds.
 const TOKEN_TTL: u32 = 3600;
 
 /// The usage and requirements `--help` prints.

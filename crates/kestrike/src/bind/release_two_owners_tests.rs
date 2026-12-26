@@ -226,6 +226,12 @@ impl Routes {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a lock request of this process waits on the route-step lock
+    /// of the device locks' directory.
+    fn waits(&self) -> bool {
+        lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true))
+    }
+
     /// Lets go of `held` until the host changes or [`LOOK`] has passed.
     fn looked<'h>(&self, held: MutexGuard<'h, Held>) -> MutexGuard<'h, Held> {
         match self.changed.wait_timeout(held, LOOK) {
@@ -245,8 +251,7 @@ impl Routes {
         held.reads += 1;
         self.changed.notify_all();
         let until = Instant::now() + HELD;
-        let waits = || lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
-        while held.reads < self.readers && held.ended == 0 && !waits() {
+        while held.reads < self.readers && held.ended == 0 && !self.waits() {
             assert!(
                 Instant::now() < until,
                 "the other release neither read its routes, nor ended, nor waited on the route-step lock"
@@ -273,13 +278,12 @@ impl Routes {
     /// the device locks' directory, and returns whether one waits there.
     fn await_an_end_or_a_wait(&self) -> bool {
         let until = Instant::now() + HELD;
-        let waits = || lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
         let mut held = self.held();
         loop {
             if held.ended > 0 {
                 return false;
             }
-            if waits() {
+            if self.waits() {
                 return true;
             }
             assert!(

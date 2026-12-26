@@ -1080,7 +1080,9 @@ impl<K: Kernel> Binder<K> {
     /// ENI holds the lock. A bind that fails to acquire the lock, including
     /// on timeout, answers `Step` naming `network`, ahead of the ENI's
     /// second check and of every driver write for the ENI: it restores a
-    /// controller it moved and removes the record.
+    /// controller it moved and removes the record. Where that removal
+    /// fails the record stays, and the next bind in the directory refuses
+    /// with `AlreadyBound`.
     ///
     /// Each replay of a rollback that restores the ENI waits up to 180
     /// seconds for the host's `RouteStepLock` when another owner's release,
@@ -1365,9 +1367,7 @@ impl<K: Kernel> Binder<K> {
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
-            // ROUTE-STEP: held from ahead of the ENI's last capture to the end of its move, where the guard
-            // drops. No replay of another owner writes a route in between, so none that names an address
-            // of the ENI as its source is written behind the capture and removed with the address.
+            // ROUTE-STEP: held from here to the end of this block, for the invariant this function's doc states.
             let _route_step = self.route_step(&bdf)?;
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
@@ -1830,10 +1830,10 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
-        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
-        // until this replay has returned and each `ip` that writes its routes has exited, and then reads
-        // the routes this replay wrote. Its addresses stand by then: the address batch above runs ahead of
-        // the lock.
+        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here,
+        // and a bind of an ENI by another owner ahead of its last capture, until this replay has returned
+        // and each `ip` that writes its routes has exited. A replay that waited then reads the routes this
+        // replay wrote. Its addresses stand by then: the address batch above runs ahead of the lock.
         let route_step = self.route_step(&binding.eni.bdf)?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
