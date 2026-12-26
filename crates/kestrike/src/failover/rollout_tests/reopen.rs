@@ -951,6 +951,10 @@ struct Halted {
     ids: Vec<ExitOperation>,
 }
 
+fn installed() -> Command {
+    at(EARLY, rollback(A, u64::MAX - 1))
+}
+
 fn alarmed(replaced: &mut Gate, world: &mut World) {
     world.later(1);
     world.inputs.store_alarm = true;
@@ -970,7 +974,7 @@ fn settled() -> Halted {
     world.later(20);
     world.complete(&moved[0]);
     world.later(1_000);
-    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX - 1)]).admitted;
+    let canary = tick(&mut replaced, &mut world, vec![installed()]).admitted;
     assert_eq!(pairs(&canary), [(1, 1)]);
     world.later(20);
     world.complete(&canary[0]);
@@ -991,7 +995,7 @@ fn settled() -> Halted {
 fn abandoned() -> Halted {
     let mut world = solo();
     let mut replaced = gate();
-    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX - 1)]).admitted;
+    let canary = tick(&mut replaced, &mut world, vec![installed()]).admitted;
     assert_eq!(pairs(&canary), [(1, 1)]);
     world.later(20);
     world.complete(&canary[0]);
@@ -1020,7 +1024,7 @@ fn abandoned() -> Halted {
 fn retried_in_place() -> Halted {
     let mut world = solo();
     let mut replaced = gate();
-    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX - 1)]).admitted;
+    let first = tick(&mut replaced, &mut world, vec![installed()]).admitted;
     assert_eq!(pairs(&first), [(1, 1)]);
     world.later(1);
     world.entry(1).exit = exit(first[0].id, resumed());
@@ -1049,7 +1053,7 @@ fn unreleased_canary() -> Halted {
         Ok(())
     );
     world.later(1);
-    let installed = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX - 1)]);
+    let installed = tick(&mut replaced, &mut world, vec![installed()]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     world.later(20);
     world.complete(&second);
@@ -1078,7 +1082,7 @@ fn commands(halted: &Halted) -> Vec<Command> {
         target: release.target,
         until_us,
     };
-    let mut out = vec![resumption()];
+    let mut out = vec![resumption(), installed()];
     let other_policy = Release {
         policy: 2,
         ..halted.release.clone()
@@ -1145,10 +1149,10 @@ fn the_gate_of_a_reopen_answers_each_command_as_the_gate_it_replaces() {
         let name = halted.name;
         for command in commands(&halted) {
             for resumed in [false, true] {
-                let mut sent = vec![command.clone()];
-                if resumed {
-                    sent.insert(0, resumption());
-                }
+                let mut sent = match resumed {
+                    true => vec![resumption(), anew(command.clone())],
+                    false => vec![command.clone()],
+                };
                 let mut standing = halted.replaced.clone();
                 let mut gate = reopened(&halted.replaced, halted.bounds, halted.world.now_us);
                 let (mut left, mut right) = (halted.world.clone(), halted.world.clone());
