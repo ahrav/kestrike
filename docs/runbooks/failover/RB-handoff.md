@@ -587,7 +587,7 @@
   on what it shows fires no row and reads as the blocker `RecordedHolderHold`
   ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)). A failed reread of the arm is a store hold
   ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)): the client reads every failed read
-  `unavailable`. Where the hold's entry reaches a report the readings below this list apply. A gate that took its predecessor's record holds its readings, those against the action included. A gate rebuilt from the controller's log alone holds neither kept reading for an action it restores (`Gate::rebuild` in `failover/rollout/gate.rs`): it releases the action only where it reads condition 2 and condition 6 itself.
+  `unavailable`. Where the hold's entry reaches a report the readings below this list apply. A gate that took its predecessor's record holds its readings, against the action too. A gate rebuilt from the controller's log alone holds neither kept reading for an action it restores (`Gate::rebuild` in `failover/rollout/gate.rs`): it releases the action only where it reads condition 2 and condition 6 itself.
   [RB-wave](RB-wave.md) step 7 governs `Abandon`; target ownership and a matching `exited` do not prove
   the transfer write committed. While the former owner's host is live,
   none of the proofs of RB-wave step 7 holds for this action and the target proof of that `Abandon` reads
@@ -634,7 +634,7 @@
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
   ([RB-wave](RB-wave.md) step 5). On this tree the enrollment is behind `StandbyGate`.
-- **Timeout:** `{wave_progress_us}` for the handoff's action, or its retry ([RB-wave](RB-wave.md) step 3), for the target's
+- **Timeout:** `{wave_progress_us}` for the handoff's action or retry ([RB-wave](RB-wave.md) step 3), for the target's
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
   `failover/rollout/gate.rs`). The request's deadline `{handoff_deadline}` bounds the drain alone: it ended at the
   withdrawal and bounds nothing in this step (`PlannedRequest::deadline_us` in `failover/planned/request.rs`). The
@@ -661,7 +661,7 @@
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}`, escalate as for the takeover without waiting for `progress-unverified`.
+  `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff once enrollment names the former owner standby.
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
