@@ -2355,16 +2355,13 @@ array. A harness writes the form of the third column.
 | An inner array at a free outer index plus a fixed offset above 0, borrowed, then written at index 0, or at a free index through a slice: `let r = &mut a[o].b; r[0] = 1;` where `b` does not start its struct, `&mut a[o][1][..]` or `&mut a[1][o][..]` | The write, where the free outer index is above 0 | The outer element borrowed and the inner array written by index: `let r = &mut a[o]; r.b[0] = 1;`. The outer array in a `Box` or a `Vec` | Open: the report "Write through a pointer into a member array of a symbolically indexed struct element is lost (unsound)", with a draft repair |
 | `copy_from_slice`, `copy_within` or a `fill` of bytes over a free length, `a[..n]` and `a[i..i + 2]` among them, where the elements of `a` are wider than a byte, as a row or a struct is | The write to the last element of `a` that it reaches: all of it where it reaches one | A fixed length: `a[i..][..2].copy_from_slice(&v)`. A loop over the elements. The array in a `Box`, a `Vec` or a field of a struct that is no array element | Repaired on the development branch by commit `d3af488efe80` of 2026-12-14, in no release |
 
-A change that puts a harness over a new write of one of these forms plants,
-once, directly behind the write, the false assertion that the written element
-keeps its old value, and names the run that fails on it in its commit. Where
-that assertion passes, the write is lost and the harness is no proof. The
-harness keeps a `kani::cover!` that the element holds a value other than its
-old one, and the lane's judge refuses a declared cover that is not satisfied.
-Both read the last element written, by its index in `a`, and at a free outer
-index above 0 where the write has one: a read through the borrowed slice can
-return any value, and the write at outer index 0 lands, so each can hide a
-lost write.
+A harness over a new write of one of these forms asserts that the last element
+written reads its new value, and keeps that assertion, which fails where the
+write is lost. Three things would let it pass over a lost write: an `assume` of
+the new value ahead of it, an element that held that value before, and in the
+second form an outer index held at 0. So the harness assumes no new value
+ahead of the assertion, writes a value that can differ from the old one, and
+leaves the outer index free in the second form.
 
 At commit
 `ee71f3e827a326ee03dd28fe56799a175106bfc0` none of the 252 harnesses loses a
