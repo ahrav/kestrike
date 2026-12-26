@@ -222,7 +222,7 @@ fn format_3_of(log: &[u8]) -> Vec<u8> {
     file
 }
 
-fn under_version(log: &[u8], version: u16) -> Vec<u8> {
+pub(in crate::soak) fn under_version(log: &[u8], version: u16) -> Vec<u8> {
     let mut file = log.to_vec();
     file[4..6].copy_from_slice(&version.to_be_bytes());
     let digest = Sha256::digest(&file[..32]);
@@ -371,6 +371,77 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
              record stands))"
         );
     }
+}
+
+#[test]
+fn a_kept_stage_beside_a_watermark_of_an_unread_version_is_refused_with_the_writer_s_step() {
+    let mut seen = Vec::new();
+    for (case, unread, proved, swapped) in [
+        ("staged-unread", true, true, false),
+        ("staged-unproved", true, false, false),
+        ("staged-swapped", true, true, true),
+        ("staged-torn", false, true, false),
+    ] {
+        let state = state(case);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let [watermark, stage, aside] =
+            ["watermark", "watermark.tmp", "aside"].map(|name| state.join(STORE_DIR).join(name));
+        let marks = fs::read(&watermark).unwrap();
+        assert_ne!(
+            marks,
+            Watermark::default().encode().unwrap(),
+            "premise, {case}: the session's watermark holds a mark"
+        );
+        let staging = match proved {
+            true => marks.clone(),
+            false => b"no watermark".to_vec(),
+        };
+        staged(&stage, &staging);
+        let mut planted = under_version(&marks, 4);
+        if !unread {
+            planted.clone_from(&marks);
+            planted[70] ^= 1;
+        }
+        fs::write(&watermark, &planted).unwrap();
+        if swapped {
+            planted.clone_from(&marks);
+            staged(&aside, &marks);
+            let name = watermark.clone();
+            crate::bind::PINNED.set(Some(Box::new(move || {
+                let swap = move || fs::rename(&aside, &name).unwrap();
+                crate::bind::PINNED.set(Some(Box::new(swap)));
+            })));
+        }
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        let pinned = crate::bind::PINNED.take().is_none();
+        let shown = watermark.canonicalize().unwrap();
+        let stand =
+            fs::read(&watermark).unwrap() == planted && fs::read(&stage).unwrap() == staging;
+        drop(lock);
+        remove(&state);
+        let refused = refused.replace(&shown.display().to_string(), "<log>");
+        let directory = shown.parent().unwrap().display().to_string();
+        let refused = refused.replace(&directory, "<store>");
+        seen.push((case, refused, pinned && stand));
+    }
+    let writer = "soak watermark <log>: format version 4, this build reads versions 2 and 3; run the binary that \
+                  wrote it; the log stands as it was written";
+    let kept = "soak watermark: kept the staging entry \"watermark.tmp\" in <store>: its read failed: it holds \
+                marks and the log \"watermark\" beside it does not load: invalid data; see RB-bind-volume step 3";
+    assert_eq!(
+        seen,
+        [
+            ("staged-unread", writer.to_owned(), true),
+            ("staged-unproved", writer.to_owned(), true),
+            ("staged-swapped", writer.to_owned(), true),
+            ("staged-torn", kept.to_owned(), true),
+        ],
+        "(a staged watermark beside a log of version 4: with the log's marks; with bytes the sweep's proof \
+         refuses; with the log's marks, where a log this build reads takes the name behind the sweep's pin \
+         of the log; and the first beside a log torn in a slot. The open's refusal. Whether the name's \
+         last file and the stage hold their bytes)"
+    );
 }
 
 #[test]

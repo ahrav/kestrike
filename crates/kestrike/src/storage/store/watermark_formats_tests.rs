@@ -3418,11 +3418,12 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         let reloaded = log.reload().map_err(told);
         put(&staged, V2);
         let held = std::fs::File::open(&directory).unwrap();
-        let kept: Vec<String> = log
-            .swept(held.as_fd())
-            .iter()
-            .map(ToString::to_string)
+        let swept = log.swept(held.as_fd());
+        let typed: Vec<Option<String>> = (swept.iter())
+            .map(|kept| kept.cause().and_then(UnreadFormat::of))
+            .map(|cause| cause.map(|cause| cause.to_string()))
             .collect();
+        let kept: Vec<String> = swept.iter().map(ToString::to_string).collect();
         let stands = (
             std::fs::read(&path).unwrap() == file,
             std::fs::read(&staged).unwrap() == V2,
@@ -3439,9 +3440,16 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
              it does not load: {text}"
         );
         assert_eq!(
-            (loaded, reloaded, kept, stands),
-            (refused.clone(), refused, vec![report], (true, true)),
-            "(the load, the reload, the sweep's reports, (the log and the stage hold their bytes)): {case}"
+            (loaded, reloaded, kept, typed, stands),
+            (
+                refused.clone(),
+                refused,
+                vec![report],
+                vec![unread.map(str::to_owned)],
+                (true, true)
+            ),
+            "(the load, the reload, the sweep's reports, the unread format each kept entry's cause carries, \
+             (the log and the stage hold their bytes)): {case}"
         );
     }
 }

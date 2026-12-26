@@ -404,13 +404,20 @@ impl KeptStaging {
     }
 
     pub fn misplaced(&self) -> bool {
-        let placement = |cause: &Keeping| match cause {
-            Keeping::Unopened(error) | Keeping::Unexamined(error) => {
-                super::Misplaced::of(error).is_some()
-            }
-            _ => false,
-        };
-        matches!(&self.0, Kept::Entry(_, cause) if placement(cause))
+        let placement = |error: &io::Error| super::Misplaced::of(error).is_some();
+        self.cause().is_some_and(placement)
+    }
+
+    /// When an open, read, or unlink failure causes the sweep to keep an entry, `cause` returns the original
+    /// `io::Error` with its payload intact.
+    pub fn cause(&self) -> Option<&io::Error> {
+        match &self.0 {
+            Kept::Entry(
+                _,
+                Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
+            ) => Some(error),
+            Kept::Entry(..) | Kept::Sweep(_) => None,
+        }
     }
 
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
@@ -432,16 +439,7 @@ impl KeptStaging {
     }
 
     pub fn failed(&self) -> bool {
-        let step = |cause: &Keeping| {
-            matches!(
-                cause,
-                Keeping::Unopened(_) | Keeping::Unexamined(_) | Keeping::Unlinked(_)
-            )
-        };
-        match &self.0 {
-            Kept::Entry(_, cause) => step(cause),
-            Kept::Sweep(_) => true,
-        }
+        matches!(&self.0, Kept::Sweep(_)) || self.cause().is_some()
     }
 }
 

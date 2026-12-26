@@ -1027,15 +1027,18 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
-        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
-            Some(_) => error,
-            None => io::Error::new(
-                error.kind(),
-                format!(
-                    "it holds marks and the log {:?} beside it does not load: {error}",
-                    self.name
-                ),
-            ),
+        let refused = |error: io::Error| {
+            if crate::bind::Misplaced::of(&error).is_some() {
+                return error;
+            }
+            let text = format!(
+                "it holds marks and the log {:?} beside it does not load: {error}",
+                self.name
+            );
+            match UnreadFormat::of(&error) {
+                Some(format) => io::Error::new(error.kind(), Unaccounted(text, format)),
+                None => io::Error::new(error.kind(), text),
+            }
         };
         let owner = owner().map_err(|error| {
             io::Error::new(
@@ -1738,9 +1741,24 @@ pub struct UnreadFormat {
 
 impl UnreadFormat {
     pub fn of(error: &io::Error) -> Option<Self> {
-        error.get_ref()?.downcast_ref::<Self>().copied()
+        let cause = error.get_ref()?;
+        let swept = || Some(&cause.downcast_ref::<Unaccounted>()?.1);
+        cause.downcast_ref::<Self>().or_else(swept).copied()
     }
 }
+
+/// `Unaccounted` pairs the staging sweep's refusal text with the unread format version of the log beside the
+/// staged watermark. [`UnreadFormat::of`] returns that version.
+#[derive(Debug)]
+struct Unaccounted(String, UnreadFormat);
+
+impl std::fmt::Display for Unaccounted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unaccounted {}
 
 // `UnreadFormat::fmt` lists both endpoints of `READS`; consecutive endpoints make that list exhaustive.
 const _: () = assert!(READS.0 + 1 == READS.1);

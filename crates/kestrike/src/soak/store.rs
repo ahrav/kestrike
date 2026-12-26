@@ -1258,6 +1258,18 @@ impl HeldLog {
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
         let kept = log.swept(dir.0.as_fd());
+        let swept = |kept: &KeptStaging| kept.cause().and_then(UnreadFormat::of);
+        let loaded = || match kept.is_empty() {
+            true => None,
+            false => log.load().err().as_ref().and_then(UnreadFormat::of),
+        };
+        if let Some(cause) = kept.iter().find_map(swept).or_else(loaded) {
+            let path = dir.shown().join("watermark");
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                UnreadLog { path, cause },
+            ));
+        }
         if !kept.is_empty() {
             let placed = !kept.iter().any(KeptStaging::misplaced);
             let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);
@@ -1421,10 +1433,13 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 /// for the rest.
 /// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
-    let unread = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
-    if error.get_ref().is_some_and(unread) {
+    let located = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
+    if error.get_ref().is_some_and(located) {
         // A whole watermark with an unread format version requires the binary that wrote it; the log stays intact.
         return Unopened::other(format!("{error}; {WRITER}"));
+    }
+    if UnreadFormat::of(&error).is_some() {
+        return Unopened::other(format!("soak watermark: {error}; {WRITER}"));
     }
     if Misplaced::of(&error).is_some() {
         return Unopened::other(format!("soak watermark: {}", worded(&error)));
@@ -1508,8 +1523,7 @@ fn open_typed(
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
-    let mut log = HeldLog::in_dir(&store.dir)
-        .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
+    let mut log = HeldLog::in_dir(&store.dir).map_err(unopened)?;
     let first = first_run(store, &mut log, HeldLog::seed)?;
     Ok((log, first))
 }
@@ -1524,6 +1538,7 @@ fn first_run<L: WatermarkLog>(
     // always means a lost log, which the client refuses.
     let first = match store.load(&Key::Shard(shard)) {
         Ok(item) => item.is_none(),
+        Err(error) if Misplaced::of(&error).is_some() => return Err(Unopened::unread(&error)),
         Err(error) => {
             return Err(match log.load().map_err(unopened) {
                 Err(logged @ Unopened::Other(_)) => logged,

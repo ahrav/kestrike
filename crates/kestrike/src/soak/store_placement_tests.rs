@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::{first_marks_exchanged, staged, state};
+use super::tests::{first_marks_exchanged, staged, state, under_version};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -247,6 +247,53 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
         marked.ok(),
         Some(true),
         "the log loads its marks once the read succeeds"
+    );
+}
+
+#[test]
+fn an_unread_shard_record_beside_a_watermark_of_an_unread_version_names_the_version_or_a_placement_refusal()
+ {
+    use std::os::fd::AsFd;
+
+    let root = state("log-unread-version");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let unread = under_version(&Watermark::default().encode().unwrap(), 1);
+    staged(&directory.join("watermark"), &unread);
+    staged(&directory.join("shard-1"), b"no whole record");
+    let shown = directory.canonicalize().unwrap().join("watermark");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    let located = seeded(&store).map(|_| "seeded").map_err(class);
+    let mut log = FileLog::in_dir(store.dir.0.as_fd(), "watermark").unwrap();
+    let bare = first_run(&store, &mut log, FileLog::seed).map_err(class);
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unplaced = seeded(&store).map(|_| "seeded").map_err(class);
+    let consumed = crate::bind::UNREAD.take().is_none();
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        consumed,
+        "premise: the shard record's open met the failed mount read"
+    );
+    let version = "format version 1, this build reads versions 2 and 3";
+    assert_eq!(
+        (located, bare),
+        (
+            Err((
+                "other",
+                format!("soak watermark {}: {version}; {WRITER}", shown.display())
+            )),
+            Err(("other", format!("soak watermark: {version}; {WRITER}"))),
+        ),
+        "(the open over the store's own log, a first run over a log that reports the format by its own type)"
+    );
+    let mount = "the mount of the file shard-1 or of its directory could not be read: Input/output error (os \
+                 error 5)";
+    assert_eq!(
+        unplaced,
+        Err(("other", format!("soak store: {mount}; {UNPLACED}"))),
+        "the open where the shard record's mount read fails"
     );
 }
 
