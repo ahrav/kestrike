@@ -19,7 +19,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
 use super::crash::Reused;
-use super::hold::{TRIP, Trip, WRITES};
+use super::hold::{Removed, TRIP, Trip, WRITES};
 use super::instant::Instant;
 use super::reading::{self, Start};
 
@@ -28,14 +28,14 @@ pub(super) struct Met {
     pub(super) kept: bool,
     pub(super) start: u64,
     pub(super) len: u32,
-    pub(super) same: bool,
     pub(super) published: u64,
+    pub(super) removed: Vec<Removed>,
 }
 
-/// `Invalidated` identifies the first `Op::Invalidate` in `pattern.steps()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Invalidated {
-    pub(super) key: u64,
+    pub(super) key: Option<u64>,
+    pub(super) named: String,
     pub(super) version: u64,
     pub(super) sent: bool,
     pub(super) acknowledged: bool,
@@ -106,12 +106,18 @@ pub(super) fn met(
             "{WRITES} states a hold that waited for no publication"
         ));
     };
+    if trip.old == trip.new {
+        return Err(format!(
+            "{TRIP} states one image of the held range ahead of the write and in it: the device held \
+             the write's bytes ahead of the hold"
+        ));
+    }
     Ok(Met {
         kept: trip.kept,
         start: trip.start,
         len: trip.len,
-        same: trip.old == trip.new,
         published,
+        removed: trip.removed,
     })
 }
 
@@ -126,25 +132,26 @@ pub(super) fn ruled(
     (interrupted, point, met): (u64, Instant, Result<Met, String>),
     opening: &Opening,
     (reused, refills): (Option<&Reused>, u64),
-    invalidated: Option<Invalidated>,
+    invalidated: Option<Vec<Invalidated>>,
     (mut report, verdict): (Value, Result<Value, String>),
 ) -> (Value, Result<Value, String>) {
     let hits = reused.map(|reused| (reused.read, reused.exact, reused.missed.len()));
     let held = met.as_ref().ok();
-    let removed = invalidated.as_ref().map(|removed| {
+    let described = |removed: &Invalidated| {
         json!({
             "key": removed.key,
             "version": removed.version,
             "acknowledged": removed.acknowledged,
             "answer": removed.answer,
         })
-    });
+    };
+    let removed =
+        (invalidated.as_ref()).map(|removed| removed.iter().map(described).collect::<Vec<_>>());
     report["point"] = json!({
         "word": point.name(),
         "kept": held.map(|met| met.kept),
         "start": held.map(|met| met.start),
         "len": held.map(|met| met.len),
-        "same": held.map(|met| met.same),
         "published": held.map(|met| met.published),
         "open": opening.open.word(),
         "owed": hits.map(|(read, ..)| read),
@@ -166,11 +173,12 @@ pub(super) fn ruled(
         if let Err(why) = &met {
             return Some(why.clone());
         }
-        if let Some(removed) = invalidated.as_ref().filter(|removed| !removed.sent) {
+        let unasked = |removed: &&Invalidated| !removed.sent;
+        if let Some(removed) = invalidated.iter().flatten().find(unasked) {
             return Some(format!(
-                "the ledger lacks an act ahead of the invalidation of key {}: the held block carries \
-                 no record of that invalidation",
-                removed.key
+                "the held block removes version {} of the key {}, which no invalidation that the \
+                 ledger shows sent asked for",
+                removed.version, removed.named
             ));
         }
         if opening.open != Opened::Warm {

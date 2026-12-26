@@ -3591,6 +3591,7 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             true => Vec::new(),
             false => Trip::prefixes(&held(len)),
         },
+        removed: Vec::new(),
     };
     let whole = stated(Instant::ActivationWrite, 8 * UNIT, UNIT);
     assert_eq!(Trip::parse(&whole.line()), Some(whole.clone()));
@@ -3737,6 +3738,7 @@ fn a_trip_record_s_prefixes_are_exactly_the_shorter_lengths_of_a_landed_hold_s_p
         old: vec![sha256_of(&bytes)],
         new: vec![sha256_of(b"the held write's bytes")],
         prefixes: Trip::prefixes(&bytes),
+        removed: Vec::new(),
     };
     let entries = &landed.prefixes;
     let places: Vec<(u64, u32)> = (entries.iter())
@@ -4367,10 +4369,18 @@ fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
             unheld(&failed[..], Instant::SegmentWrite, Some(4_usize)),
         ]);
     let arena = arena_with(4, whole.len() as u32);
+    let gone = {
+        use crate::storage::recovery::delta::Cause;
+        use crate::storage::recovery::delta_tests::{remove, wide};
+        delta_block(2, &[remove(&wide(0, 40, 1), Cause::Invalidate)], false)
+    };
     let buffers: Vec<_> = (0..whole.len())
         .map(|number| {
             let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-            buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1);
+            match number {
+                9 => buffer.bytes_mut()[..IO_UNIT].copy_from_slice(&gone),
+                _ => buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1),
+            }
             buffer
         })
         .collect();
@@ -4421,4 +4431,158 @@ fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
         }
         case.stopped();
     }
+}
+
+fn delta_block(
+    lsn: u64,
+    records: &[crate::storage::recovery::delta::Record],
+    sealed: bool,
+) -> Vec<u8> {
+    use crate::storage::recovery::delta::Block;
+    use crate::storage::recovery::delta_tests::{packed_as, packed_sectored_at};
+    let block = Block {
+        shard: crate::net::ownership::Shard::new(3).unwrap(),
+        session: (5 << 32) | 2,
+        lsn,
+    };
+    let units = match sealed {
+        false => packed_as(block, records),
+        true => packed_sectored_at(block, 0, records),
+    };
+    assert_eq!(units.len(), 1, "the records fit one block");
+    units[0].to_vec()
+}
+
+#[test]
+fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_removal() {
+    use crate::storage::recovery::delta::{Cause, Record};
+    use crate::storage::recovery::delta_tests::{remove, wide};
+    let (first, second) = (wide(0, 40, 1), wide(1, 44, 1));
+    let gone = remove(&first, Cause::Invalidate);
+    let evicted = remove(&first, Cause::Evict);
+    let removed = super::hold::Removed {
+        key: super::super::cell::tools::hex(&first.key),
+        version: first.version,
+    };
+    let insert = |lsn: u64| Some(delta_block(lsn, &[Record::Insert(second.clone())], false));
+    let published = Some(delta_block(0, &[Record::Insert(first.clone())], false));
+    let ahead = [
+        (8_u64, None),
+        (0, None),
+        (9, None),
+        (40, None),
+        (21, published),
+        (44, None),
+    ];
+    let both = [Record::Insert(second.clone()), gone.clone()];
+    let rows = [
+        (
+            "the last fill's insert alone in a block behind no payload write",
+            vec![
+                (22, insert(1)),
+                (23, insert(2)),
+                (24, Some(delta_block(3, std::slice::from_ref(&gone), false))),
+            ],
+            Some((8_usize, 2_u64)),
+        ),
+        (
+            "an earlier fill's insert behind a slow block",
+            vec![(22, insert(1)), (23, insert(2))],
+            None,
+        ),
+        (
+            "an insert and a removal in one block behind a payload write",
+            vec![(22, Some(delta_block(1, &both, false)))],
+            Some((6, 1)),
+        ),
+        (
+            "a removal in a block of the sealed form",
+            vec![(22, Some(delta_block(0, std::slice::from_ref(&gone), true)))],
+            Some((6, 1)),
+        ),
+        (
+            "an eviction's removal",
+            vec![
+                (22, insert(1)),
+                (23, Some(delta_block(2, &[evicted], false))),
+            ],
+            None,
+        ),
+    ];
+    let arena = arena_with(4, 10);
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (name, behind, at) in rows {
+        for instant in [Instant::InvalidationWrite, Instant::InvalidationLanded] {
+            let order: Vec<_> = ahead.iter().chain(&behind).collect();
+            let buffers: Vec<_> = (order.iter().enumerate())
+                .map(|(number, (_, block))| {
+                    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+                    match block {
+                        Some(block) => buffer.bytes_mut()[..IO_UNIT].copy_from_slice(block),
+                        None => buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1),
+                    }
+                    buffer
+                })
+                .collect();
+            let mut case = pointed(instant);
+            let mut handed = Vec::new();
+            for (number, ((unit, _), buffer)) in order.iter().zip(&buffers).enumerate() {
+                let memory = buffer.range(UNIT as u32).unwrap();
+                // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+                let _ = unsafe {
+                    case.held
+                        .submit_write(token(number as u64 + 1), units(*unit, 1), memory)
+                };
+                handed.extend(case.picked());
+            }
+            handed.extend(case.picked());
+            let lines = case.lines();
+            let hold = lines.last().and_then(|line| line.get("held"));
+            let named = hold.map(|hold| (hold["start"].as_u64(), hold["kept"].as_bool()));
+            let kept = instant == Instant::InvalidationWrite;
+            let expected = at.map(|(at, _)| (Some(order[at].0 * UNIT), Some(kept)));
+            let passed = at.map_or(order.len(), |(at, _)| at) as u64;
+            let passed: Vec<u64> = (1..=passed).collect();
+            if let Some(trip) = case.trip() {
+                assert_eq!(Trip::parse(&trip.line()), Some(trip.clone()), "{name}");
+                let (mut bare, mut short) = (trip.clone(), trip);
+                bare.removed.clear();
+                short.removed[0].key.pop();
+                let lines = [bare.line(), short.line()];
+                assert_eq!(lines.map(|line| Trip::parse(&line)), [None, None], "{name}");
+            }
+            let stated = case.trip().map(|trip| trip.removed);
+            let removed = at.map(|_| vec![removed.clone()]);
+            let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+            let replayed = super::reading::replay(&record).map(|replay| replay.published);
+            let published = Ok(at.map(|(_, published)| published));
+            let parks = (case.parks.get(), u32::from(at.is_some()));
+            seen.push((
+                name,
+                instant.name(),
+                named,
+                handed,
+                parks.0,
+                stated,
+                replayed,
+            ));
+            wanted.push((
+                name,
+                instant.name(),
+                expected,
+                passed,
+                parks.1,
+                removed,
+                published,
+            ));
+            case.stopped();
+            drop(buffers);
+        }
+    }
+    for (seen, wanted) in seen.iter().zip(&wanted) {
+        if seen != wanted {
+            eprintln!("row: {seen:?}\nasked: {wanted:?}");
+        }
+    }
+    assert_eq!(seen, wanted);
 }

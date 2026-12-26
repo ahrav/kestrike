@@ -490,6 +490,8 @@ and `sha256` (the SHA-256 of the first `len` bytes of the piece, as the read at 
 of 4096 bytes has seven entries, and a last piece of 512 bytes has none. For a kept hold `prefixes` is
 empty: the medium still holds what the range held. A park is called only behind this record, so a command
 that prints a line for the hold prints it behind the record.
+Under a point of an invalidation the line also holds `removed`, the removals of the held block, as "The
+point of a crash exercise's kill" states them; under every other instant it holds no such member.
 
 A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`, and ahead of its first
 driver's attach: the hold counts the writes a driver took from its arming on, so a record whose driver is
@@ -1169,7 +1171,10 @@ A crash exercise names a point of the owner's own writes with `KESTRIKE_CELL_POI
 variable on both starts of the cycle and on `fill`, and leaves `KESTRIKE_CELL_INSTANT` unset. The commands
 read it under either arm. One cycle is `prepare`, `start`, `fill`, `kill`, the host's restart on a host with
 no IOMMU, `start`, `reuse`, `check` and `stop`. `fill` is run until its `INSTANT` line stands on its output,
-and `kill` is started then; `fill` ends with 0 once the kill ends its channel.
+and `kill` is started then. At eight points the hold comes under an act of the pattern, and `fill` ends
+with 0 once the kill ends its channel. At `checkpoint-write` and `checkpoint-landed` the hold comes a
+ceiling or two behind the pattern's last act: `fill` has sent every act, waits for the hold, and ends with
+0 at its `INSTANT` line, ahead of the kill.
 
 | Variable | Value |
 | --- | --- |
@@ -1178,6 +1183,11 @@ and `kill` is started then; `fill` ends with 0 once the kill ends its channel.
 A root slot is no point. The cache writes a root slot at a cold open's RESET or format alone, ahead of the
 tenure's first payload write, so no kill behind a publication meets one. `root-slot-write` and
 `root-slot-landed` stay words of `KESTRIKE_CELL_INSTANT`.
+
+A cycle is the variable's that armed it. The `armed` line of `cell-writes` states whether a point armed
+the hold. A later start or owner that names the other variable than that line states exits 2, though the
+word is the same. The check of `gated::commands` under `KESTRIKE_CELL_INSTANT` reads `check:reading` for a
+cycle that a point armed: it takes that record as one that does not replay.
 
 **The hold.** A start under a point arms the writes record's hold as a start under a state does: one hold a
 tenure, by the recording wrapper, with `cell-writes`, `cell-trip` and the mark as "The hold and the trip
@@ -1194,11 +1204,20 @@ names among the writes a driver takes behind it:
 | `header-write`, `header-landed` | the first payload write that starts below the payload write before it |
 | `suffix-write`, `suffix-landed` | the first write of one unit inside the delta region behind a payload write |
 | `checkpoint-write`, `checkpoint-landed` | the first write inside the checkpoint slots, where a write inside the slots completed whole ahead of the first publication |
-| `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region with no payload write between it and the write into the delta region before it: the block that carries an invalidation's removal |
+| `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region whose block carries an invalidation's removal |
 
 The record's `armed` line states such a hold with a fourth member, `"behind":"publication"`. A replay holds
 the hold to this rule by the record's `write` and `completed` lines in their order, and a record whose hold
 has no publication ahead of it does not replay.
+
+An invalidation's point is told by the block and not by the order of the writes. The suffix log has one
+block write outstanding at a time and a fill is acknowledged ahead of its block, so a fill's insert can
+stand in a block that follows no payload write. The wrapper reads the block it has in hand with the
+cache's own decoder and takes it where a record that stands whole in it is a removal whose cause is an
+invalidation. A block of inserts alone, a removal of an eviction or an expiry, and bytes that are no delta
+block pass on. The trip record of such a hold states `removed`: for each such removal of the block its
+`key`, 64 hexadecimal digits, and its `version`. The replay holds this hold to its region and to a
+publication ahead of it; the ranges of the blocks that passed ahead of it do not show what they carried.
 
 A fill of a class no longer than the shape's buffer, 16,384 bytes by default, is one write command, which
 holds its header. Behind the first publication `segment-*` holds that write where the next fill is of such
@@ -1239,7 +1258,8 @@ and two of each point of an invalidation:
 The key answered a miss behind both invalidation points, in three runs of each.
 
 **The fill.** `fill` holds the point to the last start's `cell-armed.<ordinal>`, sends the pattern and
-waits for `cell-trip`. Once the trip record stands confirmed and states the last start, by its ordinal and
+waits for `cell-trip`. A `fill` whose point is another than the last start's, or that names a point or
+none where the start named none or a point, exits 2 with `KESTRIKE_CELL_POINT` named. Once the trip record stands confirmed and states the last start, by its ordinal and
 its start record's digest, and the point, `fill` prints `HELD` with the trip record's line and `INSTANT`
 with the point's word. A trip record of another start or point exits 1.
 
@@ -1252,7 +1272,13 @@ first of these:
 - `cell-writes` does not replay for the judged start, states another start or state than the interrupted
   start and its point, or states a hold that waited for no publication; no `cell-trip` stands, or it is
   unconfirmed, of another tenure than `cell-writes` or of another hold than the record's last line;
-- at an invalidation's point, the ledger lacks an act of the pattern ahead of its first invalidation;
+- `cell-trip` states one image for the held range ahead of the write and in it: the device held the
+  write's bytes ahead of the hold, so the two ends of the write read alike. A payload's bytes follow from
+  the seed, the key, the version and the length, and a placement repeats, so a later cycle on one volume
+  takes another seed or a payload range that was cleared;
+- at an invalidation's point, `cell-trip` states a removal that no INVALIDATE which the ledger shows sent
+  asked for: among the pattern's acts up to the first one the ledger lacks, none invalidates that key at
+  or above that version;
 - the judged open is cold or refused;
 - no reuse record of the judged start stands;
 - the ledger holds another count of rows under the judged start's session than the reuse record's exact
@@ -1260,12 +1286,14 @@ first of these:
 - the reuse read no exact hit.
 
 A key that misses fails nothing: a point's session owes no fill. The report gains the member `point`:
-`word`, `kept`, `start`, `len`, `same` (the trip record's two images are one), `published` (the count of
-the publications ahead of the hold), `open`, `owed` (the keys the reuse read, those whose last ledger row is
-a fill), `hit`, `missing` and `invalidated`. At an invalidation's point `invalidated` states the pattern's
-first invalidation: `key`, `version`, `acknowledged` (the ledger holds its row) and `answer` (`miss` or
-`hit`, the check's first read of the key). Where it was acknowledged, a hit at a covered version is
-`check:2`; where it was not, either answer passes.
+`word`, `kept`, `start`, `len`, `published` (the count of the publications ahead of the hold), `open`,
+`owed` (the keys the reuse read, those whose last ledger row is a fill), `hit`, `missing` and
+`invalidated`. At an invalidation's point `invalidated` lists each removal that `cell-trip` states for the
+held block: `key` (the pattern's key of the removed bytes, null where the pattern has none), `version` (the
+removed version), `acknowledged` (the ledger holds the row of an INVALIDATE of that key at or above that
+version) and `answer` (`miss` or `hit`, the check's first read of the key, null where it read none). Where
+the INVALIDATE was acknowledged, a hit at a covered version is `check:2`; where it was not, either answer
+passes.
 
 A pass shows that a process was killed while the device kept its power, and that the next start opened
 warm and answered a recovered key with its bytes. It shows no torn command, no lost device cache and no

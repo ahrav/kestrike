@@ -183,6 +183,13 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
         while waits() && begun.elapsed() < SPAN {
             std::thread::sleep(Duration::from_millis(1));
         }
+        let ends = matches!(
+            instant.point(),
+            Some(State::CheckpointWrite | State::CheckpointLanded)
+        );
+        while ends && !returned.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
         kill.store(true, Ordering::Release);
         (fill.join().unwrap(), live)
@@ -306,6 +313,12 @@ fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over<W: Made
         assert_eq!(lines, relayed, "{name}");
         let written = cycle.ledger();
         let acked = filled(&written).len() as u64;
+        let ended = name.starts_with("checkpoint");
+        assert_eq!(first.live, !ended, "{name}: the fill at the kill");
+        if ended {
+            let acts = cycle.acts.steps().count();
+            assert_eq!(written.lines.len(), acts, "{name}: every act");
+        }
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
@@ -345,6 +358,12 @@ fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over<W: Made
         let act = cycle.acts.steps().nth(at).unwrap();
         assert!(written.lines.len() >= at, "{name}: {written:?}");
         let named = json!([act.key, act.version, written.lines.len() > at]);
+        assert_eq!(
+            removed.as_array().map(Vec::len),
+            Some(1),
+            "{name}: {removed}"
+        );
+        let removed = &removed[0];
         let members = ["key", "version", "acknowledged"].map(|member| removed[member].clone());
         assert_eq!(json!(members), named, "{name}: {removed}");
         let answer = removed["answer"].as_str();
@@ -436,6 +455,9 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         let mut other = stated.clone();
         other.of.instant = State::HeaderWrite;
         reasons.push(("another point", planted(dir, TRIP, &other.line(), exercise)));
+        let mut one = stated.clone();
+        one.old = one.new.clone();
+        reasons.push(("one image", planted(dir, TRIP, &one.line(), exercise)));
         let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
         let bare = unpublished(&writes, regions);
         reasons.push(("no publication", planted(dir, WRITES, &bare, exercise)));
@@ -467,6 +489,7 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         ("no trip", "no cell-trip stands"),
         ("another start", "cell-trip is of another tenure"),
         ("another point", "cell-trip is of another tenure"),
+        ("one image", "one image of the held range"),
         ("no publication", "behind a publication"),
         ("another armed point", "was armed with header-write"),
         ("clean stop", "stands behind no interrupted start"),
@@ -585,6 +608,12 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
         });
         passed(exercise);
         let dir = exercise.base.state.as_path();
+        let described = &report_in(dir)["point"]["invalidated"];
+        let removal = json!([{ "key": gone.key, "version": gone.version, "acknowledged": true, "answer": "miss" }]);
+        assert_eq!(
+            *described, removal,
+            "the acknowledged invalidation of the held removal"
+        );
         std::fs::rename(dir.join(TRIP), dir.join("aside")).unwrap();
         let ahead = failed_with(exercise, |request, replied| match replied {
             Replied::Hit {
@@ -689,7 +718,7 @@ fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_t
     });
     assert_eq!((second.open, reused), (Opened::Warm, 0));
     assert!(
-        why.contains("the ledger lacks an act ahead of the invalidation"),
+        why.contains("no invalidation that the ledger shows sent asked for"),
         "{why}"
     );
 }
@@ -740,6 +769,7 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         old: vec![digest.clone()],
         new: vec![digest],
         prefixes: Vec::new(),
+        removed: Vec::new(),
     };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     assert_eq!(held(1, point), Ok(Some(trip.line())));
@@ -757,6 +787,112 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
 }
 
 #[test]
+fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal()
+ {
+    an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Doubled>();
+}
+
+fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over<
+    W: Made,
+>() {
+    let point = State::InvalidationWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed::<W>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let invalidations = (cycle.acts.steps()).filter(|act| act.op == Op::Invalidate);
+    let [gone, later] = invalidations.take(2).collect::<Vec<_>>()[..] else {
+        panic!("the pattern invalidates two keys");
+    };
+    let keyed = |key: u64| format!("63656c6c2d6b6579{}{key:016x}", "0".repeat(32));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let dir = exercise.base.state.as_path();
+    let (second, reasons) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        assert_eq!(reuse(exercise), 0);
+        let trip = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        let stated = Trip::parse(&trip).expect("the trip record");
+        let held = [hold::Removed {
+            key: keyed(gone.key),
+            version: gone.version,
+        }];
+        assert_eq!(stated.removed, held, "the removal of the pattern's first");
+        passed(exercise);
+        let plants = [
+            (keyed(u64::MAX), gone.version),
+            (keyed(later.key), later.version),
+            (keyed(gone.key), gone.version + 1),
+        ];
+        plants.map(|(key, version)| {
+            let mut other = stated.clone();
+            other.removed = vec![hold::Removed { key, version }];
+            let why = planted(dir, TRIP, &other.line(), exercise);
+            (why, report_in(dir)["point"]["invalidated"].clone())
+        })
+    });
+    assert_eq!(second.open, Opened::Warm);
+    let described = [
+        json!([{ "key": null, "version": gone.version, "acknowledged": false, "answer": null }]),
+        json!([{ "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" }]),
+        json!([{ "key": gone.key, "version": gone.version + 1, "acknowledged": false, "answer": "miss" }]),
+    ];
+    for ((why, invalidated), described) in reasons.into_iter().zip(described) {
+        assert!(why.contains("asked for"), "{why}");
+        assert_eq!(
+            invalidated, described,
+            "the report describes the held removal"
+        );
+    }
+}
+
+#[test]
+fn a_fill_whose_point_is_not_the_last_start_s_names_the_point_s_variable() {
+    let (segment, header) = (State::SegmentWrite, State::HeaderWrite);
+    let payload = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let suffix = Given {
+        instant: Some(Instant::SuffixWrite),
+        ..Given::default()
+    };
+    let rows = [
+        (
+            Some(given(segment)),
+            Given::default(),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (
+            Some(given(segment)),
+            given(header),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (None, given(segment), Some("KESTRIKE_CELL_POINT")),
+        (Some(payload), given(segment), Some("KESTRIKE_CELL_POINT")),
+        (Some(given(segment)), payload, Some("KESTRIKE_CELL_POINT")),
+        (Some(payload), suffix, Some("KESTRIKE_CELL_INSTANT")),
+        (Some(given(segment)), given(segment), None),
+        (Some(payload), payload, None),
+    ];
+    for (started, filled, named) in rows {
+        let cycle = Cycle::new();
+        cycle.started(1, &started.unwrap_or_default());
+        let armed = Armed::read(cycle.dir(), cycle.base(), 1).unwrap();
+        assert_eq!(armed.is_some(), started.is_some(), "{started:?}");
+        let refused = super::super::crash::armed_as(&filled, armed.as_ref()).err();
+        let variable = refused.as_deref().and_then(|why| why.split(':').next());
+        assert_eq!(variable, named, "{started:?} and {filled:?}: {refused:?}");
+        let standing = "KESTRIKE_CELL_INSTANT: the last start was armed with another instant or \
+                        stream, or with none";
+        if named == Some("KESTRIKE_CELL_INSTANT") {
+            assert_eq!(refused.as_deref(), Some(standing));
+        }
+    }
+}
+
+#[test]
 fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_reaches() {
     use super::super::owner_reach_tests::Alone;
     use crate::bind::DeviceKind;
@@ -764,9 +900,9 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         let _reached = super::super::owner_tests::reached_by_one_host(kind);
         a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over::<Alone>();
         a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over::<Alone>();
-        a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over::<Alone>();
         a_point_s_check_is_no_result_where_every_key_is_missing_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Alone>();
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
+        an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Alone>();
     }
 }

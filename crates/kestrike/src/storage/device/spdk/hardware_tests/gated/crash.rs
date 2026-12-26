@@ -110,14 +110,15 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
 use super::super::cell::measure::{clock_us, inside, marked, tagged};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
-use super::super::cell::tools::{Clock, Printed};
+use super::super::cell::tools::{Clock, Printed, hex};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::hold::Removed;
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
@@ -582,6 +583,31 @@ pub(crate) fn filling<C: Call>(
     filling_with(exercise, owner, given, connect, (clock, pause), out, system)
 }
 
+fn worded(given: &Given, armed: Option<&Armed>) -> String {
+    let pointed = |instant: Instant| instant.point().is_some();
+    let armed = armed.map(|armed| armed.instant);
+    match given.instant.is_some_and(pointed) || armed.is_some_and(pointed) {
+        true => Reader::name(instants::POINT),
+        false => Reader::name(instants::INSTANT),
+    }
+}
+
+pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), String> {
+    let same = match armed {
+        None => given.instant.is_none(),
+        Some(armed) => armed.holds(given),
+    };
+    if same {
+        return Ok(());
+    }
+    let name = worded(given, armed);
+    let other = match name == Reader::name(instants::POINT) {
+        true => "another point, with an instant or with none",
+        false => "another instant or stream, or with none",
+    };
+    Err(format!("{name}: the last start was armed with {other}"))
+}
+
 /// `Spawner` starts the fill's watcher on a thread of the fill's scope, or returns the system's refusal.
 type Spawner =
     for<'s> fn(
@@ -623,22 +649,15 @@ pub(super) fn filling_with<C: Call>(
         Ok(armed) => armed,
         Err(why) => return usage(&why),
     };
-    let same = match &armed {
-        None => given.instant.is_none(),
-        Some(armed) => armed.holds(given),
-    };
-    if !same {
-        let name = Reader::name(instants::INSTANT);
-        return usage(&format!(
-            "{name}: the last start was armed with another instant or stream, or with none"
-        ));
+    if let Err(why) = armed_as(given, armed.as_ref()) {
+        return usage(&why);
     }
     let behind_earlier = match instants::earlier(dir, base, last) {
         Ok(earlier) => earlier.is_some(),
         Err(why) => return usage(&why),
     };
     if behind_earlier && given.instant.is_some_and(Instant::held) {
-        let name = Reader::name(instants::INSTANT);
+        let name = worded(given, armed.as_ref());
         return usage(&format!(
             "{name}: start {last} stands behind an earlier start of the cycle and arms no hold"
         ));
@@ -2617,9 +2636,10 @@ fn judged(
                 let judged = |line: &&Line| Some(line.session) == opening.session;
                 let refills = ledger.lines.iter().filter(judged).count() as u64;
                 let removal = [State::InvalidationWrite, State::InvalidationLanded];
-                let invalidated = (removal.contains(&point))
-                    .then(|| invalidated(&pattern, ledger, reads))
-                    .flatten();
+                let described =
+                    |met: &super::point::Met| invalidated(&pattern, ledger, reads, &met.removed);
+                let invalidated = (met.as_ref().ok()).filter(|_| removal.contains(&point));
+                let invalidated = invalidated.map(described);
                 super::point::ruled(
                     (latest.ordinal, point, met),
                     &opening,
@@ -2656,31 +2676,44 @@ fn judged(
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
-/// `invalidated` reads the pattern's first invalidation against `ledger` and the standing check's `reads`.
 fn invalidated(
     pattern: &Pattern,
     ledger: &Ledger,
     reads: &Reads,
-) -> Option<super::point::Invalidated> {
-    let at = pattern.steps().position(|act| act.op == Op::Invalidate)?;
-    let act = pattern.steps().nth(at)?;
+    removed: &[Removed],
+) -> Vec<super::point::Invalidated> {
     let lacking = unwritten(pattern, ledger)
         .and_then(|lacking| pattern.steps().position(|step| step == lacking));
-    let answer = match (
-        reads.missed.contains(&act.key),
-        reads.hit.contains(&act.key),
-    ) {
-        (true, _) => Some("miss"),
-        (false, true) => Some("hit"),
-        (false, false) => None,
+    let described = |removal: &Removed| {
+        let named = |key: u64| hex(&key_bytes(key)) == removal.key;
+        let key = pattern.steps().map(|act| act.key).find(|key| named(*key));
+        let asked: Vec<usize> = (pattern.steps().enumerate())
+            .filter(|(_, act)| act.op == Op::Invalidate && named(act.key))
+            .filter(|(_, act)| removal.version <= act.version)
+            .map(|(at, _)| at)
+            .collect();
+        let ahead = |within: bool| {
+            let reached = |at: &usize| {
+                lacking.is_none_or(|lacking| *at < lacking || within && *at == lacking)
+            };
+            asked.iter().any(reached)
+        };
+        let read = |key: &u64| (reads.missed.contains(key), reads.hit.contains(key));
+        let answer = match key.as_ref().map(read) {
+            Some((true, _)) => Some("miss"),
+            Some((false, true)) => Some("hit"),
+            Some((false, false)) | None => None,
+        };
+        super::point::Invalidated {
+            key,
+            named: removal.key.clone(),
+            version: removal.version,
+            sent: ahead(true),
+            acknowledged: ahead(false),
+            answer,
+        }
     };
-    Some(super::point::Invalidated {
-        key: act.key,
-        version: act.version,
-        sent: lacking.is_none_or(|lacking| lacking >= at),
-        acknowledged: lacking.is_none_or(|lacking| lacking > at),
-        answer,
-    })
+    removed.iter().map(described).collect()
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger

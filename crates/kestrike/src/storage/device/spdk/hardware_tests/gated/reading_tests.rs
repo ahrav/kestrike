@@ -8452,6 +8452,15 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// does a fill that ends short with no hold standing: a fill ends short only where the park raised the
 /// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
+    hung_by(setup, rig, instant, (armed, false))
+}
+
+fn hung_by(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    instant: Instant,
+    (armed, pointed): (bool, bool),
+) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
     rig.media.borrow_mut()[({ sized.layout.units } * UNIT) as usize..].fill(OLD);
@@ -8488,6 +8497,9 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             raised.store(true, Ordering::Release);
         });
         let ticked = Rc::clone(&devices);
+        if pointed {
+            writes.pointed();
+        }
         let hold = writes.arm(&sized.layout, park).expect("a record's hold");
         hold.turn = Box::new(move || {
             (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
@@ -8862,6 +8874,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         old,
         new,
         prefixes: Vec::new(),
+        removed: Vec::new(),
     }
 }
 
@@ -11448,4 +11461,48 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
     held_under(dir, header, &lines, (one, &unit, &pieces_of(0x70, 2)));
     let mixed = laid(&[&piece(0x11), &stood[..PIECE], &flying[PIECE..]]);
     assert_eq!(read(&mixed), (vec!["torn", "old"], stored), "a mix across");
+}
+
+#[test]
+fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_armed_it() {
+    let instant = Instant::SuffixWrite;
+    let named = |variable: &'static str| {
+        move |name: &str| (name == variable).then(|| OsString::from(instant.name()))
+    };
+    let (by_point, by_state) = (named("KESTRIKE_CELL_POINT"), named("KESTRIKE_CELL_INSTANT"));
+    for pointed in [true, false] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let hung = hung_by(&setup, &mut rig, instant, (true, pointed));
+        let dir = setup.state.as_path();
+        let at_park = (hung.at_park).unwrap_or_else(|| panic!("{:?}", hung.tenured));
+        restarted(dir);
+        let (scratch, cell) = (Scratch::new(), passing_cell());
+        let host = hosted(&scratch);
+        let node = prebind(&host, &at_park.medium, Fault::None);
+        bound(&setup, &scratch, &host, Some(node));
+        let report = standing(dir).unwrap().expect("the start's report");
+        let replay = reading::record(dir, &start(2), u64::MAX).unwrap();
+        assert_eq!(replay.published.is_some(), pointed, "the arming's line");
+        let whole = report.verdict(&start(2), dir, &replay);
+        assert_eq!(whole, None, "the reading stands whole: {report:?}");
+        let (result, _) = checked_at(dir, instant, &cell);
+        let printed = match pointed {
+            true => (false, "check:reading"),
+            false => (true, "Warm"),
+        };
+        assert_eq!(verdict(&result), printed, "armed by a point: {pointed}");
+        let later = Ok(Armed::Later(instant, 1));
+        let arms = |var: super::super::cell::commands::Var<'_>| {
+            super::commands::arms(var, dir, (RUN, CYCLE))
+        };
+        let (own, other) = match pointed {
+            true => (arms(&by_point), arms(&by_state)),
+            false => (arms(&by_state), arms(&by_point)),
+        };
+        assert_eq!(own, later, "armed by a point: {pointed}");
+        let refused = other.unwrap_err();
+        assert!(refused.contains("both starts of a cycle"), "{refused}");
+    }
 }

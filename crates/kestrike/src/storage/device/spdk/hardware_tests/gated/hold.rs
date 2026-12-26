@@ -111,7 +111,7 @@ use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::said;
 use super::super::cell::state;
-use super::super::cell::tools::sha256_of;
+use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
 use super::owner::{Gated, Inside, Tenured};
@@ -121,7 +121,10 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
 };
+use crate::net::ownership::Shard;
 use crate::storage::device::{BlockWrite, ReadShare};
+use crate::storage::record::{Crc32c, HeaderMismatch, framing};
+use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
@@ -333,6 +336,18 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     Header::of(&bytes)
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+}
+
+pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
+    let second = read.as_deref().and_then(|bytes| {
+        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
+        lines.next()?.strip_suffix(b"\n")
+    });
+    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    let armed = armed.as_ref().and_then(super::reading::armed_by);
+    Ok(armed.map(|(_, _, behind)| behind))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
@@ -751,6 +766,64 @@ pub(crate) struct Trip {
     /// For a landed hold, `prefixes` stores a digest for each shorter prefix of each piece read at the
     /// hold. For a kept hold, `prefixes` stays empty because the medium retains the range's contents.
     pub(crate) prefixes: Vec<Prefix>,
+    pub(crate) removed: Vec<Removed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Removed {
+    pub(crate) key: String,
+    pub(crate) version: u64,
+}
+
+fn removes(instant: Instant) -> bool {
+    matches!(
+        instant,
+        Instant::InvalidationWrite | Instant::InvalidationLanded
+    )
+}
+
+fn removals(unit: &[u8]) -> Vec<Removed> {
+    let Some((key, session, ..)) = framing(unit) else {
+        return Vec::new();
+    };
+    let named = u32::from_be_bytes([key[8], key[9], key[10], key[11]]);
+    let Some(shard) = Shard::new(named) else {
+        return Vec::new();
+    };
+    let write = match key {
+        key if key == delta::key(shard) => BlockWrite::Atomic,
+        key if key == delta::sectored_key(shard) => BlockWrite::Sealed,
+        _ => return Vec::new(),
+    };
+    let crc = Crc32c::detect();
+    let block = |lsn| Block {
+        shard,
+        session,
+        lsn,
+    };
+    let (mut first, mut again) = (unit.to_vec(), unit.to_vec());
+    let parts = match delta::open(crc, write, block(0), session, &mut first, Vec::new()) {
+        Ok(parts) => parts,
+        Err(BlockHole::Header(HeaderMismatch::Allocation { found, .. })) => {
+            let Ok(parts) = delta::open(crc, write, block(found), session, &mut again, Vec::new())
+            else {
+                return Vec::new();
+            };
+            parts
+        }
+        Err(_) => return Vec::new(),
+    };
+    let removed = |(head, body): &delta::Part<'_>| match Record::decode(head.kind, body)? {
+        Record::Remove {
+            identity,
+            cause: Cause::Invalidate,
+        } => Some(Removed {
+            key: hex(&identity.key),
+            version: identity.version,
+        }),
+        _ => None,
+    };
+    parts.iter().filter_map(removed).collect()
 }
 
 impl Trip {
@@ -762,7 +835,7 @@ impl Trip {
             json!({ "offset": offset, "len": len, "sha256": prefix.sha256 })
         };
         let prefixes: Vec<Value> = self.prefixes.iter().map(prefix).collect();
-        let value = json!({
+        let mut value = json!({
             "record": TRIP,
             "form": TRIP_FORM,
             "run": of.run,
@@ -779,6 +852,11 @@ impl Trip {
             "new": self.new,
             "prefixes": prefixes,
         });
+        if removes(of.instant) {
+            let removed =
+                |removed: &Removed| json!({ "key": removed.key, "version": removed.version });
+            value["removed"] = self.removed.iter().map(removed).collect();
+        }
         format!("{value}\n")
     }
 
@@ -830,17 +908,34 @@ impl Trip {
             })
         };
         let prefixes = value["prefixes"].as_array()?.iter().map(prefix);
+        let removed = |entry: &Value| -> Option<Removed> {
+            let entry = entry.as_object().filter(|entry| entry.len() == 2)?;
+            let key = entry.get("key")?.as_str()?;
+            Some(Removed {
+                key: digest_formed(key).then(|| key.to_owned())?,
+                version: entry.get("version")?.as_u64()?,
+            })
+        };
+        let of = Header::stated(&value)?;
+        let removed = match removes(of.instant) {
+            true => {
+                (value["removed"].as_array()?.iter().map(removed)).collect::<Option<Vec<_>>>()?
+            }
+            false => Vec::new(),
+        };
         let trip = Self {
-            of: Header::stated(&value)?,
+            of,
             kept: value["kept"].as_bool()?,
             start: value["start"].as_u64()?,
             len: u32::try_from(value["len"].as_u64()?).ok()?,
             old: digests(&value["old"])?,
             new: digests(&value["new"])?,
             prefixes: prefixes.collect::<Option<_>>()?,
+            removed,
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
+        let whole = whole && trip.removed.is_empty() != removes(trip.of.instant);
         // The range is one a device command names, of the shape of the state's write.
         let ranged = DeviceRange::new(trip.start, trip.len).is_ok();
         let whole = whole && ranged && shaped(trip.of.instant, (trip.start, trip.len));
@@ -1409,8 +1504,7 @@ impl Hold {
                 end <= self.delta && behind.is_some_and(|behind| behind.captured)
             }
             Instant::InvalidationWrite | Instant::InvalidationLanded => {
-                (start >= self.delta && end <= self.payload)
-                    && behind.is_some_and(|behind| !behind.fed)
+                start >= self.delta && end <= self.payload
             }
         };
         named && shaped(self.of.instant, range)
@@ -1562,7 +1656,7 @@ pub(crate) fn publications(
     for (_, submitted, write) in events {
         if !submitted {
             hold.landed(write.range, write.whole);
-        } else if hold.takes(write.range) {
+        } else if hold.takes(write.range) && !removes(of.instant) {
             return None;
         } else {
             hold.passed(write.range);
@@ -1861,6 +1955,21 @@ impl<D: Disk> HoldAt<D> {
             return false;
         };
         let range = (device.start(), device.byte_len());
+        let removed = match removes(hold.of.instant) {
+            true => {
+                let len = memory.byte_len() as usize;
+                // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
+                // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
+                // slice ends with this arm, before the inner driver receives the range.
+                let block = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+                removals(block)
+            }
+            false => Vec::new(),
+        };
+        if removes(hold.of.instant) && removed.is_empty() {
+            self.writes.borrow_mut().hold = Some(hold);
+            return false;
+        }
         if let Some(why) = hold.void {
             // The regions are not the tenure's: the write may be none the instant names.
             self.unheld(hold.of.instant, range, why);
@@ -1911,6 +2020,7 @@ impl<D: Disk> HoldAt<D> {
             old,
             new,
             prefixes,
+            removed,
         };
         // The trip record's readers take a record's text of the state directory, and no line of the
         // tenure's records passes the record's own bound: a hold whose trip record no reader could read
