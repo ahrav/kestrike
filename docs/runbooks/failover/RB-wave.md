@@ -340,7 +340,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   identity than its standing move, refuses the rebuild, as does a list that takes the gate past 4,096 hosts with
   a move or an ended identity. The two commands and the read of the list go through the controller's command path (Required access).
 - `Held` rechecks its input each tick and clears by itself once the input clears (warm-up `rebuilding`, `store`,
-  `control-plane`, `hosts`, `enrolling`). `store` beside a standing move outside the gate is the one exception:
+  `control-plane`, `hosts`, `enrolling`). `operator-hold` stands until the operator's zone hold is cleared (step 4). `store` beside a standing move outside the gate is the other exception:
   it holds while a move stands and the view holds no verified inventory of the zone's shard records, and it
   clears at the `HostMoved` of each standing move. An expired authorization (`authorization`) clears only when the
   controller supplies a current one. `moved` holds while the canary's shard record names another owner or
@@ -609,7 +609,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   reach on the stored shard records as well ([reading a store record](README.md#reading-a-store-record)), and
   escalate the same way a host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists
   no row, and send no `Start` for that host's color until `{escalation_owner}` answers.
-  `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
+  `holds.operator` is an input of the gate, which holds on it (`operator-hold`, step 4), and `complete.reports` is none; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
   A retained format-4 shard record of single reach at attempt zero that carries a pending or committed label: do
   not start, and escalate to `{escalation_owner}` with the record. No read of that record succeeds under a build
@@ -789,7 +789,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   lies outside the target's declared shard record write range, and the read of the shard records counts for a
   send only where each such write admitted before the hold had ended before that read. A reader of the zone is
   a build that runs or can be started on a host of the zone, the build of this zone's reconciler service or a
-  reconciler executable its deployment can start. A write has ended once the store shows its commit or its
+  reconciler executable its deployment can start. The hold's two parts on formats 5 to 7 read the target's
+  declared shard record write range alone: the part on runs stands only where that range ends below 7, and the
+  part on writes stops no write of a format inside that range. The reconciler leaves a shard alone by the write
+  range its own build declares (`ShardRecord::storable` in `failover/records.rs`, which the zone loop's plan
+  reads ahead of `Zone::unwritten`). So where the target's declared range holds a format of 5, 6 or 7 that lies
+  outside the shard record write range of this zone's reconciler build, or of a reconciler executable its
+  deployment can start, a record can turn to that format behind the read of the shard records, under the hold,
+  and that reconciler then plans no step for a shard that the accepted park list does not name (What the code
+  does). For such a target the park list stands as that read made it and no longer. Record the two ranges with
+  the list ahead of the send. The read of the stored shard records ahead of each later send, renewal, `Resume`
+  and move makes the list again, with RB-activation step 11's comparison of each stored format with the
+  reconciler's write range, and withholds that act until `{approver}` has accepted a list that holds the shard
+  (step 1). No build of this revision declares a write of shard record format 5, 6 or 7, so no target of this
+  revision meets that condition. A write has ended once the store shows its commit or its
   refusal, or a fence shows that it can no longer commit; a timeout, an unknown outcome, an exited process and
   a read that does not show the write are no such showing. The proof that each such write had ended:
   `TBD - BLOCKS EXECUTION`; without it, do not send. The hold names the target's digest, the build of each
@@ -1138,7 +1151,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
   resumed in place waits `{wave_retry_us}` for its one retry), `standby-in-flight` and `owner-in-flight` (the
   candidate's partner host is in flight), and a candidate's refusal (`no-standby`, `stale`, `headroom`,
-  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `store` has a second cause, which the store's reads do not
+  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `operator-hold` is the operator's zone hold (`holds.operator`), which the gate reads ahead of `hosts`, so the tick that reads one of the two holds clear answers with the other, and the next document publishes it. Under it the gate admits no restart, handoff or host move and sends no copy of an admitted request until [RB-zone-hold](RB-zone-hold.md) step 1 clears the hold. The hold changes no decision of a `Start` or a `Rollback`: the gate installs one that it accepts under the hold, a `Rollback` of another release reads `busy` beside an unreleased action as with no hold, and the tick that reads the hold clear goes on to the installed release's first restart with no further command, where its authorization still stands. The hold stops no progress bound: an action of which no copy left halts the gate `progress-unverified` past `{wave_progress_us}` (step 5), the cleared hold leaves that halt latched, and an `Abandon` of that action, then a `Resume`, end it. Step 7 holds no proof for such an action while its owner's host runs, since the readback of the copies the deploy phase sent is `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` ahead of any `Abandon`. `store` has a second cause, which the store's reads do not
   clear: the gate holds a move outside the gate (`Gate::host_moves` lists one) and its view holds no verified
   inventory of the zone's shard records, as the zone loop's view never does, so the gate refuses `store` each
   restart, retry and delivery that every other check admits (`Gate::check`). That hold ends at the
@@ -1376,7 +1389,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.
-- **Deviation:** the hold outlasts the bound: escalate. For `roll`, name in the escalation the owner whose entry
+- **Deviation:** the hold outlasts the bound: escalate. For `operator-hold`, name in the escalation the run that set the hold and its reason, as [RB-zone-hold](RB-zone-hold.md) step 1 records them. For `roll`, name in the escalation the owner whose entry
   reads the flag, with what the `handoff-due` row read on it. For `busy`, name the host and each
   unreleased action that holds it or stands on the retry's shard (the gate's action list and each action's admission time:
   `TBD - BLOCKS EXECUTION`, the readback the code section names), with what `entries.exit.status` reads for each
