@@ -126,6 +126,10 @@ fn a_healthy_heartbeat_ahead_of_the_rise_or_behind_it_ends_the_kept_count() {
 type Change = fn(&mut Vec<ShardRecord>, &mut Vec<(Host, Partition)>);
 
 fn behind(b: WatchBounds, changes: &[Change]) -> [Option<Failure>; 4] {
+    behind_rekeyed(b, changes, &[])
+}
+
+fn behind_rekeyed(b: WatchBounds, changes: &[Change], beats: &[Host]) -> [Option<Failure>; 4] {
     let mut records = vec![at(2), record(4, 11, 2), record(2, 12, 2)];
     let mut w = watch_with(&records, b);
     let mut sequence = 0;
@@ -145,7 +149,8 @@ fn behind(b: WatchBounds, changes: &[Change]) -> [Option<Failure>; 4] {
     for change in changes {
         change(&mut records, &mut placement);
     }
-    w.sync(&records, &placement, 32).unwrap();
+    w.sync_rekeyed(&records, &placement, (beats, &[]), 32)
+        .unwrap();
     [32, 42, 52, 62].map(|from| window(&mut w, from))
 }
 
@@ -204,6 +209,11 @@ fn every_other_change_opens_the_observation_anew_alone_and_beside_a_rise() {
             behind(b, &[rise, dropped]),
             kept,
             "{grace}: a rise beside a dropped target"
+        );
+        assert_eq!(
+            behind_rekeyed(b, &[rise, second_rise], &[host(11)]),
+            anew,
+            "{grace}: both targets' E rise in the sync that changes the owner's heartbeat key"
         );
         for (name, other) in others {
             assert_eq!(behind(b, &[other]), anew, "{grace}: {name} alone");

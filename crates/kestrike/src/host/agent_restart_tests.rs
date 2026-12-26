@@ -1,5 +1,5 @@
 use super::HostGate;
-use super::agent::tests::{boot_of, keys, record, reporting, slices};
+use super::agent::tests::{boot_of, directory, keys, record, reporting, slices};
 use super::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
@@ -11,6 +11,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase, held_tenure};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 
 const SECOND: u64 = 1_000_000;
 const TURN: u64 = SECOND / 2;
@@ -99,7 +100,7 @@ struct Zone {
     now: u64,
     agents: Vec<Agent>,
     mail: Vec<Mail>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     records: Vec<ShardRecord>,
     processes: Vec<(u32, u64, Process)>,
     outage: u64,
@@ -117,25 +118,18 @@ impl Zone {
     fn out(b: WatchBounds, outage: u64, shards: &[(u32, u64, u64, Process)]) -> Self {
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
         let agent = |own: &Host| {
-            let peers: Vec<Host> = hosts.iter().copied().filter(|h| h != own).collect();
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * SECOND);
-            Agent::new(
-                &HostGate::qualified(),
-                identity,
-                b,
-                keys(*own, &peers),
-                writer,
-            )
-            .unwrap()
+            Agent::new(&HostGate::qualified(), identity, b, keys(*own), writer).unwrap()
         };
+        let placement: Vec<(Host, Partition)> = (1..=HOSTS)
+            .map(|n| (host(n), Partition(n as u32)))
+            .collect();
         Self {
             now: 0,
             agents: hosts.iter().map(agent).collect(),
             mail: vec![Default::default(); HOSTS as usize],
-            placement: (1..=HOSTS)
-                .map(|n| (host(n), Partition(n as u32)))
-                .collect(),
+            directory: directory(1, &placement),
             records: (shards.iter())
                 .map(|&(shard, owner, standby, _)| record(shard, owner, Some(standby)))
                 .collect(),
@@ -246,7 +240,7 @@ impl Zone {
                 probes: &slices(&probes),
                 sync: synced.then_some(Synced {
                     records: &self.records,
-                    placement: &self.placement,
+                    directory: &self.directory,
                 }),
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,

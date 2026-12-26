@@ -1,4 +1,4 @@
-use super::tests::{OWN, agent, fired, placement, planted, record, status};
+use super::tests::{OWN, agent, directory, fired, placement, planted, record, status};
 use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced, UNSERVED_STARTS};
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
@@ -14,9 +14,10 @@ const _: () = assert!(RESTART_GRACE_US == GRACE && STALE_US == 3 * S);
 
 fn turn(agent: &mut Agent, now: u64, records: Option<&[ShardRecord]>, statuses: &[Status]) {
     let placement = placement();
+    let listed = directory(1, &placement);
     let sync = records.map(|records| Synced {
         records,
-        placement: &placement,
+        directory: &listed,
     });
     let inputs = Inputs {
         statuses,
@@ -347,7 +348,7 @@ fn a_replay_a_returned_row_a_refused_sync_and_a_change_of_volume_or_attempt_leav
     let unplaced = Inputs {
         sync: Some(Synced {
             records: &[record(1, 11, Some(14))],
-            placement: &[],
+            directory: &directory(1, &[]),
         }),
         clock: clock(110 * S),
         ..Inputs::NONE
