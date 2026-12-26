@@ -9,6 +9,7 @@ use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Re
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
+use crate::storage::Readiness;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,12 +294,16 @@ pub(crate) fn standby_of<'a>(
             Reason::NoStandby
         });
     };
+    if fact.capped {
+        return Err(Reason::NoStandby);
+    }
     let report = observation.report(standby).ok_or(Reason::Stale)?;
     let listed = (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
             && entry.role == Some(RecordedRole::Standby)
             && entry.named == Some(true)
+            && entry.readiness != Some(Readiness::Detached)
     });
     if !(fact.enrolled && listed) {
         return Err(Reason::Enrolling);

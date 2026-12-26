@@ -3763,7 +3763,7 @@ fn designate_through_the_reconciler(
             crate::storage::store_tests::target_now(store, shard),
             &roomy(host),
             |_| None,
-            |_, h| h != host,
+            |_, _, h| h != host,
         )
         .expect("the census reserves the slot");
     let active = record_of(store).active;

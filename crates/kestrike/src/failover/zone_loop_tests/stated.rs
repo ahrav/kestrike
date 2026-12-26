@@ -348,6 +348,70 @@ fn no_capacity_end_serves_a_first_record_that_a_statement_refuses() {
     assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
 }
 
+#[test]
+fn a_capacity_end_that_a_statement_refuses_is_named_row_mismatch_and_stops_no_release_of_its_shard()
+{
+    let scene = |contradicted: bool| {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let standby = cell.shard(1).standby.unwrap();
+        let third = attach_third(&mut cell);
+        rebind(&cell, third, None);
+        cell.fixture.world.detach(volume(1), instance(third.get()));
+        if contradicted {
+            cell.fixture.stated.insert(third.get(), instance(99));
+        }
+        cell.lose(standby.get());
+        (cell, third)
+    };
+    let ended = |cell: &Cell, third: Host| cell.volume(1).live(third).is_none();
+    let (mut cell, third) = scene(false);
+    let seen = run(&mut cell, 100, |cell| ended(cell, third));
+    assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+    let (mut cell, third) = scene(true);
+    let end = Step::End {
+        shard: shard(1),
+        host: third,
+        fenced: false,
+    };
+    let held = |survey: &Survey| survey.plan().mismatched.contains(&end);
+    let mut line = None;
+    for _ in 0..100 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let steps = &survey.plan().steps;
+        assert!(!steps.contains(&end), "{at}: {steps:?}");
+        line = held(&survey).then(|| named(&seen_at(at, outcomes), at, end));
+        if line.is_some() {
+            break;
+        }
+    }
+    assert_eq!(line, Some(MISMATCHED));
+    let taken = hosts_of(&cell.volume(1));
+    let reserved = slot(&cell, 1).map(|slot| slot.host);
+    let free = |host: &Host| !taken.contains(host) && Some(*host) != reserved;
+    let spare = (1..=6).rev().map(host).find(free).unwrap();
+    let fourth = plant_entry_of(&cell, EventKind::Ended, spare);
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: fourth,
+    };
+    let (before, at) = (cell.volume(1), cell.now_us);
+    let (survey, outcomes) = cell.tick();
+    let seen = seen_at(at, outcomes);
+    let steps = &survey.plan().steps;
+    assert!(held(&survey) && !steps.contains(&end), "{steps:?}");
+    assert_eq!(named(&seen, at, end), MISMATCHED);
+    let settling = Some((Verdict::Wait(Reason::Settling), None));
+    assert_eq!(named(&seen, at, release), settling);
+    assert_eq!(cell.volume(1), before);
+    cell.fixture
+        .stated
+        .insert(third.get(), instance(third.get()));
+    let seen = run(&mut cell, 100, |cell| ended(cell, third));
+    assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Refusal {
     Tag,

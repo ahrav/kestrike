@@ -1121,7 +1121,7 @@
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading the reconciler status"}],
-   "in": ["(`shard`, `state` and its fields, `blocker`, `closed`, `target`, `exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`)",
+   "in": ["(`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`, `exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`)",
           "A row's `class` is the serving class its tick counted for the shard: `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or `Fresh`.",
           "The rows of one class number what the same tick's sealed status holds for that class under `zones.classes`, the count the alarm `shard-blocked` reads for `blocked`.",
           "A document carries `class` from `\"format\": 4` on; a document of a lower format prints none.",
