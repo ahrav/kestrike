@@ -1745,7 +1745,7 @@ fn a_failing_transport_ends_the_opening() {
     );
 }
 
-/// A transport that counts each drop of itself in the cell it borrows. A refused initialization reads its receive ring's size and nothing else, so a call of its receive, reclaim or send fails the case.
+/// A transport that counts each drop of itself in the cell it borrows. A refused initialization reads its receive ring's size and nothing else, so a call of any other method fails the case.
 pub(super) struct Counting<'c>(pub(super) &'c Cell<u32>);
 
 impl Drop for Counting<'_> {
@@ -1769,6 +1769,10 @@ impl Datagrams<'_> for Counting<'_> {
     }
 
     fn reclaim(&mut self) {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn egress_exceeded(&mut self) -> Option<u64> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
