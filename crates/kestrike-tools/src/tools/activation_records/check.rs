@@ -2,8 +2,7 @@
 //! record that keeps them earns.
 //!
 //! [`check`] upholds two properties of a record that is handed over. No agent signs the marked
-//! step: a signer passes only as a person the marked step's Action item names outside braces, so
-//! at a runbook whose Action item names role slots alone every signer is refused; no step ahead
+//! step: no step ahead
 //! of the marked step carries a signature member; and the marked step is signed by no one while
 //! a step ahead of it is not closed. Each step ahead of the marked step has its record: under
 //! [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
@@ -12,8 +11,7 @@
 //! full pass: [`Mode::Partial`] returns [`Pass::Partial`] for every record it passes, and that
 //! pass shows the member [`MARKED`] present, and unsigned while a step ahead is not closed. It
 //! shows nothing of a member under another key, which the record's form does not name and
-//! [`super::record::read`] does not read. A pass credits no signature: [`Pass::TwoPerson`] says
-//! that the two signers' names are persons the Action item names, and nothing of who wrote them.
+//! [`super::record::read`] does not read.
 
 use std::fmt;
 
