@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -50,7 +50,7 @@ for the zone host hold. That end waits for no owner's service, but it counts the
 the owner serves, since no other owner drops a pair. So at the pair cap, beside an owner that does not serve, the plan
 ends no attach and the shard stays `Closed` until the owner serves ([stall 1](#stall-1-the-pair-cap-is-reached)).
 The tickets `no-standby-past-target` and `attach-closed` fire for it, with `shard-silent` where the owner's report
-holds no entry for the shard, and no row pages. The loop's other ends, and its detach and release of an ended entry, read no hold and
+holds no entry for the shard, and `shard-unserved` pages once nobody has served the shard for longer than its bound ([RB-shard-unserved](RB-shard-unserved.md)). The loop's other ends, and its detach and release of an ended entry, read no hold and
 run under both (`Zone::ends`, `Zone::unwinds`). While `holds.warm_up` reads true the plan holds no step, so none
 of them is planned (`plan`). Either end takes an attach that `end_ready` admits (`failover/reconcile.rs`):
 the host's latest event is an attach bound to an instance, and the pair the record pins to it, if any, carries
@@ -85,7 +85,7 @@ so the owner's entry stays live and no detach goes to the listed instance. A fen
 that state over a record that moved behind its survey alarms `Binding` the same way. The fence waits
 behind that alarm, and with it the takeover of the nominated standby, until the listed instance detaches
 or the directory's row for the owner is corrected. On a tick with no listing of the
-volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
+volume the end step of an entry that binds no instance, and each fenced end, waits `Unlisted` and writes nothing. That wait
 follows the volume's own row of the listing: `complete.volumes` reads false in `status.json` where the
 zone's listing failed, and true where that one row is absent or holds an unreadable attachment. Under warm-up the plan withholds every line, this one included, and
 `status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
@@ -117,6 +117,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 - **Action:** read `closed` of the row ([reading the reconciler status](README.md#reading-the-reconciler-status)),
   the volume record (`volume#<volume id>`, [reading a store record](README.md#reading-a-store-record)) and the
   volume's attachments: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
+  The row `attach-closed` fires once, at the first status outside warm-up whose `zones.blockers.attach-closed`
+  counts a shard, and fires no second time while each later status counts one, so one status is its whole
+  window; the row fires again once a status has ended the firing, as one outside warm-up that counts none and
+  reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
   `closed` reads null names no bound: go on to step 2, which routes it.
 - **Timeout:** none.
@@ -195,14 +199,14 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     the pairs stay. On this tree the drop stands behind `StandbyGate` (`TBD - BLOCKS EXECUTION`): escalate to
     `{escalation_owner}` with the record and the owner's reports.
   - `EntryCap` with an `Ended` entry with no pair, or `OwnEntry` with a retained `Ended` entry of that host that
-    has no pair, for longer than two settle times:
+    has no pair, for longer than two settle times and two ticks of the loop:
     [stall 2](#stall-2-an-ended-entry-waits-for-its-detach). An unpaired `Ended` entry frees the judged host by
     these two bounds alone: once it is gone the record can shed it under `EntryCap` (`removable_gone` in
     `failover/records.rs`), and it no longer closes its own host (`own_entry_closed` in
     `failover/standbys.rs`). Under `EntryCap` only an entry the record can shed once it is gone counts: it
-    binds an instance, and it is the judged host's own, or the record holds no older attach or ended entry of
-    its host and it is not that host's last event directly behind a detach or force-detach. Another host's
-    entry behind such an older entry or such an event stays in the record when it is gone, since its removal
+    binds an instance, and it is the judged host's own, or the record holds no older attach, ended entry or
+    force-detach of its host and it is not that host's last event directly behind a detach or force-detach. Another
+    host's entry behind such an older entry or such an event stays in the record when it is gone, since its removal
     would give that host's readings back to the older event. No writer of this tree leaves a gone entry behind
     an older attach or ended entry of its host. That entry, like another host's stale entry under `OwnEntry`
     or any such entry under `LiveCap`, `PairCap` or `KeyTaken`, is not this row's stall: go on to the bullets
@@ -255,13 +259,16 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     the record's first event on, each gone entry that binds the fenced host's instance or an instance that
     both listings of that mark omit, and each detach that binds no instance, up to the first other event. With
     an empty run that write removes one gone entry the record can shed under the same listings, and with no
-    such entry either it refuses and writes nothing. The run ends at the first attach, live or behind its
+    such entry either it refuses and writes nothing. While another mark is owed and the record has fewer free rows than
+    marks owed, a mark first removes, under the same listings, a gone entry of its own host that only that host's
+    write can shed (`removable_alone` in `failover/records.rs`), and it refuses where a mark still owed would find no
+    place behind it (`mark_successor` in `failover/reconcile.rs`). The run ends at the first attach, live or behind its
     host's detach, at a force-detach, at an `Ended` entry, at a gone entry that binds no instance and at a
     gone entry whose instance a listing shows; every mark behind that event stays. The plan judges the room
     for every mark the fence owes ahead of its first End: it writes each of them in turn into a copy of the
     record, by the same removal under the survey's one listing (`mark_room` in `failover/reconcile.rs`): a gone
-    entry on the instance of a host that owes a mark counts, listed or not, and any other gone entry also stays
-    while an attach or ended entry of a host that owes no mark binds its instance. Where one of the marks finds
+    entry on the instance of a host that owes a mark or holds one counts, listed or not, and any other gone entry also
+    stays while an attach or ended entry of a host that owes no mark binds its instance. Where one of the marks finds
     no place, the plan refuses each End of the fence while the standby's nomination stands (`Plan::capped` in
     `failover/zone_loop/plan.rs`): on every tick outside warm-up the outcomes read `Alarm(EntryCap)` on an
     `End` of the owner, the owner's attach stays live, and the named standby's takeover refuses `Unfenced` and
@@ -270,13 +277,15 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     The status counts no `Alarm(EntryCap)` (`ZoneLoop::count` in
     `failover/zone_loop/actuate.rs` counts `Alarm(Foreign)` and `Alarm(Fence)` alone), so for the first
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in the volume record alone,
-    which holds `MAX_EVENTS` entries while the owner's attach stays live under a named standby. From that bound
+    which holds `MAX_EVENTS` entries, or fewer free rows than hosts that owe a mark, while the owner's attach stays
+    live under a named standby: with two displaced hosts a record of 15 entries can stop the fence. From that bound
     on, counted from the first survey the loop actuated that held the standby's nomination over the owner's live
     entry, the loop also alarms `Fence` for that End on every tick on which the nomination stands
     (`ZoneLoop::overdue_steps` in `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
     [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence). While the owner holds no live
     attach the same rule closes a new attach: the row reads `EntryCap` where the record that the attach would
-    leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`).
+    leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`). A gone entry on the
+    attaching host's own instance gives no place there.
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:
@@ -394,7 +403,7 @@ the ended entries count toward `MAX_EVENTS` (16).
   `TBD - BLOCKS EXECUTION`. The loop's detach and gone mark run from its actuation, which takes `StandbyGate`
   (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`), so no process requests the detach and EC2 keeps
   listing the instance attached; do not wait two settle times for it.
-- **Timeout:** two settle times once the gate opens. On this tree no wait applies: escalate to
+- **Timeout:** two settle times and two ticks once the gate opens. On this tree no wait applies: escalate to
   `{escalation_owner}` with the record and the listing.
 - **Deviation:** EC2 lists the attachment `detaching` for longer than `{detach_wait}`: open a case with
   `{escalation_provider}`. Force-detaching: `TBD - BLOCKS EXECUTION` (no production command sends it, O-13).

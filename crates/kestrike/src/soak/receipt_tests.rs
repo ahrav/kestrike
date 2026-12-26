@@ -347,6 +347,7 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     use std::os::unix::fs::MetadataExt;
     let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create";
     in_child(id, || {
+        crate::exact_child::child_only();
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
         let _earlier = unsafe { libc::umask(0o022) };
         // SAFETY: `unshare` takes its flags by value. With `CLONE_FS` the calling thread gets a copy of the
@@ -2144,7 +2145,8 @@ const RECORD: &[u8] = b"the retained refusal record";
 
 /// A retained refusal record is a state record, the durable exclusion that later starts of its binding and key
 /// incarnation read: a receipt that names it is refused, the refusal names the record, and the refused open leaves
-/// the record's bytes.
+/// the record's bytes. The mark of the boot is refused the same way at its name, and so is an entry at a name a
+/// removal of the mark sets one aside under, in another ASCII case: each keeps the boot's id it holds.
 #[test]
 fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives() {
     let state = state("receipt-refusal-record");
@@ -2154,6 +2156,14 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
         (
             other_case(REFUSAL, "AUTHORITY-Refused-"),
             &b"the cased refusal record"[..],
+        ),
+        (
+            "cell-unstopped".to_owned(),
+            &b"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"[..],
+        ),
+        (
+            "CELL-UNSTOPPED.4242.aside".to_owned(),
+            &b"f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f"[..],
         ),
     ] {
         let record = state.join(&name);
@@ -2219,7 +2229,8 @@ fn a_receipt_naming_the_record_a_retained_refusal_wrote_is_refused_and_the_recor
 
 /// The refusal matches a record by device and inode, whatever the receipt's name: a hard link and a symbolic link
 /// named `receipt` in another directory, to a retained refusal record or to the atomic writer's staging file of
-/// one, are refused as the record's own name is, and each refusal names the file the receipt links.
+/// one, are refused as the record's own name is, and each refusal names the file the receipt links. A link to
+/// the mark of the boot, or to an entry that a removal of the mark set aside, is refused the same way.
 #[test]
 fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() {
     let state = state("receipt-refusal-link");
@@ -2231,6 +2242,8 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
         REFUSAL.to_owned(),
         format!("{REFUSAL}.tmp"),
         REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        "cell-unstopped".to_owned(),
+        "cell-unstopped.4242.aside".to_owned(),
     ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
@@ -2250,7 +2263,7 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     for (link, name, refusal, kept) in results {
         assert!(
             refusal.is_some(),
-            "the soak refuses a {link} link to a retained refusal record or its staging file {name}"
+            "the soak refuses a {link} link to the record or the staging file {name}"
         );
         let refusal = refusal.unwrap();
         assert!(
@@ -2458,6 +2471,9 @@ fn reserved_names() -> Vec<String> {
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
         STORE_DIR.to_owned(),
         "Soak-Store".to_owned(),
+        // The mark of the boot, and a name a removal of the mark sets an entry aside under.
+        "cell-unstopped".to_owned(),
+        "Cell-Unstopped.4242.aside".to_owned(),
     ]);
     names
 }
@@ -3622,54 +3638,6 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_is_refused_with_the_ope
     );
 }
 
-/// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
-/// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
-/// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
-///
-/// # Errors
-///
-/// `read_lease` propagates `F_SETOWN` errors and `F_SETLEASE` errors other than `EINVAL` and `EAGAIN`. After the
-/// retry window, it also propagates `EAGAIN` on file systems other than NFS and SMB.
-fn read_lease(file: &fs::File) -> std::io::Result<bool> {
-    let begun = Instant::now();
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease type.
-    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) } != 0 {
-        let error = std::io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINVAL) => return Ok(false),
-            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Some(libc::EAGAIN) => {
-                return if on_a_network_file_system(file)? {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            _ => return Err(error),
-        }
-    }
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(true)
-}
-
-/// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
-fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
-    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
-    let (read, kind) = unsafe {
-        let mut status: libc::statfs = std::mem::zeroed();
-        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
-    };
-    if read != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
-}
-
 /// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
 /// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
 #[test]
@@ -3686,7 +3654,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             seeded.write_all(b"a leased receipt").unwrap();
             drop(seeded);
             let leased = fs::File::open(&receipt).unwrap();
-            let granted = read_lease(&leased);
+            let granted = crate::lease::granted(&leased, libc::F_RDLCK);
             if !matches!(granted, Ok(true)) {
                 drop(leased);
                 remove(&state);
@@ -3730,6 +3698,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3737,6 +3706,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),
@@ -3897,6 +3869,7 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
         "soak::receipt::tests::a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock",
         || {
             use std::os::unix::process::CommandExt;
+            crate::exact_child::child_only();
             let state = state("receipt-beside-a-spawn");
             let (notes, note) = std::io::pipe().unwrap();
             let (gate, mut go) = std::io::pipe().unwrap();

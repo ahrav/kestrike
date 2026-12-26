@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-scenarios-end-in-their-required-outcomes-eighth",
+  "kind": "contract-change",
+  "changed": "Two clauses of the credit of fleet-scenarios-end-in-their-required-outcomes in verification/obligations.json. The situations line is credited by name where it was credited by one sum: the fleet-scenarios row of scripts/test-inventory.json names, for each scenario of its judged and hostile tables, the situations its run requires, in the place of one count for a group, and the line holds each of those names once with the count of the runs that require it, and no other name, so a count moved from one name to another at an unchanged sum blocks the row. The fresh-process line credits nothing by itself where it was credited as it stood: the long-run case prints each fresh process's digest rows under the process's label, and the judge requires, from this process and from each of the two fresh processes, the digest row of each of the 124 entries and of the drawn cycles on root 1, each fresh process's row with the value of this process's. The catalog's 124 entries, its 1984 member lines, the 113 required situations and the form of a run line are unchanged. The inventory's schema rule, the selector's sample run and the qualified lane's fixture follow in the same change.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-scenarios-end-in-their-required-outcomes",
+    "reason": "The record's rule is unchanged: every legal run ends with credit pass, every member line is judged by the row's table, and two fresh processes report the root-1 digests this process computes. The change is what the lane's judge credits that rule from: the situations by their names and each fresh process's digest rows, where it read one sum and one closing line."
+  }
+}

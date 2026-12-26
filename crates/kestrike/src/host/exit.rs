@@ -86,6 +86,15 @@ pub enum Rerun {
     /// The serving tenure's volume ended its metadata `MetadataFailed` (`net::Owner::volume_metadata_outcome`), which
     /// closes the storage's admission until the next attach.
     Metadata,
+    /// The serving tenure's own receive returned its transport closed (`net::Owner::transport_closed`), on a turn
+    /// that read the owner unpoisoned and no loss of its volume's device. The owner ends its tenure at the first
+    /// such receive, since `DatagramError::Closed` is final for a receive. The burst logic returns it for a link
+    /// that is down behind a failed restart and for a link that is lost alike, and the owner cannot tell the two.
+    /// The turn names the exit and the tenure serves no more. The incarnation ends once its teardown returns the
+    /// owner's parts: behind a lost link whose device holds a live request's transmit the closed owner stays
+    /// blocked, and no parts come back (`serve::Served::Kept` once the caller's patience ends). The next
+    /// incarnation derives its role again, over the transport its own caller builds.
+    PortClosed,
     /// The serving tenure withdrew because a Report showed a recorded pair of another host holding the reservation,
     /// and its authority had observed no later tenure. While the shard record still names this host owner at its
     /// tenure, the next incarnation's same-host restart preempts the holder through its lineage arm after its own

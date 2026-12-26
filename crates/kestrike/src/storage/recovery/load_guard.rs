@@ -51,7 +51,7 @@ pub enum LoadRefusal {
     /// The device could not read a unit of the named slot.
     Unreadable,
     /// A warm install found an admitted entry whose restoration and retained-set membership remain unresolved, a slot
-    /// load that withheld an entry, or a clock that withholds every pair.
+    /// load that withheld an entry, or a clock that withholds a present pair the load may hold.
     Unrestorable,
     /// The suffix replay listed a block's LSN in `SuffixReport::other`.
     OtherEncoding,

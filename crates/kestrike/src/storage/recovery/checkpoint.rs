@@ -75,6 +75,7 @@ use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
+use super::super::portable::recovery::absent;
 use super::super::prefetch::hint;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
@@ -1227,6 +1228,11 @@ impl Chunk {
     /// When `at` lies past the run.
     pub fn at(&self, at: usize) -> &Loaded {
         &self.held.entries[self.entries.clone()][at]
+    }
+
+    pub fn paired(&self) -> bool {
+        let run = &self.held.entries[self.entries.clone()];
+        (run.iter()).any(|entry| !absent((entry.deadline_ns, entry.lifetime_ms)))
     }
 }
 

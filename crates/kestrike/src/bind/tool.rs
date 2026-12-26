@@ -361,11 +361,10 @@ impl<T: AsRawFd> Pipe<T> {
 /// # Errors
 ///
 /// The `fcntl` error.
-fn nonblocking(fd: RawFd) -> io::Result<()> {
+pub(super) fn nonblocking(fd: RawFd) -> io::Result<()> {
     let mut flags = 0;
-    // SAFETY: `fd` is a pipe descriptor the caller's `ChildStd*` owns for
-    // the call's duration; `F_GETFL` reads its status flags and touches no
-    // memory.
+    // SAFETY: `fd` is a descriptor the caller holds open for the call's
+    // duration; `F_GETFL` reads its status flags and touches no memory.
     // `F_GETFL` returns status flags, but `wrapped` expects 0 on success.
     kept_threads::descriptor::wrapped("fcntl", || unsafe {
         let read = raw(
@@ -381,7 +380,7 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
         }
     })?;
     let set = Word::from(flags | libc::O_NONBLOCK);
-    // SAFETY: `fd` is the same pipe descriptor; `F_SETFL` takes the flags
+    // SAFETY: `fd` is the same descriptor; `F_SETFL` takes the flags
     // by value and touches no memory.
     kept_threads::descriptor::wrapped("fcntl", || unsafe {
         raw(

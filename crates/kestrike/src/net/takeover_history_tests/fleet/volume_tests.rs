@@ -213,6 +213,12 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nominatio
         })
         .collect();
     assert_eq!(stale, rounds, "each period is a `Stale` refusal");
+    // Each witness addressed in the run is the nomination one period was given, in send order: the fleet ran a
+    // refused period on each addressed witness and on no other.
+    let consumed: Vec<_> = (periods.iter())
+        .filter_map(|period| period.consumed.map(|consumed| consumed.nomination))
+        .collect();
+    assert_eq!(consumed, report.hosts.addressed_witnesses);
     let versions = history(&report, S3);
     let last = versions.last().unwrap();
     let named = report.hosts.addressed_witnesses.iter();
@@ -343,7 +349,11 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         );
     }
     // The `hosts::SUPERSEDED_UNSERVED` witness requires a fenced rise for the successor.
-    let unfenced = altered(&taken, |r| r.shards[FAULTED].fenced_rising.clear());
+    let unfenced = altered(&taken, |r| {
+        let entries = r.evidence.activations.iter_mut();
+        let mut fenced = entries.filter(|(.., ended)| *ended == BringUp::Fenced);
+        fenced.next().expect("the fenced bring-up").3 = BringUp::Refused;
+    });
     assert_eq!(unfenced, missing(hosts::SUPERSEDED_UNSERVED));
     // `unswept` drops the taker's recovery, and `short` leaves the taker's sweep one object short of the retained
     // set. Each trips the clause that the taker's tenure swept the bumped record's volume whole, and the
@@ -467,7 +477,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // The warm restart is the recovery of the taker's tenure on the taker's host: with that recovery read as no
     // restart, a later whole recovery of another tenure behind a crash does not stand in for it.
     let later = altered(&taken, |r| {
-        let boot = r.shards[FAULTED].activated[0].0;
+        let boot = r.activated_at(FAULTED)[0].0;
         let recoveries = &mut r.shards[FAULTED].recoveries;
         let taker = recoveries.last_mut().unwrap();
         taker.after_crash = false;
@@ -613,13 +623,17 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
     let successor = owners::tenure_at(Target::of(bump));
     let served = owners::tenure_at(Target::of(taken));
     let row = &report.shards[FAULTED];
-    let activated: Vec<_> = (row.activated.iter())
+    let activated: Vec<_> = (report.activated(row.placement.shard).iter())
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
     assert_eq!(activated[1..], [(successor, H3), (served, H0)]);
     // H0 takes S3 over after the fence ends the successor's bring-up.
-    assert_eq!(row.fenced_rising, [successor]);
-    assert!(report.hosts.deposed_unopened.is_empty());
+    let unserved = report.evidence.activations.iter();
+    let unserved: Vec<_> = unserved
+        .filter(|(.., ended)| *ended != BringUp::Served)
+        .map(|&(shard, tenure, _, ended)| (shard.get(), tenure, ended))
+        .collect();
+    assert_eq!(unserved, [(S3, successor, BringUp::Fenced)]);
     let swept: Vec<_> = (row.recoveries.iter())
         .map(|recovery| (recovery.tenure, recovery.host.get(), recovery.sweep))
         .collect();
@@ -809,14 +823,14 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
         .iter()
         .find(|(round, gauge)| *round >= recovered && *gauge == free);
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
+    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (held..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
-        "the status names DeviceFailureHold in one run from the successor's hold into the report period in which it \
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (mark..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
+        "the status names DeviceFailureHold in one run from the fence's mark into the report period in which it \
          recovers: the takeover fence ends H3's attach at H0's nomination, and H0's takeover commits and holds behind \
          the fence's mark: {runs:?} after H3's hold at {first} and H0's at {held}, recovered {recovered}, freed {freed}"
     );
-    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     assert!(
         first < mark && mark < held,
         "the fence's mark of H3 at {mark} stands between H3's hold at {first} and H0's at {held}"
@@ -1416,7 +1430,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&evidence.losses), Verdict::Pass);
     let host = oracles::Losses {
         volumes: Vec::new(),
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host).rule(), Some(oracles::HOST_LOSS));
     let none = oracles::Losses::default();
@@ -1430,7 +1444,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&beside), failed);
     let host_beside = oracles::Losses {
         volumes: vec![S4],
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host_beside).rule(), Some(oracles::HOST_LOSS));
 }
@@ -1474,6 +1488,32 @@ fn a_restart_row_at_a_boot_tenure_fails_the_zone_rule_where_it_stands_in_for_ano
     assert_eq!(stood_in, Verdict::Fail(hosts::NO_BUMP, at));
 }
 
+#[test]
+fn a_restart_whose_first_version_is_no_bump_of_the_version_ahead_of_it_fails_the_zone_rule() {
+    let zone = passing(&Config::zone_loss(1));
+    let (shard, host, tenure, _) = zone.zones.restarts[0];
+    let at = shard as usize - 1;
+    let mut outrun = zone.clone();
+    let (_, versions) = &mut outrun.evidence.histories[at];
+    let bump = versions.iter().position(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (tenure.g, tenure.a)
+    });
+    let bump = bump.expect("the restart's bump");
+    let ahead = versions[bump - 1];
+    assert_eq!(crate::failover::flip::bumped(&ahead), Ok(versions[bump]));
+    let later = crate::failover::records::ShardRecord {
+        attempts: ahead.attempts + 2,
+        ..ahead
+    };
+    versions.insert(bump, later);
+    let stored = &mut outrun.evidence.shard_versions[at].1;
+    let last = *stored.last().expect("a stored version");
+    stored.push(last + 1);
+    assert_eq!(hosts::zone_outcome(&zone), None);
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {host}"));
+    assert_eq!(hosts::zone_outcome(&outrun), Some(unbumped));
+}
+
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
 fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {
@@ -1496,14 +1536,31 @@ fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_
         judged.push(altered(&flipped, |r| r.volumes.lost[0] = id));
         unrowed.push(format!("a lost volume of shard {id}"));
     }
+    for id in [0, flipped.shards.len() as u32 + 1] {
+        judged.push(altered(&flipped, |r| r.volumes.lost.push(id)));
+        unrowed.push(format!("a lost volume of shard {id}"));
+    }
     for id in [0, brief.shards.len() as u32 + 1] {
         judged.push(altered(&brief, |r| r.volumes.stalled[0] = id));
         unrowed.push(format!("a stalled volume of shard {id}"));
+    }
+    assert_eq!(brief.volumes.stall_versions.len(), 1);
+    for id in [0, brief.shards.len() as u32 + 1] {
+        judged.push(altered(&brief, |r| r.volumes.stall_versions[0].0 = id));
+        unrowed.push(format!("a stall window of shard {id}"));
     }
     let unrowed: Vec<Verdict> = (unrowed.into_iter())
         .map(|at| Verdict::Fail(hosts::UNROWED, at))
         .collect();
     assert_eq!(judged, unrowed);
+    let lost = flipped.volumes.lost[0];
+    let unfiled = altered(&flipped, |r| {
+        r.evidence
+            .histories
+            .retain(|(shard, _)| shard.get() != lost);
+    });
+    let at = format!("shard {lost} holds no single history");
+    assert_eq!(unfiled, Verdict::Fail(hosts::DISPLACED_STRANDED, at));
     let handoff = passing(&Config::handoff(1));
     let served = [(true, hosts::HANDED_OFF), (true, hosts::TARGET_SERVED)];
     assert_eq!(hosts::handed_off(&handoff), served);
@@ -2553,7 +2610,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
         [(true, retired), (true, served)]
     );
     let standby = report.shards[FAULTED].standby;
-    let activated = &report.shards[FAULTED].activated;
+    let activated = report.activated_at(FAULTED);
     assert!(activated.iter().any(|&(_, host)| host == standby));
     let uncold = |r: &mut Report| r.volumes.cold.clear();
     let unrecovered = |r: &mut Report| r.shards[FAULTED].recoveries.clear();
@@ -2591,7 +2648,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     for (name, edit) in edits {
         let mut altered = report.clone();
         edit(&mut altered);
-        assert_eq!(altered.shards[FAULTED].activated, *activated, "{name}");
+        assert_eq!(altered.activated_at(FAULTED), activated, "{name}");
         let situations = hosts::situations(&altered);
         assert_eq!(situations, [(true, retired), (false, served)], "{name}");
         assert_eq!(hosts::expected(&altered), Verdict::Unrun(served), "{name}");
@@ -2599,9 +2656,11 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     // The recovering tenure's activation logged on another host: the recovery on the standby's host is of a tenure
     // that activated elsewhere.
     let mut moved = report.clone();
-    let entries = moved.shards[FAULTED].activated.iter_mut();
-    (entries.filter(|(tenure, _)| *tenure == first.tenure)).for_each(|entry| entry.1 = seeded);
-    assert_ne!(moved.shards[FAULTED].activated, *activated);
+    let entries = moved.evidence.activations.iter_mut();
+    entries
+        .filter(|(of, tenure, ..)| (of.get(), *tenure) == (S3, first.tenure))
+        .for_each(|entry| entry.2 = seeded);
+    assert_ne!(moved.activated_at(FAULTED), activated);
     let situations = hosts::situations(&moved);
     assert_eq!(situations, [(true, retired), (false, served)]);
     assert_eq!(hosts::expected(&moved), Verdict::Unrun(served));
@@ -2833,4 +2892,21 @@ fn a_witness_on_the_displaced_volume_fails_the_standby_across_flip_by_its_rule()
     let mut none = report.clone();
     none.recon.across = None;
     assert_eq!(hosts::expected(&none), Verdict::Unrun(hosts::SPARE_SERVED));
+}
+
+/// The standing stall history leaves the fleet's rerun arm off: the report of its script played with the switch
+/// set off by hand equals the standing history's, but for the mark a played script leaves on its alarm log
+/// (`AlarmLog::scripted`). A seeded fleet whose switch stood on would read another report on the standing side
+/// of the comparison, and a played script that differed from the scenario's on the other.
+#[test]
+fn the_standing_stall_history_reads_the_report_of_its_script_with_the_rerun_arm_off() {
+    let config = Config::stall(1);
+    let standing = passing(&config);
+    let script = Scenario::Stall.episodes(false);
+    let off = super::host_tests::played_rerunning(&config, script, None);
+    let mut off = off.expect("a run inside the limits");
+    assert!(off.alarm_log.scripted && !standing.alarm_log.scripted);
+    off.alarm_log.scripted = false;
+    assert_eq!(off, standing);
+    assert_eq!(off.digest(), standing.digest());
 }

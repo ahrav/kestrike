@@ -178,7 +178,7 @@ pub(super) fn storage_changed(
     )
 }
 
-fn storage_edited(
+pub(super) fn storage_edited(
     payload_bytes: usize,
     (read_ops, read_commands, read_ahead): (u32, u32, u8),
     record: RecordConfig,

@@ -535,6 +535,116 @@ fn a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwi
     assert!(load.report.tails.is_empty());
 }
 
+fn paired(mut entry: CaptureEntry) -> CaptureEntry {
+    (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 1_000);
+    entry
+}
+
+#[test]
+fn a_replay_that_names_a_dropped_insert_holds_damage_and_is_not_installable() {
+    let (a, b) = (wide(0, 0, 1), paired(wide(1, 8, 1)));
+    for certified in 0..=2 {
+        let mut medium = Medium::default();
+        medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+        let head = medium.write(1, packed(1, &[Record::Insert(b.clone())]));
+        assert_eq!(head, 2, "premise: one block an insert");
+        medium.damage(0);
+        let load = medium.replay(&[], 0, &[suffix(0, certified, head)]);
+        assert_eq!(load.report.dropped, ids(std::slice::from_ref(&b)));
+        assert_eq!(
+            (load.report.damage.len(), load.report.tails.len()),
+            (1, 0),
+            "certified to {certified}: the block behind the hole passed, so the hole is damage"
+        );
+        assert!(!load.installable(), "certified to {certified}");
+        let mut medium = Medium::default();
+        medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+        medium.write(1, packed(1, &[Record::Insert(b.clone())]));
+        medium.damage(1);
+        let load = medium.replay(&[], 0, &[suffix(0, certified.min(1), head)]);
+        assert_eq!(load.entries, std::slice::from_ref(&a));
+        assert_eq!(
+            (load.report.dropped.len(), load.report.tails.len()),
+            (0, 1),
+            "certified to {certified}: a tail names no dropped insert"
+        );
+        assert!(load.installable(), "certified to {certified}");
+    }
+}
+
+#[test]
+fn the_replay_counts_each_discarded_insert_that_stores_a_present_pair() {
+    let replayed = |records: &[Record]| {
+        let mut medium = Medium::default();
+        let head = medium.write(0, packed(0, records));
+        let (live, report, _) = medium.patch(0, &[suffix(0, head, head)]);
+        assert!(report.installable(), "premise: the suffix replays whole");
+        (live, report)
+    };
+    let insert = |entry: &CaptureEntry| Record::Insert(entry.clone());
+    let (x, y) = (wide(0, 0, 1), wide(1, 8, 1));
+    let rekeyed = |entry: &CaptureEntry| CaptureEntry {
+        key: x.key,
+        ..entry.clone()
+    };
+    let shared = |entry: &CaptureEntry| CaptureEntry {
+        extents: x.extents.clone(),
+        ..entry.clone()
+    };
+
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&y)]);
+    assert_eq!((live.len(), report.paired), (2, 0), "a kept insert");
+
+    let removed = paired(x.clone());
+    let records = [insert(&removed), remove(&removed, Cause::Evict), insert(&y)];
+    let (live, report) = replayed(&records);
+    assert_eq!(
+        (live, report.paired),
+        (vec![y.clone()], 1),
+        "an excluded insert"
+    );
+    let (_, report) = replayed(&[insert(&x), remove(&x, Cause::Evict)]);
+    assert_eq!(report.paired, 0, "an excluded insert of the absent pair");
+
+    let later = rekeyed(&y);
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&later)]);
+    assert_eq!(report.superseded, ids(std::slice::from_ref(&x)));
+    assert_eq!(
+        (live, report.paired),
+        (vec![later.clone()], 1),
+        "a superseded insert"
+    );
+    let later = paired(later);
+    let (live, report) = replayed(&[insert(&x), insert(&later)]);
+    assert_eq!(
+        (live, report.paired),
+        (vec![later], 0),
+        "the insert that supersedes"
+    );
+
+    let peer = shared(&y);
+    let (live, report) = replayed(&[insert(&paired(x.clone())), insert(&paired(peer.clone()))]);
+    assert_eq!(report.withheld.len(), 2);
+    assert_eq!((live.len(), report.paired), (0, 2), "two withheld inserts");
+    let (_, report) = replayed(&[insert(&paired(x.clone())), insert(&peer)]);
+    assert_eq!(report.paired, 1, "one of two withheld inserts");
+
+    let row = paired(x.clone());
+    let removal = [remove(&row, Cause::Evict)];
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &removal));
+    let load = medium.replay(std::slice::from_ref(&row), 0, &[suffix(0, head, head)]);
+    assert_eq!(
+        load.entries.len(),
+        0,
+        "the record removes the checkpoint's row"
+    );
+    assert_eq!(
+        load.report.paired, 0,
+        "a removed checkpoint row is no suffix insert"
+    );
+}
+
 const UNWRITTEN: u64 = 0x00DE_17A5_EED0_0003;
 
 type Shown = (Vec<CaptureEntry>, Vec<(u64, bool)>, Vec<(u64, bool)>, bool);
@@ -2661,6 +2771,7 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            paired: 0,
             ..report.clone()
         };
         if load.entries != [p.clone()] {
@@ -2671,6 +2782,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
             Err("the report gives a damage cause")
         } else if !load.installable() {
             Err("the report is not installable")
+        } else if report.paired != 1 {
+            Err("the report does not count the excluded insert's present pair")
         } else if rest != SuffixReport::default() {
             Err("the report differs from a default report beside its exclusion")
         } else {
@@ -2766,6 +2879,7 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
         let report = &load.report;
         let rest = SuffixReport {
             excluded: Vec::new(),
+            paired: 0,
             ..report.clone()
         };
         if !load.entries.is_empty() {
@@ -2776,6 +2890,8 @@ fn pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_p
             Err(DAMAGE)
         } else if !load.installable() {
             Err("the report is not installable")
+        } else if report.paired != 1 {
+            Err("the report does not count the excluded entry's present pair")
         } else if rest != SuffixReport::default() {
             Err("the report differs from a default report beside its exclusions")
         } else if *load != well_formed {

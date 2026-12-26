@@ -45,7 +45,7 @@ use super::super::helpers::PARK;
 pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
-pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
+pub(crate) use super::{HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
@@ -374,6 +374,10 @@ pub(crate) fn tenure_a_untrusted(
     untrusted: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
+    assert!(
+        (1..=count).contains(&untrusted),
+        "object {untrusted} is none of the tenure's {count} objects"
+    );
     let session = predecessor_session();
     tenure_on(
         media(MEDIA),
@@ -385,6 +389,14 @@ pub(crate) fn tenure_a_untrusted(
         Some(untrusted),
     )
     .0
+}
+
+const EVERY: u8 = 0;
+
+pub(crate) fn tenure_a_unpaired(count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
+    let session = predecessor_session();
+    let store = media(MEDIA);
+    tenure_on(store, shard(), session, count, content, None, Some(EVERY)).0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -478,7 +490,9 @@ fn tenure_on(
     let wrote = session.get();
     let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
     let (clock, readings) = ScriptedClock::with_script();
-    readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    if untrusted != Some(EVERY) {
+        readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    }
     let (mut volume, control) = super::super::super::volume_fixture::attach_under_clock(
         &storage, &buffers, &store, authority, clock,
     )
@@ -489,7 +503,7 @@ fn tenure_on(
     for n in (1..=count).filter(|&n| Some(n) != untrusted) {
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    if let Some(n) = untrusted {
+    if let Some(n) = untrusted.filter(|&n| n != EVERY) {
         use super::super::super::portable::{Reading, Untrusted};
         assert!(
             count > 1,

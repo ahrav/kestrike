@@ -23,7 +23,7 @@ use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
-use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
+use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
@@ -35,10 +35,12 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
+    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
+    SessionState, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -680,7 +682,7 @@ fn link_start(
     custody: Custody,
 ) -> Result<Runtime, StartError> {
     let (table, charged) = (config.validate().map_err(StartError::Config)?).table();
-    let shell = Shell::new(table);
+    let shell = Shell::new(table, charged.config.clients.len());
     let gate = Arc::clone(gate);
     let response = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
     let sources =
@@ -816,7 +818,7 @@ fn dark_start(scene: &Scripted, plant: Option<Plant>) -> Runtime {
     (scene.start(config(), None, plant)).expect("the start returned with no owner reachable")
 }
 
-/// Record `b-start-needs-no-owner-and-runs-once`: with no owner reachable the start returns behind the bring-up's sixteen stages, a request ends `OwnerUnavailable`, and the stop releases every stage in order behind the port's proven stop.
+/// Record `b-start-needs-no-owner-and-runs-once`: with no owner reachable the start returns behind the bring-up's sixteen stages, a request ends `OwnerUnavailable`, and the stop releases every stage in order behind the port's proven stop. The runtime of this start, the production one, reads its endpoint's one row behind the completion and behind the stop, which rejects a start that reserves no row for its endpoint.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -851,11 +853,25 @@ fn a_start_returns_with_no_owner_reachable_and_its_request_ends_owner_unavailabl
         counters.fetch.is_some(),
         "a turn finished and left its report"
     );
+    // The production start reserved the rows' storage: the turn that decided the completion reported its one row ahead of it.
+    let row = one_row(&handle);
+    assert_eq!((row.slot, row.admitted, row.fault), (0, false, None));
+    assert_eq!(
+        (row.session.activations, row.session.active),
+        (0, None),
+        "no owner answered"
+    );
     let report = runtime.stop();
     assert_eq!(report.outcome, Some(Outcome::Stopped));
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+    let behind = one_row(&handle);
+    assert_eq!(
+        (behind.slot, behind.session.active),
+        (0, None),
+        "the row stays readable behind the stop"
+    );
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
@@ -1483,7 +1499,7 @@ fn the_polling_side_asks_the_allocator_for_the_bytes_it_debits() {
 fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_stage() {
     let valid = link_config().validate();
     let (table, charged) = valid.expect("the link's configuration").table();
-    let shell = Shell::new(table);
+    let shell = Shell::new(table, charged.config.clients.len());
     let pools = charged.config.dataplane.pools.clone();
     let sizes = (
         charged.config.dataplane.reserve,
@@ -1559,7 +1575,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
 fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_for() {
     let valid = link_config().validate();
     let (table, charged) = valid.expect("the link's configuration").table();
-    let shell = Shell::new(table);
+    let shell = Shell::new(table, charged.config.clients.len());
     let pools = charged.config.dataplane.pools.clone();
     let sizes = (
         charged.config.dataplane.reserve,
@@ -2104,7 +2120,12 @@ fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
 
 /// A runtime from `config` over the simulated link, once its client took its owner's READY: the start awaited no session, so the case waits here until the driver's transport handed in a READY frame of the owner, and two passes of the polling thread more, so the turn whose poll read that frame has ended, and then until the client took a READY of the shard the fixtures' owners announce, as [`taken`] reads it. Returns the runtime and the READY frames handed in by then.
 fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
-    let runtime = link_start(config, None, gate, Custody::Lent).expect("the link starts");
+    link_heard_under(config, None, gate)
+}
+
+/// [`link_heard`] with `plant` on the polling thread.
+fn link_heard_under(config: Config, plant: Option<Plant>, gate: &Arc<Gate>) -> (Runtime, usize) {
+    let runtime = link_start(config, plant, gate, Custody::Lent).expect("the link starts");
     let began = Instant::now();
     while gate.readies.load(Ordering::SeqCst) == 0 {
         assert!(began.elapsed() < PROMPT, "the owner's READY comes in");
@@ -2115,12 +2136,49 @@ fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
     (runtime, gate.readies.load(Ordering::SeqCst))
 }
 
+/// The one row that a runtime of one endpoint holds once a turn has finished: the read returns 1 and writes the row into the first place of a slice of two, whose second place stays as the case stood it.
+fn one_row(handle: &Handle) -> PeerRow {
+    let stood = PeerRow {
+        slot: u32::MAX,
+        admitted: false,
+        fault: None,
+        session: SessionObserved {
+            state: SessionState::Idle,
+            activations: u64::MAX,
+            active: None,
+        },
+    };
+    let mut rows = [stood; 2];
+    assert_eq!(
+        handle.peers(&mut rows),
+        1,
+        "one row for the runtime's one endpoint"
+    );
+    assert_eq!(rows[1], stood, "the read wrote past its one row");
+    rows[0]
+}
+
+/// The row of the one endpoint behind `readies` READY frames of an owner of the declared shard, with the snapshot's strangers beside it: slot 0, admitted with no fault, a session that reads active behind at least one activating READY, the declared shard as that session's, and no stranger, since the link hands in the owner's datagrams alone.
+fn admitted_row(handle: &Handle, readies: usize) {
+    let row = one_row(handle);
+    assert_eq!((row.slot, row.admitted, row.fault), (0, true, None));
+    assert_eq!(row.session.state, SessionState::Active);
+    assert!(row.session.activations >= 1, "{row:?}");
+    let shard = row.session.active.map(|active| active.shard.get());
+    assert_eq!(
+        shard,
+        Some(announced()),
+        "the row's active session behind {readies} READY frames of the declared shard"
+    );
+    assert_eq!(handle.counters().strangers, 0);
+}
+
 /// The shard every owner of the fixtures announces in its READY, as the request driver's own scenes declare it for their one slot.
 fn announced() -> u32 {
     crate::storage::store_tests::shard().get()
 }
 
-/// The declared shard is the READY's: the configuration declares, for its one slot, the shard the link's owner announces. Behind the owner's READY a put is published and a get reads its bytes, each by endpoint 0, and the link took request datagrams of the driver's. A runtime that hands its driver another number than the configuration declares leaves the owner under its slot's fault, and the put ends `OwnerUnavailable`.
+/// The declared shard is the READY's: the configuration declares, for its one slot, the shard the link's owner announces. Behind the owner's READY the endpoint's row reads admitted with the declared shard as its active session's, a put is published and a get reads its bytes, each by endpoint 0, and the link took request datagrams of the driver's. A runtime that hands its driver another number than the configuration declares leaves the owner under its slot's fault, and the put ends `OwnerUnavailable`. A polling side that reports no row, rows it took ahead of the turn's polls, or a row formed from the configuration alone fails the row's read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2136,6 +2194,7 @@ fn an_owner_whose_ready_names_the_declared_shard_serves_a_put_and_a_get_of_the_h
     assert_eq!(config.slots, [declared]);
     let (runtime, readies) = link_heard(config, &gate);
     let handle = runtime.handle();
+    admitted_row(&handle, readies);
     let published = put(&handle, KEY, 1, b"declared", 0);
     assert_eq!(
         (published.outcome(), published.endpoint()),
@@ -2156,7 +2215,7 @@ fn an_owner_whose_ready_names_the_declared_shard_serves_a_put_and_a_get_of_the_h
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// READY is a check for the hosted client: the configuration declares, for its one slot, the number above the shard the link's owner announces. The owner's READY comes in, and the owner is offered no request: a get and a put each end `OwnerUnavailable` with no status and no endpoint, as the request driver ends a request of a slot whose one endpoint holds the slot's fault, and the link took no GET, no PUT BEGIN and no INVALIDATE of the driver's. A runtime that takes its slot's shard from the owner's READY serves both.
+/// READY is a check for the hosted client: the configuration declares, for its one slot, the number above the shard the link's owner announces. The owner's READY comes in, and the owner is offered no request: the endpoint's row reads not admitted with the READY's shard as its slot's fault, a get and a put each end `OwnerUnavailable` with no status and no endpoint, as the request driver ends a request of a slot whose one endpoint holds the slot's fault, and the link took no GET, no PUT BEGIN and no INVALIDATE of the driver's. A runtime that takes its slot's shard from the owner's READY serves both.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2168,6 +2227,12 @@ fn an_owner_whose_ready_names_another_shard_is_offered_no_request_of_the_hosted_
     config.slots[0].shard = announced() + 1;
     let (runtime, readies) = link_heard(config, &gate);
     let handle = runtime.handle();
+    let row = one_row(&handle);
+    assert_eq!(
+        (row.slot, row.admitted, row.fault.map(Shard::get)),
+        (0, false, Some(announced())),
+        "the row behind {readies} READY frames of an owner of another shard than the slot declares"
+    );
     let read = fetched(&handle, KEY);
     assert_eq!(
         (read.outcome(), read.status(), read.endpoint()),
@@ -2188,6 +2253,110 @@ fn an_owner_whose_ready_names_another_shard_is_offered_no_request_of_the_hosted_
         "the owner under its slot's fault was sent a request, behind {readies} READY frames"
     );
     assert!(readies >= 1, "the owner's READY came in ahead of the get");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The control of the endpoint's row: a polling side that reports each row with no active session fails the row's read behind the owner's READY, at its check of the active session's shard. The row's slot, its admission, its state and its count of activating READYs read as they do with no plant.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the row's active session behind")]
+fn negative_control_a_report_that_drops_the_active_session_reads_no_session_behind_the_owner_s_ready()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let (runtime, readies) = link_heard_under(link_config(), Some(Plant::RowsIdle), &gate);
+    admitted_row(&runtime.handle(), readies);
+}
+
+/// Beside an owner that takes no turn, the runtime's one endpoint has its row once a turn has finished, and the row holds no session: slot 0, not admitted, no fault, no activating READY and no active session, with no stranger counted. The start awaited no session, so the row stands while the driver's opening goes unanswered.
+///
+/// The case rejects a read that waits for a session, a row that names an owner the driver never heard, and a count of rows that follows the sessions in place of the endpoints.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_runtime_whose_owner_is_silent_reads_its_one_row_with_no_session() {
+    let gate: Arc<Gate> = Arc::default();
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(link_config(), None, &gate, Custody::Lent).expect("the link starts");
+    gate.passed(2);
+    let handle = runtime.handle();
+    let row = one_row(&handle);
+    assert_eq!((row.slot, row.admitted, row.fault), (0, false, None));
+    assert_eq!(
+        (row.session.activations, row.session.active),
+        (0, None),
+        "no READY came in: {:?}",
+        row.session.state
+    );
+    assert_eq!(gate.readies.load(Ordering::SeqCst), 0);
+    assert_eq!(handle.counters().strangers, 0);
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A row holds the turn that changed it. The owner takes no turn until the polling thread waits at the shut gate; then the thread is let through one turn at a time until the client took the owner's READY, as [`taken_between`] reads it, and the row is read directly behind that turn, with no turn between: it reads admitted, active and under the declared shard. The wait ends where the client took a READY and not where a READY's frame came in: a frame that answers an opening the session policy abandoned behind a late turn activates no session, and the client opens again by itself.
+///
+/// The case rejects a polling side that hands the report its rows where the driver's word reads false in place of true, which writes the READY's row in the idle turn behind it, and one that reads the rows ahead of the turn's polls. It does not reject a word asked ahead of the driver's turn: the turn ahead of the READY's took the CHALLENGE and so set the word. [`a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_changed_none`] rejects that.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_row_reads_the_owner_s_ready_directly_behind_the_turn_that_took_it() {
+    let gate: Arc<Gate> = Arc::default();
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(link_config(), None, &gate, Custody::Lent).expect("the link starts");
+    gate.passed(2);
+    let _shut = gate.stall();
+    gate.silent.store(false, Ordering::SeqCst);
+    let handle = runtime.handle();
+    // The session and not the frame: a READY that came in may answer an opening the session policy abandoned.
+    taken_between(&handle, announced(), || gate.step());
+    // The polling thread waits at the shut gate behind the turn whose poll took the READY.
+    admitted_row(&handle, gate.readies.load(Ordering::SeqCst));
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A row holds the turn that changed it, also where the turn ahead of it changed none. Beside an owner that takes no turn the polling thread is held at the shut gate and let through one turn at a time, and behind each turn the row a read of the handle gives equals the driver's row of that turn, which the serving loop notes apart from the turn's report. The case goes on until the row has changed twice directly behind a turn that left it as it stood: beside a silent owner a turn changes the row where an opening ends and where the session policy opens again, and the turns between, which resend a HELLO or wait out the backoff, accept nothing, drop nothing and leave the session's state as they found it, so they set no word. A change behind a turn that changed the row itself is read too and not counted.
+///
+/// The case rejects a polling side that asks the driver's word ahead of the driver's turn: the turn that changes the row behind a turn that set no word then hands its report no rows, and the read gives the row of the turn before.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_changed_none() {
+    let gate: Arc<Gate> = Arc::default();
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(link_config(), None, &gate, Custody::Lent).expect("the link starts");
+    gate.passed(2);
+    let _shut = gate.stall();
+    let handle = runtime.handle();
+    let noted = || handle.peer().expect("a turn of the serving loop finished");
+    let began = Instant::now();
+    // The driver's row behind the last turn, whether that turn left the row as it found it, and the changes read directly behind such a turn.
+    let (mut last, mut kept, mut changes) = (noted(), false, 0);
+    while changes < 2 {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the row changes twice behind a turn that changed none: {changes} so far, at {last:?}"
+        );
+        gate.step();
+        let row = noted();
+        assert_eq!(
+            one_row(&handle),
+            row,
+            "the row a read gives behind the turn against the driver's row of that turn"
+        );
+        changes += usize::from(kept && row != last);
+        (kept, last) = (row == last, row);
+    }
+    assert_eq!(gate.readies.load(Ordering::SeqCst), 0);
+    gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
@@ -4157,7 +4326,7 @@ fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
     crate::exact_child::run(ID, PROMPT, || {
         let pair = || {
             let before = crate::instrument::live_bytes();
-            let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY), 1), |shell, tell| {
                 thread::sleep(HELD);
                 tell.send(Ok(Vec::new()));
                 let mut work = Vec::new();
@@ -4229,7 +4398,7 @@ fn a_wait_for_a_start_s_word_allocates_nothing_on_its_thread() {
 fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter() {
     const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter";
     crate::exact_child::run(ID, PROMPT, || {
-        let shell = Shell::new(Table::new(1, WORD_ONLY));
+        let shell = Shell::new(Table::new(1, WORD_ONLY), 1);
         let start = || {
             spawn(shell, |_, _| {
                 panic!("the case's thread unwinds ahead of its word")

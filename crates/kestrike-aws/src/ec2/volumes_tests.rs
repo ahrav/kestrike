@@ -767,35 +767,182 @@ fn tokens_that_differ_in_case_or_padding_are_followed_as_written() {
     );
 }
 
-/// A view holds every row its replies hold, whatever zone a row names:
-/// the authored pages list the same view when their volume and status rows
-/// name another zone and when they name none. The listing reads no zone
-/// from a row and refuses no row for its zone: the zone loop selects rows
-/// by the volume ID a record of its zone names, so a row of another zone
-/// whose volume ID no record names can add a hold and never an act, a row
-/// that carries a recorded volume's ID counts as that volume's evidence,
-/// and a refusal on a row of another zone would take the whole listing
-/// from the zone. The claim on an act is about a row a reply holds; the
-/// module's text says what a reply without the zone's own rows reads as.
+/// The zone field of each authored volume row and status row, which names
+/// the listing's zone.
+const NAMED: &str = "<availabilityZone>us-east-1a</availabilityZone>";
+
+/// A zone field that names another zone than the listing's.
+const OTHER: &str = "<availabilityZone>us-east-1b</availabilityZone>";
+
+/// The authored zone pages with the zone field of every volume row and
+/// status row replaced by `field`.
+fn zone_bodies_naming(field: &str) -> Vec<String> {
+    let renamed = |body: &String| {
+        assert!(body.contains(NAMED));
+        body.replace(NAMED, field)
+    };
+    zone_bodies().iter().map(renamed).collect()
+}
+
+/// The authored zone pages with the first row of page `at` renamed to
+/// another zone, the one such row of the reply.
+fn one_row_of_another_zone(at: usize) -> Vec<String> {
+    let mut bodies = zone_bodies();
+    bodies[at] = bodies[at].replacen(NAMED, OTHER, 1);
+    assert_eq!(bodies.concat().matches(OTHER).count(), 1, "page {at}");
+    bodies
+}
+
+/// `body` without the row of the volume `id`. An authored page indents a
+/// row by eight spaces and opens it with its volume ID, and no element
+/// inside a row closes at that indent.
+fn without_row(body: &str, id: &str) -> String {
+    let open = format!("        <item>\n            <volumeId>{id}</volumeId>");
+    let close = "\n        </item>\n";
+    let start = body.find(&open).expect("the page holds the row");
+    let end = start + body[start..].find(close).expect("the row closes") + close.len();
+    [&body[..start], &body[end..]].concat()
+}
+
+/// A row with no zone field lists: the authored pages list the same view
+/// when no volume row and no status row holds the field. Each request is
+/// filtered by the zone's name, and an omitted field shows nothing against
+/// the filter.
 #[test]
-fn a_row_lists_whatever_zone_it_names() {
-    let named = "<availabilityZone>us-east-1a</availabilityZone>";
-    for other in ["<availabilityZone>us-east-1b</availabilityZone>", ""] {
-        let renamed = |body: &String| {
-            assert!(body.contains(named));
-            body.replace(named, other)
-        };
-        let bodies: Vec<String> = zone_bodies().iter().map(renamed).collect();
-        assert_eq!(zone(answers(&bodies), 3).0, Ok(authored()), "{other}");
+fn a_row_with_no_zone_field_lists() {
+    let bodies = zone_bodies_naming("");
+    assert_eq!(zone(answers(&bodies), 3).0, Ok(authored()));
+}
+
+/// A reply whose rows name another zone is no listing of the zone: the
+/// authored pages with every volume row and status row renamed to another
+/// zone leave the zone unlisted at the first row, so the read sends one
+/// request and the adapter holds the first volume row as the refused one.
+#[test]
+fn a_reply_whose_rows_name_another_zone_is_unlisted() {
+    let bodies = zone_bodies_naming(OTHER);
+    let (view, replay) = zone(answers(&bodies), 3);
+    assert_eq!(view, Err(Unlisted));
+    assert_eq!(replay.sent().len(), 1);
+    let first = Refusal::Row {
+        action: "DescribeVolumes",
+        item: 1,
+    };
+    assert_eq!(refused(answers(&bodies), 3), Some(first));
+}
+
+/// Another zone's rows where the zone's own should stand give no listing,
+/// so the zone loop takes no absence of a volume from them: it reads a
+/// whole listing with no row of a volume as that volume's attachment
+/// absent (`zone_loop::plan`). The authored pages without the volume row
+/// and the status row of one in-use volume, which stands for a volume a
+/// record of the zone names, list a whole view without that volume under
+/// the zone's own name, and leave the zone unlisted once every row names
+/// another zone.
+#[test]
+fn another_zone_s_rows_without_a_recorded_volume_are_no_listing() {
+    let recorded = "vol-00000000000000a06";
+    let mut bodies = zone_bodies();
+    for at in [2, 4] {
+        bodies[at] = without_row(&bodies[at], recorded);
+    }
+    assert!(bodies.iter().all(|body| !body.contains(recorded)));
+    let rest: Vec<ListedVolume> = (authored().into_iter())
+        .filter(|row| row.volume.as_str() != recorded)
+        .collect();
+    assert_eq!(rest.len(), 5);
+    let own = zone(answers(&bodies), 3).0;
+    assert_eq!(own, Ok(rest), "under the zone's own name");
+    let renamed: Vec<String> = (bodies.iter())
+        .map(|body| body.replace(NAMED, OTHER))
+        .collect();
+    let (view, replay) = zone(answers(&renamed), 3);
+    assert_eq!(view, Err(Unlisted), "a whole view without {recorded}");
+    assert_eq!(replay.sent().len(), 1);
+}
+
+/// One row of another zone among the zone's own rows leaves the zone
+/// unlisted, and the read sends no page after the one that holds the row.
+/// The adapter holds the row by its place in reply order: it opens the
+/// second volume page, behind the two rows of the first. The held refusal
+/// prints as the line of a refused row, which names the action and the
+/// place.
+#[test]
+fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
+    let bodies = one_row_of_another_zone(1);
+    let (view, replay) = zone(answers(&bodies), 3);
+    assert_eq!(view, Err(Unlisted));
+    assert_eq!(replay.sent().len(), 2);
+    let third = Refusal::Row {
+        action: "DescribeVolumes",
+        item: 3,
+    };
+    assert_eq!(
+        third.to_string(),
+        "item 3 of DescribeVolumes is a row the listing cannot read, or one that differs from an \
+         earlier row of its volume or instance"
+    );
+    assert_eq!(refused(answers(&bodies), 3), Some(third));
+}
+
+/// One status row of another zone leaves the zone unlisted behind a volume
+/// listing of the zone's own rows, whether or not the volume listing holds
+/// the row's volume: the first row of the first status page names a listed
+/// volume, and the last row of the second, the sixth status row, names one
+/// the volume listing leaves out. The adapter holds each by its place among
+/// the status rows.
+#[test]
+fn a_status_row_of_another_zone_leaves_the_zone_unlisted() {
+    let status = |item| Refusal::Row {
+        action: "DescribeVolumeStatus",
+        item,
+    };
+    let bodies = one_row_of_another_zone(3);
+    let (view, replay) = zone(answers(&bodies), 3);
+    assert_eq!(view, Err(Unlisted), "a listed volume's status");
+    assert_eq!(replay.sent().len(), 4);
+    assert_eq!(refused(answers(&bodies), 3), Some(status(1)));
+    let dropped = "<volumeId>vol-00000000000000a99</volumeId>\n            ";
+    let from = format!("{dropped}{NAMED}");
+    let to = format!("{dropped}{OTHER}");
+    let (view, replay) = zone(zone_page(4, &from, &to), 3);
+    assert_eq!(view, Err(Unlisted), "an unlisted volume's status");
+    assert_eq!(replay.sent().len(), 5);
+    assert_eq!(refused(zone_page(4, &from, &to), 3), Some(status(6)));
+}
+
+/// A zone field lists only where its text is exactly the listing's name.
+/// A field that reads the name padded or in upper case, an empty field, a
+/// field that holds an element beside the name, and a second field of
+/// another zone beside one of the zone's own each leave the zone unlisted,
+/// in a volume row and in a status row, and the read sends no page after
+/// the refused one.
+#[test]
+fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_zone_unlisted() {
+    let forms = [
+        "<availabilityZone>us-east-1a </availabilityZone>",
+        "<availabilityZone>US-EAST-1A</availabilityZone>",
+        "<availabilityZone/>",
+        "<availabilityZone>us-east-1a<name/></availabilityZone>",
+        &format!("{NAMED}{OTHER}"),
+    ];
+    for form in forms {
+        for at in [0, 3] {
+            let (view, replay) = zone(zone_page(at, NAMED, form), 3);
+            assert_eq!(view, Err(Unlisted), "{form} on page {at}");
+            assert_eq!(replay.sent().len(), at + 1, "{form} on page {at}");
+        }
     }
 }
 
 /// A read takes a row by the elements it names: the authored pages list
 /// the same view when every volume row, attachment record, status row and
-/// status detail also holds an element the adapter never reads.
+/// status detail also holds elements the adapter never reads, among them
+/// an `availabilityZoneId`, whose name the zone field's begins and whose
+/// text is no zone name.
 #[test]
 fn a_row_with_an_extra_element_lists_the_same() {
-    let extra = "<item><futureField><nested>x</nested></futureField>";
+    let extra = "<item><futureField><nested>x</nested></futureField><availabilityZoneId>use1-az2</availabilityZoneId>";
     let event =
         "<item><eventId>e</eventId><eventType>potential-data-inconsistency</eventType></item>";
     let bodies: Vec<String> = zone_bodies()
@@ -885,10 +1032,11 @@ fn a_listing_of_six_hundred_volumes_lists_every_volume() {
 
 /// An adapter reads the zone its listing is configured for, by number: one
 /// configured for zone 7 lists zone 7 and refuses zone 1 before any
-/// request.
+/// request. Its replies hold rows of the zone it is named for.
 #[test]
 fn an_adapter_reads_the_zone_number_it_is_configured_for() {
-    let replay = Replay::new(answers(&zone_bodies()[2..]));
+    let bodies = zone_bodies_naming("<availabilityZone>us-east-1c</availabilityZone>");
+    let replay = Replay::new(answers(&bodies[2..]));
     let mut volumes = Volumes::new(client(replay.clone(), "fake", DEADLINE))
         .unwrap()
         .for_zone(listing_of(Zone(7), "us-east-1c", 2))
@@ -2438,4 +2586,35 @@ fn a_read_of_another_zone_is_held_as_the_zone_refusal() {
     assert_eq!(volumes.volumes(Zone(2)), Err(Unlisted));
     assert_eq!(volumes.refused(), Some(&Refusal::Zone));
     assert_eq!(replay.count(), 0);
+}
+
+/// The zone's test stands behind a row's sighting, as each check that can
+/// refuse the listing does. A listing refused for a volume row of another
+/// zone keeps the sightings of the rows read ahead of that row and the
+/// row's own, and none of a row behind it: the renamed row opens the
+/// second volume page, as the row of the third volume, and the fourth
+/// volume's row stands behind it. A listing refused for a status
+/// row of another zone keeps the sightings of every volume row. The
+/// authored rows that hold no attachment record are not in use and sight
+/// nothing.
+#[test]
+fn a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read() {
+    let sighting = |volume: &str, instances: &[&str]| {
+        let entries: Vec<String> = instances.iter().map(|id| (*id).to_owned()).collect();
+        (VolumeId::new(volume).unwrap(), entries)
+    };
+    let third = ["i-0000000000000a003", "i-0000000000000a004"];
+    let every = [
+        sighting("vol-00000000000000a01", &["i-0000000000000a001"]),
+        sighting("vol-00000000000000a03", &third),
+        sighting("vol-00000000000000a04", &["i-0000000000000a005"]),
+        sighting("vol-00000000000000a06", &["i-0000000000000a006"]),
+    ];
+    for (listing, at, kept) in [("volume", 1, 2), ("status", 3, 4)] {
+        let bodies = one_row_of_another_zone(at);
+        let (listed, taken, again) = zone_sighted(answers(&bodies), 3);
+        assert_eq!(listed, Err(Unlisted), "{listing}");
+        assert_eq!(taken, every[..kept], "{listing}");
+        assert_eq!(again, Vec::new(), "{listing}");
+    }
 }

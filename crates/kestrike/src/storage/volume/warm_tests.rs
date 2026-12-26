@@ -2514,6 +2514,230 @@ fn a_mismatched_clock_contract_refuses_the_stage_and_opens_no_empty_cache() {
     });
 }
 
+type Clocked = (
+    MetadataOutcome,
+    (Option<LoadCause>, Option<ClockReason>),
+    u64,
+);
+
+fn clocked(
+    absent: &[bool],
+    build: impl FnOnce(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad,
+    (untrusted, plant): (bool, bool),
+) -> Clocked {
+    let (store, mut entries, _) = written(absent.len() as u8);
+    for (entry, absent) in entries.iter_mut().zip(absent) {
+        if *absent {
+            (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+        }
+    }
+    relaunch(
+        &store,
+        |storage, _| build(storage, entries),
+        |storage, volume, control| {
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            let before = pristine(storage);
+            super::KEPT_PAIRS_ALONE.with(|armed| armed.set(plant));
+            settle(volume, control);
+            super::KEPT_PAIRS_ALONE.with(|armed| armed.set(false));
+            let warm = volume.recovery_record().warm;
+            if volume.metadata_outcome() == MetadataOutcome::Open && warm.installed == 0 {
+                assert_eq!((units(storage), resident(storage)), (before, 0));
+                let live = volume.begin_replay(storage.feed_contract(), 0);
+                assert_eq!(live, Ok(State::Live));
+            }
+            (
+                volume.metadata_outcome(),
+                (warm.cause, warm.reason),
+                warm.omitted,
+            )
+        },
+    )
+}
+
+fn one_chunk(
+    storage: &Storage<TestPlatform>,
+    entries: &[CaptureEntry],
+    dropped: &[usize],
+) -> SlotLoad {
+    let held = printed(storage, entries);
+    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+    let destination = crate::index::reduce(held[0].1, DESTINATIONS);
+    shards[destination].push(Chunk::holding(&held).without(dropped));
+    SlotLoad::handed(shards)
+}
+
+#[test]
+fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair() {
+    use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
+    type Build = fn(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad;
+    type Case = (&'static str, &'static [bool], Build, (bool, bool));
+    let cases: [Case; 9] = [
+        ("every pair absent", &[true, true], handed, (false, false)),
+        (
+            "a failed counts unit among whole data units",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (false, false),
+        ),
+        (
+            "no entry",
+            &[],
+            |_, _| SlotLoad::handed(Vec::new()),
+            (false, false),
+        ),
+        ("a kept entry", &[true, false], handed, (true, true)),
+        (
+            "a dropped entry",
+            &[true, false],
+            |storage, entries| one_chunk(storage, &entries, &[1]),
+            (true, false),
+        ),
+        (
+            "a dropped entry with no kept entry",
+            &[false],
+            |storage, entries| one_chunk(storage, &entries, &[0]),
+            (true, false),
+        ),
+        (
+            "a discarded suffix insert",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.suffix.paired = 1;
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed data unit among whole ones",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 2 },
+                    failed: vec![2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed counts unit and a failed data unit among whole entries",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0, 2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+    ];
+    let refusal = (
+        Some(LoadCause::Clock),
+        Some(ClockReason::Other(ClockOther::Provider(
+            crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                .expect("a provider cause"),
+        ))),
+    );
+    for (name, absent, build, (refuses, planted)) in cases {
+        let kept = absent.iter().filter(|absent| **absent).count() as u64;
+        for (plant, refuses) in [(false, refuses), (true, planted)] {
+            let name = format!("{name}, planted: {plant}");
+            let (outcome, recorded, omitted) = clocked(absent, build, (true, plant));
+            if refuses {
+                let opened =
+                    "a load under a refused clock opened over a saved pair that is present";
+                let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+                assert_eq!(
+                    (outcome, recorded),
+                    (unrestorable, refusal),
+                    "{name}: {opened}"
+                );
+            } else {
+                assert_eq!(
+                    (outcome, recorded),
+                    (MetadataOutcome::Open, (None, None)),
+                    "{name}"
+                );
+                assert_eq!(omitted, kept, "{name}: each kept entry is omitted");
+            }
+        }
+        let (outcome, recorded, _) = clocked(absent, build, (false, false));
+        assert_eq!(
+            (outcome, recorded),
+            (MetadataOutcome::Open, (None, None)),
+            "{name}, trusted"
+        );
+    }
+}
+
+#[test]
+fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
+    use super::super::super::IO_UNIT;
+    let (store, mut entries, _) = written(2);
+    for entry in &mut entries {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
+    relaunch(
+        &store,
+        |storage, reader| {
+            let (layout, ck, mut bytes) = slot_image_under(&entries, false, entries[0].session);
+            let first = crate::failover::records::FIRST_SLOT_UNIT as usize;
+            let unit_0 = (first + ck.slot as usize * layout.slot_units as usize) * IO_UNIT;
+            bytes[unit_0 + IO_UNIT - 1] ^= 1;
+            let whole = super::super::super::checkpoint::READ_LEN;
+            let cap = limits(storage).n_max;
+            let read = (&bytes[..], whole, None);
+            let load = decoded_from(storage, (&layout, ck, &[]), (reader, cap), read);
+            let failed = load.damage.as_ref().map(|damage| damage.failed.clone());
+            assert_eq!(
+                (load.verdict, failed, load.slot_found),
+                (Ok(()), Some(vec![0]), 2),
+                "premise: the decode loses the counts unit alone"
+            );
+            load
+        },
+        |storage, volume, control| {
+            volume.clock = super::super::clock::Clock::new(
+                super::super::super::portable::scripted::ScriptedClock::untrusted(),
+            );
+            let before = pristine(storage);
+            settle(volume, control);
+            let warm = volume.recovery_record().warm;
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(
+                (warm.installed, warm.omitted, warm.failed_units, warm.cause),
+                (0, 2, 1, None)
+            );
+            assert_eq!((units(storage), resident(storage)), (before, 0));
+        },
+    );
+}
+
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the
 /// volume opens with no resident slot and pristine units, and replay of zero rows reaches `Live`.
 #[test]
@@ -2743,7 +2967,8 @@ fn a_warm_loaded_volume_captures_the_entries_it_restored() {
 
 /// A pool gate another holder keeps at the hold, an install or the commit, and a capture lock another holder keeps at
 /// an install, leave the stage, the lane cursors and the tables as they were for the tick; once released the load
-/// opens. A poisoned capture lock ends the install `MetadataFailed` with no slot installed.
+/// opens. The install's try of a held capture lock raises the pool's count of lost tries by one, and a held pool gate
+/// raises none. A poisoned capture lock ends the install `MetadataFailed` with no slot installed and no count raised.
 #[test]
 fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_it() {
     let (store, entries, writer) = written(3);
@@ -2758,6 +2983,7 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
             let pool = storage.live_pool().unwrap();
             let before = (units(storage), resident(storage));
             let cursors = progress(volume);
+            let lost = storage.capture_lost();
             if capture {
                 let held = pool.capture_lock().unwrap();
                 volume.warm_step();
@@ -2768,6 +2994,11 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
                 held.release();
             }
             assert_eq!(stage(volume), Some(at), "{at:?} {capture}");
+            assert_eq!(
+                storage.capture_lost() - lost,
+                usize::from(capture),
+                "{at:?} {capture}: the tries of the capture lock that the step lost"
+            );
             assert_eq!(
                 (units(storage), resident(storage)),
                 before,
@@ -2792,9 +3023,15 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
         }));
         assert!(poisoned.is_err());
         let before = units(storage);
+        let lost = storage.capture_lost();
         volume.warm_step();
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_eq!((units(storage), resident(storage)), (before, 0));
+        assert_eq!(
+            storage.capture_lost(),
+            lost,
+            "a poisoned lock is no lost try"
+        );
     });
 }
 
@@ -4473,8 +4710,11 @@ type Caused = (
     (u64, u64, u64),
 );
 
-fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
-    let (store, entries, _) = written(2);
+fn caused_by(edit: impl FnOnce(&mut SlotLoad), (untrusted, absent): (bool, bool)) -> Caused {
+    let (store, mut entries, _) = written(2);
+    for entry in entries.iter_mut().filter(|_| absent) {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
     relaunch(
         &store,
         |storage, _| {
@@ -4735,17 +4975,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
     for (name, edit, untrusted, refusal, cause, counts) in cases {
         // Cases starting with `untrusted == false` expect the same refusal under either clock verdict.
         for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
-            let name = format!("{name}, clock untrusted: {untrusted}");
-            let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
-            let clocked =
-                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
-                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
-                        .expect("a provider cause"),
-                )));
-            assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
-            assert_eq!(recorded, (cause, clocked), "{name}");
-            assert_eq!(open, shown(refusal, cause, clocked), "{name}");
-            assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            for absent in [false, true]
+                .into_iter()
+                .take(1 + usize::from(cause != Some(Clock)))
+            {
+                let name = format!("{name}, clock untrusted: {untrusted}, pairs absent: {absent}");
+                let (outcome, recorded, open, counted) = caused_by(edit, (untrusted, absent));
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                        crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                            .expect("a provider cause"),
+                    )));
+                assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+                assert_eq!(recorded, (cause, clocked), "{name}");
+                assert_eq!(open, shown(refusal, cause, clocked), "{name}");
+                assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            }
         }
     }
 }

@@ -559,6 +559,26 @@ pub(crate) fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+#[cfg(test)]
+pub(crate) fn assert_exited_children_wait() {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
+    // one in `current`.
+    let current = unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
+            0
+        );
+        current
+    };
+    let ignored = current.sa_sigaction == libc::SIG_IGN;
+    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
+    assert!(
+        !ignored && !unwaited,
+        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+    );
+}
+
 /// The first call selects the fixture root; later calls reuse that path.
 #[cfg(test)]
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {

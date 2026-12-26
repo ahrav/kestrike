@@ -763,8 +763,8 @@ over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
 owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
-cell in `Fleet::plain`, and a case that needs an owner with neither names
-its cell there. A
+cell in `Fleet::plain` for the cells `Intact` and `Damaged`, and a case that
+needs an owner with neither names its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -779,19 +779,20 @@ A hostile scenario runs under a profile whose episodes break a premise of the
 fleet's rules; its line names that profile, and it never counts as a legal
 pass. A new scenario takes a catalog entry in `catalog::catalog`, a root-1
 test on the fast tier and its members in the `fleet-scenarios` row of
-`scripts/test-inventory.json`, with the verdicts it judges and the count of
-situations it requires in the row's `judged` table, or, for a hostile
-entry, its profile, the verdicts it judges, its credit and the count of
-situations it requires in the row's `hostile` table beside its alternative
+`scripts/test-inventory.json`, with the verdicts it judges and the names of
+the situations it requires in the row's `judged` table, in a group with the
+scenarios that judge the same verdicts and require the same names, or, for a
+hostile entry, its profile, the verdicts it judges, its credit and the names
+of the situations it requires in the row's `hostile` table beside its alternative
 of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line and situations line from the row, and holds the digest line's
-count as a literal that a writer changes with the witness. A new situation takes its name in `fleet_situations` of
-`crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
+count line, situations line, digest rows and digests line from the row: the situations line with each name
+counted once for each run whose scenario names it, and one digest row for each
+scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -800,9 +801,10 @@ functions of the selector library: `judge_fleet_scenarios` of
 the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, each
-with the word `pass`, with
-every required situation reached, and a hostile line only when its credit
-and its count of required situations equal the `hostile` table's, it names
+with the word `pass`, requires as many situations as that table names for
+its scenario and reaches each, and a hostile line only when its credit
+equals the `hostile` table's, it requires as many situations as that table
+names for its scenario and reaches each, it names
 the verdicts that table holds for its scenario, in their order, each with
 its word, and the first verdict it fails reads its credit; a credit that
 names a failure needs such a verdict on the line.
@@ -810,12 +812,36 @@ names a failure needs such a verdict on the line.
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
 passing legal run. Each of these two judges credits a closing line only
-when it stands once and its totals agree with the run lines. A
+when it stands once and its totals agree with the run lines. The situations
+line of the `fleet-scenarios` row is judged name by name: a run requires the
+situations its scenario names in the row's tables, and the line holds each of
+those names once, with the count of the runs that require it, and no other
+name, so a count moved from one name to another at an unchanged sum blocks
+the row. The inventory's schema rule refuses a row whose table holds a count
+or another value in the place of a scenario's names. The digests line
+credits nothing by itself: where it stands, the judge requires, on the root
+the line names, one digest row for each scenario the row's members name and
+one for the drawn cycles from the lane's own process, which prints them in
+`fleet::every_scenario_reports_its_root_1_digest`, and from each of the two
+fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
+prints under the labels `process 1` and `process 2`. Each fresh process's row
+holds the value of the lane's own and the line counts one process's rows, so
+a row that is missing, repeated or changed, a row under another label, of
+another scenario or root, or outside the form blocks the row. A digest row
+holds its form to its end: its value is the run's credit word as the worker
+writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
+report's hash, and a row with another value is outside the form, so three
+equal rows of a scenario that hold no digest block the row. The lane's own
+row carries the credit its scenario requires, the `credit` of the scenario's
+entry in the `hostile` table and `pass` for a scenario without an entry and
+for the drawn cycles, so three equal rows that report a failed or an
+incomplete run block the row as well. A
 scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
-the situations line and of the drawn kinds are each at least 1 and are
-judged by their sums. The root lines of the rows that `FLEET_CYCLE_SETS`
+the drawn kinds are each at least 1 and are
+judged by their sum, and the named counts of the situations line are each at
+least 1 and are judged by name. The root lines of the rows that `FLEET_CYCLE_SETS`
 names hold `credit pass` and their row's counts, with no verdict and no
 count of situations; the next paragraph states the rule of
 `judge_fleet_cycle_set` with those rows.
@@ -836,7 +862,8 @@ the zone loop's own tests judge the gone mark under the floor of 120 s. The
 to 16, replays each run from its identity and tape to an equal report,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
-drawn cycles of `Config::large` (`catalog::cycles_digest`). Every run
+drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which
+the case prints again under its process's label. Every run
 is a member of that row: its member expression accepts a legal entry's line
 with credit `pass` and a hostile entry's line with its required outcome, so
 a new hostile entry, or an entry frozen as a finding with its required
@@ -992,7 +1019,17 @@ kept the input as a failure and its claim file is missing, and
    dirty checkout does not name its source; report it as such. A record
    without `revision`, `dirty` and `untracked` is a failure that another
    build's run left: read the three from the `build` file of the archive
-   with the recorded digest.
+   with the recorded digest. `input_sha256`, in a record of a failure
+   that kept an input, is the SHA-256 of `failures/ID/input`. Reduce or
+   edit a copy of the input outside the root: while the stored bytes
+   differ from that digest, each repeat of the key keeps its files and
+   leaves the key's count in `fuzz.json` as it is, as
+   [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
+   states. Before step 2's rerun, copy the input out of the root,
+   compare `sha256sum` of the copy with `input_sha256` and rerun the
+   copy: a rerun of an input with another digest gives no result about
+   the finding, and the digest says nothing of the bundle or the claim.
+   A record without the member leaves its input unverified.
 2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
    in `record.json`, into a new empty artifact directory, since the
    worker keeps the first failure of a directory. The block runs the
@@ -1173,7 +1210,7 @@ A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
 `storage_unit`, but for those of the 36 modules that define their own
-`unit_test!`: the SPDK hardware tests with the measurement cell and
+`unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
 `STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
@@ -1182,7 +1219,9 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
-minutes, twice the 325 s the step took behind the steps ahead of it; the
+minutes, the least whole minute that holds 1.8 times the 341 s the step
+took in the second run of 2026-12-19, the rule
+[the CI guide](ci.md) states for each build step; the
 lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
@@ -1196,7 +1235,7 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 22 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 23 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its

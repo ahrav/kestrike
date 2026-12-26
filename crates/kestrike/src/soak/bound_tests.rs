@@ -43,6 +43,11 @@ use crate::storage::{
 
 const EBS: AttachShape = AttachShape::EBS;
 
+const QUICK_BOUND: BoundConfig = BoundConfig {
+    clock_wait: Duration::ZERO,
+    ..SMOKE_BOUND
+};
+
 const PATIENT: SoakConfig = SoakConfig {
     patience: Duration::from_secs(5),
     ..SMOKE
@@ -261,7 +266,7 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     scripted_registers(false);
     let bound = BoundConfig {
         run: Duration::from_millis(50),
-        ..SMOKE_BOUND
+        ..QUICK_BOUND
     };
     let (outcome, _watchdog) = drive(
         &mut storage,
@@ -305,7 +310,7 @@ fn a_controller_that_reports_a_fatal_status_ends_the_run_ahead_of_its_first_rese
             scripted_registers(true);
             let bound = BoundConfig {
                 run: Duration::from_millis(50),
-                ..SMOKE_BOUND
+                ..QUICK_BOUND
             };
             let (outcome, _watchdog) = drive(
                 &mut storage,
@@ -813,7 +818,7 @@ fn a_body_cap_near_the_address_space_is_a_configuration_error() {
         body_cap: usize::MAX,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let error = storage(&config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the cap");
     assert!(error.contains("body cap"), "{error}");
@@ -825,7 +830,7 @@ fn a_capacity_past_half_the_address_space_is_a_configuration_error() {
     // what refuses it.
     let bound = BoundConfig {
         slots: (usize::MAX - EBS.read_ops as usize) / OBJECT_RIGHTS,
-        ..SMOKE_BOUND
+        ..QUICK_BOUND
     };
     let config = SoakConfig {
         capacity: usize::MAX / 2 + 1,
@@ -839,7 +844,7 @@ fn a_capacity_past_half_the_address_space_is_a_configuration_error() {
 
 #[test]
 fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let validated = storage_config(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
@@ -861,7 +866,7 @@ fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_w
         3,
         "the record header version that the build writes and reads: {PLANNED}"
     );
-    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let soak = storage_config(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
     let chunks = [
@@ -882,7 +887,7 @@ fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
         capacity: usize::MAX / 2,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let error = storage(&config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the capacity");
     assert!(error.contains("capacity"), "{error}");
@@ -892,11 +897,11 @@ fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
 fn a_zero_run_is_a_configuration_error_before_native_setup() {
     let bound = BoundConfig {
         run: Duration::ZERO,
-        ..SMOKE_BOUND
+        ..QUICK_BOUND
     };
     let error = admit(&SMOKE, &bound).expect_err("a zero run is refused");
     assert!(error.contains("run"), "{error}");
-    assert_eq!(admit(&SMOKE, &SMOKE_BOUND), Ok(()));
+    assert_eq!(admit(&SMOKE, &QUICK_BOUND), Ok(()));
 }
 
 #[test]
@@ -905,7 +910,7 @@ fn a_zero_patience_is_a_configuration_error_before_native_setup() {
         patience: Duration::ZERO,
         ..SMOKE
     };
-    let error = admit(&config, &SMOKE_BOUND).expect_err("a zero patience is refused");
+    let error = admit(&config, &QUICK_BOUND).expect_err("a zero patience is refused");
     assert!(error.contains("patience"), "{error}");
 }
 
@@ -915,7 +920,7 @@ fn a_pressure_at_or_past_the_capacity_is_a_configuration_error() {
         pressure: SMOKE.capacity,
         ..SMOKE
     };
-    let error = admit(&config, &SMOKE_BOUND).expect_err("a pressure at the capacity is refused");
+    let error = admit(&config, &QUICK_BOUND).expect_err("a pressure at the capacity is refused");
     assert!(error.contains("pressure"), "{error}");
 }
 
@@ -926,7 +931,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         capacity: held,
         ..SMOKE
     };
-    let error = admit(&filled, &SMOKE_BOUND).expect_err("a capacity the held entries fill");
+    let error = admit(&filled, &QUICK_BOUND).expect_err("a capacity the held entries fill");
     assert_eq!(
         error,
         format!(
@@ -943,7 +948,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
                 capacity,
                 ..SMOKE
             };
-            let refused = admit(&config, &SMOKE_BOUND).err().map(|error| {
+            let refused = admit(&config, &QUICK_BOUND).err().map(|error| {
                 error.starts_with(&format!(
                     "capacity: {capacity} at or below the {held} entries"
                 ))
@@ -961,26 +966,26 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         ..SMOKE
     };
     assert_eq!(
-        admit(&wide, &SMOKE_BOUND),
+        admit(&wide, &QUICK_BOUND),
         Err("pressure: past the address space".to_owned())
     );
 }
 
 #[test]
 fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error() {
-    let reachable = SMOKE_BOUND.slots * OBJECT_RIGHTS + EBS.read_ops as usize;
+    let reachable = QUICK_BOUND.slots * OBJECT_RIGHTS + EBS.read_ops as usize;
     assert_eq!(reachable, 64 * 13 + 8, "64 slots of 13 rights and 8 reads");
     let at = SoakConfig {
         capacity: reachable,
         ..SMOKE
     };
-    assert_eq!(admit(&at, &SMOKE_BOUND), Ok(()));
+    assert_eq!(admit(&at, &QUICK_BOUND), Ok(()));
     let past = SoakConfig {
         capacity: reachable + 1,
         ..SMOKE
     };
     assert_eq!(
-        admit(&past, &SMOKE_BOUND),
+        admit(&past, &QUICK_BOUND),
         Err(format!(
             "capacity: {} past the {reachable} leases and reads the volume can hold",
             reachable + 1
@@ -988,7 +993,7 @@ fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error
     );
     let slots = BoundConfig {
         slots: usize::MAX,
-        ..SMOKE_BOUND
+        ..QUICK_BOUND
     };
     assert_eq!(
         admit(&SMOKE, &slots),
@@ -1000,7 +1005,7 @@ type Reserved<'s, 'a> = Soak<'s, 'a, TestPlatform, Reserving, Vec<u8>>;
 
 fn sim_device() -> (SimDisk, SimControl) {
     attached(SimConfig {
-        capacity: SMOKE_BOUND.raw_bytes as u64,
+        capacity: QUICK_BOUND.raw_bytes as u64,
         queue_depth: u32::from(EBS.table_depth),
         max_transfer: EBS.buffer_bytes,
         ..config_for(7)
@@ -1250,7 +1255,7 @@ fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
 
 #[test]
 fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let validated = storage_config(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let volume = validated.volume();
     assert_eq!(
@@ -1691,7 +1696,7 @@ fn watch<N: Native>(disk: &mut SpdkDisk<'_, N>, address: &'static str, log: &Log
     seen
 }
 
-/// Runs `drive` over `storage` under [`PATIENT`] and [`SMOKE_BOUND`], with
+/// Runs `drive` over `storage` under [`PATIENT`] and [`QUICK_BOUND`], with
 /// the scripted controller's registers reading enabled and ready at the
 /// run's sample, and returns the run's outcome, concluded with the drain's
 /// result, when the stop succeeded, the stop's error otherwise.
@@ -1709,7 +1714,7 @@ fn driven<N: Native>(
         disk,
         PATIENT,
         (serving(), crate::storage::next_session()),
-        &SMOKE_BOUND,
+        &QUICK_BOUND,
         Vec::new(),
     )
     .map(|(outcome, _watchdog)| outcome)
@@ -1792,9 +1797,9 @@ fn smoke_storage() -> Storage<TestPlatform> {
 }
 
 fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
-    let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+    let validated = storage_config(config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the soak's storage configuration");
-    let storage = storage_indexed(&validated, &SMOKE_BOUND, platform).expect("the soak's storage");
+    let storage = storage_indexed(&validated, &QUICK_BOUND, platform).expect("the soak's storage");
     set_clock(&storage, &[Some(1)]);
     storage
 }
@@ -1942,7 +1947,7 @@ fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_i
             scripted_registers(false);
             let bound = BoundConfig {
                 run: Duration::from_millis(50),
-                ..SMOKE_BOUND
+                ..QUICK_BOUND
             };
             let mut written = Vec::new();
             let receipt = Begun {
@@ -2995,6 +3000,7 @@ fn refused_runs_behind_a_receipt() {
     use crate::storage::device::DeviceClaim;
     use std::os::unix::fs::PermissionsExt as _;
     type Change = fn(&Setup, &Path);
+    crate::exact_child::child_only();
     let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
     let rows: [(&str, Change, &str, Beside); 12] = [
         (
@@ -3886,11 +3892,11 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let (platform, log) = logged_platform(None);
         let validated = storage_config(
             &SMALL_BODIES,
-            &SMOKE_BOUND,
+            &QUICK_BOUND,
             crate::storage::test_recovery(),
             shape,
         )?;
-        let storage = storage_indexed(&validated, &SMOKE_BOUND, platform)?;
+        let storage = storage_indexed(&validated, &QUICK_BOUND, platform)?;
         set_clock(&storage, &[Some(1)]);
         let arena = arena_with(
             TestPlatform::heap(4096),
@@ -3904,7 +3910,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
 }
 
 /// Runs [`attach_and_drive`] over `steps` from the soak's first storage and arena under [`PATIENT`] and
-/// [`SMOKE_BOUND`], and returns the outcome when the last stop succeeded, the error otherwise. The first
+/// [`QUICK_BOUND`], and returns the outcome when the last stop succeeded, the error otherwise. The first
 /// storage's log is `steps.first`.
 fn attached_over(
     steps: &mut Steps,
@@ -3924,7 +3930,7 @@ fn attached_from(
         steps,
         PATIENT,
         (serving(), crate::storage::next_session(), None),
-        &SMOKE_BOUND,
+        &QUICK_BOUND,
         (super::bound::DRIVEN, Vec::new()),
     )
     .map(|(outcome, _watchdog, arena)| {
@@ -4233,7 +4239,7 @@ fn shipped<'l, 'r>(
         policy: crate::native::DmaPolicy {
             allow_no_iommu: true,
         },
-        built: (&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery()),
+        built: (&SMOKE, &QUICK_BOUND, crate::storage::test_recovery()),
         native: std::marker::PhantomData,
     }
 }
@@ -4287,7 +4293,7 @@ fn the_shipped_steps_build_on_a_thread_pinned_to_the_owner_s_core() {
             ..SMOKE
         };
         let mut steps = Shipped {
-            built: (&refused, &SMOKE_BOUND, limits),
+            built: (&refused, &QUICK_BOUND, limits),
             ..shipped(&setup, &nvme)
         };
         let lone = CpuSet::from_cpus(&[core]).unwrap();

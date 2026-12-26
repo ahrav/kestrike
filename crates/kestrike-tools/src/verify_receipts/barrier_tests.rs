@@ -44,9 +44,11 @@ impl Lane {
         fs::copy(declaration, planted).unwrap();
         fs::create_dir(scratch.0.join("evidence")).unwrap();
         let extent = r#"{"address": "0x1000", "size": 8, "words": ["0xd5033fbf", "0xd65f03c0"], "calls": []}"#;
+        // The segment-attempt declaration requires at least three acquire barriers.
+        let attempt = r#"{"address": "0x2000", "size": 16, "words": ["0xd50339bf", "0xd50339bf", "0xd50339bf", "0xd65f03c0"], "calls": []}"#;
         let extents = object(&format!(
             r#"{{"machine": "aarch64", "sha256": "{SHA}", "sites": {{"sequence-begin": {extent},
-                "sequence-terminate": {extent}, "fill-run": {extent}, "segment-attempt": {extent}}}}}"#
+                "sequence-terminate": {extent}, "fill-run": {extent}, "segment-attempt": {attempt}}}}}"#
         ));
         let identity = object(&format!(
             r#"{{"sha256": "{SHA}", "revision": "r1", "executable": "target/barriers",

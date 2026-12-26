@@ -29,7 +29,10 @@ pub struct Site {
     site: Text,
     symbol: Text,
     order: Order,
+    least: usize,
 }
+
+const MOST: usize = 64;
 
 impl Site {
     /// `object` returns all members in declaration order.
@@ -47,6 +50,10 @@ impl Site {
 
     pub fn order(&self) -> Order {
         self.order
+    }
+
+    pub fn least(&self) -> usize {
+        self.least
     }
 }
 
@@ -208,11 +215,22 @@ pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
         let Some(order) = order else {
             return Err(refused());
         };
+        let least = match object.get("least") {
+            None => Some(1),
+            Some(Value::Integer(asked)) => {
+                (1..=MOST).find(|count| json::Integer::from(*count) == *asked)
+            }
+            Some(_) => None,
+        };
+        let Some(least) = least else {
+            return Err(refused());
+        };
         found.push(Site {
             object: object.clone(),
             site: site.clone(),
             symbol: symbol.clone(),
             order,
+            least,
         });
     }
     let symbols: HashSet<&Text> = found.iter().map(|site| &site.symbol).collect();

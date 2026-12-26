@@ -6,7 +6,7 @@
 //! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it, and the slot list by the request driver's own rule, [`slots_stand`], over the clients, which its build runs again on the list this runtime passes it; a declared number of zero is no shard number by the shard's own constructor, and this module writes no comparison of the rule. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's client and its fetch core take any ladder, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
-//! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
+//! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it. [`watchable`] states the rule once.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
 //! Some refusals are not this module's. Two are made on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither. The first is the engine client's alone, made inside its own construction, and needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check that a start can call ahead of its receive view: `fetch.boxes` below the fetch window as the fetch core clamps it, which the engine client refuses inside its own construction, or above the receive pool's data capacity, which the request driver's build refuses ahead of that construction. The hugepage directory is judged here by its form alone: whether the directory exists and is a hugepage mount is the environment's initialization's to find, behind the reservation. The bring-up's payload pool refuses a zero descriptor count at its own stage, its burst a batch of zero, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
@@ -162,6 +162,22 @@ pub struct Slot {
     pub endpoints: Vec<u32>,
 }
 
+/// The function that maps a key to a slot of a hosted client, named from a closed set. The function reads the key and the slot count alone, for get, put and invalidate alike; the declared shard numbers place no key. A service gives every client of one shard set the same member beside the same slot order and count, and nothing on the wire checks any of the three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFunction {
+    /// The cluster profiles' key number modulo the slot count, [`key_number`](driver::key_number): byte 0 of the 32-byte key less 100, wrapping within a byte, modulo the slot count. Bytes 1 through 31 are not read.
+    KeyNumber,
+}
+
+impl KeyFunction {
+    /// The function the request driver is built with for this member. The match names every member and no catch-all arm, so a later member stops the build here until it names its function.
+    pub(crate) fn function(self) -> driver::KeyFunction {
+        match self {
+            Self::KeyNumber => driver::key_number,
+        }
+    }
+}
+
 /// What one hosted client starts from.
 ///
 /// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. The budget limits what the runtime charges, not the memory of the process.
@@ -180,6 +196,8 @@ pub struct Config {
     pub clients: Vec<ClientConfig>,
     /// The slots in configuration order: the shard each declares and the endpoints that may serve it. This runtime serves one owner endpoint, so one slot that holds endpoint 0 alone. The owner at that endpoint is offered a request only while its activating READY named the declared shard.
     pub slots: Vec<Slot>,
+    /// The function that maps a key to a slot by the slot order and count, from the closed set. The request driver is built with it once, at the start's driver stage. Over this runtime's one slot every member places every key in that slot.
+    pub key_function: KeyFunction,
     /// Requests the handle holds at once: the entries of the completion table, and of the driver's.
     pub entries: u32,
     /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both. One of the two may be zero; both zero are refused, naming `body_cap`, since an entry's buffer then holds no byte.
@@ -207,6 +225,7 @@ impl std::fmt::Debug for Config {
             .field("key_epoch", &self.key_epoch)
             .field("clients", &self.clients)
             .field("slots", &self.slots)
+            .field("key_function", &self.key_function)
             .field("entries", &self.entries)
             .field("metadata_cap", &self.metadata_cap)
             .field("body_cap", &self.body_cap)
@@ -362,6 +381,11 @@ impl Valid {
     }
 }
 
+/// Whether `deadline` leaves a watchdog of the bring-up any time: true for every deadline above zero. A WATCHED DEADLINE IS POSITIVE is stated here once, since a watchdog reads a deadline of zero as one already passed. [`Config::validate`] asks it of the recovery's and the teardown's deadline, and [`parse`](super::parse), which reads the words of `kestrike-client`, asks it of the value of `--recovery-ms` and of `--teardown-ms`, so that program refuses a word by the rule that refuses its field.
+pub(super) fn watchable(deadline: Duration) -> bool {
+    !deadline.is_zero()
+}
+
 impl Config {
     /// The caps of the completion table and of the driver.
     pub(crate) fn limits(&self) -> Limits {
@@ -398,10 +422,10 @@ impl Config {
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
         // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
-        if self.dataplane.recovery.is_zero() {
+        if !watchable(self.dataplane.recovery) {
             return Err(ConfigError::Recovery);
         }
-        if self.dataplane.teardown.is_zero() {
+        if !watchable(self.dataplane.teardown) {
             return Err(ConfigError::Teardown);
         }
         // CALLED, NOT COPIED: the wire's stage refuses a station whose source ports pass the port numbers; the same predicate, with the dataplane's own count of source ports, refuses it here.

@@ -352,6 +352,22 @@ fn get_feature_links_with_the_pinned_signature() {
 }
 
 #[test]
+fn the_removal_flag_getter_links_with_the_declared_signature() {
+    use crate::*;
+
+    let is_removed: unsafe extern "C" fn(*mut spdk_pci_device) -> bool = spdk_pci_device_is_removed;
+    let _ = core::hint::black_box(is_removed);
+    for dir in outputs() {
+        let bindings = fs::read_to_string(dir.join("bindings.rs")).unwrap();
+        assert!(
+            !bindings.contains("fn spdk_pci_device_is_removed("),
+            "{} generates the getter, which `lib.rs` declares by hand",
+            dir.display()
+        );
+    }
+}
+
+#[test]
 // As for Get Features: the driver sets the Host Identifier feature through this declaration, whose two command
 // words stand ahead of the payload.
 fn set_feature_links_with_the_pinned_signature() {
@@ -559,7 +575,7 @@ fn every_record_names_an_output_and_every_output_is_named() {
 /// its output record, in that order. The build held to the first what `native/header-digest.sh`
 /// printed for the words of `digest_words` and the install's flags, and to the second what
 /// `native/generator-digest.sh` printed.
-fn selected_digests() -> (&'static str, &'static str) {
+pub(crate) fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {

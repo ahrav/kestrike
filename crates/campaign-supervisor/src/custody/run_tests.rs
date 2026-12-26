@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use kept_threads::child::{self, ExactChild};
+
 use super::{Custody, Error, Launch, Limits, Timing};
 const RESERVATION_BYTES: &[u8] = br#"{"format":1,"kind":"reservation","record":{"attempt":"attempt-1"},"sha256":"a945b46bd87e829ed60949bb628c2714e60fcfef77d24882f457bda4c49e4277"}"#;
 use crate::record::{Intent, Started, Text};
@@ -882,6 +884,60 @@ fn an_interrupted_gate_spawn_runs_again_and_the_gate_reaches_release() {
     assert_eq!(
         fs::read(hosted.case.root.join("effect")).unwrap(),
         b"effect"
+    );
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_gate_handed_back_by_its_spawn_is_kept_and_reaped_by_a_later_check() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ID: &str = "custody::run_tests::\
+        a_gate_handed_back_by_its_spawn_is_kept_and_reaped_by_a_later_check";
+    static FAULTY: AtomicBool = AtomicBool::new(false);
+    let _processes = processes();
+    if !crate::store::fixture::is_child_alone(ID) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let started =
+            ExactChild::spawn_under_through(child::Launch::spawn, "/usr/bin/env", &[], ID, &[]);
+        let outcome = started.unwrap().finish(deadline);
+        assert!(child::credited(ID, &outcome), "{outcome:?}");
+        return;
+    }
+    child::report(&child::entered(ID));
+    let (hosted, mut custody, store) = prepared(5160);
+    let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+    crate::sys::tests::answered(libc::SYS_read, move |data| {
+        (FAULTY.load(Ordering::SeqCst) && data.args[2] == width).then_some(-i64::from(libc::EIO))
+    });
+    let proc = custody.check_proc().unwrap();
+    FAULTY.store(true, Ordering::SeqCst);
+    let refused = custody.launch_checked(&proc, &store, store.root(), hosted.launch());
+    FAULTY.store(false, Ordering::SeqCst);
+    assert!(
+        matches!(&refused, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::EIO)),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    let kept: Vec<u32> = custody
+        .unreaped_gates
+        .iter()
+        .map(|gate| gate.id())
+        .collect();
+    assert_eq!(kept.len(), 1, "the handed-back gate is kept");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !custody.unreaped_gates.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a later check leaves gate {} unreaped",
+            kept[0]
+        );
+        custody.check_proc().unwrap();
+        std::thread::yield_now();
+    }
+    assert!(
+        crate::sys::exited(kept[0]).is_err_and(|error| crate::sys::no_child(&error)),
+        "gate {} is reaped",
+        kept[0]
     );
 }
 

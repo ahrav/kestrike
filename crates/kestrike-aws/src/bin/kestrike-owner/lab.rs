@@ -31,8 +31,8 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!
-//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
-//! stands in this module.
+//! Every other invocation is left to the binary's entry, which hands the word `run` to its own module and
+//! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
 //! not one of the two forms above and for a configuration that the loader refuses or whose places are not
@@ -47,7 +47,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -73,7 +72,7 @@ const SESSION: u32 = 60;
 
 /// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
 /// open none.
-struct Service;
+pub(crate) struct Service;
 
 impl Metadata for Service {
     fn get(&self, path: &str) -> io::Result<String> {
@@ -95,9 +94,9 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or its word `run` answers.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -107,7 +106,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words)
 }
 
 /// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
@@ -132,8 +131,7 @@ pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
     /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
             "init" => Self::init,

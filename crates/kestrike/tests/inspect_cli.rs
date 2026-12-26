@@ -22,6 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  a first argument of clock-probe, clock-writer, bind-record or bind-starts runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   exit 0: a record found, every record valid and, where the root slots are read, one whole
@@ -310,6 +311,197 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The image scan reads one image over one range. A second `--image` or `--range` whose value the scan reads
+/// ends 2 with the sentence the clock probe has for a word given twice, and no scan runs. In each of the first
+/// two command lines the last value alone gives a scan that exits 0 and the first alone a run that does not,
+/// so a program that keeps either value fails the status, the sentence or the empty report. In the last two
+/// the word is given twice with one value, which alone gives a scan that exits 0: a program that takes a
+/// second value equal to the first fails them.
+#[test]
+fn a_word_of_the_image_scan_given_twice_is_refused() {
+    let dir = scratch("twice");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let missing = dir.join("missing.img");
+    let (image, missing) = (image.as_os_str(), missing.as_os_str());
+    let ranged = |range: &'static str| {
+        inspect(&[
+            "--image".as_ref(),
+            image,
+            "--range".as_ref(),
+            range.as_ref(),
+        ])
+    };
+    assert_eq!(
+        [status(&ranged("0:1024")), status(&ranged("0:4096"))],
+        [Some(1), Some(0)],
+        "premise: the first range alone exits 1 and the last alone 0"
+    );
+    let lines: [(&str, Vec<&OsStr>); 4] = [
+        (
+            "--image",
+            vec!["--image".as_ref(), missing, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:1024".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+        (
+            "--image",
+            vec!["--image".as_ref(), image, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+    ];
+    for (word, args) in lines {
+        let output = inspect(&args);
+        assert_eq!(status(&output), Some(2), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("kestrike-inspect: {word} is given twice; {SCAN_USAGE}"),
+            "{args:?}"
+        );
+        assert_eq!(
+            output.stdout, b"",
+            "{args:?}: a refused command line scans nothing"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A scan that is stopped has written the lines it had. The image is one record and a hole of a tebibyte
+/// behind it, which the scan reads for longer than the case waits. The case stops the scan by a signal once
+/// the record's line stands in the file that is its standard output, and at sixty seconds where it does not.
+/// The program writes that line at its first reading of its clock one second or more behind its start, so a
+/// run waits about a second: the sixty seconds are for a host that gives the scan no turn, and hold nothing
+/// of the hold's length. The file then holds the image's line and the record's line and no closing line. A
+/// scan that keeps its lines to its end leaves the file empty.
+#[test]
+fn a_stopped_scan_has_written_the_lines_it_found() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("stopped");
+    let image = dir.join("sparse.img");
+    fs::write(&image, golden()).unwrap();
+    let len: u64 = 1 << 40;
+    // The case lengthens its image in its own process. Under a file size limit below that length the kernel
+    // answers with the limit's signal, which would end every case of the target with this one.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the limit the call reads.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert!(
+        read == 0 && limit.rlim_cur >= len,
+        "premise: the file size limit of the test's process admits a file of a tebibyte: {}",
+        limit.rlim_cur
+    );
+    let hole = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    hole.set_len(len)
+        .expect("premise: the scratch file system holds a sparse file of a tebibyte");
+    let report = dir.join("report");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(fs::File::create(&report).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // From the scan's start to its stop no look panics, so no failed look leaves the scan reading the hole
+    // behind the case: a look that cannot read the file finds no line, and the read behind the stop reports
+    // it.
+    let found = || fs::read_to_string(&report).is_ok_and(|held| held.contains("\nrecord at 0 "));
+    while !found() && matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        // The scan's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
+        // system that keeps them; each look asks the kernel to drop them.
+        // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
+        unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let ended = child.wait().unwrap();
+    let held = fs::read_to_string(&report).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        ended.signal(),
+        Some(libc::SIGKILL),
+        "premise: the scan was reading the hole when the signal stopped it: {held}"
+    );
+    let lines: Vec<&str> = held.lines().collect();
+    assert_eq!(lines.len(), 2, "{held}");
+    assert_eq!(lines[0], format!("image {image:?} ({len} bytes)"));
+    assert!(
+        lines[1].starts_with("record at 0 ") && lines[1].ends_with(" valid"),
+        "{held}"
+    );
+    assert!(held.ends_with('\n'), "{held}");
+}
+
+/// The bytes of a record header's fixed fields, which the scan reads at a unit's start.
+const FIXED: usize = 108;
+
+/// A read that fails ends the scan with a line that names that read, its length and its offset, ahead of the
+/// image and the error. The image is a file of the kernel's device tree, which states a length of a unit or
+/// more and gives fewer bytes than a header's fixed fields, so the scan's first read fails at offset 0. The
+/// file's text is the highest processor number the kernel was built for, one number on every host, so its
+/// length follows no host's processors.
+#[test]
+fn a_read_that_fails_ends_the_scan_with_a_line_that_names_its_length_and_offset() {
+    let image = Path::new("/sys/devices/system/cpu/kernel_max");
+    let stated = fs::metadata(image).map(|meta| meta.len()).ok();
+    let given = fs::read(image).map(|bytes| bytes.len()).ok();
+    assert!(
+        stated.is_some_and(|stated| stated >= UNIT as u64)
+            && given.is_some_and(|given| given < FIXED),
+        "premise: {image:?} states a unit or more and gives fewer bytes than a header's fixed fields: {stated:?}, {given:?}"
+    );
+    let output = scan(image);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    let named = format!("kestrike-inspect: reading {FIXED} bytes at 0 of {image:?}: ");
+    assert!(
+        stderr
+            .strip_prefix(&named)
+            .is_some_and(|error| !error.trim().is_empty()),
+        "the read's length, offset and image, and the error behind them: {stderr}"
+    );
+}
+
+/// Command lines that only near the clock probe's word, which `main` sends to the image scan: the scan refuses
+/// each as an unknown argument. The cases of a diagnostic that cannot be written run each on their descriptors.
+const NEAR_MISSES: [(&str, &[&str]); 3] = [
+    (
+        "the probe's word behind another argument",
+        &["--range", "0:0", "clock-probe"],
+    ),
+    (
+        "the probe's word misspelled",
+        &["clock_probe", "--wait-ms", "0"],
+    ),
+    (
+        "the probe's word behind dashes",
+        &["--clock-probe", "--wait-ms", "0"],
+    ),
+];
+
 #[test]
 fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
     let dir = scratch("unwritable-output");
@@ -344,7 +536,7 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
             .expect("premise: /dev/full opens for writing")
     };
     let absent = dir.join("absent.img");
-    let refusals: [(&str, Vec<&OsStr>); 3] = [
+    let mut refusals: Vec<(&str, Vec<&OsStr>)> = vec![
         ("a usage error", vec!["--bogus".as_ref()]),
         (
             "an open error",
@@ -352,6 +544,8 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         ),
         ("a sizing error", vec!["--image".as_ref(), dir.as_os_str()]),
     ];
+    refusals
+        .extend(NEAR_MISSES.map(|(name, words)| (name, words.iter().map(OsStr::new).collect())));
     for (name, args) in refusals {
         let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
             .env_clear()
@@ -378,29 +572,6 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         Some(2),
         "a report and its diagnostic that /dev/full refuses: {both:?}"
     );
-
-    let many = dir.join("many.img");
-    fs::write(&many, golden().repeat(64)).unwrap();
-    let whole = scan(&many);
-    let lines = String::from_utf8_lossy(&whole.stdout);
-    let ahead = lines.find("\nscanned ").expect("a summary line");
-    assert!(
-        ahead > 8192,
-        "premise: the record lines of 64 records pass the writer's 8,192-byte buffer: {ahead}"
-    );
-    let sink = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-        .env_clear()
-        .args(["--image".as_ref(), many.as_os_str()])
-        .stdout(full())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&sink.stderr);
-    assert_eq!(
-        status(&sink),
-        Some(2),
-        "a record line that /dev/full refuses: {stderr}"
-    );
-    assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -444,6 +615,54 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
     assert_eq!(status(&refused), Some(2), "{refused:?}");
     assert_eq!(fs::read(&report).unwrap(), b"");
+    for (name, near) in NEAR_MISSES {
+        let words: Vec<&OsStr> = words[..1]
+            .iter()
+            .copied()
+            .chain(near.iter().map(OsStr::new))
+            .collect();
+        let unused = fs::File::open(&report).unwrap();
+        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words, unused);
+        assert_eq!(status(&refused), Some(2), "{name}: {refused:?}");
+        assert_eq!(fs::read(&report).unwrap(), b"", "{name}");
+    }
+
+    // A write that fails behind the image's line: a limit of eight blocks takes that line, which the scan
+    // writes ahead of its first read, and not the record lines of 64 records.
+    let many = dir.join("many.img");
+    fs::write(&many, golden().repeat(64)).unwrap();
+    let whole = scan(&many);
+    assert_eq!(
+        status(&whole),
+        Some(1),
+        "premise: with no limit the scan of the 64 records writes its report and ends 1, its root slots read and none whole: {whole:?}"
+    );
+    let whole = whole.stdout;
+    let ahead = String::from_utf8_lossy(&whole)
+        .find("\nscanned ")
+        .expect("a summary line");
+    assert!(
+        ahead > 8192,
+        "premise: the record lines of 64 records pass 8,192 bytes, the most eight blocks hold: {ahead}"
+    );
+    let words: [&OsStr; 3] = [words[0], "--image".as_ref(), many.as_os_str()];
+    let created = fs::File::create(&report).unwrap();
+    let output = limited("ulimit -f 8; exec \"$@\"", &words, created);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    let held = fs::read(&report).unwrap();
+    let first = format!("image {many:?} ({} bytes)\n", 64 * UNIT);
+    assert!(
+        held.starts_with(first.as_bytes())
+            && held.len() > first.len()
+            && held.len() < whole.len()
+            && whole.starts_with(&held),
+        "the image's line and a part of the record lines stand, as the whole report begins: {} of {} bytes",
+        held.len(),
+        whole.len()
+    );
+    assert_eq!(fs::read(&many).unwrap(), golden().repeat(64));
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -872,6 +1091,114 @@ mod volume {
 }
 
 #[test]
+fn clock_writer_prints_no_record_for_a_refused_command_line_or_a_process_that_ended() {
+    let run = |words: &[&str]| {
+        let mut args: Vec<&OsStr> = vec![OsStr::new("clock-writer")];
+        args.extend(words.iter().map(OsStr::new));
+        let output = inspect(&args);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.stdout, b"", "{words:?}: {said}");
+        (status(&output), said)
+    };
+    for (words, sentence) in [
+        (&[][..], "--pid is required"),
+        (&["--pid"][..], "--pid needs a value"),
+        (&["--pid", "0"][..], "--pid needs a process id above zero"),
+        (&["--pid", "+7"][..], "--pid needs a process id above zero"),
+        (&["--pid", "07"][..], "--pid needs a process id above zero"),
+        (
+            &["--pid", "4294967295"][..],
+            "--pid needs a process id above zero",
+        ),
+        (&["--pid", "7", "--pid", "7"][..], "--pid is given twice"),
+        (
+            &["--pid", "7", "--record", "x"][..],
+            "unknown argument --record",
+        ),
+    ] {
+        let (ended, said) = run(words);
+        assert_eq!(ended, Some(2), "{words:?}: {said}");
+        assert_eq!(
+            said,
+            format!(
+                "kestrike-inspect: clock-writer: {sentence}; give clock-writer --pid <n> [--segment <path>]\n"
+            ),
+            "{words:?}"
+        );
+    }
+    let mut child = Command::new("true").spawn().expect("the child starts");
+    let ended = child.id().to_string();
+    child.wait().unwrap();
+    let dir = scratch("clock-writer");
+    let segment = dir.join("shm0");
+    fs::write(&segment, [0; 80]).unwrap();
+    let (status, said) = run(&["--pid", &ended, "--segment", segment.to_str().unwrap()]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.starts_with(&format!(
+            "kestrike-inspect: clock-writer: process {ended} is not opened: "
+        )),
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clock_writer_prints_the_record_of_a_process_that_maps_and_locks_its_segment() {
+    use std::os::fd::AsRawFd;
+
+    use sha2::{Digest, Sha256};
+
+    let dir = scratch("clock-writer-record");
+    let segment = dir.join("shm0");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&segment)
+        .unwrap();
+    file.set_len(80).unwrap();
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` owns `fd` for the call's duration.
+    assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let access = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: the call maps the 80 bytes of `file` at an address the kernel chooses, and no reference is made
+    // into the mapping.
+    let mapped = unsafe { libc::mmap(std::ptr::null_mut(), 80, access, libc::MAP_SHARED, fd, 0) };
+    assert_ne!(mapped, libc::MAP_FAILED);
+    let pid = std::process::id().to_string();
+    let words = ["clock-writer", "--pid", &pid, "--segment"].map(OsStr::new);
+    let output = inspect(&[&words[..], &[segment.as_os_str()]].concat());
+    // SAFETY: `mapped` is the 80-byte mapping made above, which nothing else holds.
+    assert_eq!(unsafe { libc::munmap(mapped, 80) }, 0);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(0), "{said}");
+    assert_eq!(said, "");
+
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let (_, fields) = stat.rsplit_once(')').unwrap();
+    let start = fields.split(' ').nth(20).unwrap();
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let meta = file.metadata().unwrap();
+    let digest: String = Sha256::digest(fs::read(std::env::current_exe().unwrap()).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "clock-writer boot={} pid={pid} euid={euid} start={start} dev={} ino={} sha256={digest}\n",
+            boot.trim_end(),
+            meta.dev(),
+            meta.ino()
+        )
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() {
     let run = |words: &[&str]| {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -1215,6 +1542,15 @@ mod clock_probe {
             )
         );
         let (read_3, waited) = read_3.rsplit_once(" waited-ms=").expect("the time waited");
+        let (waited, writer) = match waited.split_once(" writer=") {
+            Some((waited, writer)) => (waited, Some(writer)),
+            None => (waited, None),
+        };
+        assert_eq!(writer.is_some(), cfg!(target_arch = "aarch64"), "{stdout}");
+        assert!(
+            writer.is_none_or(|word| !word.is_empty() && !word.contains(' ')),
+            "{stdout}"
+        );
         assert!(
             !waited.is_empty() && waited.bytes().all(|byte| byte.is_ascii_digit()),
             "{stdout}"
@@ -1227,6 +1563,40 @@ mod clock_probe {
         format!(
             "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged readings=1"
         )
+    }
+
+    #[test]
+    fn a_segment_no_wait_changes_ends_a_wait_at_its_first_reading_and_reads_unblocked() {
+        let fixture = Fixture::new("settled");
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let waiting = settings_but("--wait-ms", "60000");
+        let mut unbounded = settings();
+        let at = unbounded
+            .iter()
+            .position(|word| *word == "--wait-ms")
+            .unwrap();
+        unbounded.splice(at..at + 2, [OsStr::new("--no-wait-bound")]);
+        for (at, byte, read_1, read_2, cause) in [
+            (72, 0, "readable", "equal", "DisruptionSupportOff"),
+            (12, 3, "unreadable", "unjudged", "Unsupported"),
+        ] {
+            let mut changed = segment();
+            changed[at] = byte;
+            fs::write(fixture.segment(), changed).unwrap();
+            let expected = [
+                format!("read=1 {read_1}"),
+                format!("read=2 {read_2}"),
+                untrusted(cause),
+            ];
+            let output = probe(&fixture, &waiting);
+            assert_eq!(reads_waiting(&fixture, &output, 1, "60000"), expected);
+            let paths = (fixture.segment(), fixture.marker());
+            let output = probe(&fixture, &unbounded);
+            assert_eq!(
+                reads_at((&paths.0, &paths.1), &output, 1, "no-wait-bound"),
+                expected
+            );
+        }
     }
 
     /// With neither file the reader's two inputs are absent for its life: read 1 and read 2 read unreadable, read
@@ -1471,10 +1841,8 @@ mod clock_probe {
         }
     }
 
-    /// A run takes one reading and waits for none where an input did not open at the reader's construction,
-    /// however long the wait it is given: with neither file, and with the marker device alone. On AArch64 the
-    /// same holds over a whole segment and its marker, where the reader trusts no reading. A run that waited
-    /// would take further readings, a pause apart, and print their count.
+    /// If either input fails to open at reader construction, the run takes one reading and returns immediately,
+    /// regardless of `--wait-ms`.
     #[test]
     fn a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait() {
         let fixture = Fixture::new("no-wait");
@@ -1483,10 +1851,6 @@ mod clock_probe {
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
-        if cfg!(target_arch = "aarch64") {
-            fs::write(fixture.segment(), segment()).unwrap();
-            assert_eq!(third(&probe(&fixture, &words)), untrusted("NoWriterUpdate"));
-        }
     }
 
     /// A report that cannot be written ends 2 and says so on standard error, so the run does not end 1 as an
@@ -1739,11 +2103,7 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let floor = untrusted("NoWriterUpdate");
-        let third = if cfg!(target_arch = "x86_64") {
-            floor.replacen("read=3 ", "read=3 blocked ", 1)
-        } else {
-            floor.clone()
-        };
+        let third = floor.replacen("read=3 ", "read=3 blocked ", 1);
         assert_eq!(
             no_bound(&probe(&fixture, &words)),
             [

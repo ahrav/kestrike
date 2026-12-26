@@ -11,12 +11,12 @@ const FORMS: [Ended; 2] = [Ended::Removed, Ended::Unheld];
 const DONE: &[&str] = &["report", "register", "lineage", "report"];
 const ONE_REPORT: &[&str] = &["report"];
 
-struct Row {
-    case: Case,
-    report: Report,
+pub(super) struct Row {
+    pub(super) case: Case,
+    pub(super) report: Report,
 }
 
-fn armed(config: &Config, case: Case) -> Row {
+pub(super) fn armed(config: &Config, case: Case) -> Row {
     CASE.with(|armed| *armed.borrow_mut() = Some(case));
     let report = run(config);
     let case = CASE.with(|armed| armed.borrow_mut().take());

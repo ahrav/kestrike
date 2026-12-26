@@ -56,7 +56,41 @@
 //!   as its drop stops it, with its lease kept. A proof of the port's own
 //!   device that the caller's stage returns retires the port's lease and
 //!   none of the caller's. A lease that a caller's failed attach kept holds
-//!   the release at [`ReleaseStage::Undo`], ahead of the teardown watchdog.
+//!   the release at [`ReleaseStage::Undo`], behind the proven stop of the
+//!   functions, where the release makes one, and ahead of the teardown
+//!   watchdog.
+//! - A start that claimed no function and that its registration, its
+//!   caller's attach or its port's attach refuses holds no port, and the
+//!   environment's probe can have enabled each function it was allowed.
+//!   Its release stops those
+//!   functions itself, at [`ReleaseStage::PortStop`], under every DMA
+//!   policy, behind the caller's stop and ahead of the
+//!   undo, the environment's finish and the arena's release. It writes a
+//!   function only where the start is shown to control it: the network
+//!   function by a port of the environment's ENA driver at its recorded
+//!   address, the volume's controller by the caller's stage, which says
+//!   that it holds its device claim of it ([`CallerStage::holds`]). Such a
+//!   function is cleared, and the clear's read-back is the proof. A
+//!   function with no control shown takes no write and counts as stopped
+//!   only where its bus mastering reads off. The
+//!   dataplane's stop ([`stop_allowed`]) says which recorded function
+//!   is opened at all. A stop that gives no proof holds the release there
+//!   as unproven, so nothing is undone,
+//!   finished or unmapped behind a function that may still reach memory,
+//!   and asks nothing of the supervisor: the caller reads the hold. An
+//!   exit is no such proof, so a refused start does not leave the stop to
+//!   its process's end. On a refused port's attach the stop stands behind
+//!   the caller's stop: a release held at [`ReleaseStage::CallerStop`]
+//!   made no stop of the functions, and is held, so nothing is given
+//!   back. A claim here is a claim of the start's network function by
+//!   the start's caller, as a hosted start makes it. A device claim of the caller's stage
+//!   ([`CallerStage::claim`]) is none: a start that holds one is given the
+//!   stop, which then reads its controller as well as its ENI, and that
+//!   claim is what shows the start to control the controller. A start
+//!   whose caller claimed its network function, as
+//!   a hosted start's does, is given no such stop: its release is the same
+//!   with this stage out, and the caller shows the claimed function stopped
+//!   where the start ends ([`Custody`]).
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
 //!   start in a process whose latch is set, by an earlier start's
@@ -94,7 +128,7 @@ use std::time::Duration;
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
-    start_port, stations, stop_port,
+    start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
@@ -191,13 +225,21 @@ pub enum ReleaseStage {
     CallerStop,
     /// The port stops with its proof. A port that arrives stopped, by its
     /// body or by the burst's settle, gives the proof it holds and is not
-    /// stopped again.
+    /// stopped again. A start that claimed no function, refused behind its
+    /// environment's stage with no port attached, stops here each function
+    /// the environment was
+    /// allowed that stands on `vfio-pci` or on no driver: it
+    /// clears the bus mastering of each that the start is shown to control,
+    /// and each clear's read-back is that function's proof; one with no
+    /// control shown takes no write and passes only where its bus mastering
+    /// reads off. A function on a UIO driver makes the stop unproven, with
+    /// nothing opened.
     PortStop,
     ReceivePool,
     HeaderPool,
     PayloadPool,
     /// The registration takes the port's proof and is undone under the teardown watchdog.
-    /// A lease that a caller's failed attach kept ends the release here, ahead of the watchdog.
+    /// A lease that a caller's failed attach kept ends the release here, behind the functions' stop, where the release makes one, and ahead of the watchdog.
     Undo,
     PortClose,
     CallerDetach,
@@ -241,17 +283,24 @@ pub enum StartError<E> {
     /// leaves the process's one environment unspent.
     Environment(EnvError),
     /// The registration refused. The environment's probe may have reached
-    /// the network function by then, and this refusal's release stops no
-    /// port: what [`Environment`](Self::Environment) says of a direct
-    /// caller's exit holds here.
+    /// the network function by then. This refusal's release stops no port.
+    /// For a start that claimed nothing it stops the functions the
+    /// environment was allowed, at [`ReleaseStage::PortStop`], or is held
+    /// there as unproven; what [`Environment`](Self::Environment) says of a
+    /// direct caller's exit holds behind such a hold.
     Registration(RegistrationError),
     /// The caller's attach refused, behind the environment's probe and with
-    /// no port stopped: what [`Environment`](Self::Environment) says of a
-    /// direct caller's exit holds here.
+    /// no port stopped. The release stops the allowed functions as behind a
+    /// refused registration ([`Registration`](Self::Registration)).
     CallerAttach(E),
     /// The port's attach refused, behind the environment's probe and with
-    /// no port stopped: what [`Environment`](Self::Environment) says of a
-    /// direct caller's exit holds here.
+    /// no port stopped. The release stops the allowed functions as behind a
+    /// refused registration ([`Registration`](Self::Registration)). That
+    /// stop stands behind the caller's stop: a release held at
+    /// [`ReleaseStage::CallerStop`], by a caller's stop that refused, a
+    /// proof the registration turned away or a lease left counted, made no
+    /// stop of the functions, and what [`Environment`](Self::Environment)
+    /// says of a direct caller's exit holds behind that hold as well.
     PortAttach(DataplaneError),
     Map(RegistrationError),
     Verify(RegistrationError),
@@ -310,12 +359,22 @@ pub enum Cause<E> {
     /// release and the undo do not run, and a started port stops as its
     /// drop stops it, with its lease kept. Behind a caller's attach that
     /// failed with its lease kept, the release ends at
-    /// [`ReleaseStage::Undo`], ahead of the teardown watchdog.
+    /// [`ReleaseStage::Undo`], behind the proven stop of the functions,
+    /// where the release makes one, and ahead of the teardown watchdog.
     CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
-    /// lease, the release called no stop of it and nothing was asked.
+    /// lease, the release called no stop of it and nothing was asked. Where
+    /// the start claimed no function and attached no port, the stop of a
+    /// function the environment
+    /// was allowed gave no proof: its clear failed or did not read back, it
+    /// did not open, its driver could not be read, it stands on a UIO
+    /// driver, which the stop does not open, the bind module
+    /// refused its recorded address or its `config` path, or the start was
+    /// not shown to control it and its bus mastering read on or could not
+    /// be read. It may
+    /// still reach memory, and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
     /// the count its release gate read when it came back: payload
@@ -413,6 +472,19 @@ pub trait CallerStage<P: Platform> {
         Ok(())
     }
 
+    /// Down, at the release's stop of the functions the environment was allowed, for a start that attached no
+    /// port: whether the stage holds its device claim of the function at `bdf`, the address the inventory records
+    /// for the volume's controller. That claim is what shows the start to control the controller: the stop clears
+    /// the controller only where this holds, and where it does not the stop reads the controller's command
+    /// register and writes nothing, so a controller another holder drives takes no write of this start's. The
+    /// stop takes no lock of its own and asks the stage for none. The default holds nothing, as the default
+    /// [`claim`](Self::claim) claims nothing. The claim and its device lock hold among holders that take the
+    /// same lock alone, and pin no binding.
+    fn holds(&self, bdf: &str) -> bool {
+        let _ = bdf;
+        false
+    }
+
     /// Up, behind the registration and ahead of the port's attach: attaches
     /// the device and leases it from `registration`.
     ///
@@ -422,7 +494,8 @@ pub trait CallerStage<P: Platform> {
     /// `registration`, and the release asks it for neither a stop proof nor
     /// a detach. A refused attach whose own rollback detach was refused
     /// leaves its lease counted on the registration, and the release then
-    /// holds at the undo with [`Cause::CallerUnstopped`], ahead of the
+    /// holds at the undo with [`Cause::CallerUnstopped`], behind the proven
+    /// stop of the functions, where the release makes one, and ahead of the
     /// teardown watchdog.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Self::Error>;
 
@@ -624,6 +697,34 @@ pub(crate) trait Stages<P: Platform> {
     ) -> Result<Burst<'b, EnaPort<'e>>, BurstRefusal<'b, EnaPort<'e>>>;
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e>;
     fn stop_port(&mut self, port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven>;
+    /// The stop of a start that claimed no function and attached no port:
+    /// shows stopped each function the environment was
+    /// allowed from `mappings` that stands on `vfio-pci` or on no driver.
+    /// It clears one the start is shown to control, with the clear's
+    /// read-back, and reads one it is not, writing nothing. The network
+    /// function's control is a port of the ENA driver that `env` holds at
+    /// the recorded address, read here; the controller's is `controller`,
+    /// the caller's stage's word that it holds its device claim of it. A
+    /// function on a UIO driver makes the stop unproven, with nothing
+    /// opened. The
+    /// release calls it for no start
+    /// whose stages hold a claim ([`claims`](Self::claims)): the claimed
+    /// function's stop is its claim's, and a controller that such a start
+    /// records beside it is left to its caller's stage.
+    fn stop_allowed(
+        &mut self,
+        env: &Environment,
+        mappings: &Mappings,
+        controller: bool,
+    ) -> Result<(), Unproven>;
+    /// Whether the stages hold a claim of the network function
+    /// ([`claim`](Self::claim)). The start's caller then claimed that
+    /// function, as a hosted start does: its
+    /// release makes no stop of the
+    /// functions the environment was allowed, and the caller shows the
+    /// claimed function stopped where the start ends
+    /// ([`stop_function`](Self::stop_function)).
+    fn claims(&self) -> bool;
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -651,17 +752,17 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
+    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
     ///
-    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
+    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface or records a storage controller beside it, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
     /// Reads the port at the claimed address for the claim of the start's caller, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function's bus mastering off for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    /// Shows the claimed function's bus mastering off for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere. Its release clears a function's bus mastering through an attached port's stop, and for a start that claimed nothing, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///
@@ -712,6 +813,11 @@ impl Custody {
             PortReading::Absent => self.held = false,
             PortReading::Failed => {}
         }
+    }
+
+    /// Whether the stages hold a claim of the network function: the start's caller then claimed it, as a hosted start does, and the start's release makes no stop of the functions the environment was allowed ([`Stages::stop_allowed`]).
+    pub(crate) fn claims(&self) -> bool {
+        self.claimed.is_some()
     }
 
     /// A closed port is the environment's hold of the function no longer.
@@ -922,6 +1028,20 @@ impl<P: Platform> Stages<P> for Native {
         stop_port(port)
     }
 
+    fn stop_allowed(
+        &mut self,
+        env: &Environment,
+        mappings: &Mappings,
+        controller: bool,
+    ) -> Result<(), Unproven> {
+        let port = |bdf: &str| EnaPort::read(env, bdf);
+        stop_allowed(&Host::system(), mappings, port, controller, Command::open)
+    }
+
+    fn claims(&self) -> bool {
+        self.custody.claims()
+    }
+
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -1003,7 +1123,9 @@ impl<P: Platform> Stages<P> for Native {
 /// held behind an unproven stop or an expired watchdog returns only once
 /// `contain` returns: under a supervisor that parks, the call does not
 /// return. Not every held release asks: a body that took the proof of the
-/// port it handed back holds the release with nothing asked. The stages
+/// port it handed back holds the release with nothing asked, and so does a
+/// start that claimed no function, attached no port and could not prove
+/// the stop of a function its environment was allowed. The stages
 /// charge `budget`, which the body then gets. `caller` is the role's own
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
@@ -1055,8 +1177,12 @@ impl<P: Platform> Stages<P> for Native {
 /// written, where none does. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
-/// through an attached port's stop alone. So a start that ends at or
-/// behind that initialization with no stop of a port proven, a release
+/// through an attached port's stop, or, for a start whose caller claimed
+/// nothing and that is refused behind its environment with no port
+/// attached, through its stop of the allowed functions
+/// ([`ReleaseStage::PortStop`]), which holds the release where it gives
+/// no proof. So a start that ends at or
+/// behind that initialization with neither stop proven, a release
 /// that holds ahead of that proof, and an unwind out of this call can each
 /// leave the function's bus mastering on, and neither the call's return
 /// nor the process's exit shows the device's writes stopped. The caller
@@ -1317,7 +1443,11 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     ///
     /// Returns the body's value or the refusing stage's error, and the
     /// release's outcome so far: the armed teardown watchdog, `None` where no
-    /// registration was made, or the release stage that refused.
+    /// registration was made, or the release stage that refused. A refused
+    /// registration runs one release stage here for a start that claimed
+    /// no function, the stop of the functions
+    /// the environment was allowed, which stands ahead of the environment's
+    /// finish.
     #[expect(
         clippy::type_complexity,
         reason = "the start's outcome and the release's are independent, and each is a result"
@@ -1341,11 +1471,14 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let config = self.config;
         let mut registration = match self.stages.register(env, arena, config.dma) {
             Ok(registration) => registration,
-            Err(error) => return (Err(StartError::Registration(error)), Ok(None)),
+            Err(error) => {
+                let release = self.stop_allowed(env, caller).map(|()| None);
+                return (Err(StartError::Registration(error)), release);
+            }
         };
         caller.completed(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
-            let release = self.descend(caller, registration, false, None, [None, None, None]);
+            let release = self.descend(env, caller, registration, false, None, [None, None, None]);
             return (Err(StartError::CallerAttach(error)), release.map(Some));
         }
         caller.completed(Stage::CallerAttach);
@@ -1366,7 +1499,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
-                let release = self.descend(caller, registration, true, None, [None, None, None]);
+                let release =
+                    self.descend(env, caller, registration, true, None, [None, None, None]);
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
@@ -1454,14 +1588,19 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         let pools = [receive, header, payload];
-        let release = self.descend(caller, registration, true, Some((port, leased)), pools);
+        let port = Some((port, leased));
+        let release = self.descend(env, caller, registration, true, port, pools);
         (outcome, release.map(Some))
     }
 
     /// The release from the caller's stop proof through the caller's detach,
     /// for `registration` and whatever else exists: the caller's stage where
     /// it `attached`, the port with the device its attach leased, and its
-    /// pools. Returns the teardown watchdog,
+    /// pools. Where no port attached, the port's stop stage stops the
+    /// functions the environment was allowed in its place, for a start that
+    /// claimed none, with `env` as the environment whose port shows the
+    /// start's control of its network function. Returns the
+    /// teardown watchdog,
     /// armed ahead of the undo, which also covers the port's close, the
     /// caller's detach and the environment's finish: a stage the watchdog
     /// expired ahead of does not run, and a stage behind the arming that
@@ -1469,6 +1608,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// retired ends the release ahead of that watchdog.
     fn descend<C: CallerStage<P>>(
         &mut self,
+        env: &Environment,
         caller: &mut C,
         mut registration: ArenaRegistration<'_>,
         attached: bool,
@@ -1500,7 +1640,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             self.ran.push(stage);
         }
         let port = match port {
-            None => None,
+            None => {
+                self.stop_allowed(env, &*caller)?;
+                None
+            }
             Some((mut port, _)) => {
                 // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop. A stopped port that holds no proof, as where the body took it, is not stopped again either: the release holds here, with no proof to release the pools and the registration behind.
                 let mut stopped = match port.stop_proof() {
@@ -1579,6 +1722,41 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         self.stages
             .watchdog(self.config.teardown, Arc::clone(&self.supervisor))
             .map_err(|error| (stage, Cause::Watchdog(error.kind())))
+    }
+
+    /// The port's stop stage of a start that claimed no function and
+    /// attached no port: the
+    /// environment's probe can have enabled each function it was allowed,
+    /// and no port's stop clears one. A stop that gives no proof holds the
+    /// release here as unproven, with nothing asked of the supervisor. The
+    /// stage stands ahead of the teardown watchdog's arming, as a port's
+    /// stop does, and has no deadline: each clear is one write of a command
+    /// register between two reads of it and waits on no thread of this
+    /// process, and a configuration access can wait while the kernel holds
+    /// the function's configuration access locked, as during a reset. The
+    /// stage then waits with it, with nothing given back. Which start the stage is for is
+    /// decided here, once, for every set of stages: under a claim the stage
+    /// is not run and not named, and the release goes on as with no such
+    /// stage. The stage hands the stop what shows the start's control: the
+    /// environment, whose port at the recorded address the stop reads, and
+    /// the answer of the caller's stage for the recorded controller
+    /// ([`CallerStage::holds`]), which is no hold where the inventory
+    /// records none.
+    fn stop_allowed<C: CallerStage<P>>(
+        &mut self,
+        env: &Environment,
+        caller: &C,
+    ) -> Result<(), Refused<C::Error>> {
+        if self.stages.claims() {
+            return Ok(());
+        }
+        let stage = ReleaseStage::PortStop;
+        let controller = (self.mappings.nvme.as_ref()).is_some_and(|nvme| caller.holds(&nvme.bdf));
+        self.stages
+            .stop_allowed(env, self.mappings, controller)
+            .map_err(|Unproven| (stage, Cause::Unproven))?;
+        self.ran.push(stage);
+        Ok(())
     }
 
     /// The environment's finish under the teardown watchdog, armed here

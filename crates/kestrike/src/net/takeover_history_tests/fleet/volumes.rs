@@ -190,7 +190,7 @@ pub(crate) struct Held {
     pub(crate) attempts: u32,
     /// Whether the hold is a fresh activation's or its retry's ([`Fleet::activate_fresh`]): the replacement never
     /// attached. While the record still names that replacement active and the member's host owner, the hold's rerun
-    /// is the activation's retry, which brings the tenure up cold ([`Fleet::rerun_held`]), and a crash of the
+    /// is the activation's retry, which brings the tenure up cold ([`Fleet::queue_held`]), and a crash of the
     /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
     pub(crate) activation: bool,
 }
@@ -686,7 +686,7 @@ impl Fleet<'_> {
         }
         reconciler.add_spare(shard, target, &attached).ok()?;
         let trigger = Trigger::Format { version: 0x8003 };
-        let request = Retirement::new(refused, Role::Active, target, trigger)?;
+        let request = Retirement::new(shard, refused, Role::Active, target, trigger)?;
         let release = OperatorRelease::diagnosed();
         if !parked {
             reconciler.flip_for(&release, shard, &request).ok()?;
@@ -781,7 +781,12 @@ impl Fleet<'_> {
         cell.held.push((member, recovery));
     }
 
-    /// [`Fleet::held`] for an incarnation the production composition just ran for `member` on cell `at`.
+    /// [`Fleet::held`] for an incarnation the production composition just ran for `member` on cell `at`. Under the
+    /// fleet's rerun arm ([`Fleet::held_rerun_rounds`]) the process's next incarnation is queued here
+    /// ([`Fleet::queue_held`]): its entry is due that many rounds behind this round, in which the incarnation
+    /// ended, and the host loop gives it its turn at its first pass at or behind the due round in which its host is
+    /// not paused; a turn that finds no free tenure slot runs no incarnation ([`Fleet::rerun_refused`]). The hold
+    /// and the device of the cell's volume stay as they are.
     ///
     /// # Panics
     ///
@@ -810,6 +815,12 @@ impl Fleet<'_> {
             "cell {at}: the hold of member {member} and the composition's marks name one recovery"
         );
         self.held(at, member, recovery);
+        if let Some(rounds) = self.held_rerun_rounds {
+            // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
+            // past the last round saturates there, and the entry never comes due.
+            let carried = self.round.saturating_add(rounds.saturating_sub(1));
+            self.queue_held(at, member, carried);
+        }
     }
 
     /// The restart of the host that cell `at`'s record names owner, after the stall cleared. A restart that returns
@@ -898,17 +909,22 @@ impl Fleet<'_> {
     /// restart, takeover or park, or whose standby view period under a record that names its host owner, ended with
     /// an exit that names a rerun or with a failed role read ([`Fleet::queue_rerun`], and [`Fleet::leave_park`] for a
     /// park), or a held process (`Exit::Held`) whose next incarnation is a restart, once the device of the cell's
-    /// volume completes commands again ([`Fleet::rerun_held`]). The incarnation is its role read and `host::recover`
+    /// volume completes commands again ([`Fleet::rerun_held`]) or, under the fleet's rerun arm, once the rounds it
+    /// states have passed behind the hold ([`Fleet::held_as_marked`]). The incarnation is its role read and
+    /// `host::recover`
     /// through [`Fleet::restart_by`], on a free tenure slot of the host, while the host runs and serves no tenure of
     /// the cell. The next incarnation of a returned host's restart ([`Fleet::returning`]) runs through
     /// [`Fleet::restart_returned`], which completes the return. A role read that names the member standby of another
     /// owner makes the process wait there (a retake). The next incarnation of a serving tenure's rerun, a standby
     /// wait or a park ([`Fleet::rerun_starts`]) counts its recovery's rounds from the round that tenure, wait or park
-    /// ended, as [`Fleet::rerun`] does. An incarnation that ends with a rerun exit again is queued as a refusal that
-    /// recurred ([`Fleet::recurred`]) and records no wait. A rerun of a host that stopped, already serves the cell or
+    /// ended, as [`Fleet::rerun`] does. An incarnation that ends with a rerun exit again, or under the rerun arm
+    /// ends held, its first hold behind a rerun exit among them, is queued as a refusal that recurred
+    /// ([`Fleet::recurred`]) and records no wait. A rerun of a
+    /// host that stopped, already serves the cell or
     /// has the cell's restart queued as its return, and one with no free slot, runs no incarnation and is counted, as
     /// [`Fleet::rerun`] counts its own. A held process's rerun that finds no free slot stays queued, with its return
-    /// marker and the round its recovery counts from, and is counted again in each later round it finds none.
+    /// marker, the round its recovery counts from and its mark of a refusal that recurred, and is counted again in
+    /// each later round it finds none.
     pub(super) fn rerun_refused<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -924,7 +940,7 @@ impl Fleet<'_> {
         );
         let returning = self.returning.remove(&(at, member));
         let ended = self.rerun_starts.remove(&(at, member));
-        self.recurred.remove(&(at, member));
+        let recurred = self.recurred.remove(&(at, member));
         // A host that stopped runs no incarnation, and one that already serves the cell needs none. A host whose
         // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat.
         let serves = live[at].is_some() && self.cells[at].holder == member;
@@ -944,10 +960,14 @@ impl Fleet<'_> {
         }
         if !slots.free(member) {
             self.log.unslotted += 1;
-            // A held process's rerun stays due, with its return marker, until a slot is free and its incarnation
-            // starts.
+            // A held process's rerun stays due, with its return marker and its mark of a refusal that recurred,
+            // until a slot is free and its incarnation starts: the turn ran no incarnation, so the entry is the
+            // one it was.
             if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
                 self.refused.insert((at, member), (self.round, after_loss));
+                if recurred {
+                    self.recurred.insert((at, member));
+                }
                 if returning {
                     self.returning.insert((at, member));
                 }
@@ -971,7 +991,8 @@ impl Fleet<'_> {
         self.cells[at].rerun_from = None;
         restarted?;
         if self.refused.contains_key(&(at, member)) {
-            // The incarnation ended with a rerun exit of its own: the refusal recurred.
+            // The incarnation ended with a rerun exit of its own, or under the rerun arm ended held, whether
+            // the entry this turn ran was a hold's or a rerun exit's: the queue ran it, so the refusal recurred.
             self.recurred.insert((at, member));
         } else {
             // The incarnation's own role read decides: a record that names another owner makes it wait, and
@@ -1068,7 +1089,8 @@ impl Fleet<'_> {
         if let Some(named) = named
             && self.config.planted_at(super::Plant::RoleReadActivation, at)
         {
-            self.activations.push((at, named, of.host));
+            self.activations
+                .push((at, named, of.host, super::BringUp::Rising));
             self.planted = true;
         }
         let closed = self.restart_close(at, start);
@@ -1525,7 +1547,7 @@ impl Fleet<'_> {
         let (tenure, control, now) = match incarnation {
             super::owners::Incarnation::Tenure(tenure, control, now) => (tenure, control, now),
             // A held activation holds as a held restart does, with the kind of the sequence its role read chose, and
-            // the held process's rerun retries the activation over the installed replacement (`Fleet::rerun_held`).
+            // the held process's rerun retries the activation over the installed replacement (`Fleet::queue_held`).
             // An exit that names a rerun keeps the activation due, as a failed role read does; any other exit ends
             // the replacement's activation.
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Held { .. }, refusal) => {

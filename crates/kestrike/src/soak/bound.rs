@@ -21,7 +21,7 @@ use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
-use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
     CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
@@ -36,6 +36,7 @@ pub const SMOKE_BOUND: BoundConfig = BoundConfig {
     slots: 64,
     run: Duration::from_secs(120),
     allow_no_iommu: false,
+    clock_wait: START_WAIT,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +49,7 @@ pub struct BoundConfig {
     pub run: Duration,
     /// Whether this host is on the no-IOMMU allowlist.
     pub allow_no_iommu: bool,
+    pub clock_wait: Duration,
 }
 
 /// The operator supplies every reservation-command and serving bound before
@@ -1462,7 +1464,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
             &shape,
             config,
             (authority, records),
-            bound.run,
+            (bound.run, bound.clock_wait),
             receipt,
         ),
         Err(error) => (Err(error), disk),
@@ -1577,7 +1579,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     shape: &AttachShape,
     config: SoakConfig,
     (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
-    run: Duration,
+    (run, clock_wait): (Duration, Duration),
     (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
     if let Err(refused) = shape_admitted(storage, arena, &disk, shape) {
@@ -1587,12 +1589,15 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(reader) => reader,
         Err(error) => return (Err(format!("reader: {error:?}")), disk),
     };
-    let clock = match SegmentV2::open(
+    let clock = match SegmentV2::open_waiting(
         Path::new(DEFAULT_SEGMENT),
         Path::new(DEFAULT_MARKER),
         CLOCK.scale,
         CLOCK_READ_ATTEMPTS,
         CLOCK_BRACKET_NS,
+        clock_wait,
+        Serving::requested,
+        CLOCK.max_uncertainty_ns,
     ) {
         Ok(clock) => clock,
         Err(error) => return (Err(format!("clock: {error:?}")), disk),

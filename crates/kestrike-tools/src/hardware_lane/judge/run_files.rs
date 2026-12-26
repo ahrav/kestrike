@@ -1,0 +1,476 @@
+//! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
+//! credit: the two transcripts of each recorded case, and the case's exit event in the observer's
+//! log of the receipt's episode.
+//!
+//! The lane makes a role's run directory under its artifacts directory, directly under it where the
+//! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
+//! holds no path separator, and writes the receipt and each case's transcripts there. A sweep
+//! hands every role one artifacts directory and, where none is named, the observer directory
+//! `observer` under it. The log of a receipt's episode is then `observer/<episode>.jsonl` in the
+//! directory that holds the receipt's own directory. Every read starts from the receipt's file: the
+//! judge resolves each receipt's path once, behind every link, ahead of the read of its bytes, and
+//! the receipt's own directory is the directory that holds that file. The section's `artifacts` is
+//! relative to the role's working directory, which a judge started elsewhere does not share, and is
+//! not read.
+//!
+//! The reads hold a receipt to what stands at those places and to nothing more. A receipt of a
+//! role that ran with no observer directory, or with one named elsewhere, or whose run directory
+//! stands deeper than directly under the artifacts directory, as a run id, a profile or a role whose
+//! name holds a separator puts it, has no exit event at that place; a receipt whose file stands in
+//! a directory that lacks a transcript's name has no transcript beside it: each has a defect. A
+//! link to a receipt is held to the files beside the receipt it names, not to those beside the
+//! link. The reads do not show that the transcripts they find came from the receipt's run, so a
+//! receipt copied beside another run's files is held to those, and they hold the log to the
+//! receipt's own record of its exit event: the caller trusts both directories.
+//!
+//! Every exit event of a case under the receipt's episode, profile and role must carry the case's
+//! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
+//! not, leaves both runs' events in the log, and each run's receipt has a defect where the other
+//! run ended the case with another status, while a second event of the same status keeps the
+//! credit. The log must also hold the event the receipt's case records under `end`, so an exit
+//! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
+//! null, as a role with no observer directory writes it, has a defect beside any log. The reads
+//! hold a receipt's exit events to the log and its transcripts to the receipt. The other events a
+//! receipt copies from the log, its start, its readiness, an acknowledgement and a kill, are judged
+//! from the receipt's own values by the pass and are not held to the log.
+//!
+//! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
+//! lines the two streams print must be the case's recorded `summary`, and each witness the
+//! manifest declares for the case must stand in them as often as the case's `witness_counts`
+//! records, so a transcript that is cut short or says otherwise than its receipt has a defect. The
+//! writer's count of a witness is repeated here, since the writer's module is built on Linux alone;
+//! the reads set no bound on a transcript's size.
+//!
+//! Each recorded case claims its pair of transcripts once for a whole judgment, by the identity of
+//! the receipt's directory and the case's stem, and a second case or receipt that names the same
+//! pair has a defect: two receipts laid in one directory whose cases share a stem are not both
+//! credited by one pair. A pair copied beside a receipt that stands alone in its directory is
+//! still credited where it prints what the receipt records. Each open follows links. The log is
+//! read with no lock, behind the run: a judge started while a role still appends can read a part of
+//! a line, which is a log that cannot be read.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::hardware_lane::record::keyed;
+use crate::hardware_lane::{artifact_name, is_episode_name, shape};
+use crate::json::{self, Integer, Object, Value};
+use crate::paths::single;
+use crate::python::{equal, iterated, repr, str_of};
+use crate::text::{Text, newlines, strip_str, text};
+
+/// The words a reason names each transcript by, beside the extension the lane writes it under
+/// behind the case's stem.
+const TRANSCRIPTS: [(&str, &str); 2] =
+    [("standard output", "stdout"), ("standard error", "stderr")];
+
+/// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
+const OBSERVER: &str = "observer";
+
+/// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
+/// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
+/// own, so another spelling of its path and a link to it name the same claim; a transcript's own
+/// inode is no part of it.
+pub(super) type Claims = BTreeSet<((u64, u64), String)>;
+
+/// The exit events of one role in the observer's log of its episode, each the object its line
+/// holds, and the log's path as a reason writes it.
+struct Exits {
+    log: String,
+    events: Vec<Value>,
+}
+
+/// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
+/// where each recorded case of `section`, the receipt's `hardware` section, has its files. `receipt`
+/// is the path of the receipt's file as the judge resolved it ahead of the read of its bytes: behind
+/// every link, or the spelling the judge was given where the path resolves to no file. The
+/// receipt's own directory is that path's parent. `roles` is the `roles` of the manifest's profile,
+/// which declares each role's cases with their witnesses.
+///
+/// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
+/// receipt's order, and the list below orders the defects of one case:
+///
+/// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
+///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
+///    case's `id`. Each must open, through any links, as a regular file.
+/// 2. The claim of that pair in `claims`, which the caller keeps for one whole judgment: the
+///    identity of the receipt's directory with the stem. A case that names a pair another case of
+///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
+///    stems in one directory are two claims, and so is one stem in two directories.
+/// 3. What the two transcripts print. Each is read to its end, and a read that fails is a defect.
+///    Each is decoded as the lane's writer decodes it, as UTF-8 with each invalid sequence
+///    replaced, `\r\n` and `\r` read as `\n` and white space stripped at both ends, and the two are
+///    joined by one line feed, standard output first. The lines of that text that start with
+///    `test result:` must be the case's `summary`, whole and in order. The witnesses are those of
+///    the case of the same `id` that `roles`, the `roles` of the manifest's profile, declares for
+///    the section's role: the count of each in that text, without overlap, must be the count the
+///    case's `witness_counts` records for it, and a recorded case the manifest does not declare
+///    has a defect. That a summary is a passing one, and that a killed case needs none, is the
+///    judgment of the pass over the receipt's own values; these reads hold the transcripts to what
+///    the receipt records. They set no bound on a transcript's size.
+/// 4. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
+///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
+///    are each one JSON document that repeats no member of an object, with `\r\n` and `\r` read as
+///    `\n`. A line of another role's event that repeats a member leaves this receipt with the defect
+///    too.
+/// 5. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
+///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
+///    absent member read as null.
+/// 6. The case's `end`: the exit event the lane's observer appended for the case, which the role
+///    wrote whole into the receipt, and null where the role ran with no observer directory. It must
+///    be an object, and one of those events of the log must equal it in every member. The log then
+///    holds the exit event of the receipt's own run, where an event of another run of the role
+///    under the same episode, of the same status, does not stand for it.
+///
+/// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
+/// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
+/// leaves no reason only where the section stands and its recorded `id`s are the declared ones in
+/// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
+/// holds a case, and a case whose `id` is no text or whose stem is no single file name are defects
+/// too.
+pub(super) fn defect(
+    receipt: &Path,
+    section: Option<&Object>,
+    roles: Option<&Object>,
+    claims: &mut Claims,
+) -> Option<Text> {
+    let run = receipt.parent().unwrap_or(Path::new(""));
+    let found = match keyed(section, "cases") {
+        Value::Array(cases) if !cases.is_empty() => {
+            let held = Held {
+                run,
+                directory: identity(run),
+                declared: declared_cases(roles, section),
+                exits: exits(run, section),
+            };
+            let mut cases = cases.iter();
+            cases.find_map(|case| case_defect(&held, case, claims))
+        }
+        _ => Some(Text::from("the receipt records no case")),
+    };
+    let role = str_of(keyed(section, "role"));
+    found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
+}
+
+/// What the cases of one receipt are held to: the run directory with its identity, the cases the
+/// manifest declares for the receipt's role, and the role's exit events.
+struct Held<'a> {
+    run: &'a Path,
+    directory: Result<(u64, u64), String>,
+    declared: &'a [Value],
+    exits: Result<Exits, Text>,
+}
+
+/// The cases the manifest's profile declares for the role `section` names, where `roles` is the
+/// profile's `roles` and holds that role with an array of cases, and none otherwise.
+fn declared_cases<'a>(roles: Option<&'a Object>, section: Option<&Object>) -> &'a [Value] {
+    let role = shape::string(keyed(section, "role")).ok();
+    let role = role.and_then(|role| roles?.get_text(role));
+    match keyed(role.and_then(|role| shape::object(role).ok()), "cases") {
+        Value::Array(cases) => cases,
+        _ => &[],
+    }
+}
+
+/// The identity of the directory `run`: its device and inode behind every link. An empty path is
+/// the working directory.
+///
+/// # Errors
+///
+/// `identity` returns the text of the status read's error.
+fn identity(run: &Path) -> Result<(u64, u64), String> {
+    let run = match run.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => run,
+    };
+    let held = fs::metadata(run).map_err(|error| error.to_string())?;
+    Ok((held.dev(), held.ino()))
+}
+
+/// The first defect of the recorded case `case` among what `held` holds its receipt to and the
+/// claims `claims` of the judgment's earlier cases, as [`defect`] orders them. A case whose two
+/// transcripts open claims them.
+fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
+    let run = held.run;
+    let entry = shape::object(case).ok();
+    let id = keyed(entry, "id");
+    let named = shape::string(id).ok();
+    let named = named.map(|name| (name, artifact_name(name).to_string()));
+    let Some((name, stem)) = named.filter(|(_, stem)| single(OsStr::new(stem))) else {
+        let id = repr(id);
+        return Some(text!("a recorded case names no transcript by its id ", id));
+    };
+    let mut opened = Vec::new();
+    for (stream, extension) in TRANSCRIPTS {
+        let path = run.join(format!("{stem}.{extension}"));
+        match regular(&path) {
+            Ok(file) => opened.push((stream, path, file)),
+            Err(cause) => {
+                let at = shown(&path);
+                return Some(text!(
+                    name,
+                    " has no ",
+                    stream,
+                    " transcript at ",
+                    at,
+                    ": ",
+                    cause
+                ));
+            }
+        }
+    }
+    let own = match &held.directory {
+        Ok(directory) => (*directory, stem),
+        Err(cause) => {
+            let at = shown(run);
+            return Some(text!(
+                name,
+                " has no transcripts of its own: the directory ",
+                at,
+                " cannot be read: ",
+                cause
+            ));
+        }
+    };
+    if claims.contains(&own) {
+        let (stem, at) = (Text::from(own.1.as_str()).repr(), shown(run));
+        return Some(text!(
+            name,
+            " has no transcripts of its own: a case judged ahead of it claims the stem ",
+            stem,
+            " in ",
+            at
+        ));
+    }
+    claims.insert(own);
+    if let Some(defect) = told(name, entry, held.declared, opened) {
+        return Some(defect);
+    }
+    let exits = match &held.exits {
+        Ok(exits) => exits,
+        Err(cause) => return Some(text!(name, " has no exit event: ", cause)),
+    };
+    let log = &exits.log;
+    let own = exits.events.iter();
+    let own: Vec<&Value> = own
+        .filter(|event| equal(member(event, "case"), id))
+        .collect();
+    if own.is_empty() {
+        return Some(text!(
+            name,
+            " has no exit event in the observer's log ",
+            log
+        ));
+    }
+    let exit = keyed(entry, "exit");
+    let mut statuses = own.iter().map(|event| member(event, "status"));
+    if let Some(other) = statuses.find(|status| !equal(status, exit)) {
+        let (exit, other) = (repr(exit), repr(other));
+        return Some(text!(
+            name,
+            " exited ",
+            exit,
+            " by its receipt and ",
+            other,
+            " by its exit event"
+        ));
+    }
+    let end = keyed(entry, "end");
+    if shape::object(end).is_err() {
+        let end = repr(end);
+        return Some(text!(
+            name,
+            " records no exit event of its run: its end is ",
+            end
+        ));
+    }
+    if !own.iter().any(|event| equal(event, end)) {
+        return Some(text!(
+            name,
+            " records an exit event that is not in the observer's log ",
+            log
+        ));
+    }
+    None
+}
+
+/// The first defect of what the two opened transcripts of the case `name` print against what its
+/// entry `entry` records, as item 3 of [`defect`] states it. `opened` holds each stream's word, path
+/// and file, standard output first, and `declared` the cases the manifest declares for the role.
+fn told(
+    name: &Text,
+    entry: Option<&Object>,
+    declared: &[Value],
+    opened: Vec<(&str, PathBuf, File)>,
+) -> Option<Text> {
+    let mut output = Text::new();
+    for (at, (stream, path, mut file)) in opened.into_iter().enumerate() {
+        let mut bytes = Vec::new();
+        if let Err(error) = file.read_to_end(&mut bytes) {
+            let (at, cause) = (shown(&path), error.to_string());
+            return Some(text!(
+                name,
+                " has a ",
+                stream,
+                " transcript at ",
+                at,
+                " that cannot be read: ",
+                cause
+            ));
+        }
+        if at > 0 {
+            output.push_str("\n");
+        }
+        let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
+        output.push_text(&Text::from(decoded).strip());
+    }
+    let prefix = Text::from("test result:");
+    let lines = output.splitlines().into_iter();
+    let lines = lines.filter(|line| line.starts_with(&prefix));
+    let printed = Value::Array(lines.map(Value::String).collect());
+    let summary = keyed(entry, "summary");
+    if !equal(summary, &printed) {
+        let (summary, printed) = (repr(summary), repr(&printed));
+        return Some(text!(
+            name,
+            " records the summary ",
+            summary,
+            " where its transcripts print ",
+            printed
+        ));
+    }
+    let id = keyed(entry, "id");
+    let Some(case) = declared.iter().find(|case| equal(member(case, "id"), id)) else {
+        return Some(text!(
+            name,
+            " is no case the manifest declares for its role"
+        ));
+    };
+    let counts = shape::object(keyed(entry, "witness_counts")).ok();
+    let witnesses = iterated(member(case, "witnesses")).unwrap_or_default();
+    witnesses.iter().find_map(|witness| {
+        let Ok(witness) = shape::string(witness) else {
+            return Some(text!(name, " has a declared witness that is no text"));
+        };
+        let seen = count(&output, witness);
+        let recorded = counts.and_then(|counts| counts.get_text(witness));
+        let recorded = recorded.unwrap_or(&Value::Null);
+        if equal(recorded, &Value::Integer(Integer::from(seen))) {
+            return None;
+        }
+        let (recorded, witness) = (repr(recorded), witness.repr());
+        Some(text!(
+            name,
+            " records ",
+            recorded,
+            " of the witness ",
+            witness,
+            " where its transcripts hold ",
+            seen
+        ))
+    })
+}
+
+/// The count of `needle` in `text` without overlap, as the lane's writer counts a declared witness
+/// in a case's output: an empty needle stands ahead of each code point and at the end.
+pub(super) fn count(text: &Text, needle: &Text) -> usize {
+    if needle.is_empty() {
+        return text.code_points().count() + 1;
+    }
+    let (haystack, needle) = (text.as_bytes(), needle.as_bytes());
+    let (mut seen, mut at) = (0, 0);
+    while let Some(found) = haystack[at..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        seen += 1;
+        at += found + needle.len();
+    }
+    seen
+}
+
+/// The member `key` of the event or of the declared case `event`, null where it holds none.
+fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
+    keyed(shape::object(event).ok(), key)
+}
+
+/// `exits` reads the observer's log of the episode `section` names, from the run directory `run`, and
+/// keeps its events of kind `exit` for the section's `episode`, `profile` and `role`. A line that is
+/// a JSON document other than an object is no event.
+///
+/// # Errors
+///
+/// `exits` returns the sentence of an `episode` that names no log, and of a log that does not open
+/// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document
+/// or that repeats a member of an object, whatever its kind.
+fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
+    let named = |key: &str| keyed(section, key);
+    let episode = named("episode");
+    let name = match episode {
+        Value::String(name) if is_episode_name(name) => name,
+        _ => {
+            let episode = repr(episode);
+            return Err(text!(
+                "the receipt's episode ",
+                episode,
+                " names no observer log"
+            ));
+        }
+    };
+    let path = run.join("..").join(OBSERVER).join(format!("{name}.jsonl"));
+    let log = shown(&path);
+    let unread = |cause: String| text!("the observer's log ", log, " cannot be read: ", cause);
+    let mut bytes = Vec::new();
+    let mut file = regular(&path).map_err(unread)?;
+    let read = file.read_to_end(&mut bytes);
+    read.map_err(|error| unread(error.to_string()))?;
+    let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
+    let kind = Value::String(Text::from("exit"));
+    let wanted = [
+        ("kind", &kind),
+        ("episode", episode),
+        ("profile", named("profile")),
+        ("role", named("role")),
+    ];
+    let mut events = Vec::new();
+    let lines = newlines(lines);
+    for line in lines.split('\n').filter(|line| !strip_str(line).is_empty()) {
+        let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
+        let Ok(members) = shape::object(&event) else {
+            continue;
+        };
+        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
+        if wanted.iter().all(ours) {
+            events.push(event);
+        }
+    }
+    Ok(Exits { log, events })
+}
+
+/// `regular` opens `path` for reading, through any links and without waiting on a FIFO's writer, and
+/// returns the file where it is a regular file.
+///
+/// # Errors
+///
+/// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
+/// that is no regular file.
+fn regular(path: &Path) -> Result<File, String> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    match opened.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
+        Ok((true, file)) => Ok(file),
+        Ok((false, _)) => Err("the entry is no regular file".to_owned()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The path as a reason writes it, between apostrophes by [`Text::repr`].
+fn shown(path: &Path) -> String {
+    Text::from_os(path.as_os_str()).repr()
+}

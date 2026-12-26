@@ -57,6 +57,13 @@ pub struct PutConfig {
 }
 
 impl PutConfig {
+    /// Whether a volume's write share of `write_cap` commands covers `peers` peers: with PUTs on, a write command
+    /// for each. The owner's start asks it of the attached volume's share, and code that sizes a command table
+    /// ahead of an attach asks it of the share that table leaves.
+    pub(crate) fn write_share_covers(&self, write_cap: u64, peers: u16) -> bool {
+        self.puts == 0 || write_cap >= u64::from(peers)
+    }
+
     pub(super) fn fits(
         &self,
         (peers, slots): (u16, u32),
@@ -71,7 +78,7 @@ impl PutConfig {
             && (self.puts == 0
                 || self.commands > 0
                     && self.get_backlog > 0
-                    && write_cap >= u64::from(peers)
+                    && self.write_share_covers(write_cap, peers)
                     && self.command_bytes >= segment_len
                     && self.copy_bytes >= 2 * MAX_DATAGRAM
                     && (1..=MAX_WINDOW).contains(&self.window))

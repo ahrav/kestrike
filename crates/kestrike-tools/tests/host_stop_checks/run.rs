@@ -79,7 +79,7 @@ fn read_row(change: Change) -> Result<(), Refusal> {
 /// of the inputs those rows leave to the run.
 #[test]
 fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
-    assert_eq!(ROWS.len(), 48, "the first step's rows");
+    assert_eq!(ROWS.len(), 49, "the first step's rows");
     let mut read = 0;
     for row in ROWS.iter().filter(|row| row.reader != Reader::Run) {
         let refusal = read_row(row.change).expect_err(row.name).message().clone();
@@ -90,7 +90,7 @@ fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
         assert!(line.contains(row.reason), "{}: {line}", row.name);
         read += 1;
     }
-    assert_eq!(read, 41, "the rows the readers decide");
+    assert_eq!(read, 42, "the rows the readers decide");
     let mut passed = 0;
     for row in ROWS.iter().filter(|row| row.reader == Reader::Run) {
         if let Change::Catalog(_) = row.change {
@@ -536,6 +536,35 @@ fn too_few_roles_or_an_unhealthy_or_unread_standby_aborts_on_reach_with_no_stop(
             expected,
             "{held:?}"
         );
+    }
+}
+
+#[test]
+fn restoration_steps_admit_a_line_break_and_no_other_control_character() {
+    let read = |character: char| {
+        let mut catalog = met();
+        let gd2 = crate::host_stop_support::gd2_mut(&mut catalog);
+        let mut restoration = gd2.remove("restoration").expect("restoration");
+        let steps = format!("start{character}the instance");
+        set(
+            &mut restoration,
+            &["steps"],
+            Value::String(Text::from(steps)),
+        );
+        gd2.insert("restoration", restoration);
+        gd2_of(&catalog)
+            .map(drop)
+            .map_err(|refusal| refusal.message().to_string())
+    };
+    let sentence = "GD-2's restoration steps hold a control character other than a line break, \
+                    which a terminal does not print as written";
+    for refused in [
+        '\0', '\t', '\r', '\u{1b}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9b}', '\u{9f}',
+    ] {
+        assert_eq!(read(refused), Err(sentence.to_owned()), "{refused:?}");
+    }
+    for admitted in ['\n', ' ', '~', '\u{a0}', '\u{e9}'] {
+        assert_eq!(read(admitted), Ok(()), "{admitted:?}");
     }
 }
 

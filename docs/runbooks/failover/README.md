@@ -160,7 +160,10 @@ only on the form it can read in full, and every other form is held:
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
   with a destination free of spaces, quotes, parentheses, angle brackets,
   backslashes, `%` and `&`: no other tag, no image, no reference link and no
-  link title. A code span is one `check` pairs on one line: a run of
+  link title. A runbook that a word table of the tools crate's cases names
+  holds no anchor either: the tables' reader refuses every tag outside a
+  code span and a fenced block, as the section on the readiness word tables
+  of `docs/agents/tools.md` states. A code span is one `check` pairs on one line: a run of
   backticks, not behind a backslash, up to the next run of that length on
   the line. The page pairs a run with one on a later line of the paragraph
   too, and can show as text what stands between two spans of a line. It
@@ -316,6 +319,14 @@ names the member at fault as a path from the index's top.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.
+- A commit that adds or removes a row whose `source` is `status` adds or
+  removes the row's notes in
+  `crates/kestrike/src/failover/report/status_rows.json`, and a commit that
+  changes such a row or its notes writes the row's line of the table in
+  [the reconciler guide](../../agents/reconciler.md#from-a-printed-field-to-the-alarm-row)
+  again, in the same commit: the cases beside the catalog's validator render
+  each line from the catalog and the notes, and refuse a status row without
+  notes and a table that differs from the rendering.
 - Each pin in `verification/readiness/failover.json` is the SHA-256 of the
   bytes of the file it names, and `check` refuses a set pin that differs from
   that file. So a commit that changes any byte of `index.json` (an entry's
@@ -464,7 +475,7 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -476,7 +487,8 @@ prints none. `owed` is the number of abandons the zone loop owes when the
 tick's survey runs, the loop's own count and no read of the store; the
 reconciler service of this tree actuates no step and prints 0 on every tick
 ([the reconciler guide](../../agents/reconciler.md#status-output) states the
-count). A document carries `owed` from `"format": 6` on. `status.json` prints variant names
+count). A document carries `owed` from `"format": 6` on. It carries
+`unserved_us` and `unserved_past` from `"format": 7` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -495,7 +507,11 @@ the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
 opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+directory, finished no comparison and prints no line on it. The comparison
+resolves a link at each name the service writes, so a start that made it
+refuses a link at `status.json` that leads to an input. A link placed
+while the unit stands stopped is compared by no start until the next one.
+The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
@@ -705,13 +721,30 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`.
-Build the decoder in a clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
-the native SPDK install the crate links (the build stops and names it where it
-is missing), record that checkout's commit (`git rev-parse HEAD`) when it
-builds, put the checkout's `target/release` directory on `PATH`, since the
+whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). `--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again. Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
+`target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
@@ -735,7 +768,9 @@ Each escalation goes to the runbook's escalation owner, and the step takes nothi
 
 The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,
 which makes the three reads of that check in one run on one host and prints its own reader's reading with its bounds. Its
-words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
+words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`
+(`DEFAULT_SEGMENT` is `/run/kestrike-clock/shm0` on AArch64, the path the daemon's audited build writes, and
+`/var/run/clockbound/shm0` on x86-64);
 `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
 attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
 uncertainty of the owner's clock contract; and `--wait-ms`, the bound that step's Timeout names, or, for a change that
@@ -744,7 +779,9 @@ beside `--wait-ms`; the scale, the two counts and the width have no default, and
 last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
 for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
 alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
-no file; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
+no file; its reader keeps those two files for the run, where an owner's reader on AArch64 opens its two paths
+again ahead of each admission of a writer, so a run started behind a segment file made anew reads the file an
+owner takes; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
 the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
 monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
 reads the clocks, once ahead of its first reading, and prints it as the word `time-ns` of its first line: the
@@ -756,7 +793,9 @@ link `ns/time_for_children` under that of the process that starts the owner, who
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
-operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+operator shows for a compared process by that directory's listing. The same evidence reads an absent
+`ns/time_for_children` entry of the process that starts the owner: its `ns` directory lists another namespace
+entry and neither `time` nor `time_for_children`. An `ns` directory that is missing, that
 cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
 gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
 whose printed link is not shown equal to theirs reads
@@ -768,15 +807,21 @@ namespace of the run and which of the two inputs opened (`inputs=both-opened`, `
 not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
 device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
 the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
-`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited;
+on an AArch64 host read 3 ends in the member `writer`, the reader's word of the segment's writer (`admitted`,
+`no-record`, `record-refused:<cause>`, `unseen`, `unaudited` or `gone`), which
+`crates/kestrike/clock-daemon/README.md` lists with what each stands for.
 Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
 `width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
 It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
 probe takes one reading and prints reads 1 and 2 as that reading observed them; on a host where the wait
-applies, an x86-64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
+applies, an x86-64 or AArch64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
 reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
-what the one sample showed and pass nothing; with an input that did not open, and on an AArch64 host, it
-prints read 3 as failed with its cause, as a run with a bound does. A bound of zero, `--wait-ms 0`, is the
+what the one sample showed and pass nothing; with an input that did not open it
+prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
+prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
+names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe
@@ -874,7 +919,11 @@ lock file the operator file names for one zone's directory file, which an
 edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step.
+does not hold stops at that step. For each role slot of RB-activation's step
+13, the operator file that
+`bash scripts/tool.sh activation-records check --operator FILE` reads holds
+a member under the slot's name: the persons who may sign for the slot, by the
+names they sign with. The tool's help (`-h`) states that member's form.
 
 ## Evidence
 

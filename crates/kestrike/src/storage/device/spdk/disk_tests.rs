@@ -15,7 +15,7 @@ use spdk_sys as sys;
 use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
-use super::disk::{CanaryError, SpdkDisk, attached};
+use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
 use super::native::Native;
 use super::statistics::StatisticsFailure;
@@ -56,6 +56,18 @@ pub(crate) enum Call {
     ChangedList,
     GetFeature,
     SetFeature,
+    Requested,
+}
+
+impl Call {
+    /// Whether `self` is a call a pick may make: an I/O-queue submit or completion poll, the controller's
+    /// failure-flag read, or the PCI device's removal-flag read.
+    pub(super) fn of_an_io_pick(self) -> bool {
+        matches!(
+            self,
+            Self::Submit | Self::Poll | Self::Failed | Self::Requested
+        )
+    }
 }
 
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
@@ -161,6 +173,12 @@ pub(super) struct Script {
     pub(super) finished: VecDeque<usize>,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
+    /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
+    pub(super) requested: bool,
+    /// `one_controller()` returns this thread's scripted value.
+    pub(super) one_controller: bool,
+    /// When set, the next completion poll clears the flag and unwinds after the call log records it.
+    pub(super) poll_unwinds: bool,
     /// Results for the next disconnects; an empty queue answers 0.
     pub(super) disconnect: VecDeque<i32>,
     /// CC and CSTS words for the next register reads; an empty queue reads a disabled controller.
@@ -354,7 +372,13 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
     usize::try_from(nsid).unwrap() << 32
 }
 
-/// Logs `call` with the address of the controller, namespace or qpair handle it named.
+/// The scripted PCI read returns `SCRIPTED_DEVICE + ctrlr`, so an attached driver's device handle differs from the
+/// `SCRIPTED_DEVICE` the scripted constructors install. The fixture treats the handle as an address token.
+pub(super) fn device_handle(ctrlr: usize) -> usize {
+    SCRIPTED_DEVICE + ctrlr
+}
+
+/// Each log entry pairs `call` with the handle address it named: controller, namespace, qpair or PCI device.
 fn record(call: Call, handle: usize) {
     let paused = SCRIPT.with_borrow_mut(|script| {
         script.calls.push(call);
@@ -623,7 +647,7 @@ impl Scripted {
 // place until a test replaces it outside a native call or inside the
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
-// controller, namespace and qpair pointers as opaque handles.
+// controller, namespace, qpair and PCI device pointers as opaque handles.
 // `Scripted::entering` blocks the calling thread on `paused` until the test
 // resumes the call.
 unsafe impl Native for Scripted {
@@ -669,6 +693,10 @@ unsafe impl Native for Scripted {
         } else {
             std::ptr::null_mut()
         }
+    }
+
+    fn one_controller() -> bool {
+        SCRIPT.with_borrow(|script| script.one_controller)
     }
 
     unsafe fn reservation_register(
@@ -758,9 +786,20 @@ unsafe impl Native for Scripted {
         })
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         record(Call::Pci, ctrlr.addr());
-        SCRIPT.with_borrow(|script| script.pci)
+        let device = NonNull::new(std::ptr::without_provenance_mut(device_handle(
+            ctrlr.addr(),
+        )))
+        .expect("a device handle address is nonzero");
+        SCRIPT.with_borrow(|script| script.pci.map(|ids| (device, ids)))
+    }
+
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        record(Call::Requested, device.addr());
+        SCRIPT.with_borrow(|script| script.requested)
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
@@ -936,6 +975,9 @@ unsafe impl Native for Scripted {
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         record(Call::Poll, qpair.addr());
+        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
+            panic!("the scripted completion poll unwinds");
+        }
         SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
         let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
         for (submission, status) in replay {
@@ -1392,11 +1434,11 @@ fn picks_poll_only_the_io_qpair() {
         }
     }
     let calls = calls();
-    assert!(
-        calls
-            .iter()
-            .all(|call| matches!(call, Call::Submit | Call::Poll | Call::Failed)),
-        "{calls:?}"
+    assert!(calls.iter().copied().all(Call::of_an_io_pick), "{calls:?}");
+    assert_eq!(
+        count(Call::Requested),
+        4 * 64 / super::disk::PICKS_PER_REMOVAL_READ as usize,
+        "the removal-flag reads of 256 picks"
     );
 }
 
@@ -2319,7 +2361,7 @@ fn ready_requires_an_enabled_ready_controller() {
 fn every_controller_event_site_records_the_first_event_and_ends_submission() {
     use crate::storage::ControllerEvent;
     type Drive = fn(&mut SpdkDisk<'_, Scripted>);
-    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 11] = [
+    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 12] = [
         (
             "log-page submit refused as gone",
             |disk| {
@@ -2445,6 +2487,18 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
                 disk.service();
             },
             ControllerEvent::Abort,
+            None,
+        ),
+        (
+            "removal flag read by a pick",
+            |disk| {
+                SCRIPT.with_borrow_mut(|script| script.requested = true);
+                let mut out = Vec::with_capacity(1);
+                for _ in 0..super::disk::PICKS_PER_REMOVAL_READ {
+                    disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+                }
+            },
+            ControllerEvent::DeviceRequest,
             None,
         ),
     ];

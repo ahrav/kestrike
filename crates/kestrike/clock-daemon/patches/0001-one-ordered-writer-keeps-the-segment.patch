@@ -1,0 +1,78 @@
+From: Kestrike
+Subject: [PATCH] A clock daemon whose segment one ordered writer keeps
+
+Three changes, for a reader that trusts this build by the digest of its
+executable.
+
+The writer orders the odd generation ahead of the body. A store-release
+orders the accesses ahead of it, so the store of the odd generation leaves
+the body's stores free to reach another processor first, and a reader that
+sees one even generation twice can hold parts of two updates. A release
+fence behind the odd store orders it ahead of every store of the body. On
+AArch64 it is `dmb ish`.
+
+The writer takes an exclusive lock on the segment's file ahead of its first
+read or write of it and holds the lock until the process ends, so a second
+instance ends at its start.
+
+The segment has a path of its own, so no other build of the daemon opens it.
+
+--- a/clock-bound-d/src/lib.rs
++++ b/clock-bound-d/src/lib.rs
+@@ -28,7 +28,7 @@ use tracing::{debug, error};
+ pub use phc_utils::get_error_bound_sysfs_path;
+ 
+ // TODO: make this a parameter on the CLI?
+-pub const CLOCKBOUND_SHM_DEFAULT_PATH: &str = "/var/run/clockbound/shm0";
++pub const CLOCKBOUND_SHM_DEFAULT_PATH: &str = "/run/kestrike-clock/shm0";
+ 
+ /// PhcInfo holds the refid of the PHC in chronyd (i.e. PHC0), and the
+ /// interface on which the PHC is enabled.
+--- a/clock-bound-shm/src/writer.rs
++++ b/clock-bound-shm/src/writer.rs
+@@ -46,6 +46,10 @@ pub struct ShmWriter {
+     /// A raw pointer to the ClockBoundError data mapped in memory. This structure follows the
+     /// ShmHeader and contains the information required to compute a bound on clock error.
+     ceb: *mut ClockErrorBound,
++
++    /// The segment's file under an exclusive lock, which this process holds until it ends, so no
++    /// second writer of this build maps the segment.
++    _alone: fs::File,
+ }
+ 
+ impl ShmWriter {
+@@ -66,6 +70,15 @@ impl ShmWriter {
+         // Determine the size of the segment.
+         let segsize = ShmWriter::segment_size();
+ 
++        // Take the lock ahead of the first read or write of the segment. A second instance ends here.
++        let alone = fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .create(true)
++            .truncate(false)
++            .open(path)?;
++        alone.try_lock().map_err(Error::from)?;
++
+         // Use the ShmReader to assert the state of the segment. If the segment does not exist or
+         // cannot be read correctly, wipe it clean. Note that there is a strong assumption here
+         // that there is only one writer running on the system and writing to `path`. Consequently,
+@@ -97,6 +110,7 @@ impl ShmWriter {
+             version,
+             generation,
+             ceb,
++            _alone: alone,
+         };
+ 
+         // Update the memory segment with bound on clock error data and write the layout version.
+@@ -274,6 +288,10 @@ impl ShmWrite for ShmWriter {
+                 gen
+             };
+             generation.store(gen, atomic::Ordering::Release);
++            // The store above orders the accesses ahead of it. This fence orders it ahead of the
++            // body's stores, so a reader that loads any of them and then loads the generation
++            // behind a load barrier sees the odd value or a later one.
++            atomic::fence(atomic::Ordering::Release);
+ 
+             self.ceb.write(*ceb);
+ 
