@@ -527,7 +527,7 @@
   {"case": "a_committed_handoff_records_each_submission_before_its_decision_and_keeps_the_lock_while_one_is_unaccounted_for",
    "document": "crates/kestrike/src/failover/zone_loop/deploy.rs",
    "region": [{"after": "pub fn command("}, {"before": "\n    }\n"}],
-   "count": {"let deploy = self.deploy.as_mut().ok_or(CommandRefusal::Closed)?;": 1, "if deploy.commands.len() >= COMMANDS_MAX {": 1, "return Err(CommandRefusal::Full);": 1, "if let Command::Start { release, .. } | Command::Rollback { release, .. } = &mut command {": 1, "return Err(CommandRefusal::Oversized);": 1, "deploy.commands.push(command);": 1, "CommandRefusal::": 3, "        }\n        deploy.commands.push(command);\n        Ok(())": 1},
+   "count": {"let deploy = self.deploy.as_mut().ok_or(CommandRefusal::Closed)?;": 1, "if deploy.commands.len() >= COMMANDS_MAX {": 1, "return Err(CommandRefusal::Full);": 1, "if let Command::Start { release, .. } | Command::Rollback { release, .. } = &mut command {": 1, "return Err(CommandRefusal::Oversized);": 1, "deploy.commands.push(command);": 1, "CommandRefusal::": 4, "        }\n        deploy.commands.push(command);\n        Ok(())": 1},
    "order": ["let deploy = self.deploy.as_mut().ok_or(CommandRefusal::Closed)?;",
              "return Err(CommandRefusal::Full);",
              "return Err(CommandRefusal::Oversized);",

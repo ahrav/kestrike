@@ -28,6 +28,7 @@
 //! - SEQUENCE: request `n` of a phase opened at `started_s` carries `Sequence::of(started_s, n)`. `open_deploy`
 //!   refuses a `started_s` at or below the open phase's, so a reopened phase of one loop sends above every earlier
 //!   sequence of that loop; a caller that starts a new loop passes a `started_s` above every earlier loop's.
+//!   `ZoneLoop::command` refuses a command whose order carries a `started_s` above the open phase's `started_s`.
 //! - TRANSFER-HOLDS-RECORDS: `held` names each shard whose unreleased transfer's record still names the outgoing
 //!   owner at the admitted tenure. `ZoneLoop::survey` hands those shards to the plan, which gives each no
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
@@ -194,6 +195,11 @@ pub enum CommandRefusal {
     /// A `Start` or `Rollback` whose release lists more colors than [`MAX_HOSTS`] or more format sets than one per
     /// zone host plus the target.
     Oversized,
+    /// `ZoneLoop::command` returns `Ahead` when a command's order carries a `started_s` above the open phase's.
+    Ahead {
+        order_started_s: u32,
+        phase_started_s: u32,
+    },
 }
 
 impl Deploy {
@@ -205,6 +211,11 @@ impl Deploy {
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize {
         self.sent.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_s(&self) -> u32 {
+        self.started_s
     }
 
     fn send(
@@ -418,8 +429,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`COMMANDS_MAX`] commands wait for the next phase, and [`CommandRefusal::Oversized`] for a release past its
     /// table bounds. A queued release keeps no spare capacity, so the queue holds at most [`COMMANDS_MAX`] releases
     /// of bounded size.
+    /// `command` returns [`CommandRefusal::Ahead`] when `command.order()` carries a `started_s` above the open phase's.
     pub fn command(&mut self, mut command: Command) -> Result<(), CommandRefusal> {
         let deploy = self.deploy.as_mut().ok_or(CommandRefusal::Closed)?;
+        let phase_started_s = deploy.started_s;
+        let sent = command.order().map(Order::started_s);
+        if let Some(order_started_s) = sent.filter(|&sent| sent > phase_started_s) {
+            return Err(CommandRefusal::Ahead {
+                order_started_s,
+                phase_started_s,
+            });
+        }
         if deploy.commands.len() >= COMMANDS_MAX {
             return Err(CommandRefusal::Full);
         }

@@ -303,6 +303,17 @@ impl Order {
     pub const fn of(started_s: u32, counter: u32) -> Self {
         Self { started_s, counter }
     }
+
+    pub const fn started_s(self) -> u32 {
+        self.started_s
+    }
+}
+
+#[cfg(test)]
+impl Order {
+    pub(crate) fn under(self, started_s: u32) -> Self {
+        Self { started_s, ..self }
+    }
 }
 
 /// A controller or operator command. A `Start` or `Rollback` of an earlier color of the installed release returns
@@ -354,7 +365,7 @@ pub enum Command {
 }
 
 impl Command {
-    fn order(&self) -> Option<Order> {
+    pub fn order(&self) -> Option<Order> {
         match self {
             Self::Start { order, .. } | Self::Rollback { order, .. } | Self::Resume { order } => {
                 Some(*order)
