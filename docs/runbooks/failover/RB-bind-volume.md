@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -293,7 +293,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
-  an earlier run on the volume. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
+  an earlier run on the volume. A run's storage spans the first 64 MiB of the volume, which its run line states
+  as `occupied_bytes` beside the volume's size, `volume_bytes`, and holds at most 32 records of up to 200,000
+  bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, inside
+  that span or behind it, and of its speed only that each fill the run published took at most 30 seconds and
+  that each read had ended by the first poll behind its 30 seconds. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
   by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the

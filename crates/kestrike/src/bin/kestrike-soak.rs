@@ -97,7 +97,7 @@ fn clock_reading() -> u8 {
 fn status() -> u8 {
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
-    let run = || named(|| soak(std::env::var_os, ran));
+    let run = || named(|| soak(std::env::var_os, REVISION, ran));
     let accept = |selector: &OsStr| named(|| acceptance(selector));
     match selected(words, selector.as_deref(), run, accept) {
         Ok(Selected::Ran(status)) => status,
@@ -146,7 +146,11 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
-fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_>) -> Ran) -> u8 {
+fn soak(
+    read: impl Fn(&'static str) -> Option<OsString>,
+    revision: Option<&'static str>,
+    ran: impl FnOnce(Run<'_>) -> Ran,
+) -> u8 {
     let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
         read("KESTRIKE_MAPPINGS"),
         read("KESTRIKE_SOAK_RECEIPT"),
@@ -169,7 +173,7 @@ fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_
         receipt: Path::new(&receipt),
         config,
         bound,
-        taken: InForce::soak(seconds, seed, allow_no_iommu, stated),
+        taken: InForce::soak(revision, seconds, seed, allow_no_iommu, stated),
     }))
 }
 
@@ -215,7 +219,7 @@ mod tests {
                 .find(|(given, _)| *given == name)
                 .map(|(_, value)| value.into()),
         };
-        let status = soak(read, |run| {
+        let status = soak(read, None, |run| {
             assert_eq!(
                 (run.mappings, run.receipt),
                 (Path::new("state/mappings"), Path::new("receipt"))
@@ -271,6 +275,37 @@ mod tests {
         }
         for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
             assert_eq!(asked(&[refused], (0, None)), (2, None), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_s_inputs_for_its_receipt_hold_the_revision_its_build_recorded() {
+        const BUILT: &str = "0123456789abcdef0123456789abcdef01234567";
+        fn default<T>(value: T) -> Given<T> {
+            Given {
+                value,
+                given: false,
+            }
+        }
+        let read = |name: &'static str| match name {
+            "KESTRIKE_MAPPINGS" => Some("state/mappings".into()),
+            "KESTRIKE_SOAK_RECEIPT" => Some("receipt".into()),
+            _ => None,
+        };
+        let taken =
+            |revision| InForce::soak(revision, default(60), default(1), default(false), |_| None);
+        assert_ne!(
+            taken(Some(BUILT)),
+            taken(None),
+            "premise: the inputs of two builds differ"
+        );
+        for revision in [Some(BUILT), None] {
+            let mut handed = None;
+            let status = soak(read, revision, |run| {
+                handed = Some(run.taken);
+                (0, None)
+            });
+            assert_eq!((status, handed), (0, Some(taken(revision))), "{revision:?}");
         }
     }
 }

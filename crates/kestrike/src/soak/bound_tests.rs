@@ -3845,7 +3845,10 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
     let session = opened.activate().unwrap().session.get();
     let line = run_line(
         &SMOKE,
-        Duration::from_secs(60),
+        &BoundConfig {
+            run: Duration::from_secs(60),
+            ..SMOKE_BOUND
+        },
         &recorded,
         &nvme,
         reach,
@@ -4171,6 +4174,80 @@ fn a_drained_run_s_receipt_opens_with_its_run_line_and_ends_passed_behind_its_li
         "{lifecycle}"
     );
     assert_eq!(*last, format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}"));
+}
+
+#[test]
+fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
+    use super::bound::{Begun, concluded};
+    use super::run_lines::{RecordedHost, run_line};
+    use crate::failover::records::Reach;
+    use crate::storage::{AttachError, IO_UNIT};
+    const OCCUPIED: u64 = 64 * 1024 * 1024;
+    let mut storage = smoke_storage();
+    let arena = sim_arena();
+    let short = OCCUPIED - IO_UNIT as u64;
+    let (disk, _control) = attached(SimConfig {
+        capacity: short,
+        queue_depth: u32::from(EBS.table_depth),
+        max_transfer: EBS.buffer_bytes,
+        ..config_for(7)
+    });
+    let refused = attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        EBS.table_depth,
+    )
+    .map_err(|(error, _)| error)
+    .err();
+    assert_eq!(
+        refused,
+        Some(AttachError::VolumeExceedsDevice {
+            raw_bytes: OCCUPIED,
+            capacity: short
+        }),
+        "premise: the soak's volume spans 64 MiB from the device's start, so the attach refuses a device one unit short of that"
+    );
+    let nvme = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    assert_eq!(
+        nvme.capacity,
+        1024 * 1024 * 1024,
+        "premise: a volume of 1 GiB"
+    );
+    let host = RecordedHost {
+        instance: "i-0a".to_owned(),
+        boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+    };
+    let line = run_line(&SMOKE, &QUICK_BOUND, &host, &nvme, Reach::Shared, 1, None);
+    let (failure, mut written) = {
+        let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, SMOKE);
+        soak.begin(&line, None);
+        for _ in 0..2_000 {
+            let _ = soak.step();
+        }
+        let ended = soak.close();
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+        (ended.failure, ended.receipt)
+    };
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let receipt = Begun {
+        receipt: &mut written,
+        begun: true,
+    };
+    let outcome = conclude(Ok(failure), drain(&mut storage));
+    assert_eq!(concluded(receipt, outcome, PATIENT.patience), Ok(None));
+    let text = String::from_utf8(written).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [first, .., last] = lines.as_slice() else {
+        panic!("a run line and a last line: {text}");
+    };
+    assert_eq!(*last, format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}"));
+    assert!(
+        first.contains("\"occupied_bytes\": 67108864, \"volume_bytes\": 1073741824}"),
+        "no line of the receipt holds 67108864 as the bytes the run occupied, beside the volume's 1073741824: {first}"
+    );
 }
 
 #[test]

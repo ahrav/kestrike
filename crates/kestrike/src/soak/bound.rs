@@ -736,7 +736,7 @@ fn bound_run<W: Write>(
     let mut client = None;
     let line = {
         let nvme = &nvme;
-        move |session| run_line(&config, bound.run, host, nvme, reach, session, wall_clock)
+        move |session| run_line(&config, bound, host, nvme, reach, session, wall_clock)
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
