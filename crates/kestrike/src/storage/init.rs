@@ -92,6 +92,8 @@ pub(crate) const RESIDENCY_CHUNK_PAGES: usize = 1024;
 pub enum InitPhase {
     Map,
     PagePolicy,
+    /// The advice that excludes the buffer arena's mapping from a fork.
+    ForkExclusion,
     Placement,
     Protect,
     Populate,

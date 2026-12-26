@@ -40,10 +40,13 @@ pub(crate) const MANIFEST: (&str, &str) = (
 );
 
 /// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
-/// numbers in its `owner` and `excluded` texts replaced by names, and with the profile
-/// `ena-failed-start` ahead of the kill profile. The recorded rows read neither text and name no
-/// role of that profile, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "f1e982df62dcac088ffd6fbc3e0ceedb189e9509";
+/// numbers in its `owner` and `excluded` texts replaced by names, with the profiles
+/// `ena-failed-start` and `spdk-grant-shape` ahead of the kill profile, and with the two gated
+/// cases of the arena's fork advice in the role `host` of the profile `prerequisites`. The
+/// recorded rows read neither text and name no role of those two profiles, so they replay over
+/// these bytes; the one row of that role is a sum of seconds, and the case that holds it adds
+/// what the two cases count.
+pub(crate) const REPLAYED: &str = "9b464118c58217d056ab76d487e28323ef48ebb3";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =

@@ -10,7 +10,7 @@ use super::*;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const FD: i32 = 43;
-const REQUIRED: [&str; 21] = [
+const REQUIRED: [&str; 23] = [
     "open-denied",
     "partial-eof",
     "partial-error",
@@ -32,6 +32,8 @@ const REQUIRED: [&str; 21] = [
     "thp-normal-present",
     "thp-normal-denied",
     "thp-normal-other-missing",
+    "dont-fork-success",
+    "dont-fork-refused",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +391,42 @@ fn thp(case: &str) {
         LinuxPlatform.unmap(base, 8192).unwrap();
     }
 }
+/// The fork advice reaches the kernel once, as `MADV_DONTFORK` over the caller's base and length,
+/// and a refusal comes back as the kernel's code. The script holds one answer more, an absent
+/// page-size control path: a binding that took the page-size advice's road would ask for it
+/// behind the `EINVAL` and accept the refusal, and the census requires that answer unconsumed.
+fn dont_fork(case: &str) {
+    let base = LinuxPlatform.map_inaccessible(8192).unwrap();
+    for (name, errno, expected) in [
+        ("success", 0, Ok(())),
+        ("refused", libc::EINVAL, Err(OsCode(libc::EINVAL))),
+    ] {
+        if format!("dont-fork-{name}") != case {
+            continue;
+        }
+        let begun = Instant::now();
+        let advice = Call::Advice(base.as_ptr() as usize, 8192, libc::MADV_DONTFORK);
+        let _installed = install(vec![
+            (
+                advice.clone(),
+                Answer::Value(if errno == 0 { 0 } else { -1 }, errno),
+            ),
+            (
+                Call::Access(THP_CONTROL_PATH.to_bytes_with_nul().to_vec(), libc::F_OK),
+                Answer::Value(-1, libc::ENOENT),
+            ),
+        ]);
+        // SAFETY: base names the live mapping's original base and extent.
+        let observed = unsafe { LinuxPlatform.advise_dont_fork(base, 8192) };
+        assert_eq!(observed, expected, "{name}: the kernel's own answer");
+        census(&[advice], &[], 1);
+        assert!(begun.elapsed() < DEADLINE);
+    }
+    // SAFETY: every reference into this owned mapping has ended.
+    unsafe {
+        LinuxPlatform.unmap(base, 8192).unwrap();
+    }
+}
 #[test]
 fn node_open_denial_has_zero_reads_and_closes() {
     node("open-denied");
@@ -459,9 +497,13 @@ fn every_frozen_os_case_has_an_ordered_syscall_witness() {
         "thp-normal-present",
         "thp-normal-denied",
         "thp-normal-other-missing",
+        "dont-fork-success",
+        "dont-fork-refused",
     ] {
         if name.starts_with("thp-") {
             thp(name);
+        } else if name.starts_with("dont-fork-") {
+            dont_fork(name);
         } else {
             node(name);
         }
@@ -512,6 +554,14 @@ fn thp_normal_denied_has_ordered_advice() {
 #[test]
 fn thp_normal_other_missing_has_ordered_advice() {
     thp("thp-normal-other-missing");
+}
+#[test]
+fn dont_fork_success_gives_one_advice_over_the_callers_range() {
+    dont_fork("dont-fork-success");
+}
+#[test]
+fn dont_fork_refusal_returns_the_kernels_code_and_asks_no_control_path() {
+    dont_fork("dont-fork-refused");
 }
 
 #[test]

@@ -844,19 +844,54 @@ fn without_profile(manifest: &str, id: &str) -> String {
     kept.copied().collect()
 }
 
+/// The cases a profile of the recording gained since the rows were recorded, each by its id. The
+/// recorded rows run none of them: their evidence is the hardware lane's comparison of the
+/// registry's rows with the profiles' cases. A case enters this list with the change that adds
+/// it to a profile the recording holds, and leaves it when the rows are recorded again over a
+/// manifest that holds it. Such a change also writes the committed manifest's SHA-256 into the
+/// row that the list of profiles above names.
+const CASES_ADDED_SINCE_THE_RECORDING: [&str; 2] = [
+    "storage::device::arena_tests::native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames",
+    "storage::device::arena_tests::native_hugepage_refused_fork_advice_returns_every_page_to_the_pool",
+];
+
+/// `manifest` with the one line of the case `id` taken out: the line that opens at the cases'
+/// indent with the case's `id` member.
+///
+/// # Panics
+///
+/// Where `manifest` holds no such line, or holds it twice.
+fn without_case(manifest: &str, id: &str) -> String {
+    let opening = format!("        {{\"id\": \"{id}\", ");
+    let kept: Vec<&str> = manifest
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with(&opening))
+        .collect();
+    assert_eq!(
+        kept.len() + 1,
+        manifest.split_inclusive('\n').count(),
+        "the manifest holds the case {id} on one line"
+    );
+    kept.concat()
+}
+
 #[test]
 fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
     let recorded = ADDED_SINCE_THE_RECORDING
         .iter()
         .fold(committed.clone(), |text, id| without_profile(&text, id));
+    let recorded = CASES_ADDED_SINCE_THE_RECORDING
+        .iter()
+        .fold(recorded, |text, id| without_case(&text, id));
     assert!(
         recorded == input("manifest"),
-        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING taken out, is \
+        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING and the cases \
+         of CASES_ADDED_SINCE_THE_RECORDING taken out, is \
          the recorded one; where it changes otherwise, the rows are recorded again in a checkout of \
          commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
          scripts/hit-gate.py, with the changed manifest committed on top. The recorded rows replay \
-         none of the listed profiles"
+         none of the listed profiles and run none of the listed cases"
     );
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     // The lines taken out end at a line's spelling, so the profiles' names are held as well: a

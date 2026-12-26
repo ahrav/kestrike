@@ -110,6 +110,9 @@ impl HugepageSize {
 ///     unsafe fn advise_normal_pages(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
+///     unsafe fn advise_dont_fork(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
+///         Ok(())
+///     }
 ///     unsafe fn protect_read_write(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
@@ -171,6 +174,9 @@ impl HugepageSize {
 ///         Ok(())
 ///     }
 ///     unsafe fn advise_normal_pages(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
+///         Ok(())
+///     }
+///     unsafe fn advise_dont_fork(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
 ///     unsafe fn protect_read_write(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
@@ -278,6 +284,21 @@ pub unsafe trait Platform: Sync {
     ///
     /// The kernel's code on an unexplained failure.
     unsafe fn advise_normal_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode>;
+
+    /// Excludes the mapping from every later fork of the process: a child
+    /// forked after the call holds no mapping of the range, so no page of it
+    /// is shared copy-on-write with a child and a write of this process is
+    /// never served from another frame for such a share. The advice changes
+    /// nothing in this process and nothing in a child that already lives.
+    ///
+    /// # Safety
+    ///
+    /// As for [`protect_read_write`](Self::protect_read_write).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's code if the advice is refused.
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode>;
 
     /// Enables read and write access.
     ///
@@ -862,6 +883,16 @@ unsafe impl Platform for LinuxPlatform {
     unsafe fn advise_normal_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         // SAFETY: as for `advise_huge_pages`.
         unsafe { advise_page_size(base, len, libc::MADV_NOHUGEPAGE) }
+    }
+
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller guarantees a live mapping at `base..base + len`.
+        let result = unsafe { linux_advice(base, len, libc::MADV_DONTFORK) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(last_os_code())
+        }
     }
 
     unsafe fn protect_read_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
