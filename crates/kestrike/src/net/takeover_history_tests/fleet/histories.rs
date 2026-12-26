@@ -555,6 +555,14 @@ fn table(history: &History) -> Vec<Figures> {
             println!(
                 "trace\t{name}\t{root}\tstore windows {windows} duty reads {reads} writes {writes}"
             );
+            for &at in history.faulted {
+                let shard = &report.shards[at];
+                let loads: Vec<(u64, u64)> = (shard.recoveries.iter())
+                    .map(|recovered| (recovered.host.get(), recovered.rounds))
+                    .collect();
+                let (number, blockers) = (shard.placement.shard.get(), &shard.blockers);
+                println!("trace\t{name}\t{root}\ts{number} blockers {blockers:?} loads {loads:?}");
+            }
         }
         if traced {
             for line in &samples.trace {
