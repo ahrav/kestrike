@@ -759,10 +759,10 @@ fn the_constructors_refuse_the_limits_the_bounds_and_the_periods() {
             bounds(BoundsError::Zero(Parameter::RetryMax)),
         ),
         (
-            &[("window_us", "191000")],
+            &[("window_us", "201000")],
             bounds(BoundsError::WindowTooShort {
-                window: 191_000,
-                needed_above: 191_000,
+                window: 201_000,
+                needed_above: 201_000,
             }),
         ),
         (
@@ -794,7 +794,64 @@ fn the_constructors_refuse_the_limits_the_bounds_and_the_periods() {
     // window above the refused one, the bounds load.
     let admitted = edited(&with("window_us", "300000"), "view_us", Some("179999"));
     assert!(parse(&admitted).is_ok());
-    assert!(parse(&with("window_us", "191001")).is_ok());
+    assert!(parse(&with("window_us", "201001")).is_ok());
+}
+
+/// The loader uses `Bounds::new` to enforce
+/// `window_us > max(report_period_us, report_deadline_us) + report_deadline_us + clock_error_us`.
+#[test]
+fn a_window_at_or_below_the_renewal_bound_is_refused_through_the_owner_file() {
+    let loaded = |period: u64, deadline: u64, clock_error: u64, window: u64| {
+        let line = |line: &str| match line.split_once('=') {
+            Some(("report_period_us", _)) => format!("report_period_us={period}\n"),
+            Some(("report_deadline_us", _)) => format!("report_deadline_us={deadline}\n"),
+            Some(("clock_error_us", _)) => format!("clock_error_us={clock_error}\n"),
+            Some(("window_us", _)) => format!("window_us={window}\n"),
+            _ => format!("{line}\n"),
+        };
+        let text: String = VALID.lines().map(line).collect();
+        match parse(&text) {
+            Ok(config) => Ok(config.bounds.window()),
+            Err(ConfigError::Bounds(_, refusal)) => Err(refusal),
+            Err(other) => panic!("the bounds decide this file: {other:?}"),
+        }
+    };
+    let short = |window, needed_above| {
+        Err(BoundsError::WindowTooShort {
+            window,
+            needed_above,
+        })
+    };
+    // The period is the larger: 300,000 + 200,000 + 7.
+    assert_eq!(
+        loaded(300_000, 200_000, 7, 500_007),
+        short(500_007, 500_007)
+    );
+    assert_eq!(loaded(300_000, 200_000, 7, 500_008), Ok(500_008));
+    // The deadline is the larger and counts twice: 300,000 + 300,000 + 7.
+    assert_eq!(
+        loaded(200_000, 300_000, 7, 500_008),
+        short(500_008, 600_007)
+    );
+    assert_eq!(
+        loaded(200_000, 300_000, 7, 600_007),
+        short(600_007, 600_007)
+    );
+    assert_eq!(loaded(200_000, 300_000, 7, 600_008), Ok(600_008));
+    // A period of 1 s, a deadline of 2 s and a clock error of 1 ms: 2,000,000 + 2,000,000 + 1,000.
+    assert_eq!(
+        loaded(1_000_000, 2_000_000, 1_000, 4_001_000),
+        short(4_001_000, 4_001_000)
+    );
+    assert_eq!(
+        loaded(1_000_000, 2_000_000, 1_000, 4_001_001),
+        Ok(4_001_001)
+    );
+    // A period of 1 ms, a deadline of 2 ms and a clock error of 1 us: 2,000 + 2,000 + 1.
+    assert_eq!(loaded(1_000, 2_000, 1, 3_002), short(3_002, 4_001));
+    assert_eq!(loaded(1_000, 2_000, 1, 3_900), short(3_900, 4_001));
+    // `2 * report_deadline_us` passes `u64::MAX` while the period plus the deadline fits.
+    assert_eq!(loaded(1, 1 << 63, 0, u64::MAX), Err(BoundsError::Overflow));
 }
 
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
@@ -1136,20 +1193,35 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
 /// Each control is the same source with the read taken by the path: at the open, and at the entry.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const NAMED: &str = ".open(path)";
+    const NAMED: &str = "opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const BY_OPTIONS: &str = ".open(path)";
     const ENTRY: &str =
         r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
     const HELD: &str = ".open(held)";
     let opens = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        (lines(NAMED), lines(ENTRY), lines(HELD))
+        (lines(NAMED), lines(BY_OPTIONS), lines(ENTRY), lines(HELD))
     };
     let source = include_str!("config.rs");
-    assert_eq!(opens(source), (1, 1, 1));
-    let named_twice = source.replace(HELD, NAMED);
-    assert_eq!(opens(&named_twice), (2, 1, 0));
+    assert_eq!(
+        opens(source),
+        (1, 0, 1, 1),
+        "(the bind module's open of `path` with `O_PATH | O_NOFOLLOW`, an open of `path` by the standard \
+         library's options, the entry of the held descriptor, the open of that entry)"
+    );
+    let named_twice = source.replace(HELD, BY_OPTIONS);
+    assert_eq!(opens(&named_twice), (1, 1, 1, 0));
     let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
-    assert_eq!(opens(&entry_of_the_name), (1, 0, 1));
+    assert_eq!(opens(&entry_of_the_name), (1, 0, 0, 1));
+    let options =
+        "OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)";
+    let named_by_options = source.replace(NAMED, options);
+    assert_eq!(
+        opens(&named_by_options),
+        (0, 1, 1, 1),
+        "control: the name held through the standard library's options, which clear `O_PATH` where the C \
+         library's access mask holds it"
+    );
 }
 
 /// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only
