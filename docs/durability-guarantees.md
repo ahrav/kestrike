@@ -254,8 +254,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   close; behind a latched device loss a send round withholds the answer a ring took, as it withholds every
   INVALIDATED there. The documentation of `Owner::cover_end` states the keep in the tree. The owner has also since
   come to send an INVALIDATED, with no page write, for a wire INVALIDATE whose entry the page value of an
-  acknowledged coverage write of its tenure already blocks: that answer appends no entry, and the versions it
-  names stand under the invalidation that the earlier write acknowledged (`Owner::hold_invalidation` and
+  acknowledged coverage write of its tenure already blocks: that answer appends no entry, and it rests on the
+  committed page value that the tenure's fencing adopted from that write's acknowledged reply, which blocks the
+  versions it names whether or not the owner acknowledged an INVALIDATE through that write
+  (`Owner::hold_invalidation` and
   `Fencing::acknowledged_blocks` state the rule in the tree, as COMMITTED-REPEAT). An INVALIDATE that the owner made
   locally has no wire asker and takes no reply. A coverage write that committed and that the owner did not
   adopt is no acknowledged invalidation. It is the second case of the tenth entry of the decisions

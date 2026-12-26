@@ -2353,9 +2353,6 @@ impl Fencing {
     /// `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
     /// `acknowledged_blocks` tests the known page value. An interval that two or more of the key's intervals
     /// contain only together yields `false`.
-    ///
-    /// In-memory coverage holds every interval of an unsaturated known value, whole or inside a hull, so an
-    /// interval that lies in no held interval of `key` yields `false` before `keyed` searches the page entries.
     pub fn acknowledged_blocks(&self, (key, interval): Entry) -> bool {
         if self.coverage().is_none() {
             return false;
@@ -2372,13 +2369,20 @@ impl Fencing {
             return true;
         }
         let hash = self.coverage.hash(&key);
-        let held = |held: Interval| interval.within(held);
-        if self.coverage.find(&key, hash, held).is_none() {
+        let inside = |held: Interval| interval.within(held);
+        if !self.coverage.saturated[page] && self.coverage.find(&key, hash, inside).is_none() {
             return false;
         }
-        let lookup = (self.index[page].as_deref()).map(|index| (index, known.version()));
-        let held = keyed(&value.entries, &[(key, interval)], &[false], lookup);
-        (held[0].iter().flatten()).any(|&(_, held)| interval.within(held))
+        let asked = [(key, interval)];
+        let mut held = vec![Some(Vec::new())];
+        let indexed = (self.index[page].as_deref())
+            .map(|index| index.found(&value.entries, known.version(), &asked, &[false], &mut held));
+        match indexed {
+            Some(Ok(())) => {}
+            Some(Err(Unindexed::Miss)) => return false,
+            _ => held = keyed(&value.entries, &asked, &[false], None),
+        }
+        (held[0].iter().flatten()).any(|&(_, held)| inside(held))
     }
 
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
