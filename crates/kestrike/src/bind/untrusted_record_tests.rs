@@ -16,7 +16,7 @@ use super::binder_tests::{
 use super::fixture::{
     ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, euid, not_run, owner_dir,
 };
-use super::lock::{DeviceLock, OwnerLock};
+use super::lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 use super::mappings_tests::sample;
 use super::replay_control;
 
@@ -44,12 +44,29 @@ fn other_owner(fixture: &Fixture, name: &str) -> PathBuf {
     dir
 }
 
-/// A copy of the record at `record` that others can write, beside the fixture's directories.
-fn writable_copy(fixture: &Fixture, record: &Path) -> PathBuf {
-    let copy = fixture.root.join("writable-copy");
-    fs::copy(record, &copy).unwrap();
-    set_mode(&copy, 0o666);
-    copy
+/// Arms a swap of the record at `name` around the read that follows `phase`. Ahead of the read a copy
+/// that others can write takes the name, and behind the read's pin of the file a copy at 0600 takes the
+/// name back. A look at the name finds a file at 0600 ahead of `phase` and behind the pin; the read
+/// alone holds the file that others can write.
+fn swap_around_the_read(
+    fixture: &Fixture,
+    name: &Path,
+    phase: &'static str,
+) -> replay_control::Ahead {
+    let (writable, private) = (
+        fixture.root.join("writable-copy"),
+        fixture.root.join("private-copy"),
+    );
+    for copy in [&writable, &private] {
+        fs::copy(name, copy).unwrap();
+    }
+    set_mode(&writable, 0o666);
+    let name = name.to_owned();
+    replay_control::ahead_of(phase, move || {
+        fs::rename(&writable, &name).unwrap();
+        let back = Box::new(move || fs::rename(&private, &name).unwrap());
+        super::held_directory::PINNED.set(Some(back));
+    })
 }
 
 /// A binder of `fixture` whose bind changes the neighbor table at its next hops: the gateway's entry
@@ -214,47 +231,77 @@ fn a_bind_and_a_release_refuse_beside_a_directory_on_a_listed_path_that_its_grou
     }
 }
 
-/// The rule judges the file the read opened, and no lookup of its name. The name holds a file at 0600
-/// when the consult first looks at another owner's inventory, and when the release takes its lock. Ahead
-/// of the read a copy that others can write takes the name. The read opens the copy, and the rule
-/// refuses it.
+/// The rule judges the file the read opened, and no look at its name. The name holds a file at 0600
+/// when the consult first looks at another owner's inventory and when the release takes its lock, and
+/// again once the read has pinned its file. Between the two a copy that others can write holds the name,
+/// and the read opens it. A rule that judged the name ahead of the read or behind its pin would admit
+/// the record; the rule on the opened file refuses it.
 #[test]
-fn the_rule_judges_the_file_the_read_opened_and_no_earlier_look_at_its_name() {
+fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
+    let copies = |fixture: &Fixture| {
+        ["writable-copy", "private-copy"].map(|copy| fixture.root.join(copy).exists())
+    };
     let fixture = fixture();
     let other = other_owner(&fixture, "owner-2");
     let inventory = mappings_path(&other);
-    let copy = writable_copy(&fixture, &inventory);
-    let (from, to) = (copy.clone(), inventory.clone());
     let binder = binder(&fixture);
-    let ahead = replay_control::ahead_of("consultRead", move || fs::rename(from, to).unwrap());
+    let swap = swap_around_the_read(&fixture, &inventory, "consultRead");
     let (refused, nothing) = refused_bind(&fixture, &binder, std::slice::from_ref(&other));
-    drop(ahead);
-    assert!(
-        !copy.exists(),
-        "premise: the copy took the inventory's name"
-    );
+    drop(swap);
     assert_eq!(
         refused,
         untrusted(&inventory, PathFault::Writable(0o666)),
         "the consult"
     );
     assert!(nothing, "the bind recorded, wrote or moved");
+    assert_eq!(
+        (copies(&fixture), mode_of(&inventory)),
+        ([false, false], 0o600),
+        "premise: each copy took the inventory's name, the one at 0600 last"
+    );
 
     let fixture = self::fixture();
     let binder = bound(&fixture);
     let own = mappings_path(&fixture.state_dir());
-    let copy = writable_copy(&fixture, &own);
-    let (from, to) = (copy.clone(), own.clone());
-    let ahead = replay_control::ahead_of("readRecord", move || fs::rename(from, to).unwrap());
+    let swap = swap_around_the_read(&fixture, &own, "readRecord");
     let (refused, nothing) = refused_release(&fixture, &binder, &[]);
-    drop(ahead);
-    assert!(!copy.exists(), "premise: the copy took the record's name");
+    drop(swap);
     assert_eq!(
         refused,
         untrusted(&own, PathFault::Writable(0o666)),
         "the release"
     );
     assert!(nothing, "the release wrote or moved");
+    assert_eq!(
+        (copies(&fixture), mode_of(&own)),
+        ([false, false], 0o600),
+        "premise: each copy took the record's name, the one at 0600 last"
+    );
+}
+
+/// A release reads the overflow user ID for its rule behind the owner lock, which read the same file
+/// first. A read that fails there ends the release as the lock's own read does, with `Lock` and the
+/// file's refusal, ahead of the record's read. Returned as an unreadable record it would send an
+/// operator to the record.
+#[test]
+fn a_release_whose_rule_cannot_read_the_overflow_user_id_refuses_as_its_lock_does() {
+    let fixture = fixture();
+    let binder = bound(&fixture);
+    let own = mappings_path(&fixture.state_dir());
+    let (record, logs) = (fs::read(&own).unwrap(), kernel_logs(&binder));
+    let _overflow = StandInOverflow::holding(&fixture.root, &format!("{}\n", u32::MAX));
+    let file = fixture.root.join("overflowuid");
+    let ahead = replay_control::ahead_of("ownerLockHeld", move || {
+        fs::write(file, "no user ID\n").unwrap();
+    });
+    let released = binder.release(&[]);
+    drop(ahead);
+    assert!(
+        matches!(&released, Err(BindError::Lock(error)) if OverflowUserRefusal::of(error).is_some()),
+        "{released:?}"
+    );
+    assert_eq!(fs::read(&own).unwrap(), record, "the record is kept");
+    assert_eq!(kernel_logs(&binder), logs);
 }
 
 /// The rule refuses an entry of any user other than root and the binder's, whatever the entry's mode. A

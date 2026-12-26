@@ -201,8 +201,8 @@ pub enum BindError {
         state_dir: PathBuf,
     },
     /// The state directory's rule refuses an entry a bind or a release would decide from: the mappings
-    /// file of the release's own state directory, another owner's state directory or an entry on the
-    /// way to it, or the mappings file in that directory. `path` names the entry and `fault` the check
+    /// file of the release's own state directory, a directory of `others` or an entry on the way to it,
+    /// or the mappings file in such a directory. `path` names the entry and `fault` the check
     /// it failed: owner or mode for a mappings file, any check of the rule's walk for a directory or an
     /// entry on the way to it. A mappings file is named as its state directory, as the binder or
     /// `others` gives it, joined with the record's name. The refusal comes ahead of every driver write:

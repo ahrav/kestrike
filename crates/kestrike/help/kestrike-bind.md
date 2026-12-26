@@ -823,7 +823,10 @@ these codes:
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
   that holds it. Any other error stands for a check, a read or a create
-  that failed on the way to the lock. An error that carries a text
+  that failed on the way to the lock, or for a read of the kernel's
+  overflow user ID that failed behind the state directory's lock, where
+  the tool reads it again for its rule on a mappings file. An error that
+  carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
