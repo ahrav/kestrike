@@ -4549,8 +4549,7 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
     );
 }
 
-/// `written` writes `line` and polls `flush` until it returns a result other than `WouldBlock` or `patience`
-/// passes.
+/// `written` writes `line` and retries `flush` on `WouldBlock` while `patience` remains.
 fn written<W: std::io::Write + ?Sized>(
     receipt: &mut W,
     line: &str,

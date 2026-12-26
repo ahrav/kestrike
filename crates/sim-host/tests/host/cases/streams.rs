@@ -427,7 +427,6 @@ pub(super) fn a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_outpu
     );
 }
 
-/// When a write to stdout fails, `retire` exits 2 for its listing and `report` exits 3.
 pub(super) fn a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3() {
     let case = Case::new("refused-listing");
     let (first, _, _) = super::moved_state(&case);
