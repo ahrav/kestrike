@@ -8123,6 +8123,33 @@ fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
 }
 
 #[test]
+fn a_resume_queued_ahead_of_the_first_rebuild_is_refused_by_the_first_phase_behind_it() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    cell.zone.command(Command::Resume).unwrap();
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    turn_over(&mut cell, None);
+    let first = cell.zone.deployed().unwrap();
+    assert_eq!(first.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(deployed_state(&cell), (State::Halted, Some(Reason::Halted)));
+    assert_eq!(cell.zone.unreleased().unwrap(), log);
+    assert_eq!(cell.fixture.world.requests.len(), sent);
+    cell.zone.command(Command::Resume).unwrap();
+    turn_over(&mut cell, None);
+    assert_eq!(
+        cell.zone.deployed().unwrap().decisions,
+        [Decision::Accepted]
+    );
+    assert_ne!(deployed_state(&cell).0, State::Halted);
+}
+
+#[test]
 fn a_resume_of_a_presumed_halt_under_the_operator_s_hold_sends_no_copy_until_the_hold_clears() {
     let mut cell = shared_candidate();
     cell.zone.command(handoff_of(&cell, 2)).unwrap();

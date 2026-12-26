@@ -3016,7 +3016,7 @@ impl Gate {
                 }
             }
             Command::Resume => {
-                if self.seeded.is_none() && self.halt.is_some() {
+                if self.unsurveyed() {
                     return (Decision::Refused(Reason::Rebuilding), None);
                 }
                 self.halt = None;
@@ -3324,7 +3324,7 @@ impl Gate {
         if same {
             return Head::Decided(Decision::Accepted);
         }
-        if !self.rebuilt {
+        if !self.rebuilt || (rollback && self.unsurveyed()) {
             return Head::Decided(Decision::Refused(Reason::Rebuilding));
         }
         if self.halt.is_some() && !rollback {
@@ -3639,6 +3639,11 @@ impl Gate {
         gate.begin(observation);
         gate.grade_all(observation);
         Cow::Owned(gate)
+    }
+
+    fn unsurveyed(&self) -> bool {
+        let presumed = self.halt == Some(Reason::Halted);
+        self.halt.is_some() && (self.seeded.is_none() || (presumed && !self.surveyed))
     }
 
     fn foreign(&self, observation: &Observation<'_>) -> bool {

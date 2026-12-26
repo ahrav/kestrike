@@ -25,17 +25,24 @@ fn a_presumed_halt_refuses_each_admission_until_a_resume_or_a_rollback_that_inst
             host: host(4),
             id: MoveId::new([4; 16]),
         };
-        let commands = vec![start(A, release(1, NEW)), handoff(&world, 3, 7), moved];
-        let held = tick(&mut gate, &mut world, commands);
-        assert_eq!(held.decisions, [refused; 3], "rollback {rollback}");
-        assert_eq!((held.state, held.reason), halted);
-        assert_eq!(held.admitted, []);
-        assert_eq!(gate.unreleased().count(), 0);
-        world.later(1);
         let clearing = match rollback {
             true => rollback_of(release(1, NEW)),
             false => Command::Resume,
         };
+        let commands = vec![
+            start(A, release(1, NEW)),
+            handoff(&world, 3, 7),
+            moved,
+            clearing.clone(),
+        ];
+        let held = tick(&mut gate, &mut world, commands);
+        let early = Decision::Refused(Reason::Rebuilding);
+        let decided = [refused, refused, refused, early];
+        assert_eq!(held.decisions, decided, "rollback {rollback}");
+        assert_eq!((held.state, held.reason), halted);
+        assert_eq!(held.admitted, []);
+        assert_eq!(gate.unreleased().count(), 0);
+        world.later(1);
         let cleared = tick(&mut gate, &mut world, vec![clearing]);
         assert_eq!(cleared.decisions, [Decision::Accepted]);
         assert_eq!(gate.halt(), None, "rollback {rollback}");
@@ -60,6 +67,10 @@ fn a_resume_of_a_presumed_halt_reads_no_standing_cause_ahead_of_the_next_install
     gate.presume();
     gate.rebuild([], [], None, world.now_us).unwrap();
     assert_eq!(gate.halt(), Some(Reason::Halted));
+    let early = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(early.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(gate.halt(), Some(Reason::Halted));
+    world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     let idle = (State::Idle, Some(Reason::NoWave));
     assert_eq!(resumed.decisions, [Decision::Accepted]);
@@ -129,6 +140,10 @@ fn halt_behind_a_change_read_ahead_of_the_first_rebuild(logged: bool) -> Option<
         false => Vec::new(),
     };
     gate.rebuild(log, [], None, world.now_us).unwrap();
+    world.later(1);
+    let early = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let rebuilding = [Decision::Refused(Reason::Rebuilding)];
+    assert_eq!(early.decisions, rebuilding, "logged {logged}");
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted], "logged {logged}");
@@ -294,6 +309,8 @@ fn a_reopen_over_a_presumed_halt_holds_a_rollback_to_the_longest_life_of_its_own
         assert_eq!(first.fits(&lived(3_600)), Ok(()), "rebuilt {rebuilt}");
         let mut gate = Gate::succeeding(lived(3_600), &first);
         gate.rebuild([], [], None, world.now_us).unwrap();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
         world.later(1);
         let far = rollback_until(world.now_us + 3_601);
         let refused = tick(&mut gate, &mut world, vec![far]);
