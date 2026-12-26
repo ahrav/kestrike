@@ -689,6 +689,45 @@ fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
     );
 }
 
+fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, String) {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>| {
+        let mut asked = asked.borrow_mut();
+        asked.push((incarnation.get(), ended));
+        if asked.len() == 2 {
+            fs::remove_file(&program).unwrap();
+        }
+        if asked.len() >= starts {
+            stop.store(true, Ordering::Release);
+        }
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let incarnation = incarnation.get().to_string();
+        let own = [&incarnation, word(ended), first].map(OsString::from);
+        words.chain([dir]).chain(own).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited: &exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    (stage, asked.into_inner(), String::from_utf8(err).unwrap())
+}
+
 /// A start that makes no child is answered with that start's end under the label the start carried: the
 /// first child ends held, the program is gone at each later start, and every later start still carries the
 /// hold's label, with a greater incarnation each time and a line of the shell for each start that made no
@@ -699,42 +738,7 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
         "bind::supervise::tests::a_start_that_makes_no_child_is_answered_under_the_label_it_carried",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unstarted");
-            let program = stage.dir.join("sh");
-            std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let words = |incarnation: Incarnation, ended: Option<Ended>| {
-                let mut asked = asked.borrow_mut();
-                asked.push((incarnation.get(), ended));
-                match asked.len() {
-                    1 => {}
-                    2 => fs::remove_file(&program).unwrap(),
-                    3 => {}
-                    _ => stop.store(true, Ordering::Release),
-                }
-                let dir = stage.dir.as_os_str().to_owned();
-                let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                let incarnation = incarnation.get().to_string();
-                let own = [&incarnation, word(ended), "exit-4"].map(OsString::from);
-                words.chain([dir]).chain(own).collect()
-            };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: &program,
-                    words: &words,
-                    exited: &exited,
-                },
-                policy: policy(),
-                time: &Source::INITIAL,
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            let asked = asked.into_inner();
+            let (stage, asked, said) = unstarted("supervise-unstarted", "exit-4", 4);
             let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
             let held = Some(Ended::Held);
             assert_eq!(labels, [None, held, held, held]);
@@ -742,7 +746,6 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 asked.is_sorted_by(|(earlier, _), (later, _)| earlier < later),
                 "{asked:?}"
             );
-            let said = String::from_utf8(err).unwrap();
             let lines: Vec<&str> = said.lines().collect();
             assert_eq!(lines.len(), 3, "{said}");
             for (line, (incarnation, _)) in lines.iter().zip(&asked[1..]) {
@@ -760,6 +763,32 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 "{start}"
             );
             assert!(end.ends_with(" exit=4 label=held"), "{end}");
+        },
+    );
+}
+
+#[test]
+fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
+    exact_child::run(
+        "bind::supervise::tests::starts_that_make_no_child_behind_a_planned_end_double_their_backoff",
+        CHILD_DEADLINE,
+        || {
+            let (stage, asked, said) = unstarted("supervise-planned-unstarted", "exit-11", 6);
+            let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
+            let rerun = Some(Ended::Rerun);
+            assert_eq!(labels, [None, rerun, rerun, rerun, rerun, rerun]);
+            assert_eq!(said.lines().count(), 5, "{said}");
+            let record = stage.record();
+            let end = record.last().expect("the first child's end");
+            assert!(end.ends_with(" exit=11 label=rerun"), "{record:#?}");
+            let waits_us: Vec<u64> = asked[1..]
+                .windows(2)
+                .map(|two| two[1].0 - two[0].0)
+                .collect();
+            for (wait, least) in waits_us.iter().zip([1, 2, 4, 8]) {
+                assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
+            }
+            assert_eq!(waits_us.len(), 4);
         },
     );
 }
@@ -1401,6 +1430,16 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
             ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
             ("crates/kestrike/src/host/duties_roll.rs", 2),
             ("crates/kestrike/src/host/serve.rs", 1),
+        ])
+    );
+    assert_eq!(
+        named_outside_tests(&["Cause", "::", "Planned"]),
+        rows(&[
+            ("crates/kestrike/src/failover/report.rs", 1),
+            ("crates/kestrike/src/failover/serving.rs", 1),
+            ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/serve.rs", 1),
+            ("crates/kestrike/src/net/owner.rs", 1),
         ])
     );
     assert_eq!(
