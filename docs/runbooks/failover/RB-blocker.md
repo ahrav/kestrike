@@ -1080,7 +1080,8 @@ which has four sources (`stage_warm` in `storage/volume/warm.rs`):
 
 - The device failed a read, or a read ended short or with a count above its request, or a stop ended it. The load
   issues no such read again in the same start, and each unit or block the read spans is unread.
-- A second read that the load issued to confirm a failed check failed or came back short.
+- A second read that the load issued to confirm a failed check or a withheld suffix entry failed or came back
+  short.
 - Two completed reads of one unit or block returned other bytes
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states which reads the load issues
   twice). One misread anywhere in those reads is enough.

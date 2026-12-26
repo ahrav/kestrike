@@ -1002,7 +1002,7 @@ fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
 
 #[test]
 fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_reads_differ() {
-    let (_, units, _) = removals(1);
+    let (_, units, ahead) = removals(1);
     let slot = 200;
     let a = wide(slot, 1 << 16, 1);
     let mut b = wide(slot, (1 << 16) + 64, 1);
@@ -1020,8 +1020,15 @@ fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_re
         assert_eq!(packed.len(), 1, "one block a record");
         packed[0].to_vec()
     };
-    let read_of = |middle: &Record| [one(0, &first), one(1, middle), one(2, &last)].concat();
-    let (right, wrong) = (read_of(&remove(&a)), read_of(&remove(&bystander)));
+    let read_of = |from: u64, middle: &Record| {
+        [
+            one(from, &first),
+            one(from + 1, middle),
+            one(from + 2, &last),
+        ]
+        .concat()
+    };
+    let (right, wrong) = (read_of(0, &remove(&a)), read_of(0, &remove(&bystander)));
     let both = [identity_of(&a), identity_of(&b)];
     for certified in [0, 3] {
         let whole = issued(&units, (certified, 3), &[&right]);
@@ -1052,4 +1059,46 @@ fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_re
             "certified {certified}: the load holds for the unread block"
         );
     }
+
+    let earlier = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    let last = Suffix {
+        session: SESSION,
+        start: 1,
+        certified: 1,
+        end: 4,
+    };
+    let (right, wrong) = (read_of(1, &remove(&a)), read_of(1, &remove(&bystander)));
+    let mut decode = chain_decode(&units, &[earlier, last]);
+    decode.blocks(0, 1, ahead[0].to_vec());
+    decode.blocks(1, 3, wrong);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        Some(Reread::Blocks { lsn: 1, count: 3 }),
+        "behind an earlier suffix: the second read is the read of the suffix that withholds"
+    );
+    decode.blocks(1, 3, right);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "behind an earlier suffix: the earlier suffix withholds nothing and is read once"
+    );
+    assert!(decode.done());
+    let behind = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&behind.suffix.unread[..], &behind.suffix.disputed[..]),
+        (&[2][..], &[2][..]),
+        "behind an earlier suffix: the block whose two reads differ is unread"
+    );
+    assert_eq!(
+        (behind.suffix.missed, behind.installable()),
+        (1, false),
+        "behind an earlier suffix: the load holds for the unread block"
+    );
 }

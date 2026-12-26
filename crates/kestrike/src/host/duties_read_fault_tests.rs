@@ -3,6 +3,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
@@ -11,6 +12,7 @@ use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_obj
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
+use crate::failover::report::alarm_tests::entry_rows;
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
 use crate::host::incarnation::settle;
 use crate::host::lane::Lane;
@@ -718,17 +720,18 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
     tally
 }
 
-fn firing(entries: &[VolumeEntry]) -> Vec<(String, usize)> {
-    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+pub(super) static ENTRY_ROWS: LazyLock<Vec<String>> = LazyLock::new(|| entry_rows().0);
+
+fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
+    use crate::failover::report::alarm_tests::fired_on_entries;
     assert!(!entries.is_empty(), "the tenure sealed no report entry");
-    let (counted, _) = entry_rows();
-    (counted.into_iter())
+    (ENTRY_ROWS.iter())
         .filter_map(|id| {
-            let fired = std::panic::catch_unwind(|| fired_on_entries(&id, entries));
+            let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((id, count)),
-                Err(_) => Some((id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()
@@ -993,14 +996,14 @@ fn cold(held: &Held) -> Tally {
     }
 }
 
-const NONE: [(String, usize); 0] = [];
+const NONE: [(&str, usize); 0] = [];
 
-fn held_rows(end: &ShortEnd) -> Vec<(String, usize)> {
+fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
     let report = end.warm.as_ref();
     let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
     let rows = ["load-refused", "retention-damage"];
     let fired = rows[..1 + usize::from(damaged)].iter();
-    fired.map(|id| ((*id).to_owned(), 1)).collect()
+    fired.map(|id| (*id, 1)).collect()
 }
 
 const SEEDS: [u64; 3] = [1, 2, 3];
