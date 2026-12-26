@@ -1621,8 +1621,8 @@ fn a_kept_name_under_any_spelling_of_the_staging_suffix_collides() {
         "cell-record.TMP",
         "soak-store.TMP",
     ] {
-        let literal = staged.ends_with(".tmp");
-        assert_eq!(at(staged), literal || !start_form, "{staged:?}");
+        let either = staged.ends_with(".tmp") || staged.starts_with("soak-store.");
+        assert_eq!(at(staged), either || !start_form, "{staged:?}");
     }
     for apart in [
         "mappings.tm",

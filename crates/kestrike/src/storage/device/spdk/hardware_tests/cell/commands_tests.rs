@@ -20933,23 +20933,23 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_millis(300);
-    // SAFETY: the call takes flags alone and returns a descriptor this value then owns, or -1.
+    // SAFETY: `posix_openpt` takes flags alone and returns a new descriptor or -1.
     let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
     if opened < 0 {
         println!("not run: this host gives no pseudoterminal");
         return;
     }
-    // SAFETY: `opened` is an open descriptor that no other value owns.
+    // SAFETY: `opened` is an open descriptor that this value alone owns.
     let master = unsafe { OwnedFd::from_raw_fd(opened) };
     let mut name = [0; 64];
-    // SAFETY: `master` is open across the three calls, and `name` is writable for the length given.
+    // SAFETY: `master` stays open across the three calls, and `name` is writable for `name.len()` bytes.
     let named = unsafe {
         libc::grantpt(master.as_raw_fd()) == 0
             && libc::unlockpt(master.as_raw_fd()) == 0
             && libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) == 0
     };
     assert!(named, "{}", std::io::Error::last_os_error());
-    // SAFETY: `ptsname_r` wrote a NUL-terminated name into `name`.
+    // SAFETY: a zero result of `ptsname_r` means it wrote a NUL-terminated name into `name`.
     let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
     let slave = std::fs::OpenOptions::new()
         .write(true)
@@ -20961,7 +20961,7 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         iov_base: b"x".as_ptr().cast_mut().cast(),
         iov_len: 1,
     };
-    // SAFETY: the vector names one readable byte for the duration of the call.
+    // SAFETY: `byte` names one readable byte for the duration of the call.
     let probed = unsafe { libc::pwritev2(fd, &byte, 1, -1, libc::RWF_NOWAIT) };
     let refused = std::io::Error::last_os_error().raw_os_error();
     let reopened = (probed, refused) == (-1, Some(libc::EOPNOTSUPP));
