@@ -235,9 +235,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 match result {
                     Ok(taken) => {
                         let uncertain = burst.report().quarantined > quarantined;
-                        // The model's send event records the device's count, which the call's count exceeds by the datagram it quarantined.
-                        let accepted = taken as u64 - u64::from(uncertain);
-                        same("accepted", i, accepted, n(ev, "n"))?;
+                        // The model's send event records the device's count, which the call's count exceeds by the datagram it quarantined; a quarantining call that returned no datagram has no such count and reads `None`.
+                        let accepted = (taken as u64).checked_sub(u64::from(uncertain));
+                        same("accepted", i, accepted, Some(n(ev, "n")))?;
                         if uncertain {
                             "Uncertain".into()
                         } else {

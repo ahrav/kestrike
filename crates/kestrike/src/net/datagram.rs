@@ -18,9 +18,9 @@
 //!   ones were not taken and stay with the caller. Only a datagram the
 //!   transport knows it did not take stands behind the count, so the last
 //!   datagram of the prefix may be one the transport's device did not send.
-//!   A taken datagram is no confirmed transmission or delivery, and the
-//!   caller covers one that never arrives as it covers a datagram lost on
-//!   the link.
+//!   A taken datagram is in the transport's custody with its transmission
+//!   and its delivery unconfirmed, and the caller covers one that never
+//!   arrives as it covers a datagram lost on the link.
 //! - A send copies the header and every [`Payload::Inline`] piece before it
 //!   returns. For a [`Payload::Retained`] piece it takes a device reference
 //!   to the source buffer's incarnation before publishing the datagram, and
@@ -167,7 +167,7 @@ pub trait Datagrams<'a> {
         None
     }
 
-    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count confirms no transmission: the last datagram of the prefix may be one the transport's device did not send.
+    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.
     ///
     /// # Errors
     ///

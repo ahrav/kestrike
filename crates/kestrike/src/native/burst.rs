@@ -45,9 +45,10 @@
 //! - A send returns the length of the prefix it took from its caller: the
 //!   datagrams the device accepted and, behind them, the one datagram whose
 //!   chain it quarantined. The quarantined datagram counts as taken from the
-//!   caller and as no transmission, since the device may not have sent it;
-//!   the caller covers it as it covers a datagram lost on the link. Every
-//!   datagram behind the count stays with the caller and holds nothing.
+//!   caller with its transmission unconfirmed, since the device may not have
+//!   sent it; the caller covers it as it covers a datagram lost on the link.
+//!   Every datagram behind the count stays with the caller and holds no
+//!   header buffer and no device reference.
 //! - A send separates pressure from refusal: a full ring or empty pools stop
 //!   the accepted prefix, and a leading datagram that meets them yields an
 //!   empty prefix the caller resends; a datagram no send can carry, or one
