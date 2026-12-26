@@ -13,6 +13,8 @@ pub(super) static WRITERS: Kept<()> = Kept::new();
 
 const PAUSE: Duration = Duration::from_millis(1);
 
+const STEP: Duration = Duration::from_millis(10);
+
 pub(super) trait Output: Write + Send + 'static {
     /// On success, `attempt` returns the length of the prefix of `part` it wrote.
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
@@ -197,16 +199,21 @@ impl Output for Descriptor {
     }
 
     fn ready(&self, until: Instant) -> std::io::Result<bool> {
+        // A pipe write with `RWF_NOWAIT` can append to a mergeable last page even when every slot is occupied;
+        // `poll` reports `POLLOUT` only when a slot is free.
+        let unwaited = self.nowait == Some(true);
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(false);
             }
+            let left = if unwaited { left.min(STEP) } else { left };
             let wait = i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
             #[cfg(test)]
             self.reached(Attempt::Wait)?;
             match self.polled(wait) {
                 Ok(true) => return Ok(true),
+                Ok(false) if unwaited => return Ok(true),
                 Ok(false) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),

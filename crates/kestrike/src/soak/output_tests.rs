@@ -242,6 +242,52 @@ fn a_line_for_a_pipe_at_its_capacity_lands_once_a_reader_frees_room_inside_the_b
     assert_eq!(left[kept..], *line.as_bytes());
 }
 
+const OTHER: u8 = b'o';
+
+#[test]
+fn a_line_lands_in_the_last_page_another_writer_left_while_the_pipe_reports_no_room_behind_a_refusal()
+ {
+    if !unwaited() {
+        return eprintln!(
+            "not run: a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4"
+        );
+    }
+    let line = "kestrike-soak: line\n";
+    let (reader, writer, fill) = filled(0);
+    let (mut freeing, mut other) = (reader.try_clone().unwrap(), writer.try_clone().unwrap());
+    let others = fill / 2 - 2 * line.len();
+    let (rooms, room) = std::sync::mpsc::channel();
+    let mut interleaved = false;
+    AHEAD.set(Some(Box::new(move |attempt| {
+        if attempt == Attempt::Wait && !interleaved {
+            interleaved = true;
+            freeing.read_exact(&mut vec![0; fill / 2])?;
+            other.write_all(&vec![OTHER; others])?;
+            let _ = rooms.send(polled(&other, libc::POLLOUT, Duration::ZERO));
+        }
+        Ok(())
+    })));
+    let mut out = Threaded::new(Descriptor::new(writer), SLACK).unwrap();
+    let printed = out.print(line.to_owned());
+    drop(out);
+    assert_eq!(
+        room.try_recv(),
+        Ok(0),
+        "the premise: behind the other writer's bytes the pipe reports no room for a write"
+    );
+    assert_eq!(
+        printed.map_err(|error| error.to_string()),
+        Ok(()),
+        "a line that fits the last page, behind a refusal and a change of the pipe's room that sets no `POLLOUT`"
+    );
+    let left = drained(reader);
+    let kept = fill - fill / 2;
+    assert_eq!(left.len(), kept + others + line.len());
+    assert!(left[..kept].iter().all(|byte| *byte == FILL));
+    assert!(left[kept..kept + others].iter().all(|byte| *byte == OTHER));
+    assert_eq!(left[kept + others..], *line.as_bytes());
+}
+
 fn named_fifo() -> (std::fs::File, std::fs::File, std::path::PathBuf) {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "soak-output-fifo", 0o700);
