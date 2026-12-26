@@ -2881,10 +2881,16 @@ pub(crate) mod tests {
     ) -> libc::c_int {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
+        // The C library's `fork` holds the allocator's locks through its
+        // `clone`. The listener makes its last allocation ahead of this
+        // barrier, so it can answer that call.
+        let serving = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let served = std::sync::Arc::clone(&serving);
         std::thread::spawn(move || {
             let Ok(listener) = taken.recv() else {
                 return;
             };
+            serving.wait();
             loop {
                 // On Linux 6.1 a receive waits on once no task holds the
                 // filter. The poll reports that end on every kernel.
@@ -2953,6 +2959,7 @@ pub(crate) mod tests {
         let listener = unsafe { OwnedFd::from_raw_fd(listener) };
         let number = listener.as_raw_fd();
         given.send(listener).expect("premise: the thread waits");
+        served.wait();
         number
     }
 
