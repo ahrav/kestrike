@@ -373,7 +373,13 @@ fn manifest_file_slip(
             ),
             named,
         ),
-        (_, io::ErrorKind::IsADirectory) => Slip::of(format!("{file} is a directory"), named),
+        (ManifestStep::Open, io::ErrorKind::InvalidData) => Slip::of(
+            format!(
+                "{file} is a directory or another entry that is no regular file, or the reopen of \
+                 its pin through /proc/thread-self/fd reached another file"
+            ),
+            named,
+        ),
         (_, io::ErrorKind::NotADirectory) => Slip::of(
             format!(
                 "an entry above {file}, or {file} named with a trailing separator, is no directory"
@@ -389,14 +395,6 @@ fn manifest_file_slip(
         (ManifestStep::Read, io::ErrorKind::FileTooLarge) => Slip::of(
             format!("{file} holds more than {MANIFEST_BYTES} bytes, the most a manifest holds"),
             lines_of(&file),
-        ),
-        (ManifestStep::Open, io::ErrorKind::InvalidData) if os_error.is_none() => Slip::of(
-            format!(
-                "{file} is no regular file the tool could open and check: a directory, a FIFO \
-                 or a device stands at the path, or its entry changed between the tool's lookup \
-                 and its open"
-            ),
-            named,
         ),
         (step, kind) => {
             let error = os_error.map_or_else(|| kind.into(), io::Error::from_raw_os_error);
@@ -2339,7 +2337,7 @@ mod tests {
         };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 10] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 12] = [
             (
                 file(ManifestStep::Read, io::ErrorKind::FileTooLarge),
                 "file",
@@ -2350,8 +2348,8 @@ mod tests {
                 file(ManifestStep::Open, io::ErrorKind::InvalidData),
                 "file",
                 &[
-                    "/etc/kestrike/wc.manifest is no regular file the tool could open and check",
-                    "a directory, a FIFO or a device stands at the path",
+                    "/etc/kestrike/wc.manifest is a directory or another entry that is no regular file",
+                    "or the reopen of its pin through /proc/thread-self/fd reached another file",
                 ],
                 &[named],
             ),
@@ -2370,6 +2368,12 @@ mod tests {
                 &[named],
             ),
             (
+                file(ManifestStep::Fstatfs, io::ErrorKind::Interrupted),
+                "file",
+                &["the fstatfs of /etc/kestrike/wc.manifest answered operation interrupted"],
+                &[named, "where it names that file, escalate with this output"],
+            ),
+            (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
                 &["no file stands at /etc/kestrike/wc.manifest"],
@@ -2385,15 +2389,23 @@ mod tests {
                 &[named],
             ),
             (
-                file(ManifestStep::Read, io::ErrorKind::IsADirectory),
+                WcManifest::read(Path::new("/")).expect_err("premise: / is a directory"),
                 "file",
-                &["/etc/kestrike/wc.manifest is a directory"],
+                &[
+                    "/etc/kestrike/wc.manifest is a directory or another entry that is no regular file",
+                ],
                 &[named],
             ),
             (
                 file(ManifestStep::Open, io::ErrorKind::PermissionDenied),
                 "file",
                 &["the open of /etc/kestrike/wc.manifest was denied"],
+                &[named],
+            ),
+            (
+                file(ManifestStep::Fstatfs, io::ErrorKind::PermissionDenied),
+                "file",
+                &["the fstatfs of /etc/kestrike/wc.manifest was denied"],
                 &[named],
             ),
             (
@@ -2498,6 +2510,12 @@ mod tests {
                 "the remedy names the manifest to correct: {lines:#?}"
             );
         }
+        assert_eq!(
+            manifest_lines(&WcError::Manifest("file system")),
+            [format!(
+                "kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"file system\")"
+            )]
+        );
     }
 
     #[test]

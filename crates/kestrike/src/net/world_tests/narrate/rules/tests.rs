@@ -7875,6 +7875,11 @@ fn the_declarations_of_a_conditional_include_stand_in_some_builds_alone() {
         &ast_fixture(&[("lib.rs", root), fragment], false).scan(),
         &["lib.rs:2:16: conditional rule binding"],
     );
+    let plain = "include!(\"frag.rs\");\npub fn run() { Failure::Violation(0, self::RULE_TEXT); }";
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", plain), fragment], false).scan(),
+        &["fragment"],
+    );
     let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod inner {\nuse super::*;\n#[cfg(unix)] include!(\"frag.rs\");\npub fn run() { send(\"hidden\"); }\n}";
     let shadow = ("frag.rs", "fn send(_: &'static str) {}");
     assert_ast_refusals(

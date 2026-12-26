@@ -78,9 +78,9 @@ pub(crate) fn nonce<'a>(
     site: Site,
     incarnation: u32,
     refused: &'a Cell<Option<DrawRefusal>>,
-) -> impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError> + 'a {
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> + 'a {
     move |bytes| {
-        draw(chooser, site, incarnation, bytes).map_err(|refusal| {
+        draw(&mut *chooser, site, incarnation, bytes).map_err(|refusal| {
             if refused.get().is_none() {
                 refused.set(Some(refusal));
             }

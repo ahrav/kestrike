@@ -29,7 +29,7 @@ use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -477,12 +477,10 @@ impl Trusted {
     fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
         let unread = |error| Untrusted::unexamined(component, PathFault::Unread, error);
-        let held = examined(
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                .open(component),
-        )
+        let held = examined(super::held_directory::path_descriptor(
+            component,
+            libc::O_NOFOLLOW,
+        ))
         .map_err(unread)?;
         let opened = Opened::Named(component.as_os_str());
         match examined(opened.read("fstatfs", || file_system_type(held.as_fd()))) {
