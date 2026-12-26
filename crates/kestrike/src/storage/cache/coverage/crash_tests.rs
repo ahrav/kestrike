@@ -13,7 +13,7 @@ use super::{
     decode_entries, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord};
-use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::ownership::{Shard, ShardGeneration, session_of};
 use crate::storage::{CacheVersion, Session, session_at};
 
 fn session_of_shard(shard: Shard) -> Session {
@@ -659,16 +659,32 @@ fn fence_cover_waits_for_every_page() {
     assert_eq!(decode_entries(&page(&store, 0).entries).unwrap(), [waiting]);
 }
 
+/// A page that the fence step refuses as malformed is neither written nor adopted. The earlier tenure fences page 0,
+/// an exact-version write on the store double plants the row's page over that value, and the later tenure fences
+/// page 0 under a page bound of one entry. Three rows plant, under the earlier tenure's fence, entry bytes that do not
+/// decode, an entry of a key of page 1 and two entries. Three rows plant one entry of page 0 under a fence below the
+/// later tenure's session that is no activated session: fence 1 and fence 2, whose generation is zero under an odd
+/// and under an even epoch, and the tenure's generation with epoch 1, which is odd. Every row holds the malformed
+/// refusal of page 0, no known value of the page, the coverage of a fresh fencing, the stored page at its planted
+/// value and version with no further commit, and the same refusal for page 1, latched. Behind each row a fresh
+/// fencing of the later tenure fences every page in one call over a store that counts its requests: it answers the
+/// same refusal on page 0's read alone, so the store serves one read and no write.
 #[test]
 fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let misplaced = entry(1, 1, 1);
     let mut sibling = entry(0, 1, 1);
     sibling.0[31] ^= 1;
     let oversized = super::encode_entries(&[entry(0, 1, 1), sibling]);
-    for (entries, cap) in [
-        (vec![0; 47], page_len(1)),
-        (super::encode_entries(&[misplaced]), page_len(1)),
-        (oversized, page_len(1)),
+    let held = super::encode_entries(&[entry(0, 1, 1)]);
+    let lower = earlier().get();
+    let odd = session_of(record().generation.get() as u32, 1);
+    for (fence, entries, cap) in [
+        (lower, vec![0; 47], page_len(1)),
+        (lower, super::encode_entries(&[misplaced]), page_len(1)),
+        (lower, oversized, page_len(1)),
+        (1, held.clone(), page_len(1)),
+        (2, held.clone(), page_len(1)),
+        (odd, held, page_len(1)),
     ] {
         let capped = ShardRecord {
             page_cap: NonZeroU32::new(cap as u32).unwrap(),
@@ -678,23 +694,57 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         let mut client = process(&store, &MemLog::default());
         let mut writer = unfenced(&earlier());
         assert_eq!(writer.fence(&mut client, 0), Ok(Progress::Done));
-        let basis = writer.known(0).unwrap().clone();
+        let basis = writer.known(0).unwrap();
         let planted = CoveragePage {
+            fence,
             entries,
             ..basis.value().clone()
         };
-        client.replace(&basis, planted.clone()).unwrap();
+        // A client's write refuses a fence below its basis's, so the plant is the store double's own write.
+        let key = Key::Page(shard(), 0);
+        let write = Write::Exact {
+            expect: basis.version(),
+            value: planted.encode(),
+        };
+        let Outcome::Committed(version) = store.clone().write(&key, &write) else {
+            panic!("the plant under fence {fence:#x} commits");
+        };
         let before = commits(&store, 0);
         let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         let mut successor = process(&store, &MemLog::default());
         let malformed = Err(Withdraw::Malformed { page: 0 });
-        assert_eq!(fencing.fence(&mut successor, 0), malformed);
+        assert_eq!(
+            fencing.fence(&mut successor, 0),
+            malformed,
+            "the fence of the page planted under fence {fence:#x}"
+        );
         assert!(fencing.known(0).is_none());
         let fresh = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         assert_eq!(fencing.partial(), fresh.partial());
         assert_eq!(page(&store, 0), planted);
+        let stored = store.0.borrow().current(&key).map(|item| item.version);
+        assert_eq!(stored, Some(version));
         assert_eq!(commits(&store, 0), before);
         assert_eq!(fencing.fence(&mut successor, 1), malformed, "latched");
+        let requests = Requests::default();
+        let counting = Counting {
+            store: store.clone(),
+            requests: requests.clone(),
+        };
+        let mut batch = Client::open(counting, MemLog::default()).unwrap();
+        let opened = requests.seen();
+        let mut every = Fencing::new(&capped, &later(), INTERVALS).unwrap();
+        assert_eq!(
+            every.fence_all(&mut batch),
+            malformed,
+            "the fence of every page over the page planted under fence {fence:#x}"
+        );
+        let seen = requests.seen();
+        assert_eq!(
+            (seen.0 - opened.0, seen.1 - opened.1),
+            (1, 0),
+            "the page reads and writes the store served for the fence of every page"
+        );
     }
 }
 

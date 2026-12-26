@@ -853,6 +853,8 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
+    // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
+    let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
@@ -860,7 +862,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             let mut key = [0; 32];
             key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
             let original = CoveragePage {
-                fence: 1,
+                fence: inherited,
                 saturated: saturated && page == 1,
                 entries: if saturated && page == 1 {
                     Vec::new()
