@@ -24,14 +24,16 @@
 //!   itself: no other code of this process opens a client over that directory until the tenure has returned, which is
 //!   behind the lane's end. This module's cases that open one keep to that by the order of their calls. No lock refuses
 //!   such a client over the same lock value, and its open can write an older watermark over a newer one. The owner lock
-//!   that the caller holds keeps out the processes that take it. One that does not and that enters the directory between
-//!   the tenure's create and the seed's can put a log or a record there between the look for that name and the rename
-//!   that publishes it, and the rename replaces what stands at the name.
+//!   that the caller holds keeps out the processes that take it. One that does not is no writer that this module holds
+//!   off behind its create: it can replace the directory, or put a record in it that the open takes for the store's
+//!   own, and a log or a record that it puts there between the look for that name and the rename that publishes it is
+//!   replaced by the rename.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
-//!   or whose duties' open has stopped, ends as a fault. Without that it would serve on with no pass and stop clean. An
-//!   exit of the owner's own comes ahead of either.
+//!   or whose duties' open has stopped, or whose owner has withdrawn, ends as a fault. Without that it would serve on
+//!   with no pass and stop clean. An exit that the owner names in the same turn comes ahead of the fault. A withdrawn
+//!   owner that would name one at a later turn ends here, with the withdrawal's cause in the fault.
 //! - CONTAINED-OR-STOPPED: a tenure returns behind the stop of its driver, also where a refused step hands the driver
 //!   back with no command under way. A driver or a command table that may still reach the arena stays with the rig
 //!   (`CellRig::contain`). The cut reads unproven wherever no stop is proven: there, behind a stop that failed, behind a
@@ -68,6 +70,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::{Captures, RecoveryStatus};
 use crate::failover::restart::LocalSource;
+use crate::failover::serving::State;
 use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
@@ -322,8 +325,10 @@ where
     }
 }
 
-/// Makes the store's directory in the locked state directory by a create that refuses a taken name, so the open behind
-/// it adopts this directory and no store that came to the name behind the look of [`checked`].
+/// Makes the store's directory in the locked state directory by a create that refuses a taken name, so no store that
+/// came to the name behind the look of [`checked`] is adopted by the open behind it. That open takes the directory that
+/// it finds at the name and looks at no entry of it, and a process that takes no lock can still replace the directory,
+/// or write into it, ahead of the open.
 fn made(lock: &OwnerLock) -> Result<(), Cut> {
     let store = lock.directory().anchored().join(STORE_DIR);
     let made = std::fs::DirBuilder::new().mode(0o700).create(store);
@@ -399,10 +404,11 @@ fn seed<S: Store, L: WatermarkLog>(
 
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
 /// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], and a
-/// bound of the plan's layout that the duties stand at, or an open of theirs that stopped, ends it as one too, so a
-/// tenure that ran its passes to its stop is one that returns [`Exit::Stopped`]. The store is the soak's file store,
-/// which this call makes under the state directory that `local`'s lock holds, and the lane thread can own its client. No
-/// client reaches the owner: the tenure drops the peer's end of its link.
+/// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
+/// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
+/// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
+/// lock holds, and the lane thread can own its client. No client reaches the owner: the tenure drops the peer's end of
+/// its link.
 ///
 /// `stop` is read behind each serving turn, and a set-up that failed ends the tenure at the first one whatever `stop`
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
@@ -447,7 +453,9 @@ where
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
     let windows = config.put.puts * config.put.window;
-    let packets = owner_tests::packet_arena(windows + config.batch, PACKET_LEN);
+    // The fixture's arena panics where it does not map.
+    let packets = contain(|| owner_tests::packet_arena(windows + config.batch, PACKET_LEN));
+    let packets = packets.map_err(|_| Cut::new("packets: the arena does not map"))?;
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, config.batch)
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
@@ -647,12 +655,16 @@ where
                         captures: duties.captures(),
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                     });
-                    let stands = match duties.open() {
-                        Open::Stopped => Some("the duties' open stopped"),
-                        _ if duties.roll_due() => Some("the duties stand at a bound of the plan"),
-                        _ => None,
+                    let stands = match (owner.authority_state(), duties.open()) {
+                        (State::Withdrawn | State::Closed, _) => {
+                            let cause = owner.authority_withdrawal();
+                            Some(format!("the owner withdrew, {cause:?}"))
+                        }
+                        (_, Open::Stopped) => Some("the duties' open stopped".to_owned()),
+                        _ => (duties.roll_due())
+                            .then(|| "the duties stand at a bound of the plan".to_owned()),
                     };
-                    exit.or(stands.map(|why| Exit::Fault(why.to_owned())))
+                    exit.or(stands.map(Exit::Fault))
                 },
                 &mut std::io::sink(),
                 PATIENCE_US,

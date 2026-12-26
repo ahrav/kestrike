@@ -47,7 +47,8 @@ struct Doubled {
     limits: ReservationLimits,
     /// Whether the double takes its rig for the records' volume. The simulated medium has none of its own.
     bound: bool,
-    /// Whether the double answers that its rig holds a start that did not settle. The simulated rig has no such record.
+    /// Whether the double answers that its rig holds a driver whose stop is unproven, or a start that did not settle. The
+    /// simulated rig keeps no record of either, and [`failing_its_stop`] has this one kept.
     latched: Rc<Cell<bool>>,
     /// Runs where the tenure asks its limits a second time, behind its look at the store's name and ahead of its claim
     /// of that name.
@@ -102,11 +103,8 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
         self.pair
     }
 
-    /// A failed stop clears the simulated rig's attachment and contains nothing, so the rig's count of stops under a
-    /// scripted refusal tells of it.
     fn unproven(&self, rig: &Sim<'a>) -> bool {
-        let failed = rig.stop_refuses && rig.stops > 0;
-        rig.contained > 0 || rig.attached() || failed || self.latched.get()
+        rig.contained > 0 || rig.attached() || self.latched.get()
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -124,6 +122,14 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
         let bytes = disk.geometry().capacity;
         capped(disk.into_inner().into_disk(), bytes)
     }
+}
+
+/// Scripts `rig` to fail its stop, and has that stop set `latched`. A failed stop clears the simulated rig's attachment
+/// and contains nothing, so the latch alone tells of it, whatever the script reads afterwards.
+fn failing_its_stop(rig: &mut Sim<'_>, latched: &Rc<Cell<bool>>) {
+    let latched = Rc::clone(latched);
+    rig.stop_refuses = true;
+    rig.watch = Some(Box::new(move |started| latched.set(started.is_none())));
 }
 
 /// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
@@ -323,6 +329,32 @@ fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
+/// An owner that a Report shows holding no reservation withdraws, names no exit while its authority stands open, and
+/// starts no pass. From the first watched turn on, the device's Reports show the tenure's pair registered and nobody
+/// holding. The tenure ends as a fault that names the withdrawal, behind its driver's stop, where nobody asked it to
+/// stop. Without that it would serve on with no pass, and end as stopped once asked.
+#[test]
+fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    let doubled = doubled();
+    let (stop, mut serving) = (AtomicBool::new(false), None);
+    let records = owner_records(&setup);
+    let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+        let mut registry = doubled.control.borrow_mut();
+        (registry.entries.iter_mut()).for_each(|entry| entry.holder = false);
+        if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
+            stop.store(true, Ordering::Release);
+        }
+    });
+    let withdrew = Exit::Fault("the owner withdrew, Some(Unheld)".to_owned());
+    assert_eq!(ended, Ok(withdrew));
+    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+}
+
 /// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
 /// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
 /// watched. The first watched turn sets it ahead of the capture pool's start, and then no second turn is watched.
@@ -471,7 +503,7 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 /// A store that stands refuses the tenure too and keeps its bytes, also where it holds its watermark log and no record,
 /// as the open of its client leaves it. So does a link at the store's name that leads nowhere, which stays that link:
 /// the tenure looks at the entry of that name and follows no link. A directory that comes to the name behind that look
-/// refuses the tenure at its claim of the name and stays empty.
+/// refuses the tenure at its claim of the name and keeps the record that it holds.
 ///
 /// A marker that names no directory is no refusal: the tenure removes it and serves.
 #[test]
@@ -598,7 +630,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &short, |_| {}, lengths);
     refused(three(), &arena, |_| {}, "arena: 3 commands ");
     let held = arena.pools().acquire(PoolKind::ReadResponse).unwrap();
-    refused(doubled(), &arena, |_| {}, "arena: 19 of 20 ReadResponse ");
+    refused(doubled(), &arena, |_| {}, "arena: 19 of 20 response ");
     drop(held);
     refused(doubled(), &arena, |rig| rig.budget = 1, "attach: ");
     let held = "the rig holds an earlier driver";
@@ -620,19 +652,26 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &arena, |_| {}, "store: ");
     assert_eq!(std::fs::read_link(&store).ok(), Some(nowhere));
     std::fs::remove_file(&store).unwrap();
-    let name = store.clone();
+    let (name, held) = (store.clone(), store.join("volume-restored"));
+    let restored = held.clone();
     let raced = Doubled {
-        claimed: act(move || std::fs::create_dir(name).unwrap()),
+        claimed: act(move || {
+            std::fs::create_dir(name).unwrap();
+            std::fs::write(restored, "a volume record").unwrap();
+        }),
         ..doubled()
     };
     let taken = format!("store: the state directory's {STORE_DIR} is not made: AlreadyExists");
     refused(raced, &arena, |_| {}, &taken);
     let entries = std::fs::read_dir(&store).unwrap().count();
+    let kept = std::fs::read_to_string(&held).unwrap();
+    let left = (entries, kept.as_str());
     assert_eq!(
-        entries, 0,
-        "the tenure wrote to a store that it did not make"
+        left,
+        (1, "a volume record"),
+        "a tenure wrote to a store that it did not make"
     );
-    std::fs::remove_dir(&store).unwrap();
+    std::fs::remove_dir_all(&store).unwrap();
 
     drop(crate::soak::gated_client(&setup.lock).unwrap());
     let bytes = || {
@@ -816,9 +855,11 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     ] {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
-        rig.stop_refuses = fails;
         let (stop, mut watched) = (AtomicBool::new(true), false);
         let doubled = doubled();
+        if fails {
+            failing_its_stop(&mut rig, &doubled.latched);
+        }
         doubled.control.borrow_mut().mutation_status = status;
         let records = owner_records(&setup);
         let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
@@ -837,6 +878,7 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
         let left = (cut.unproven, rig.stops, rig.contained, rig.attached());
         assert_eq!(left, (fails, 1, 0, false), "{cut:?}");
         if fails {
+            rig.stop_refuses = false;
             let next = owner_setup();
             let records = owner_records(&next);
             let again = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {});
