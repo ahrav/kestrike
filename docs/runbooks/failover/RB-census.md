@@ -299,7 +299,15 @@
   chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
   file the running loop refuses. Where `run.directory` reads another path than `{directory_file}`, or `null`,
   the running unit rereads a file that this proof did not read: stop, and attribute no refusal to
-  `{directory_file}`.
+  `{directory_file}`. The document shows what the running process loaded and nothing of what the restart
+  loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
+  the document, show that `{config}` is unchanged since the unit's start, by the comparison that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked. Ahead of
+  the restart show that the edited file differs from that copy in `population_cap` alone; a restart that
+  returns the previous value, and a start behind an exit 2, load that copy. Where one of these is not shown,
+  stop ahead of the edit or of the restart, release `{directory_lock}` and resume the deploy dispatch from
+  the stop that this step set.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).

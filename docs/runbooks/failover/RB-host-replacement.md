@@ -268,11 +268,15 @@
   README's rule for a refused file. Only where that rule restored the previous content, and a later document
   that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
-  which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
+  which the reversible stop allows, and enter this step again. Hold `{directory_lock}` from the restore through
+  that start, in place of the release of part 6: where the lock was released or its shell is gone, take it
+  again and read the host's `state` in `{directory_file}` afresh, and start nothing where it reads `retired`.
+  The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
-  outcome of the rule the new directory file stands: keep the processes stopped, and wait or escalate as the rule
-  states. While they stay
+  outcome of the rule keep the processes stopped, and wait or escalate as the rule states: with no restore
+  made, the new directory file stands; with a restore renamed and no such document, the restored file is on
+  disk and its admission is not shown, so escalate with the `version` on disk. While they stay
   stopped, each shard that names the host standby runs without a standby that can act, and so it does once the host
   reads `retired`: its takeovers refuse `Unfenced` where the owner's latest entry on the active volume record is a
   live attach with no ended entry and no mark, until the loop enrolls another standby, and behind an ended entry or a
@@ -561,15 +565,13 @@ For the shard of each role, the named host:
    reads at least `debt_max_us` and that the running reconciler published. A document from before a restart
    stays in place until the new loop's first tick, and neither `started_us` nor `tick` tells one run from
    another: each run counts both from its own start.
-   Tell a run by its start on the wall clock, `observed_at_us - observed_us`: within one run that difference
-   moves only as the wall clock is adjusted, and a restart moves it forward by the time between the two starts,
-   on a wall clock that is not set back between them.
-   So take a document only where a later one, read behind it, gives the same difference within 1 s and a higher
-   `tick`. Where the wall clock stepped by more inside one run the two read as two runs: read a third. A changed
-   difference alone shows no restart. Read a
+   Tell a run by `run.invocation`: take a document only where that member equals the `InvocationID` of an
+   `active` reply read ahead of it and of one read behind it, and order two documents of that run by their
+   `tick`. A document whose `run.invocation` reads `null` or another value, as a document below format 7
+   does, counts for nothing. Read a
    run's start from a document's own pair: `started_us` and `observed_us` count on that run's clock, so
    `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
-   clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
+   clock that was set back. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
    the first document's read take the unit's state and `InvocationID` from one reply
@@ -618,14 +620,16 @@ For the shard of each role, the named host:
    copied wrongly is found at the close. Each reading of the `InvocationID` for the hold, the first and each
    closing one, is one reply
    of that command with the unit's state, and a reply that lacks one of the two is a reading that failed.
-   `debt_max_us` is, here and wherever this item names it, `run.debt_max_us` of the hold's opening document:
+   `debt_max_us` is, here and wherever this item names it, `run.debt_max_us` of a document that counts, read
+   at the start of each pass through this item, with a hold or with none:
    the bound as the running loop uses it, with every default applied
-   ([the reconciler guide](../../agents/reconciler.md#status-output)). The value is the running unit's only
+   ([the reconciler guide](../../agents/reconciler.md#status-output)). A hold takes its deadline from the
+   bound of its own opening document. The value is the running unit's only
    where that document counts: both replies read `active` and print one `InvocationID`, and the document's
    `run.invocation` equals it, as
    [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
    compares them. This item reads no `{config}` for the value. Behind a restart read it again, from a document
-   of the new run that counts. Where the opening document does not count, or prints `null` for
+   of the new run that counts. Where the document does not count, or prints `null` for
    `run.debt_max_us`, as a document below format 7 does, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
@@ -639,8 +643,9 @@ For the shard of each role, the named host:
    the run's start and gives no time of day, and `debt_max_us` counts microseconds as well:
    `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
    reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
-   on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
-   The hold has run once two documents of one run, told as this item states, each read a run age of at least
+   on, whatever a clock reads.
+   The hold has run once two documents that count for the recorded `InvocationID`, each by its own
+   `run.invocation` between two replies as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
    `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
    fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no

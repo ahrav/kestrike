@@ -477,5 +477,12 @@
   {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3"}, {"after": "**Evidence:**"}],
-   "in": ["the readings of the target proof and of the baseline, each as read: the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole seconds with their time in UTC"]}
+   "in": ["the readings of the target proof and of the baseline, each as read: the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole seconds with their time in UTC"]},
+  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
+   "document": "docs/runbooks/failover/RB-census.md",
+   "region": [{"step": "3"}, {"after": "**Target proof:**"}, {"before": "- **Action:**"}, {"after": "attribute no refusal to"}],
+   "in": ["The document shows what the running process loaded and nothing of what the restart loads, which is `{config}` as it stands.",
+          "show that `{config}` is unchanged since the unit's start, by the comparison that [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage) makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked.",
+          "Ahead of the restart show that the edited file differs from that copy in `population_cap` alone",
+          "stop ahead of the edit or of the restart, release `{directory_lock}` and resume the deploy dispatch from the stop that this step set."]}
 ]}

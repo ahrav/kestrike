@@ -96,9 +96,10 @@
     `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`.
     The reply counts where it prints all three values; a reply that lacks one is a reading that failed.
   - Then
-    `sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .tick, .run.invocation, .run.directory, (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)'`.
-    It prints the document's `format` and `tick`, the invocation and the directory path that its writer
-    states, what became of the tick's read of the directory file, and the tick's whole seconds and its time in
+    `sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .tick, (.run | tojson), .directory_version, (.directory_read | tojson), (.complete | tojson), ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" ")), (.observed_at_us / 1000000 | floor, todate)'`.
+    It prints the document's `format` and `tick`, the `run` member whole, with the invocation and the directory
+    path that its writer states, the admitted version, what became of the tick's read of the directory file,
+    the `complete` flags, the sources of the rows that read `Unobserved`, and the tick's whole seconds and its time in
     UTC ([the recipe](README.md#reading-the-reconciler-status)), a line each. Take every value that a branch uses from this one read, since a second read can meet a
     later tick's document.
   - Last the first command once more.
@@ -195,8 +196,9 @@
     ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line, the start's
     count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start followed a change of the
     binary, with the time of that change held to the start as a count of the same epoch; the start followed the
-    change only where its count reads above the change's, and equal counts, or a change time that cannot be read,
-    are recorded as not shown. The service runs as built, so
+    change only where its count reads two or more above the change's, the room that step 2 gives a change that
+    the kernel stamps from a coarser clock; a smaller difference, a change time that cannot be read, a change
+    that a file server stamped and a step of the wall clock that cannot be ruled out are recorded as not shown. The service runs as built, so
     leave the unit running. The reads of `status.sealed`, of its collection and of the evaluator's acceptance are
     `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the journal and, where read, the `status_schema=`
     line and the start's time in UTC, for the evaluator's reader to take the schema the service seals.
@@ -448,9 +450,11 @@
   off one, since the
   start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
-  once ahead of the document read before the run and once behind the last document this comparison uses,
+  once ahead of the document read before the run, once behind that document and ahead of the run, and once
+  behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
-  has it:
+  has it. The document read before the run counts by the two replies around it, both taken ahead of the
+  run, and the last reply shows that one invocation ran across the whole comparison:
   `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`.
   Each of the three readings is a count of whole seconds since the Unix epoch, which reads the same in every
   time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
@@ -460,15 +464,16 @@
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
   after it, and so does a change inside the second before it, since the kernel stamps a file's change from
   a coarser clock than the start is read from and a change just behind the start can print the second
-  before it: on counts that is a later change that reads at or above the start's seconds less 1; the two
+  before it: on counts that is a later change that reads at or above the start's seconds less 1; two
   readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  names another invocation than the replies', or none; or at either reading the unit does not read `active`, or its `InvocationID` at the
-  second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
-  state `active` at both readings, show that one invocation of the unit ran from the first reading to the
-  second,
+  names another invocation than the replies', or none; or at a reading the unit does not read `active`, or its `InvocationID` at a
+  later reading differs from the first reading's. Equal readings of the start, with one `InvocationID` and the
+  state `active` at each reading, show that one invocation of the unit ran from the first reading to the
+  last,
   and not that the running process published the first document: a document counts as that process's only
-  where its `run.invocation` equals the `InvocationID` of both replies, as step 1's Action compares them.
+  where its `run.invocation` equals the `InvocationID` of the reply ahead of it and of the reply behind it,
+  as step 1's Action compares them.
   Every other document, one whose `run.invocation` reads `null` among them, is held as another process's,
   the fifth case. The changes and the start are readings
   of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
@@ -534,7 +539,7 @@
   that the file and the failed check are the same. Where the unit refuses its directory file as well (a document
   that counts reads `refused` or `unread` under `directory_read.outcome`), step 1's directory
   branch applies, with step 3's repair for a running unit, its approval and its target proof, on the unit's
-  own journal error. It applies beside the routing of the run's line and not in its place, for a
+  own document. It applies beside the routing of the run's line and not in its place, for a
   `directory file: ...` line as for a `status key file: ...` line and a line on `{config}`. A refused
   command line and a refused `{config}`
   (`configuration file: ...`,
@@ -542,8 +547,8 @@
   which for a refused `{config}` is the exit status and the line's opening words alone,
   and a refused command line with the usage under it; a
   `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
-  well, with its owner, group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which reads the file
-  that the run opened, through a final link). For a refused
+  well, with its owner, group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which follows a final
+  link as the loader does and shows the file at the path at this read, which can be another than the one refused). For a refused
   `{config}`, or an exit 2 that may be one, route and record by the exit status and the line's opening words
   alone (`configuration file:`, `configuration field` or `zone configuration refused:`): the rest of that
   line and of the stream can quote the file. Copy none of it into the ticket, a journal excerpt or
@@ -842,8 +847,8 @@
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
-      group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which reads the file that the start
-      opened, through a final link), keep the unit stopped and escalate to
+      group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which follows a final link as the
+      loader does and shows the file at the path at this read, which can be another than the one refused), keep the unit stopped and escalate to
       `{escalation_owner}` and `{escalation_security}` with that reading.
     - `directory file: ...`, a refused directory file. The file holds the report key and the planned-request
       key of every listed host, and the service takes it only from a regular file that `{reconciler_user}` owns
@@ -995,18 +1000,20 @@
     the restore of the last admitted content named below, its keys included; this step writes no new key value
     (the key case above).
     The rules' status proof cannot hold here
-    either: the refusal gives the `Unobserved` rows that proof excludes, and the last admitted status can be
-    older than the bad file. In its place `{approver}` checks the change against the journal's error and the last
-    content the loop admitted, which is the previous file where an edit broke it (the rules' words: restore
-    the previous content at a version above both, by their repair with `--prior` and the kept copy). The journal's error counts only as those rules hold it,
-    read afresh under the lock: with `{directory_lock}` held, read the unit's `InvocationID` and the `tick` of the
-    document in place as the baseline, wait for a document of that `InvocationID` whose `tick` reads two or more
-    above the baseline and that still shows the refusal, and take the journal's line at the place of that document's tick, with the path
-    `{directory_file}`, in the journal of the invocation that reads `active` under one `InvocationID` ahead of
-    that read and ahead of the restore. Where that later document admits the file, repair nothing. Where no
-    such document comes within three tick periods of the baseline, or one of the three things the rules ask is not shown, repair
-    nothing, release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`, with
-    the line where one was read. The lock is held through the restore.
+    either: a refused or unread document reads no `admitted`, which that proof asks, and the last admitted status
+    can be older than the bad file. In its place `{approver}` checks the change against the document's
+    `directory_read` and the last content the loop admitted, which is the previous file where an edit broke it
+    (the rules' words: restore the previous content at a version above both the admitted version and the
+    refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those rules
+    hold it, read afresh under the lock: with `{directory_lock}` held, read the unit's reply and the `tick` and
+    the `run.invocation` of the document in place as the baseline, and wait for a document that counts, whose
+    `run.directory` reads `{directory_file}` and whose `tick` reads two or more above the baseline. Act on its
+    `directory_read` alone. `admitted`: repair nothing. `refused`: the approved restore. `unread`: no restore
+    and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate to
+    `{escalation_owner}`. The journal's line of that `tick` is evidence and decides nothing. This branch runs
+    no part 5, so its wait starts at the read of the baseline and ends two tick periods behind it: with no
+    such document then, repair nothing, release `{directory_lock}`, leave the unit running and escalate to
+    `{escalation_owner}` with the baseline and the last document. The lock is held through the restore.
     With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
     document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
