@@ -164,7 +164,7 @@ use crate::failover::report::status::positions;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
 };
-use crate::failover::rollout::formats::{Family, FormatSet, compatible};
+use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, active, admitted_entries, ended_exit, entry_of, exiting, exiting_entry, grade,
     graded, owner_entry, standby_of, target,
@@ -185,6 +185,7 @@ pub struct Wave {
 
 /// The controller's authorization of one wave toward one target digest, valid while the gate's clock reads below
 /// `until_us`. The controller mints `until_us` on the clock of the gate that evaluates it.
+/// `Gate::start_head` installs an authorization only if `until_us` is at most the gate's clock plus `authorization_us`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Authorization {
     pub wave: Wave,
@@ -349,6 +350,7 @@ pub enum Decision {
 /// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
 /// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host. Every
 /// other refusal, a `Busy` of another command included, stands with `None` beside it.
+/// A `Start` or `Rollback` carries its first format fault when the format checks return `Digest` or `Incompatible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
@@ -377,6 +379,19 @@ pub enum Detail {
     /// to the tick's admissions. The rebuild sets each restored row's `action.admitted_us` to `now_us` and
     /// preserves the logged admission time in `logged_us`. The tick pairs each new admission with `None`.
     Receipt,
+    /// `Digest` identifies the digest whose lookup in the release's format list failed.
+    /// `Some(host)` identifies the host whose fresh report supplied the digest, and `None` marks the release's target.
+    Digest {
+        host: Option<Host>,
+        digest: [u8; 32],
+    },
+    /// `Incompatible` names the `host` whose fresh report names `digest`, and the `refusal` that [`compatible`] gave.
+    /// `refusal` identifies the first incompatible family and which build's read range the other build exceeds.
+    Incompatible {
+        host: Host,
+        digest: [u8; 32],
+        refusal: FormatRefusal,
+    },
 }
 
 /// The zone's gate state.
@@ -440,6 +455,7 @@ pub enum Reason {
     /// The authorization names another wave or target or has expired, the release's color order lacks the wave's
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
+    /// The gate also refuses an authorization whose `until_us` lies more than `authorization_us` above its clock.
     Authorization,
     /// An earlier color of the release lacks full evidence, or the release is installed and that color awaits
     /// the tick that publishes `Done` for it.
@@ -728,6 +744,7 @@ pub struct Bounds {
     hold_alarm_us: u64,
     retry_us: u64,
     spacing_us: u64,
+    authorization_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,15 +756,18 @@ pub enum BoundsError {
     Progress,
     HoldAlarm,
     Retry,
+    Authorization,
 }
 
 impl Bounds {
     /// The host cap, the handoff cap, the observation window, the progress bound, the hold-alarm bound, the retry
     /// backoff and the spacing, each time in microseconds.
+    /// `authorization_us` is the longest life of an authorization, counted from the gate's clock to its `until_us`.
     ///
     /// # Errors
     ///
     /// The first refused bound in parameter order.
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         hosts: u32,
         handoffs: u32,
@@ -756,6 +776,7 @@ impl Bounds {
         hold_alarm_us: u64,
         retry_us: u64,
         spacing_us: u64,
+        authorization_us: u64,
     ) -> Result<Self, BoundsError> {
         let hosts = NonZeroU32::new(hosts).ok_or(BoundsError::Hosts)?;
         let handoffs = NonZeroU32::new(handoffs).ok_or(BoundsError::Handoffs)?;
@@ -764,6 +785,7 @@ impl Bounds {
             (progress_us > window_us, BoundsError::Progress),
             (hold_alarm_us > 0, BoundsError::HoldAlarm),
             (retry_us > 0, BoundsError::Retry),
+            (authorization_us > 0, BoundsError::Authorization),
         ];
         if let Some((_, error)) = checks.into_iter().find(|(holds, _)| !holds) {
             return Err(error);
@@ -776,6 +798,7 @@ impl Bounds {
             hold_alarm_us,
             retry_us,
             spacing_us,
+            authorization_us,
         })
     }
 
@@ -982,6 +1005,7 @@ struct Admitted {
     resumed_us: Option<u64>,
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
     latched: Latched,
+    rebooted: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -1111,6 +1135,7 @@ impl Admitted {
             let read = graded(&self.action, observation, bounds);
             (self.latched).against(&self.action, observation, read);
         }
+        self.rebooted |= rebooted(&self.action, observation);
         if resumed(&self.action, observation) {
             self.resumed_us.get_or_insert(observation.now_us);
         }
@@ -1142,6 +1167,7 @@ impl Admitted {
         if settled {
             return row;
         }
+        row.rebooted |= rebooted(&row.action, observation);
         let graded = match restart {
             true => grade(&row.action, observation, bounds),
             false => (row.latched).read(&row.action, observation, bounds),
@@ -1172,6 +1198,8 @@ struct Started {
     release: Release,
     authorization: Authorization,
     lapsed: bool,
+    /// `highest_us` is the highest `until_us` among the authorizations that this release and wave have held.
+    highest_us: u64,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
     /// a `Start` or `Rollback` of another release id starts an empty list.
@@ -1286,9 +1314,10 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickOutcome {
     pub decisions: Vec<Decision>,
-    /// What the gate read beside each decision, in the decisions' order and of their number: a [`Detail`] beside a
-    /// handoff that the admission checks refused `Busy` or that the gate answered from its receipt, and `None`
-    /// beside every other decision.
+    /// `details` contains one entry per decision, in decision order.
+    /// A `Handoff` has a [`Detail`] when admission checks return `Busy` or a receipt answers the command.
+    /// A `Start` or `Rollback` has a [`Detail`] when the format-list checks return `Digest` or `Incompatible`.
+    /// Every other decision has `None`.
     pub details: Vec<Option<Detail>>,
     pub admitted: Vec<Action>,
     pub state: State,
@@ -1484,7 +1513,7 @@ impl Handover {
     }
 
     pub(crate) fn owning(kept: impl IntoIterator<Item = Kept>) -> Self {
-        let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0).expect("the bounds are valid");
+        let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).expect("the bounds are valid");
         let mut gate = Gate::new(bounds);
         gate.seeded = true;
         for row in kept {
@@ -1840,6 +1869,7 @@ impl Gate {
                 progress: Progress::Unverified,
                 resumed_us: None,
                 latched: Latched::default(),
+                rebooted: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2936,6 +2966,7 @@ impl Gate {
         if let Some(decision) = self.replayed(&command, observation) {
             return (decision, receipt(&command, decision));
         }
+        let fault = format_fault(&command, observation);
         let decision = match command {
             Command::Start {
                 release,
@@ -2986,7 +3017,11 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
-        (decision, None)
+        let listed = matches!(
+            decision,
+            Decision::Refused(Reason::Digest | Reason::Incompatible)
+        );
+        (decision, fault.filter(|_| listed))
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -3266,10 +3301,11 @@ impl Gate {
         let wave = authorization.wave;
         let held =
             (self.wave.as_ref()).is_none_or(|started| started.authorization.wave.zone == wave.zone);
+        let life = authorization.until_us.saturating_sub(observation.now_us);
         let current = held
             && wave.zone == observation.zone
             && authorization.target == release.target
-            && observation.now_us < authorization.until_us;
+            && (1..=self.bounds.authorization_us).contains(&life);
         let colors = &release.colors;
         let repeated = (1..colors.len()).any(|at| colors[..at].contains(&colors[at]));
         let Some(order) = colors.iter().position(|&color| color == wave.color) else {
@@ -3294,8 +3330,18 @@ impl Gate {
                 && granted.wave == authorization.wave
                 && authorization.until_us <= granted.until_us
         };
-        let copied = (self.wave.as_ref())
-            .is_some_and(|started| replaced(&started.release, &started.authorization));
+        // `Rollback` checks for a copy against `highest_us`, also on a lapsed wave.
+        // `Start` checks for a copy against the held `until_us` only while the wave stays live.
+        let copied = (self.wave.as_ref()).is_some_and(|started| {
+            let held = match rollback {
+                true => Authorization {
+                    until_us: started.highest_us,
+                    ..started.authorization
+                },
+                false => started.authorization,
+            };
+            (rollback || !started.lapsed) && replaced(&started.release, &held)
+        });
         if installed.is_some_and(|at| order < at) || copied {
             return Head::Decided(Decision::Accepted);
         }
@@ -3390,10 +3436,16 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
             .unwrap_or_default();
+        let highest_us = (self.wave.as_ref())
+            .filter(|_| renewed)
+            .map_or(authorization.until_us, |started| {
+                started.highest_us.max(authorization.until_us)
+            });
         self.wave = Some(Started {
             release,
             authorization,
             lapsed: false,
+            highest_us,
             done,
             finished_hosts,
             members,
@@ -3587,9 +3639,9 @@ impl Gate {
     /// holds no unreleased restart other than `except`. [`Gate::advance`] and [`Gate::retry`] pass no `except`;
     /// [`Gate::deliverable`] passes the restart it delivers.
     ///
-    /// A host that holds an unreleased restart is exempt whatever its report reads, a fresh report that names no
-    /// build as well as a missing one: the restart replaces the process the report describes, and the wave goes on
-    /// with the other hosts meanwhile. Three rules bound the exemption:
+    /// A host that holds an unreleased restart is exempt until a report of the restarted process names a build.
+    /// The exemption covers a missing report and a fresh report that names no build.
+    /// The restart replaces the process that the earlier report describes, and the wave goes on beside the host.
     ///
     /// - A restart's request reaches a host only while that host's fresh report names a build. A retry replaces its
     ///   parent before this check and a delivery passes its own restart as `except`, so neither is exempt by its
@@ -3605,6 +3657,9 @@ impl Gate {
     ///   place stands outside that bound and waits for its retry, which reads its own host's build as the first
     ///   rule states: the gate holds `Stale`, with the hold alarm running, until a report of the host names one.
     ///   An abandoned restart exempts its host no longer.
+    /// - The exemption ends at a report of another boot than [`Action::seen`] that names a build.
+    ///   Once the exemption ends, a stale report from the restarted process holds the wave `Stale`.
+    ///   Once set, `Admitted::rebooted` keeps the exemption ended even if a later report omits the build.
     ///
     /// An unreleased transfer exempts neither its outgoing owner nor its target.
     fn unknown_build(
@@ -3618,13 +3673,19 @@ impl Gate {
             return None;
         }
         let unknown = (observation.hosts.iter()).any(|fact| {
-            let built = observation
-                .report(fact.host)
-                .and_then(|report| report.host.build.digest);
-            let restarting = (self.unreleased()).any(|action| {
-                Some(action.id) != except && action.host == fact.host && target(action).is_none()
+            let fresh = fact.report.filter(|_| fact.fresh);
+            if fresh.is_some_and(|report| report.host.build.digest.is_some()) {
+                return false;
+            }
+            let exempt = (self.actions.iter()).any(|admitted| {
+                let action = &admitted.action;
+                admitted.progress == Progress::Unverified
+                    && Some(action.id) != except
+                    && action.host == fact.host
+                    && target(action).is_none()
+                    && !(admitted.rebooted || rebooted(action, observation))
             });
-            !restarting && built.is_none()
+            !exempt
         });
         unknown.then_some(Reason::Stale)
     }
@@ -3839,6 +3900,7 @@ impl Gate {
             progress: Progress::Unverified,
             resumed_us: None,
             latched: Latched::default(),
+            rebooted: false,
         });
         out.push(action);
     }
@@ -4568,6 +4630,37 @@ fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
     compatible(present, target).map_err(|_| Reason::Incompatible)
 }
 
+/// `format_fault` returns the first format fault for `Start` or `Rollback`.
+/// `format_fault` reads the target's set first and then the digest of each fresh report in host order.
+fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Detail> {
+    let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
+        return None;
+    };
+    let Some(target) = release.formats(&release.target) else {
+        let digest = release.target;
+        return Some(Detail::Digest { host: None, digest });
+    };
+    let mut passed = Passed::default();
+    (observation.hosts.iter()).find_map(|fact| {
+        let host = fact.host;
+        let digest = observation.report(host)?.host.build.digest?;
+        passed.check(release, &digest).err()?;
+        let refusal =
+            (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+        Some(match refusal {
+            Some(refusal) => Detail::Incompatible {
+                host,
+                digest,
+                refusal,
+            },
+            None => Detail::Digest {
+                host: Some(host),
+                digest,
+            },
+        })
+    })
+}
+
 /// The build digests whose [`formats`] check passed in one pass over the zone's hosts. The check reads the release
 /// and the digest alone, so a digest that passed needs no second check in the pass. A zone in a wave runs the
 /// present build and the target, so two places serve; a third digest takes the place of the older one, which is
@@ -4585,6 +4678,15 @@ impl Passed {
         self.0 = [Some(*digest), self.0[0]];
         Ok(())
     }
+}
+
+/// `rebooted` tests whether the supplied observation ends the restart exemption.
+fn rebooted(action: &Action, observation: &Observation<'_>) -> bool {
+    let report = observation.host(action.host).and_then(|fact| fact.report);
+    let named = report.filter(|report| report.host.build.digest.is_some());
+    let restart = target(action).is_none();
+    restart
+        && (action.seen.zip(named)).is_some_and(|((read, _), report)| read != report.writer.boot)
 }
 
 type ShownExit = (Exit, Option<crate::failover::report::Withdrawal>);
