@@ -11152,7 +11152,7 @@ states nothing for 28.
 | `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
 | `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
 | `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
-| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the sender accepts its reply's first delivery in any phase, so a slot stopped with its outcome unknown accepts its reply | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
 | `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
 | `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
 | `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |
