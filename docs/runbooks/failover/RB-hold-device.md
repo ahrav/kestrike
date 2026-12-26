@@ -151,7 +151,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   exits 0 or 1 only behind a report whose write and flush returned no error: the output then ends with the
   device line and its line feed, and that line reads `verdict=accepted` under status 0 and `verdict=refused`
   under status 1. Status 3 is a failed print: its standard output can hold a part of a report, or a whole one
-  where the write outlasted its bound. Status 2 is an
+  where the write outlasted its bound (`delivered` in `soak/output.rs`). Status 2 is an
   error: the run printed no report, or a stop or teardown error followed a report printed whole. The run
   writes that error's line to standard error and waits at most 30 seconds for the write, so status 2 stands
   with no line where standard error refused the line or took no byte of it inside that bound. The line goes
@@ -168,9 +168,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   a verdict that disagrees with the status route nothing in this step. Take an output only as the bytes of a
   file that the run's standard output was redirected to: a copy from a terminal, a pager or a log view can
   clip a line and keep its line feed, a clipped device line reads as a whole one there, and such a copy routes
-  nothing. Take it only where that file did not exist before the run, no other run wrote it, and its bytes
+  nothing. Take it only where that file did not exist before the run, nothing but the run wrote it, and its bytes
   were kept with the run's record as soon as the run exited: neither form of the report names its run, so an
-  output whose file another run could have written routes nothing. An output is
+  output whose file another writer could have written routes nothing. The run's record shows the first of the
+  three where its redirection ran in a shell with `noclobber` set (`set -C`), under which `>` creates the file
+  or fails; an output whose record does not show it routes nothing. An output is
   evidence of one run on one host in one boot. Record with it the command, its exit status, its standard error,
   the redirection that captured its standard output,
   and the instance ID and boot ID of the host it ran on, read on that host from
@@ -182,10 +184,18 @@ the device acceptance record, so no hold stands on that record's refusal.
   `instance` and `boot` of the mappings file to those two before it attaches, and a printed record's first line
   names them as `instance=<id> boot=<id>`; an output that holds the device line alone names neither, and the
   two boot ID reads of the run's session are what ties it to its boot. An output recorded without one of
-  those two reads, or with two reads that differ, routes nothing. Hold the
+  those two reads, or with two reads that differ, routes nothing. Each read of the two paths, in the run's
+  session and in this step's, counts only where `findmnt -n -o TARGET,FSTYPE -T <path>`, run in that session,
+  prints the target `/sys` with the type `sysfs` for the tag's path and the target `/proc` with the type
+  `proc` for the boot ID's. A mount that covers either path prints its own target, and a read behind it is not
+  shown to be the kernel's: it counts as a read that was not made. Hold the
   instance to the `instance` that the `hosts` row of `{directory_file}` on `{reconciler_host}` gives for the
   host the shard record's owner names, and both IDs to the record's first line where one was
   printed. Where the directory gives no such row or the file cannot be read, the output routes nothing.
+  Take that row only where the latest `status.json` reads a `directory_version` that is not null and equals
+  the file's `version`, and no shard row of that document reads `Unobserved` with source `Directory` or
+  `Succession` ([reading the reconciler status](README.md#reading-the-reconciler-status)). Where one of them
+  fails, the file on disk is not shown to be the directory the loop admitted, and the output routes nothing.
   When this step uses an output, read the boot ID on the owner's host again, apart from the reads
   recorded with the run: in one shell session on that host read `/sys/devices/virtual/dmi/id/board_asset_tag`,
   which proves the host where it reads that same `instance`, and then
@@ -285,8 +295,10 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
   each acceptance mode output this step read, its whole standard output and the redirection that captured it,
   the run's command, exit status and standard error, the instance ID and the two boot ID reads of the session
-  it ran in, the `instance` the directory gave for the owner's host, and the instance ID and the boot ID this
-  step read on the owner's host.
+  it ran in, the `instance` the directory gave for the owner's host with the file's `version` and the status
+  document's `directory_version`, what `findmnt` printed for each ID path in each session, and the instance ID
+  this step read on the owner's host with the boot ID where the step read one; for a read that a branch of the
+  Action forbids or that could not be made, that it was not made and why.
 
 ### Step D2: Watch the hold end
 
