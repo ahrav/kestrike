@@ -106,6 +106,9 @@ pub(crate) struct Gate {
     sources: AtomicUsize,
     /// The PUT DATA frames the link took from the driver's sends.
     put_data: AtomicU64,
+    /// The CANCEL frames the link took from the driver's sends, and the PUT CANCEL frames it took.
+    cancels: AtomicU64,
+    put_cancels: AtomicU64,
     /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
     asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
@@ -332,6 +335,12 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             .iter()
             .filter(|sent| carries(sent, Kind::PutData));
         (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
+        // A case's witness of a cancel sent: each CANCEL and each PUT CANCEL frame among the datagrams the link took.
+        let (cancels, put_cancels) = (&self.gate.cancels, &self.gate.put_cancels);
+        for (kind, count) in [(Kind::Cancel, cancels), (Kind::PutCancel, put_cancels)] {
+            let sent = batch[..taken].iter().filter(|sent| carries(sent, kind));
+            count.fetch_add(sent.count() as u64, Ordering::SeqCst);
+        }
         // A case's witness of an opening: each HELLO among the datagrams the link took.
         let hellos = batch[..taken]
             .iter()
@@ -2783,7 +2792,7 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     );
 }
 
-/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put.
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put. Behind the stop the link has taken no PUT CANCEL and no CANCEL from the driver's sends: the stop's close sends no frame for an upload.
 fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -2799,6 +2808,12 @@ fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     gate.passed(4);
     assert!(matches!(handle.take(ticket), Taken::Pending));
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    let closing = [&gate.cancels, &gate.put_cancels].map(|count| count.load(Ordering::SeqCst));
+    assert_eq!(
+        closing,
+        [0, 0],
+        "the CANCEL and the PUT CANCEL frames the link took"
+    );
     let completion = done(handle.take(ticket));
     let admitted = completion.admitted_us().is_some();
     (completion.outcome(), admitted, handle.refused_reports())
@@ -2913,7 +2928,7 @@ struct History {
     held: u32,
 }
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL from the driver's sends over the runtime's life, the pending get's, and the transport failed no send and no receive.
 fn stopped_get(history: &History, plant: Option<Plant>) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -2978,6 +2993,16 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         handle.left_behind(),
         Some(none),
         "all counts are zero after body return before pool release"
+    );
+    let closing = (
+        gate.cancels.load(Ordering::SeqCst),
+        gate.failed_sends.load(Ordering::SeqCst),
+        gate.failed_receives.load(Ordering::SeqCst),
+    );
+    assert_eq!(
+        closing,
+        (1, 0, 0),
+        "the CANCELs the link took, and the sends and the receives the transport failed"
     );
 }
 
