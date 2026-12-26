@@ -190,6 +190,61 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     );
 }
 
+/// For both `Binding::Bind` and `Binding::Reuse`, `device_of` accepts the device when the admitted serial is absent or matches the observed serial. On mismatch, the error reports the observed serial.
+#[test]
+fn a_probe_refuses_a_node_and_a_bound_volume_whose_serial_the_caller_did_not_admit() {
+    use super::binding_tests::{Bound, SERIAL, THIRD_SERIAL, locked};
+    use super::measure::device_of;
+    let _quiet = super::binding::spawn_quiet();
+    let other = |read: &str| {
+        format!(
+            "the volume's serial reads {read:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )
+    };
+
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let driver = super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    assert!(driver.exists());
+    let reuse = |admitted| device_of(&inputs.base(), admitted, &host, &lock);
+    for admitted in [None, Some(nvme.serial())] {
+        let reused = reuse(admitted).unwrap();
+        assert_eq!(
+            (reused.step, reused.serial.as_str()),
+            (Binding::Reuse, nvme.serial())
+        );
+    }
+    assert_eq!(
+        reuse(Some(THIRD_SERIAL)),
+        Err(other(nvme.serial())),
+        "a bound volume"
+    );
+    drop(lock);
+
+    let bound = Bound::on("nvme");
+    std::fs::remove_file(super::binding::mappings_path(&bound.state)).unwrap();
+    let (base, binder) = (super::exercise_tests::base(&bound.state), bound.binder());
+    let lock = locked(&bound.state);
+    for admitted in [None, Some(SERIAL)] {
+        let fresh = device_of(&base, admitted, &binder, &lock).unwrap();
+        assert_eq!((fresh.step, fresh.serial.as_str()), (Binding::Bind, SERIAL));
+    }
+    let exchanged = device_of(&base, Some(THIRD_SERIAL), &binder, &lock);
+    assert_eq!(
+        exchanged,
+        Err(other(SERIAL)),
+        "a node under the device's name"
+    );
+}
+
 #[test]
 fn the_store_is_advanced_past_the_last_session_of_the_run() {
     let next = Cell::new(0);
@@ -3453,6 +3508,80 @@ fn killed(dir: &Path, line: &str) {
     assert_eq!(killed_at(ended), "killed behind the identity's link");
 }
 
+/// When a removal fails to rename an identity back, the distinct identity at the aside name blocks admission regardless of whether `cell-identity.tmp` exists. Admission preserves the single-link mark if present and succeeds once both entries are gone.
+#[test]
+fn the_admission_refuses_beside_an_identity_that_a_removal_took_aside_and_keeps_the_mark() {
+    use super::measure::displaced;
+    let inputs = inputs(Scratch::new().path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let aside = "cell-identity.4194304.aside";
+    let refused = |name: &str| {
+        let why = "holds an identity that a removal took aside and did not return";
+        Err(Unclaimed::Refused(format!(
+            "KESTRIKE_CELL_STATE: {name} {why}"
+        )))
+    };
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    let mark = identity_of(&dir.join("cell-identity.tmp"));
+    std::fs::write(dir.join(aside), &other).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "a mark of one link"
+    );
+    assert_eq!(entries(dir), [aside, "cell-identity.tmp"]);
+    assert_eq!(
+        identity_of(&dir.join("cell-identity.tmp")),
+        mark,
+        "the mark stays"
+    );
+    std::fs::remove_file(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "no mark"
+    );
+    assert_eq!(entries(dir), [aside], "and nothing is claimed");
+    std::fs::remove_file(dir.join(aside)).unwrap();
+    assert_eq!(admitted(dir, &line, Binding::Bind), Ok(()));
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    for unformed in [
+        "cell-identity.aside",
+        "cell-identity.04.aside",
+        "cell-identity.4294967296.aside",
+    ] {
+        std::fs::write(dir.join(unformed), &other).unwrap();
+    }
+    let held = File::open(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 4).unwrap(),
+        None,
+        "no removal's name"
+    );
+    std::fs::hard_link(dir.join("cell-identity.tmp"), dir.join(aside)).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 5).unwrap(),
+        None,
+        "a link of the mark"
+    );
+    assert_eq!(displaced(dir, None, 5).unwrap().as_deref(), Some(aside));
+    let over = displaced(dir, Some(&held), 4).unwrap_err();
+    assert_eq!(over.kind(), io::ErrorKind::QuotaExceeded, "{over}");
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        unresolved(),
+        "the mark's own second link"
+    );
+}
+
 #[test]
 fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_alone() {
     use super::binding::{RecordStep, Scripted};
@@ -3726,8 +3855,21 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
                 let linked = super::ledger::linked;
                 super::measure::claimed_by(state, line, linked, state::sync_directory)
             };
+            let returned = {
+                let (held, at, mut syncs) = (std::rc::Rc::clone(&planted), named.clone(), 0);
+                move |step: RecordStep| {
+                    syncs += usize::from(step == sync);
+                    if step == sync && syncs == 3 {
+                        let stands = std::fs::symlink_metadata(&at)
+                            .ok()
+                            .map(|_| identity_of(&at));
+                        assert!(stands.is_some(), "the restore's sync finds the name empty");
+                        assert_eq!(stands, held.get(), "the other entry, at its name");
+                    }
+                }
+            };
             let (claimed, reached) =
-                super::owner_tests::scripted(unsynced, Box::new(|_| {}), claim);
+                super::owner_tests::scripted(unsynced, Box::new(returned), claim);
             let failed: Vec<_> = (reached.iter())
                 .filter(|step| matches!(step.1, Some(Scripted::Errno(_))))
                 .collect();
@@ -4258,7 +4400,12 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let read = concat!(
-        "        device(&inputs.base(), &*binder, lock)\n",
+        "        device_of(\n",
+        "            &inputs.base(),\n",
+        "            inputs.admitted_serial.as_deref(),\n",
+        "            &*binder,\n",
+        "            lock,\n",
+        "        )\n",
         "    }) {\n",
         "        Ok(admitted) => admitted,\n",
         "        Err(reason) => return usage(&reason),\n",
@@ -4274,7 +4421,7 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     );
     assert!(command.contains(read), "{command}");
     let sealed = concat!(
-        "    let text = ran.as_ref().ok().map(|ran| ran.samples.text());\n",
+        "    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());\n",
         "    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);\n",
         "    let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());\n",
         "    provenance.samples_sha256 = digest;\n",
@@ -4650,6 +4797,37 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
 }
 
 #[test]
+fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
+    use super::measure::{FREE_PAGES, free_pages_of};
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let count = sys.join("kernel/mm/hugepages/hugepages-2048kB/free_hugepages");
+    std::fs::create_dir_all(count.parent().unwrap()).unwrap();
+    std::fs::write(&count, "7\n").unwrap();
+    assert_eq!(shown_attribute(&sys, &count).as_deref(), Some("7"));
+    assert_eq!(
+        free_pages_of(&sys, &count),
+        None,
+        "a plain directory's file"
+    );
+
+    let real = Path::new(FREE_PAGES);
+    let Some(text) = attribute_within(real, 4096) else {
+        println!("not run: this host has no count of free 2 MiB pages");
+        return;
+    };
+    let free = text.trim().parse::<u64>().ok();
+    assert!(free.is_some(), "{text:?}");
+    let read = |sys: &str| free_pages_of(Path::new(sys), real);
+    assert_eq!(read("/sys").is_some(), free.is_some(), "the mount's root");
+    assert!(
+        read("/sys/kernel").is_some(),
+        "a directory of the same sysfs mount"
+    );
+    assert_eq!(read("/proc"), None, "another mount");
+}
+
+#[test]
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let workload = scratch.path().join("workload.json");
@@ -4953,7 +5131,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admitted_alone(&inputs.base(), 0, |lock| {",
-        "device(&inputs.base(), &*binder, lock)",
+        "device_of(\n            &inputs.base(),\n            inputs.admitted_serial.as_deref(),\n",
         "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
         "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",
@@ -6639,6 +6817,10 @@ fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behin
             assert!(refused.why().starts_with("arena "), "{refused:?}");
             assert!(!refused.is_marked(), "{refused:?}");
             assert!(!held.exists(), "a tenure that drove nothing writes no mark");
+            println!(
+                "not run: the stop mark's write in the held directory, since the arena was refused: {}",
+                refused.why()
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -6722,7 +6904,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     let claim = claimed_under(OwnerLock::acquire(&state).unwrap());
     let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
 
-    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let copy = copy.expect("the published samples' copy");
     assert!(sealing.is_some(), "the lock taken again seals");
     assert_eq!(copy.sha256(), sha256_of(SAMPLES.as_bytes()));
@@ -6749,11 +6931,9 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     stand_in(&inputs, &copied);
     drop(sealing);
     drop(quiet);
-    let mut now = super::measure::clock_us;
-    let limit_us = now().map(|now| now.saturating_add(60_000_000));
-    let limit_us = limit_us.expect("the monotonic clock");
     let handed = copy.path();
-    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, (&mut now, limit_us));
+    let limit: super::tools::Clock<'_> = (&mut clock(), u64::MAX);
+    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, limit);
     assert_eq!(lines, Ok(Vec::new()));
     let judged = std::fs::read(&seen).ok();
     assert_eq!(
@@ -6771,7 +6951,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(copy.err(), unpublished, "a cut run has no copy");
     drop(sealing);
     let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let ((sealing, copy), reached) =
         super::owner_tests::scripted(vec![failed], Box::new(|_| {}), publish);
     assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
@@ -6780,7 +6960,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(stored(&state), None, "and no samples file");
     drop(sealing);
     let absent = scratch.path().join("absent");
-    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES.to_owned()));
     assert!(sealing.is_none(), "an unlocked seal");
     assert_eq!(copy.err(), unpublished, "an unlocked seal has no copy");
 }
@@ -6800,7 +6980,7 @@ fn the_stop_mark_behind_an_unproven_stop_is_written_in_the_directory_the_custody
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
     let mut custody = Some(OwnerLock::acquire(&path).unwrap());
-    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES.to_owned()));
     assert!(
         sealing.is_none() && copy.is_err() && custody.is_some(),
         "the custody lock holds another directory than the admitted one"
@@ -7141,8 +7321,9 @@ fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
     let lock = OwnerLock::acquire(&path).unwrap();
     let claim = Claim::of(&lock).unwrap();
     drop(lock);
-    let refused = |_: &[u8]| Err(io::Error::from_raw_os_error(libc::ENOMEM));
-    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, Some(SAMPLES), refused);
+    let refused = |_: String| Err(io::Error::from_raw_os_error(libc::ENOMEM));
+    let samples = Some(SAMPLES.to_owned());
+    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, samples, refused);
     assert!(sealing.is_some(), "the record keeps its lock");
     let why = copy.err().expect("a refused copy");
     assert_eq!(

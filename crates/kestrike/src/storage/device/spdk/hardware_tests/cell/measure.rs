@@ -132,9 +132,19 @@ fn base(root: &Path, own: libc::c_long) -> Option<u64> {
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    shown_where(root, own, path, limit, |_| true)
+}
+
+fn shown_where(
+    root: &Path,
+    own: libc::c_long,
+    path: &Path,
+    limit: usize,
+    admits: impl FnOnce(&File) -> bool,
+) -> Option<Vec<u8>> {
     let base = base(root, own)?;
     let file = opened(path)?;
-    if mount(&file)?.0 != base {
+    if mount(&file)?.0 != base || !admits(&file) {
         return None;
     }
     within(file, limit)
@@ -264,7 +274,7 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
         return state::sync_directory(state);
     }
     unstale(state, boot)?;
-    match state::lodged_held(state, UNSTOPPED, bytes)? {
+    match state::lodged_held(state, UNSTOPPED, bytes).map_err(|unlodged| unlodged.error)? {
         true => Ok(()),
         false if holds()? => Ok(()),
         false => Err(state::another(state, UNSTOPPED)),
@@ -588,7 +598,7 @@ pub(crate) trait Steps: Reads {
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured>;
 
-    /// `release` restores the device of `serial` and removes its record, and checks the standing record against `whole` when given. `left` bounds the wait of a kind that reads the device's identity behind its own kernel-driver bind.
+    /// `release` checks the record for `serial` against `whole` when supplied, restores the device, and removes the record. `left` bounds the wait for device identity after `release` binds the kernel driver.
     fn release(
         &self,
         serial: &str,
@@ -597,7 +607,7 @@ pub(crate) trait Steps: Reads {
     ) -> Result<Recorded, String>;
 }
 
-/// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
+/// A release reads the caller's remaining time when it begins waiting for device identity after binding the kernel driver. For `nvme` and `hdd`, `release` checks any absolute deadline in `left` before the first write and each subsequent control write. It rejects the write if the clock is unreadable or reads at or past the deadline.
 pub(crate) type Left<'l> = &'l dyn ReleaseBudget;
 
 pub(crate) trait ReleaseBudget {
@@ -624,10 +634,10 @@ impl ReleaseBudget for ReadDeadline<'_> {
     }
 }
 
-/// `Ahead` returns true while the caller's clock is before its deadline. A release checks `Ahead` before its first driver control write and again before restoring the saved override after binding.
+/// `Ahead` returns true while the caller's clock precedes its deadline. An `nvme` or `hdd` release checks `Ahead` before each write to a driver control file or `driver_override`. When restoring the saved override requires an identity read, the release also checks `Ahead` on each poll and after the read. An absolute deadline in `Left` takes precedence over `Ahead`.
 pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
 
-/// `NO_END` permits release writes regardless of the caller's clock.
+/// `NO_END` is the `Ahead` that always returns true. An absolute deadline in `Left` takes precedence over it.
 pub(crate) const NO_END: Ahead<'static> = &|| true;
 
 /// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
@@ -728,6 +738,23 @@ impl Steps for Binder {
 }
 
 pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+    device_of(inputs, None, kind, lock)
+}
+
+/// When `admitted` is `Some`, `device_of` returns an error if the node's serial, or the serial in the record of a
+/// volume bound in this boot, differs from it.
+pub(crate) fn device_of(
+    inputs: &Base,
+    admitted: Option<&str>,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let same = |serial: &str| match admitted {
+        Some(admitted) if admitted != serial => Err(format!(
+            "the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )),
+        _ => Ok(()),
+    };
     let host = kind.host();
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
@@ -743,6 +770,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
+        same(nvme.serial())?;
         if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
             return Err(format!("the block listing: {:?}", error.kind()));
         }
@@ -773,6 +801,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     }
     let serial = shown_attribute(host.sys(), &named.join("device/serial"));
     let serial = serial.ok_or("the serial is unreadable")?;
+    same(&serial)?;
     let controller =
         (kind.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
@@ -999,10 +1028,42 @@ fn unmarked(state: &Path, mark: Result<Option<File>, Unclaimed>) -> Result<(), U
 
 const ANOTHER_RUN: &str = "the state directory is of another run, cycle, size or device";
 
+/// `displaced` scans up to `budget` entries in `state` and returns the first qualifying `cell-identity.<pid>.aside`
+/// name. `<pid>` is a positive decimal `u32` without leading zeros. With `Some(mark)`, a matching name qualifies when
+/// `state::installed(&state.join(name), mark)` returns an error; with `None`, every matching name qualifies.
+///
+/// # Errors
+///
+/// `displaced` propagates errors from `fs::read_dir` and the budgeted iterator.
+pub(crate) fn displaced(
+    state: &Path,
+    mark: Option<&File>,
+    budget: usize,
+) -> io::Result<Option<String>> {
+    let taken = |name: &str| {
+        let pid = name.strip_prefix(super::record::IDENTITY)?;
+        let pid = pid.strip_prefix('.')?.strip_suffix(".aside")?;
+        let plain = !pid.starts_with('0') && pid.bytes().all(|byte| byte.is_ascii_digit());
+        plain.then(|| pid.parse::<u32>().ok()).flatten()
+    };
+    for entry in super::exercise::budgeted(fs::read_dir(state)?, budget) {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str().filter(|name| taken(name).is_some()) else {
+            continue;
+        };
+        if !mark.is_some_and(|mark| state::installed(&state.join(name), mark).is_ok()) {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// `admitted_by` reads the mark by [`claim_mark`] before it reads the identity. An error from `held()`, an identity of
 /// another line and a reused binding with no identity take precedence over the mark's result and leave the mark
-/// untouched. `admitted_by` calls [`unmarked`] when the identity matches `line` or when the identity is absent and
-/// `step != Binding::Reuse`.
+/// untouched. When [`claim_mark`] returns `Ok`, `admitted_by` returns `Refused` before it calls [`unmarked`] if
+/// [`displaced`] returns a name or an error. For an eligible identity (a match for `line`, or an absent identity with
+/// `step != Binding::Reuse`), `admitted_by` calls [`unmarked`] if [`claim_mark`] returns an error or [`displaced`]
+/// returns `Ok(None)`.
 pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
@@ -1023,6 +1084,13 @@ pub(crate) fn admitted_by(
             return Err(Unclaimed::Refused(why.to_owned()));
         }
         _ => {}
+    }
+    if let Ok(mark) = &mark {
+        let budget = super::exercise::SCAN_ENTRIES;
+        if let Some(name) = displaced(state, mark.as_ref(), budget).map_err(failed)? {
+            let why = "holds an identity that a removal took aside and did not return";
+            return Err(stated(format!("{name} {why}")));
+        }
     }
     unmarked(state, mark)?;
     if standing.is_some() {
@@ -1347,17 +1415,22 @@ pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(),
     if !early {
         return Ok(());
     }
+    let unlinked = |error| state::Unlodged {
+        linked: false,
+        error,
+    };
     let lodged = unstale(state, boot)
+        .map_err(unlinked)
         .and_then(|()| state::lodged_held(state, UNSTOPPED, boot.as_bytes()))
         .and_then(|own| match own {
             true => Ok(()),
-            false => Err(state::another(state, UNSTOPPED)),
+            false => Err(unlinked(state::another(state, UNSTOPPED))),
         });
-    lodged.map_err(|error| {
+    lodged.map_err(|state::Unlodged { linked, error }| {
         let unwritten = format!("{UNSTOPPED}: {:?}", error.kind());
-        let cleaned = match state::replaced(&error) {
-            true => Ok(()),
-            false => state::remove_own(state, UNSTOPPED),
+        let cleaned = match linked && !state::replaced(&error) {
+            true => state::remove_own(state, UNSTOPPED),
+            false => Ok(()),
         };
         Untenured::refused(match cleaned {
             Ok(()) => unwritten,
@@ -2385,9 +2458,9 @@ pub(crate) fn published_pinned(
     state: &Path,
     claim: &Claim,
     custody: &mut Option<OwnerLock>,
-    samples: Option<&str>,
+    samples: Option<String>,
 ) -> (Option<OwnerLock>, Result<Pinned, String>) {
-    published_pinned_by(state, claim, custody, samples, Pinned::of)
+    published_pinned_by(state, claim, custody, samples, Pinned::moved)
 }
 
 /// `published_pinned_by` returns the copy `seal` made only where `published_admitted` returns a digest. A refusal
@@ -2397,14 +2470,18 @@ pub(crate) fn published_pinned_by(
     state: &Path,
     claim: &Claim,
     custody: &mut Option<OwnerLock>,
-    samples: Option<&str>,
-    seal: impl FnOnce(&[u8]) -> io::Result<Pinned>,
+    samples: Option<String>,
+    seal: impl FnOnce(String) -> io::Result<Pinned>,
 ) -> (Option<OwnerLock>, Result<Pinned, String>) {
-    let copy = samples.map(|text| seal(text.as_bytes())).transpose();
-    let text = samples.filter(|_| copy.is_ok());
+    let mapped = |copy: Pinned| copy.mapped().map(|bytes| (bytes, copy));
+    let copy = samples.map(|text| seal(text).and_then(mapped)).transpose();
+    let text = match &copy {
+        Ok(Some((bytes, _))) => std::str::from_utf8(bytes).ok(),
+        _ => None,
+    };
     let (sealing, digest) = published_admitted(state, claim, custody, text);
     let copy = match copy {
-        Ok(copy) => digest.and(copy).ok_or_else(|| UNPUBLISHED.to_owned()),
+        Ok(copy) => (digest.and(copy).map(|(_, copy)| copy)).ok_or_else(|| UNPUBLISHED.to_owned()),
         Err(error) => Err(format!(
             "{UNPUBLISHED}: its sealed copy: {:?}",
             error.kind()
@@ -2562,7 +2639,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
+/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a staging suffix that [`binding::staged_record`] matches.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2580,9 +2657,12 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     ];
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
-    (first.and_then(|first| first.as_os_str().to_str())).is_some_and(|name| {
-        let name = name.strip_suffix(".tmp").unwrap_or(name);
-        own.contains(&name) || name.split('.').next() == Some(crate::soak::STORE_DIR)
+    first.is_some_and(|first| {
+        let name = first.as_os_str().as_encoded_bytes();
+        let name = binding::staged_record(name).unwrap_or(name);
+        let store = crate::soak::STORE_DIR.as_bytes();
+        own.iter().any(|own| own.as_bytes() == name)
+            || name.split(|byte| *byte == b'.').next() == Some(store)
     })
 }
 
@@ -2781,7 +2861,15 @@ pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/f
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
 
 fn free_pages(count: &Path) -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), count)?;
+    free_pages_of(Path::new("/sys"), count)
+}
+
+/// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
+pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
+    let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
+    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
+    let count = String::from_utf8(bytes).ok()?;
+    let count = count.trim();
     let canonical = count == "0" || !count.starts_with('0');
     let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     (canonical && digits).then(|| count.parse().ok()).flatten()
@@ -2974,7 +3062,12 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         return usage(&reason);
     }
     let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
-        device(&inputs.base(), &*binder, lock)
+        device_of(
+            &inputs.base(),
+            inputs.admitted_serial.as_deref(),
+            &*binder,
+            lock,
+        )
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
@@ -3023,7 +3116,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         unproven: false,
     };
     let Concluded {
-        ran,
+        mut ran,
         released,
         teardown,
         unstopped,
@@ -3087,7 +3180,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     };
     drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;

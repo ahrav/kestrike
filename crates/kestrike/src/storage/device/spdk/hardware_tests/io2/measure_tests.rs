@@ -136,6 +136,7 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
         shape: None,
         step: None,
         hugepages: None,
+        admitted_serial: None,
     }
 }
 

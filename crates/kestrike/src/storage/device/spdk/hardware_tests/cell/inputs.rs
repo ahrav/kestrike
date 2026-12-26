@@ -72,6 +72,8 @@ Required variables:
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
   KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
+                             a regular file that root or the command's user owns, with no write right for
+                             its group or for others, read from the status of the descriptor that is copied;
                              a build with both `measure-tape tape` and `measure-judge samples`,
                              whose judge prints GETS lines only under its flag --gets; the judge first
                              runs behind the phases and the release
@@ -89,7 +91,9 @@ with the state directory's resolved path; an input that reaches an entry at or b
 mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file
 under it, is the operator's to keep out of a run.
 The comparison is by bytes: on a state directory that folds case, a kept name spelled in another case passes the
-check and is the operator's to keep out as well.
+check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read as the build's
+record writer reads a staging name: in any ASCII case, past bytes outside ASCII and ahead of trailing periods
+in a build of the later tree, and as the literal .tmp in the start form, whose writer stages at that name alone.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
@@ -287,6 +291,10 @@ host-wide count, under hugepages, and null where the variable is unset. The shar
 the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than node 0's free pages.
+Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable
+ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
+the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose
+mappings record holds another serial. Unset, the probe takes the serial it reads under the node's name.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -417,7 +425,12 @@ directory, or the operator on the rig at rest, removes the entry of the mark's d
 those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
 record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
 a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
-command that goes on to claim or admit removes a mark with one link.";
+command that goes on to claim or admit removes a mark with one link.
+Ahead of that removal, and where no mark stands, the command lists the state directory, at most 16384 entries,
+and refuses it with exit 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark:
+an identity that a removal took from cell-identity and did not return. A listing that fails or holds more
+entries refuses the same way. The mark and the entry stay until the cell's pass that empties the state
+directory, or the operator on the rig at rest, removes that entry.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
@@ -442,6 +455,7 @@ pub(crate) struct Inputs {
     pub(crate) shape: Option<PathBuf>,
     pub(crate) step: Option<(i32, i32)>,
     pub(crate) hugepages: Option<u64>,
+    pub(crate) admitted_serial: Option<String>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -685,6 +699,9 @@ impl Inputs {
         let hugepages = reader.set("HUGEPAGES")?.map(|count| pages(&count));
         let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
         let hugepages = hugepages.transpose()?;
+        let admitted_serial = reader.set("ADMITTED_SERIAL")?;
+        let formed = (admitted_serial.as_deref()).is_none_or(serial_formed);
+        Reader::held("ADMITTED_SERIAL", formed)?;
         Ok(Self {
             run,
             cycle,
@@ -703,8 +720,14 @@ impl Inputs {
             shape,
             step,
             hugepages,
+            admitted_serial,
         })
     }
+}
+
+fn serial_formed(serial: &str) -> bool {
+    let printable = |byte: u8| (b'!'..=b'~').contains(&byte) && byte != b'=';
+    (1..=20).contains(&serial.len()) && serial.bytes().all(printable)
 }
 
 pub(crate) fn node_name(name: &str) -> bool {

@@ -3194,6 +3194,29 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.bytes, pattern.content(key, kept.version));
     assert!(allocated >= length, "{allocated} bytes with the slot kept");
+    ops.keep_hits = false;
+
+    assert!(
+        ops.versions.is_none(),
+        "Local::new keeps no version of a hit"
+    );
+    ops.versions = Some(Vec::new());
+    let (outcome, _) = read(&mut ops, key, 1);
+    assert_eq!(outcome, Outcome::Hit);
+    let reported = ops.versions.replace(Vec::new());
+    assert_eq!(
+        reported,
+        Some(vec![(1, kept.version)]),
+        "the hit's id and version"
+    );
+    let gone = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Invalidated);
+    let (outcome, _) = read(&mut ops, gone.unwrap(), pattern.class(gone.unwrap()));
+    assert_eq!(outcome, Outcome::Miss, "an invalidated key");
+    assert_eq!(
+        ops.versions,
+        Some(Vec::new()),
+        "a get that is no hit hands no version"
+    );
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }

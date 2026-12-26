@@ -3843,6 +3843,40 @@ fn a_mismatch_and_an_end_of_go_are_refused_at_the_wait_s_first_look() {
     }
 }
 
+#[test]
+fn another_word_and_an_end_of_go_are_refused_at_the_return_of_the_first_look() {
+    for (row, sent) in [
+        ("another word", Some(&b"load\n"[..])),
+        ("the end of go", None),
+    ] {
+        let quiet = super::binding::spawn_quiet();
+        let (go, mut release) = std::io::pipe().unwrap();
+        let (_word, ready) = std::io::pipe().unwrap();
+        let release = sent.map(|bytes| {
+            release.write_all(bytes).unwrap();
+            release
+        });
+        let returns = Arc::new(Mutex::new(Vec::new()));
+        let seen = returns.clone();
+        let looked = move |answer: Option<usize>| seen.lock().unwrap().push(answer);
+        let mut step = Step::observed(stepped(go, ready), Box::new(looked)).unwrap();
+        let waited = within(move || {
+            let waited = counted(&mut step, ticks(1), secs(4_000));
+            (waited, replied(&mut step))
+        });
+        drop(quiet);
+        let (waited, _) = waited.expect("the wait's end within the bound");
+        assert_eq!(waited.cut(), Some("step"), "{row}: {waited:?}");
+        let returns = returns.lock().unwrap().clone();
+        assert_eq!(
+            returns.first(),
+            Some(&None),
+            "{row}: the first look refuses: {returns:?}"
+        );
+        drop(release);
+    }
+}
+
 /// `Asleep` holds the first look until the wait has returned, so the reply wait times out. The reading behind the turn that follows the timeout cuts the wait with `limit` or `clock`.
 #[test]
 fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_behind_one_turn() {

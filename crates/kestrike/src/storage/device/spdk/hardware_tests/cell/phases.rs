@@ -298,6 +298,55 @@ impl Peer for Pipes {
     }
 }
 
+impl Pipes {
+    fn over(ends: StepEnds, readable: Readable) -> io::Result<(Self, Ready)> {
+        let (go, ready) = ends.ends();
+        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
+            // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
+            let set = unsafe {
+                match libc::fcntl(fd, libc::F_GETFL) {
+                    flags if flags < 0 => flags,
+                    flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
+                }
+            };
+            if set < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let ready = Arc::new(Mutex::new(Some(ready)));
+        let pipes = Self {
+            go,
+            unmatched: Vec::new(),
+            ready: ready.clone(),
+            line: None,
+            readable,
+        };
+        Ok((pipes, ready))
+    }
+}
+
+#[cfg(test)]
+pub(crate) type Looked = Box<dyn FnMut(Option<usize>) + Send>;
+
+#[cfg(test)]
+struct Observed {
+    peer: Pipes,
+    looked: Looked,
+}
+
+#[cfg(test)]
+impl Peer for Observed {
+    fn say(&mut self, line: Vec<u8>) {
+        self.peer.say(line);
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let seen = self.peer.look(heard);
+        (self.looked)(seen);
+        seen
+    }
+}
+
 /// `pipe_bytes` returns the nominal capacity of `go` in bytes: the pipe's slot count times the kernel page size.
 fn pipe_bytes(go: &PipeReader) -> io::Result<usize> {
     // SAFETY: `F_GETPIPE_SZ` takes only the descriptor and command arguments, and `go` holds the descriptor open.
@@ -346,27 +395,16 @@ impl Step {
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
-        let (go, ready) = ends.ends();
-        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
-            // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
-            let set = unsafe {
-                match libc::fcntl(fd, libc::F_GETFL) {
-                    flags if flags < 0 => flags,
-                    flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
-                }
-            };
-            if set < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        let ready = Arc::new(Mutex::new(Some(ready)));
-        let mut step = Self::apart(Pipes {
-            go,
-            unmatched: Vec::new(),
-            ready: ready.clone(),
-            line: None,
-            readable,
-        })?;
+        let (pipes, ready) = Pipes::over(ends, readable)?;
+        let mut step = Self::apart(pipes)?;
+        step.ready = ready;
+        Ok(step)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observed(ends: StepEnds, looked: Looked) -> io::Result<Self> {
+        let (peer, ready) = Pipes::over(ends, Box::new(readable))?;
+        let mut step = Self::apart(Observed { peer, looked })?;
         step.ready = ready;
         Ok(step)
     }

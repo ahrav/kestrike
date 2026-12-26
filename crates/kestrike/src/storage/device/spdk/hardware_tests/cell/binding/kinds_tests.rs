@@ -5356,6 +5356,8 @@ impl Owner for Unbinding<'_> {
 }
 
 const UNRECORDED: &str = "KESTRIKE_CELL_CASE_UNRECORDED";
+const AMPLE_US: u64 = 3_600_000_000;
+const CUT_US: u64 = 4;
 const UNRECORDED_ROW: &str = "KESTRIKE_CELL_CASE_UNRECORDED_ROW";
 
 fn standing(kind: &dyn Owner) -> Recorded {
@@ -5371,7 +5373,7 @@ fn unrecorded_start(
     (arm, replace): (&str, &dyn Fn() -> Recorded),
     stands: &dyn Fn(),
     replaced_at: &Path,
-    ended: &Path,
+    (ended, limit_us): (&Path, u64),
 ) {
     use super::super::super::commands::{held_or_kept, prelaunch, released_by, settled_on};
     use super::super::super::measure::{handed_serial, held_to};
@@ -5418,7 +5420,7 @@ fn unrecorded_start(
         let given = whole.map_or("no record", Recorded::bdf);
         told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
-        let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
+        let settled = settled_on(&told, serial, whole, (&mut ticks, limit_us), (read, unread));
         released_by(settled, &mut Vec::new()).0
     };
     let release = |made: Option<&Recorded>| {
@@ -5466,8 +5468,14 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
     let row = std::env::var(UNRECORDED_ROW).ok();
     if let (Some(dir), Some(row)) = (std::env::var_os(UNRECORDED), row) {
         report(&entered(case));
-        let (kind, arm) = row.split_once(' ').unwrap();
-        let ended = Path::new(&dir);
+        let mut words = row.split(' ');
+        let (kind, arm) = (words.next().unwrap(), words.next().unwrap());
+        let limit_us = if words.next() == Some("cut") {
+            CUT_US
+        } else {
+            AMPLE_US
+        };
+        let ended = (Path::new(&dir), limit_us);
         if kind == "ebs" {
             let bound = super::super::super::binding_tests::Bound::on("nvme");
             std::fs::remove_file(mappings_path(&bound.state)).unwrap();
@@ -5517,9 +5525,19 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
     drop(quiet);
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let held = "cell: start holds no record of its bind: it handed nothing back, and the binding stands for stop";
-    for (kind, at) in [("ebs", REPLACED_AT), ("local", OTHER_BDF)] {
+    let rows = [
+        ("ebs", REPLACED_AT, false),
+        ("local", OTHER_BDF, false),
+        ("local", OTHER_BDF, true),
+    ];
+    for (kind, at, cut) in rows {
         for arm in ["refused", "empty", "misbound"] {
-            let row = format!("{kind} {arm}");
+            let row = format!("{kind} {arm}{}", if cut { " cut" } else { "" });
+            let left_ms = if cut {
+                0
+            } else {
+                (AMPLE_US - 100_000 - 1) / 1000
+            };
             let scratch = Scratch::checked();
             let env = [
                 (UNRECORDED, scratch.path().as_os_str()),
@@ -5531,9 +5549,9 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| {
-                format!("[\"handed {given}\", \"release_under {at} with 0 ms left\"]")
+                format!("[\"handed {given}\", \"release_under {at} with {left_ms} ms left\"]")
             };
-            let restored = if kind == "local" {
+            let restored = if cut {
                 "true Some(\"nvme\") Some(\"(null)\\n\")"
             } else {
                 "false Some(\"nvme\") Some(\"\\n\")"

@@ -212,6 +212,14 @@ Set by start for the owner alone:
                              file the owner read. It refuses ahead of its entry, so it writes no record of
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
+  KESTRIKE_CELL_IMAGE_SHA256 the SHA-256 of the executable start ran from, read through the exe link of
+                             start's own process under /proc, 64 lowercase hexadecimal digits. The owner
+                             exits 2 where the variable is unset, is
+                             not 64 lowercase hexadecimal digits or differs from the SHA-256 of the owner's
+                             own executable, read the same way. It refuses ahead of its workload's read and
+                             its entry, as above, so a file put at the executable's path between start's
+                             read and the unit's start takes no step of an owner; a build published at that
+                             path in between is refused as well
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
@@ -321,6 +329,10 @@ device that reaches the mark exits 1 the same way, until the operator on the rig
 mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
 of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
 mark alone: a start that finds a bound volume and no identity record exits 2.
+Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
+entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
+identity that a removal took from cell-identity and did not return, and where that listing fails or holds more
+entries; the mark and the entry stay until the operator on the rig at rest removes that entry.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.

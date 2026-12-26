@@ -156,7 +156,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
 }
 
 #[test]
-fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
+fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -168,6 +168,7 @@ fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
     let inputs = Inputs {
         name: "r",
         device: "/dev/nvme1n1",
+        volume: "vol0123456789abcdef0",
         manifest: "/m",
         commit: "c",
         state: &state,
@@ -197,6 +198,7 @@ fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
         ("TOP", "/t"),
         ("CLASS", "characterization"),
         ("SHAPE", "/t/s.json"),
+        ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     assert_eq!(found, wanted);
@@ -767,6 +769,7 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
     let inputs = Inputs {
         name: "r",
         device: "/dev/nvme1n1",
+        volume: "vol0123456789abcdef0",
         manifest: "/m",
         commit: found.named.id(),
         state: &state,
@@ -1084,6 +1087,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     assert_eq!(text(state.join("arguments")), arguments);
     let shown = |path: PathBuf| path.to_str().expect("UTF-8").to_owned();
     let wanted = [
+        ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),
         ("BYTES", "8192".to_owned()),
         ("CLASS", "characterization".to_owned()),
         ("COMMIT", COMMIT.to_owned()),

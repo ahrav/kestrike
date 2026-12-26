@@ -335,8 +335,9 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
     let commands = include_str!("commands.rs");
     let submitted = concat!(
         "    let lane = (binder.case(), super::subcommands::started());\n",
-        "    let words =\n",
-        "        passable(&env).and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));\n",
+        "    let words = (image.map(drop))\n",
+        "        .and_then(|()| passable(&env))\n",
+        "        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));\n",
     );
     assert_eq!(commands.matches(submitted).count(), 1);
     assert_eq!(

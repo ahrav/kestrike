@@ -3544,3 +3544,146 @@ fn an_interrupted_or_short_positional_read_leaves_the_digest_of_the_whole_input(
     let ended = sha256_read_at(|_, _| Ok(0), 1).map_err(|error| error.kind());
     assert_eq!(ended, Err(io::ErrorKind::UnexpectedEof));
 }
+
+#[test]
+fn a_text_moved_into_its_sealed_copy_holds_one_piece_beyond_its_own_bytes() {
+    const PIECE: usize = 1 << 20;
+    let text: Vec<u8> = (0..(9 * PIECE + 4097) as u32)
+        .map(|at| b'a' + (at % 23) as u8)
+        .collect();
+    let (length, digest) = (text.len(), sha256_of(&text));
+    let whole = text.clone();
+    let (mut pieces, mut most) = (0, 0);
+    let mut held = |copy: &File, capacity: usize| {
+        pieces += 1;
+        let copied = usize::try_from(copy.metadata().unwrap().blocks() * 512).unwrap();
+        most = most.max(capacity + copied);
+    };
+    let copy = memory_file(anonymous).unwrap();
+    let pinned = Pinned::moved_into(copy, text, PIECE, &mut held).unwrap();
+    assert_eq!(pieces, 10, "nine whole pieces and the text's head");
+    let page = 1 << 16;
+    assert!(
+        (length..=length + PIECE + page).contains(&most),
+        "the text's capacity and the copy's allocated bytes reached {most} of {length}"
+    );
+    assert_eq!(pinned.sha256(), digest);
+    let mapped = pinned.mapped().unwrap();
+    assert!(*mapped == *whole, "the mapping reads the moved bytes");
+    drop(mapped);
+    let read = File::open(pinned.path()).unwrap();
+    assert_eq!(sha256_through(&read).unwrap(), digest);
+
+    let empty = Pinned::moved(String::new()).unwrap();
+    assert_eq!(empty.sha256(), sha256_of(b""));
+    assert!(empty.mapped().unwrap().is_empty());
+
+    let shorter = memory_file(anonymous).unwrap();
+    shorter.write_all_at(&[b'x'; 8], 0).unwrap();
+    let longer = Pinned::moved_into(shorter, b"text".to_vec(), 2, &mut |_, _| ());
+    let refused = longer.map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(io::ErrorKind::InvalidData),
+        "a copy that held bytes"
+    );
+}
+
+#[test]
+fn a_tool_s_capture_is_read_back_with_a_clock_reading_ahead_of_each_read() {
+    use super::tools::read_back;
+    let mut stage = memory_file(anonymous).unwrap();
+    stage.write_all(b"MEASURE one\n").unwrap();
+    let named = ("measure-judge", 64);
+    let mut readings = 0_u64;
+    let mut counting = || {
+        readings += 1;
+        Some(readings)
+    };
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut counting, u64::MAX));
+    assert_eq!(text.as_deref(), Ok("MEASURE one\n"));
+    assert!(
+        readings >= 2,
+        "{readings} readings for the bytes and the end"
+    );
+
+    let late = Err("measure-judge: its read reached the limit".to_owned());
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || Some(7), 7)),
+        late,
+        "at the limit"
+    );
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || None, u64::MAX)),
+        late,
+        "an unread clock"
+    );
+    let mut ticks = 0_u64;
+    let mut second = || {
+        ticks += 1;
+        Some(ticks)
+    };
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut second, 2)),
+        late,
+        "behind the first read"
+    );
+
+    stage.rewind().unwrap();
+    let over = read_back(&stage, ("measure-judge", 4), (&mut clock(), u64::MAX));
+    assert!(
+        over.is_err_and(|why| why.starts_with("measure-judge: ")),
+        "past its budget"
+    );
+    stage.set_len(0).unwrap();
+    stage.rewind().unwrap();
+    stage.write_all(&[0xff, b'\n']).unwrap();
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut clock(), u64::MAX));
+    assert_eq!(text, Err("measure-judge: not UTF-8".to_owned()));
+}
+
+#[test]
+fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refused() {
+    use super::tools::supplied;
+    let (root, caller, other) = (0, 1000, 1001);
+    for (owner, mode, admitted) in [
+        (root, 0o755, true),
+        (caller, 0o755, true),
+        (caller, 0o500, true),
+        (other, 0o755, false),
+        (caller, 0o775, false),
+        (caller, 0o757, false),
+        (root, 0o777, false),
+    ] {
+        assert_eq!(supplied(owner, mode, caller), admitted, "{owner} {mode:o}");
+    }
+    assert!(
+        !supplied(caller, 0o755, root),
+        "another user's file under root"
+    );
+
+    let scratch = Scratch::new();
+    let copy = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &copy).unwrap();
+    let pinned = |mode: u32| {
+        std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
+        Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())
+    };
+    assert_eq!(
+        pinned(0o755),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
+    for open in [0o775, 0o757, 0o777] {
+        assert_eq!(pinned(open), Err(Unpinned::File), "{open:o}");
+    }
+    assert_eq!(pinned(0o644), Err(Unpinned::File), "no execute bit");
+    assert_eq!(
+        pinned(0o700),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
+}
