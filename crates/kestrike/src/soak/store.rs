@@ -1614,6 +1614,17 @@ pub(crate) fn gated_client(
     Ok((client, (shard, host, NAMESPACE)))
 }
 
+/// `planted` replaces the bytes of the record that stands at `expect` through the file store itself, with no
+/// successor rule of the typed client, so a case can give the store a loss that a client refuses.
+#[cfg(test)]
+pub(crate) fn planted(lock: &OwnerLock, key: Key, expect: Version, value: Vec<u8>) {
+    let (dir, owner) = store_dir(lock).unwrap();
+    let store = Shared::over(dir, owner).unwrap();
+    let write = Write::Exact { expect, value };
+    let outcome = store.with(|store| store.write(&key, &write));
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
 #[cfg(test)]
 pub(crate) fn reconciler_client(
     lock: &OwnerLock,
@@ -1703,14 +1714,6 @@ type Named = (Shard, Host, Namespace);
 ///     drop(kestrike::host::lab::lab_client(lock, nvme));
 /// }
 /// ```
-///
-/// Limits of the file store that a lab run's record states, each the store's own and none this
-/// constructor's: a record file or the watermark that is bind-mounted into the store directory is not told
-/// from the directory's own files, since the mount check reads the directory alone; a slot whose writeback
-/// failed can be read back from the page cache as durable by a later descriptor; and a create whose directory
-/// sync failed is followed by exact writes that sync the record's file alone. A lab host's store directory
-/// stands on one file system of the host's own with no mount inside it, and a store request that ended
-/// unknown ends the lab cycle: the next cycle starts with a reset.
 ///
 /// # Errors
 ///
