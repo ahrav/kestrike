@@ -848,21 +848,19 @@ impl Restart<'_> {
             // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The page cap
             // refuses as the completion's fencing would and a broken successor rule as the arm's failed reread;
             // every other refusal holds as the arm's confirmation, since none of them carries a hint alone.
-            judge_last_read(
-                read.value(),
-                committed.value(),
-                |record| completable(record, &volume.layout),
-                |ground| match ground {
-                    LastRead::PastLimit(past) => Check::PastLimit(past),
-                    LastRead::SuffixOnly => Check::SuffixOnly,
+            judge_last_read(read.value(), committed.value(), |record| {
+                completable(record, &volume.layout)
+            })
+            .map_err(|ground| {
+                refuse(match ground {
+                    LastRead::PastLimit(past) => confirm(Check::PastLimit(past)),
+                    LastRead::SuffixOnly => confirm(Check::SuffixOnly),
+                    LastRead::Completion(check @ Check::Coverage(_)) => check,
+                    LastRead::Completion(check) => confirm(check),
                     LastRead::Successor(rule) => {
                         Check::Lineage(Lineage::Reread(StoreError::Successor(rule)))
                     }
-                },
-            )
-            .map_err(|check| match check {
-                Check::Coverage(_) | Check::Lineage(_) => refuse(check),
-                check => refuse(confirm(check)),
+                })
             })?;
             read
         } else {
@@ -1174,15 +1172,17 @@ pub(crate) fn named_tenure<S: Store, L: WatermarkLog>(
     Ok(named.then_some(read))
 }
 
-/// A ground on which [`judge_last_read`] refuses a record beside the two checks of the sequence's own
+/// A ground on which [`judge_last_read`] refuses a record. `C` is the check of the calling sequence's own
 /// `completable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LastRead {
+pub(crate) enum LastRead<C> {
     /// The record's cut or a suffix end lies past the last LSN this build's journal issues
     /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// The record names suffixes and no checkpoint, which the warm read cannot replay.
     SuffixOnly,
+    /// The sequence's own `completable` refuses the record, with this check.
+    Completion(C),
     /// The record breaks this rule of [`Record::succeeds`] against the record the sequence's own write committed,
     /// or, as `Ancestry`, passes the rule and names a suffix of the session that write activated.
     Successor(SuccessorRule),
@@ -1210,32 +1210,28 @@ pub(crate) enum LastRead {
 ///
 /// # Errors
 ///
-/// The first that applies: `refused` of [`LastRead::PastLimit`], `refused` of [`LastRead::SuffixOnly`], the error
-/// of `completable`, `refused` of [`LastRead::Successor`] with the first rule `read` breaks, and `refused` of
-/// [`LastRead::Successor`] with `SuccessorRule::Ancestry` for a suffix of the sequence's own session.
+/// The first that applies: [`LastRead::PastLimit`], [`LastRead::SuffixOnly`], [`LastRead::Completion`] with the
+/// error of `completable`, [`LastRead::Successor`] with the first rule `read` breaks, and [`LastRead::Successor`]
+/// with `SuccessorRule::Ancestry` for a suffix of the sequence's own session.
 pub(crate) fn judge_last_read<C>(
     read: &ShardRecord,
     committed: &ShardRecord,
     completable: impl FnOnce(&ShardRecord) -> Result<(), C>,
-    refused: impl Fn(LastRead) -> C,
-) -> Result<(), C> {
-    read.within_limit()
-        .map_err(|past| refused(LastRead::PastLimit(past)))?;
+) -> Result<(), LastRead<C>> {
+    read.within_limit().map_err(LastRead::PastLimit)?;
     if read.checkpoint.is_none() && !read.ancestry.as_slice().is_empty() {
-        return Err(refused(LastRead::SuffixOnly));
+        return Err(LastRead::SuffixOnly);
     }
-    completable(read)?;
+    completable(read).map_err(LastRead::Completion)?;
     let compared = ShardRecord {
         standby: committed.standby,
         ..*read
     };
-    compared
-        .succeeds(committed)
-        .map_err(|rule| refused(LastRead::Successor(rule)))?;
+    compared.succeeds(committed).map_err(LastRead::Successor)?;
     let own = committed.current_session();
     let suffixes = read.ancestry.as_slice();
     if suffixes.iter().any(|suffix| suffix.session == own) {
-        return Err(refused(LastRead::Successor(SuccessorRule::Ancestry)));
+        return Err(LastRead::Successor(SuccessorRule::Ancestry));
     }
     Ok(())
 }

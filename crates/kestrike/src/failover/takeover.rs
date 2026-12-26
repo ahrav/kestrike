@@ -486,17 +486,17 @@ impl<'a> Takeover<'a> {
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
         let current = self.current(client, &session).map_err(refuse)?;
         // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source.
-        judge_last_read(
-            current.value(),
-            &committed,
-            |record| completable(record, &volume.value().layout),
-            |ground| match ground {
+        judge_last_read(current.value(), &committed, |record| {
+            completable(record, &volume.value().layout)
+        })
+        .map_err(|ground| {
+            refuse(match ground {
                 LastRead::PastLimit(past) => Check::PastLimit(past),
                 LastRead::SuffixOnly => Check::SuffixOnly,
+                LastRead::Completion(check) => check,
                 LastRead::Successor(rule) => Check::Records(StoreError::Successor(rule)),
-            },
-        )
-        .map_err(refuse)?;
+            })
+        })?;
         Restarted::complete(
             client,
             (&current, volume.value()),
