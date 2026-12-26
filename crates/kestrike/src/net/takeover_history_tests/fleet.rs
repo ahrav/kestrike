@@ -2481,6 +2481,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
     held_attach::refuse_armed("a shared run");
+    ended::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2515,6 +2516,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
     #[cfg(test)]
     held_attach::refuse_armed("a replay");
+    #[cfg(test)]
+    ended::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();

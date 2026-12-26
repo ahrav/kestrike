@@ -117,7 +117,7 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
-    pub(super) fn stamp(&mut self, now_us: u64) -> u64 {
+    pub(super) fn returned_at(&mut self, now_us: u64) -> u64 {
         if std::mem::take(&mut self.undated) {
             self.at_us = self.at_us.max(now_us);
         }
@@ -203,7 +203,7 @@ impl Fencing {
             self.origin = self.origin.max(now_us.saturating_add(tick_us));
         }
         if let Some(last) = &mut self.last {
-            let returned = last.stamp(now_us);
+            let returned = last.returned_at(now_us);
             self.from_us.get_or_insert(returned);
         }
     }

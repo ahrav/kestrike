@@ -25,6 +25,25 @@ pub(super) fn armed(config: &Config, case: Case) -> Row {
     Row { case, report }
 }
 
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_shared_run_refuses_an_armed_ended_case() {
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = run_shared(&Config::reenroll(1));
+}
+
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_replay_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let recording = Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    };
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = replay(&config, &recording);
+}
+
 fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
     Case {
         ended,

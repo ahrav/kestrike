@@ -146,6 +146,18 @@ fn a_held_attach_case_disarms_when_its_run_unwinds() {
         assert!(super::held_attach::armed());
         panic!("the run unwinds");
     });
-    assert!(unwound.is_err());
+    let message = unwound.expect_err("the run unwinds");
+    assert_eq!(message.downcast_ref::<&str>(), Some(&"the run unwinds"));
     assert!(!super::held_attach::armed());
+}
+
+#[test]
+fn a_second_held_attach_case_is_refused_and_leaves_the_armed_case_as_it_stands() {
+    let first = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
+    let second = std::panic::catch_unwind(|| {
+        let _case = Armed::hold(stall_of(1, Form::Stuck, Land::Unset, false));
+    });
+    assert!(second.is_err());
+    let kept = first.observed().map(|stall| stall.actor);
+    assert_eq!(kept, Some(0));
 }

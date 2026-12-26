@@ -491,7 +491,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .iter_mut()
             .flat_map(|deploy| deploy.sent.values_mut());
         for sent in sent {
-            sent.stamp(now_us);
+            sent.returned_at(now_us);
         }
     }
 

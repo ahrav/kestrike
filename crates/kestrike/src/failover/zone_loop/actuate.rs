@@ -2280,10 +2280,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested.returned_us.get_or_insert(returned);
         }
         for sent in self.detached.values_mut() {
-            sent.stamp(now_us);
+            sent.returned_at(now_us);
         }
         for (_, _, sent) in self.detach_turns.values_mut() {
-            sent.stamp(now_us);
+            sent.returned_at(now_us);
         }
         self.date_deliveries(now_us);
         for create in self.creates.values_mut() {
@@ -2294,7 +2294,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.stamp(now_us, tick_us);
         }
         for sent in self.deposing.values_mut() {
-            sent.stamp(now_us);
+            sent.returned_at(now_us);
         }
         for kept in self.clean.values_mut() {
             kept.date(now_us);
