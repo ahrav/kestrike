@@ -74,7 +74,7 @@ fn run(soak: &mut SimSoak<'_, '_>, steps: usize) -> usize {
     most
 }
 
-fn hold_a_read<D: Disk>(
+pub(crate) fn hold_a_read<D: Disk>(
     soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>,
     control: &SimControl,
 ) -> crate::storage::CommandToken {

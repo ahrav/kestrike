@@ -9,7 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory,
     private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -367,6 +367,28 @@ pub(super) fn announced(run: Duration) -> Serving {
 pub fn complain(line: impl std::fmt::Display) {
     use std::os::fd::AsFd;
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
+}
+
+/// `Complaint` tracks a threaded write to standard error and the deadline for waiting on its result.
+pub(super) struct Complaint {
+    sink: super::output::Threaded,
+    until: Instant,
+}
+
+impl Complaint {
+    /// `begun` queues `line` with a trailing newline and returns without waiting for the write's result. It
+    /// returns `None` when the sink or the queueing fails.
+    pub(super) fn begun(line: impl std::fmt::Display) -> Option<Self> {
+        use std::os::fd::AsFd;
+        let mut sink = super::output::sink(std::io::stderr().as_fd(), SMOKE.patience).ok()?;
+        let until = sink.begin(format!("{line}\n")).ok()?;
+        Some(Self { sink, until })
+    }
+
+    /// `ended` waits for the write's result until the deadline.
+    pub(super) fn ended(mut self) {
+        let _ = self.sink.heard(self.until);
+    }
 }
 
 const STARTUP_PATIENCE: Duration = Duration::from_secs(1);
@@ -1376,8 +1398,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
             Ok(_) => refused(&component),
         }
     })?;
-    authority_directory(&state).map_err(|error| refused(&error))?;
-    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let (_, checked) = held_authority_directory(&state).map_err(|error| refused(&error))?;
+    let mut lock = OwnerLock::acquire_held(&checked, &state)
+        .map_err(|error| format!("owner lock: {error}"))?;
     for kept in lock.take_kept() {
         let kept = kept.located(&state, crate::bind::KEPT_ACT);
         complain(format_args!("kestrike-soak: owner lock: {kept}"));

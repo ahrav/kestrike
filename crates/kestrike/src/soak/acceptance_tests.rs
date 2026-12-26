@@ -3615,6 +3615,72 @@ fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+type Replaced = (std::path::PathBuf, std::path::PathBuf);
+
+thread_local! {
+    static REPLACED: std::cell::RefCell<Option<Replaced>> = const { std::cell::RefCell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The test's `OPENED` hook sets `WALKED`, marking the next `replaces_behind_the_rule` call as a walk read. At
+/// the first other type read of the state directory, `replaces_behind_the_rule` moves the directory aside and
+/// creates a mode `0o755` directory at the state path.
+fn replaces_behind_the_rule(
+    file: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let walked = WALKED.replace(false);
+    let own = std::fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    let due = !walked
+        && REPLACED.with_borrow(|replaced| {
+            replaced.as_ref().is_some_and(|(state, _)| {
+                std::fs::metadata(state)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            })
+        });
+    if due && let Some((state, aside)) = REPLACED.take() {
+        std::fs::rename(&state, &aside)?;
+        std::fs::create_dir(&state)?;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755))?;
+    }
+    crate::bind::local_fs::type_of(file)
+}
+
+#[test]
+fn a_state_directory_replaced_behind_its_check_gets_no_lock_file_and_the_checked_one_takes_the_lock()
+ {
+    let base = owner_lock_scratch("replaced");
+    let state = state_dir(&base, 0o700);
+    let aside = base.join("aside");
+    REPLACED.set(Some((state.clone(), aside.clone())));
+    crate::bind::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
+    let reader = crate::bind::fixture::StandInType::set(replaces_behind_the_rule);
+    let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
+    drop(reader);
+    crate::bind::OPENED.set(None);
+    let ran = REPLACED.take().is_none();
+    let found = (
+        locked,
+        state.join("bind.lock").exists(),
+        aside.join("bind.lock").exists(),
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(ran, "premise: the rule read its own descriptor's type");
+    assert_eq!(
+        found,
+        (
+            Err(
+                "owner lock: the state path names another directory than the one its lock holds"
+                    .to_owned()
+            ),
+            false,
+            true
+        ),
+        "(the owner lock, a lock file in the directory that took the checked one's place, a lock file in the \
+         checked directory)"
+    );
+}
+
 #[test]
 fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule() {
     child(

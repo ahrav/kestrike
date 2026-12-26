@@ -12,7 +12,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, StandInType};
 use super::wc::{ManifestStep, WcError, WcManifest};
 
 /// What `WcManifest::read` answered for one manifest file under each of its names, with the premises
@@ -171,27 +171,6 @@ fn unread(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs:
     match regular(held)? {
         true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         false => super::local_fs::type_of(held),
-    }
-}
-
-/// Dropping `StandInType` clears the calling thread's stand-in type reader.
-#[must_use]
-struct StandInType(std::marker::PhantomData<*const ()>);
-
-impl StandInType {
-    fn set(reader: super::binder::TypeReader) -> Self {
-        assert!(
-            super::binder::STAND_IN_TYPE.get().is_none(),
-            "a thread holds one stand-in type reader at a time"
-        );
-        super::binder::STAND_IN_TYPE.set(Some(reader));
-        Self(std::marker::PhantomData)
-    }
-}
-
-impl Drop for StandInType {
-    fn drop(&mut self) {
-        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
     }
 }
 

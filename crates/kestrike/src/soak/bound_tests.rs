@@ -161,7 +161,7 @@ fn piped_standard_error() -> (
     (saved, reader, writer)
 }
 
-fn filled(writer: &mut std::io::PipeWriter, held: usize) {
+fn filled(writer: &mut std::io::PipeWriter, held: usize) -> usize {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
@@ -176,6 +176,7 @@ fn filled(writer: &mut std::io::PipeWriter, held: usize) {
     // SAFETY: `full` is one initialized `pollfd`, which `poll` reads and writes.
     let ready = unsafe { libc::poll(&raw mut full, 1, 0) };
     assert_eq!(ready, 0, "premise: the pipe is at its capacity");
+    capacity - held
 }
 
 fn drained(
@@ -847,8 +848,10 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
     assert_eq!(
         refused_arena(Some(reservation_limits()), &EBS),
         format!(
-            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
+             reserve 4 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
     );
@@ -860,8 +863,10 @@ fn an_arena_of_the_nvme_kind_s_first_shape_with_no_reservation_pool_asks_for_two
     assert_eq!(
         refused_arena(None, &shape),
         format!(
-            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
+             reserve 2 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
     );
@@ -1938,6 +1943,72 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
             }
             remove(&dir);
+        },
+    );
+}
+
+/// `Soak::poll` records `GateRefusal::ForeignRegistrant` while the standard error pipe is full, and the
+/// registrant line arrives after the reader drains the fill.
+#[test]
+fn a_gate_refusal_s_registrant_lines_arrive_where_standard_error_took_nothing_in_the_refusal_s_turn()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_gate_refusal_s_registrant_lines_arrive_where_standard_error_took_nothing_in_the_refusal_s_turn",
+        Duration::from_secs(120),
+        || {
+            use std::io::Read;
+
+            use crate::failover::evidence::{Pair, Registrant};
+            use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+            use crate::storage::{GateRefusal, MetadataOutcome};
+            let other = Pair {
+                exhid: Exhid::new([0x41; 16]).unwrap(),
+                key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+            };
+            let storage = smoke_storage();
+            let arena = sim_arena();
+            let (disk, control) = sim_device();
+            let (disk, registry) = reserving(disk);
+            registry.borrow_mut().entries.push(Registrant {
+                cntlid: 22,
+                holder: false,
+                pair: other,
+            });
+            let volume = attach(
+                &storage,
+                &arena,
+                disk,
+                ScriptedClock::trusted(),
+                ServingAuthority::fixture(),
+                EBS.table_depth,
+            )
+            .map_err(|(error, _)| error)
+            .expect("the soak's attach");
+            let reader = storage.register().unwrap();
+            let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+            soak.device = Some(control);
+            let (saved, mut reader, mut writer) = piped_standard_error();
+            let fill = filled(&mut writer, 0);
+            for _ in 0..200 {
+                if soak.failure().is_some() {
+                    break;
+                }
+                soak.poll();
+            }
+            let recorded = SoakFailure::Metadata {
+                outcome: MetadataOutcome::Unfenced(GateRefusal::ForeignRegistrant),
+            };
+            assert_eq!(soak.failure(), Some(recorded), "premise: the gate refused");
+            let mut taken = vec![0; fill];
+            reader.read_exact(&mut taken).unwrap();
+            assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+            let failure = soak.close().failure;
+            let held = drained(saved, reader, writer);
+            assert_eq!(
+                String::from_utf8(held).unwrap(),
+                "kestrike-soak: the serving authority's last Report beside ForeignRegistrant lists another registrant: host ID 41414141414141414141414141414141, key 0x0000000300000009\n"
+            );
+            assert_eq!(failure, Some(recorded));
         },
     );
 }
