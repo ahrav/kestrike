@@ -5677,6 +5677,262 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     }
 }
 
+/// A retention account that names no damage and `omitted` omitted entries.
+pub(crate) fn undamaged(omitted: u64) -> Retention {
+    Retention {
+        first_damage: None,
+        installed: 0,
+        omitted,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    }
+}
+
+/// The final entry of a bring-up held on a warm load that ended `ending`, `collided` or `metadata-failed`, for the
+/// volume, shard, tenure and recovery part of `at`: the held load's shape with no refusal, no cause and an account
+/// that names no damage and no omission.
+pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry {
+    let held = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        tenure: at.tenure,
+        phase: Some(Phase::Held),
+        ended: Some(Ended::Held),
+        metadata: Some(ending),
+        retention: Some(undamaged(0)),
+        recovery: at.recovery,
+        served: Some(0),
+        ..VolumeEntry::unobserved(at.volume, at.shard)
+    };
+    assert!(held.held_unrefused_load(), "{held:?}");
+    held
+}
+
+/// The final entry of a bring-up held on a warm load refused `unreadable`, for the volume, shard, tenure and
+/// recovery part of `at`: [`held_unrefused`]'s entry with the label `unloadable` and the refusal.
+pub(crate) fn held_unloadable(at: &VolumeEntry) -> VolumeEntry {
+    let held = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(LoadRefusal::Unreadable),
+        ..held_unrefused(at, Metadata::Collided)
+    };
+    assert!(held.held_load() && !held.held_unrefused_load(), "{held:?}");
+    held
+}
+
+/// [`held_unrefused`]'s entry beside a recovery part of `outcome`, `refused` or `running`, which the hand-over
+/// never writes and the report's codec carries: kind `restart`, and beside a refusal the check `ready` and the
+/// next step `hold`.
+pub(crate) fn held_beside(
+    at: &VolumeEntry,
+    ending: Metadata,
+    outcome: RecoveryOutcome,
+) -> VolumeEntry {
+    let held = held_unrefused(at, ending);
+    let refused = outcome == RecoveryOutcome::Refused;
+    let beside = VolumeEntry {
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(outcome),
+            check: refused.then_some(RecoveryCheck::Ready),
+            next: refused.then_some(RecoveryNext::Hold),
+            ..held.recovery
+        },
+        ..held
+    };
+    assert!(beside.encode().is_ok(), "{beside:?}");
+    beside
+}
+
+/// HELD-LOAD for a load that ended with no refusal: metadata `collided` or `metadata-failed` beside no refusal, no
+/// cause and the retention account is a held load's final entry, the codec carries it, and
+/// [`VolumeEntry::held_unrefused_load`] holds for it alone. Neither ending is the shape beside a refusal or with no
+/// account, or beside a recovery part that reads `refused` or `running` or names a check, a next step or a store
+/// class, no
+/// other label and no absent one is the shape with no refusal, and the unloadable shape, with an account
+/// or without one, is a held load's entry that the second predicate refuses. The shape holds beside a recovery
+/// part that names no attempt, whose outcome is absent, as beside a completed one: a form that asked a completed
+/// outcome would refuse it.
+#[test]
+fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_and_no_refusal() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let unloadable = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    let account = undamaged(2);
+    for accounted in [None, Some(account)] {
+        let refused = VolumeEntry {
+            retention: accounted,
+            ..unloadable
+        };
+        assert!(
+            refused.held_load() && !refused.held_unrefused_load(),
+            "the unloadable shape, account {accounted:?}"
+        );
+    }
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let held = VolumeEntry {
+            metadata: Some(ending),
+            load_refusal: None,
+            load_cause: None,
+            retention: Some(account),
+            ..unloadable
+        };
+        assert!(held.held_load() && held.held_unrefused_load(), "{ending:?}");
+        assert_eq!(
+            held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(held),
+            "{ending:?}"
+        );
+        let unattempted = VolumeEntry {
+            recovery: Recovery {
+                attempts: held.recovery.attempts,
+                ..Recovery::UNAVAILABLE
+            },
+            ..held
+        };
+        assert!(
+            unattempted.held_load() && unattempted.held_unrefused_load(),
+            "{ending:?}: a recovery part that names no attempt"
+        );
+        let departures = [
+            (
+                "a refusal",
+                VolumeEntry {
+                    load_refusal: Some(LoadRefusal::Unreadable),
+                    ..held
+                },
+            ),
+            (
+                "a refusal and its cause",
+                VolumeEntry {
+                    load_refusal: Some(LoadRefusal::Unreadable),
+                    load_cause: Some(LoadCause::Saved),
+                    ..held
+                },
+            ),
+            (
+                "a cause",
+                VolumeEntry {
+                    load_cause: Some(LoadCause::Saved),
+                    ..held
+                },
+            ),
+            (
+                "a clock class beside no cause",
+                VolumeEntry {
+                    clock_class: Some(ClockClass::WriterOrder),
+                    ..held
+                },
+            ),
+            (
+                "no account",
+                VolumeEntry {
+                    retention: None,
+                    ..held
+                },
+            ),
+            (
+                "a served count above zero",
+                VolumeEntry {
+                    served: Some(1),
+                    ..held
+                },
+            ),
+            (
+                "another phase",
+                VolumeEntry {
+                    phase: Some(Phase::Parked),
+                    ..held
+                },
+            ),
+            (
+                "another label",
+                VolumeEntry {
+                    metadata: Some(Metadata::Open),
+                    ..held
+                },
+            ),
+            (
+                "no label",
+                VolumeEntry {
+                    metadata: None,
+                    ..held
+                },
+            ),
+            (
+                "a refused recovery",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: Some(RecoveryOutcome::Refused),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a running recovery",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: Some(RecoveryOutcome::Running),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a check",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: None,
+                        check: Some(RecoveryCheck::Ready),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a next step",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: None,
+                        next: Some(RecoveryNext::Hold),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a store class",
+                VolumeEntry {
+                    recovery: Recovery {
+                        store: Some(StoreClass::Unavailable),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+        ];
+        for (name, departed) in departures {
+            assert!(
+                !departed.held_load() && !departed.held_unrefused_load(),
+                "{ending:?}: {name}"
+            );
+            // The codec carries each departure on the recovery part, so a report can hold it, but a store class
+            // with no check, which a typed status alone can hold.
+            let carried = departed.recovery == held.recovery || departed.recovery.store.is_some();
+            assert!(carried || departed.encode().is_ok(), "{ending:?}: {name}");
+        }
+    }
+}
+
 #[test]
 fn an_entry_with_no_cause_keeps_the_flags_byte_of_a_writer_of_the_base_and_decodes_to_itself() {
     let (state, entries) = owner_serving();

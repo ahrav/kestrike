@@ -4127,6 +4127,41 @@ fn a_known_retention_account_fires_once_per_tenure() {
     assert_eq!(times, [at(&inputs[0]), at(&inputs[1])]);
 }
 
+/// The final entry of a bring-up held on a `collided` or `metadata-failed` load carries the load's account and no
+/// refusal. Sealed in three successive reports, such an entry whose account names a first damage fires
+/// `retention-damage` once, an entry whose account names none fires it on no report, and neither fires
+/// `load-refused` or `load-refused-clock`, which read the refusal and its cause.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_fires_retention_damage_on_a_first_damage_and_no_refusal_row()
+{
+    use crate::failover::report::Metadata;
+    use crate::host::agent::tests::{OWN, held_load_final, record};
+    let unloadable = held_load_final(&record(1, OWN, None), crate::host::link::tests::run(7))
+        .entry
+        .expect("the held load's entry");
+    let accounts = controls::retention_damage();
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        for (retention, fires) in [(accounts.fault, 1), (accounts.clean, 0)] {
+            let entry = VolumeEntry {
+                metadata: Some(ending),
+                load_refusal: None,
+                load_cause: None,
+                retention,
+                ..unloadable
+            };
+            assert!(entry.held_unrefused_load(), "{ending:?}");
+            assert_eq!(
+                fired_on_entries("retention-damage", &[entry; 3]),
+                fires,
+                "{ending:?}: {retention:?}"
+            );
+            for id in ["load-refused", "load-refused-clock"] {
+                assert_eq!(fired_on_entries(id, &[entry; 3]), 0, "{ending:?}: {id}");
+            }
+        }
+    }
+}
+
 /// A row keeps one series per entry and per zone part: two entries of one host and tenure on different shards whose
 /// constant unknown counts, 0 and 3, differ by the row's threshold leave `store-unknown-rate` silent, and two zones
 /// blocked in each of three statuses fire `shard-blocked` once each, on the third status.

@@ -451,8 +451,11 @@ thread_local! {
     /// Conversions this thread dispatches panic, for the containment tests.
     pub(super) static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
-    /// start, for the containment tests.
-    pub(super) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// start, for the containment tests and the cases of a bring-up held on that ending.
+    pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
+    /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
+    pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect for a negative control: each `spread` this thread calls drops a share's caught panic payload
     /// bare, outside any unwind boundary.
     pub(super) static BARE_PAYLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1755,6 +1758,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             marks.push(marked);
         }
+        #[cfg(test)]
+        let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }

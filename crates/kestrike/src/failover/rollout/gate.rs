@@ -528,7 +528,9 @@ pub enum Reason {
     /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
     /// record version falls outside the write range of the restart target or of the shard's named standby build.
     Incompatible,
-    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The gate
+    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The planner's
+    /// device hold and the grade read the final entry of a hold on a `collided` or `metadata-failed` load
+    /// ([`VolumeEntry::held_unrefused_load`]) as no entry, so neither halts on it. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
     /// evidence while its host owns the shard.
     /// Before the first install the gate watches each restart it holds short of full evidence (HANDED).
@@ -539,7 +541,8 @@ pub enum Reason {
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
     /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
-    /// omitted entries.
+    /// omitted entries. The final entry of a hold on a `collided` or `metadata-failed` load
+    /// ([`VolumeEntry::held_unrefused_load`]) grades none of these, whatever its account reports.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
     StoreRegression,
