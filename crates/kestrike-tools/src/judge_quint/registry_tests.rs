@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 32] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -633,6 +633,106 @@ const CITED: [(&str, &str, &str); 12] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-drops-the-binding",
+        "violation EndBinds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-without-a-row-ends-unbound",
+        "violation EndBinds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-binding-ahead-of-the-end",
+        "violation BindsInTheEndingWrite",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-binds-a-taken-instance-twice",
+        "violation EndBindsAFreeInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-held-end-lands-on-a-moved-record",
+        "violation EndBindsAFreeInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-without-a-row",
+        "violation NoRowRefuses",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-binds-a-taken-instance",
+        "violation TakenRefuses",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-an-ended-entry",
+        "violation EndedTakesNone",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-hidden-attach",
+        "violation NoLiveAttachTakesNone",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-second-instance",
+        "violation BoundTakesNoSecond",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-an-ended-entrys-instance",
+        "violation OneEntryBindsAnInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-live-attachs-instance",
+        "violation OneEntryBindsAnInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-moves-a-witnessed-entry",
+        "violation WitnessHolds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-rebinds-a-witnessed-entry",
+        "violation WitnessHolds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-moves-an-attach-to-gone",
+        "violation KindMovesForward",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-returns-over-a-refused-write-back",
+        "violation EndReturnsBehindItsWriteBack",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-found-end-skips-the-write-back",
+        "violation EndReturnsBehindItsWriteBack",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-drops-its-refusal",
+        "violation RefusedWritesNothing",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-witness-without-an-instance",
+        "violation GoneNamesItsInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-counts-a-gone-instance",
+        "ok unreached",
     ),
 ];
 

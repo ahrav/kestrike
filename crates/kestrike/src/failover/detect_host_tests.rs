@@ -1202,6 +1202,187 @@ fn a_target_republishes_after_its_owner_recovers_or_reboots() {
 }
 
 #[test]
+fn a_window_that_admits_a_silent_suspects_healthy_heartbeat_publishes_no_nomination() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 35).unwrap();
+    tick(&mut w, 40);
+    assert!(
+        w.published().is_empty(),
+        "the window that closed at 40 admitted the suspect's healthy heartbeat: {:?}",
+        w.published()
+    );
+}
+
+#[test]
+fn a_silent_suspects_healthy_heartbeat_ends_revalidation_of_its_nomination() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    assert!(valid(&w, &first[0], 41));
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 42).unwrap();
+    assert!(
+        !valid(&w, &first[0], 43),
+        "the suspect's healthy heartbeat arrived at 42"
+    );
+}
+
+#[test]
+fn an_unhealthy_heartbeat_behind_a_healthy_one_ends_the_returning_state() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 42).unwrap();
+    assert!(!valid(&w, &first[0], 43));
+    let unhealthy = Header {
+        healthy: false,
+        ..header(11, 7, 2)
+    };
+    w.heartbeat(&sealed(&unhealthy, &[], OWN), key, 44).unwrap();
+    assert!(valid(&w, &first[0], 45));
+}
+
+#[test]
+fn a_silent_suspect_heard_in_one_window_of_two_revalidates_once_its_return_is_the_dwell_and_the_exit_windows_old()
+ {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    let span = bounds().detect.dwell + u64::from(bounds().detect.exit_windows) * H;
+    assert_eq!(span, 50);
+    for (seq, heard) in [(1, 42), (2, 62), (3, 82)] {
+        w.heartbeat(&beat(11, 7, seq, &[]), key, heard).unwrap();
+        assert!(!valid(&w, &first[0], heard + 1), "{heard}");
+        let close = heard + 8;
+        tick(&mut w, close);
+        answer(&mut w, close, SILENT);
+        assert!(!valid(&w, &first[0], (close + 1).min(42 + span - 1)));
+        if close + H < 42 + span {
+            tick(&mut w, close + H);
+            answer(&mut w, close + H, SILENT);
+        }
+    }
+    assert!(!valid(&w, &first[0], 42 + span - 1));
+    assert!(
+        valid(&w, &first[0], 42 + span),
+        "the first heartbeat of the return arrived at 42"
+    );
+}
+
+#[test]
+fn a_silent_suspect_stays_returning_through_the_empty_windows_its_delivery_bound_allows() {
+    let mut b = bounds();
+    (b.detect.d, b.detect.jitter) = (5, 20);
+    let mut w = watch_with(&[record(1, 11, 2)], b);
+    for t in [10, 20, 30, 40, 50] {
+        tick(&mut w, t);
+    }
+    assert!(dead(&w, 11));
+    answer(&mut w, 50, SILENT);
+    tick(&mut w, 60);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 61).unwrap();
+    for t in [70, 80, 90] {
+        tick(&mut w, t);
+        answer(&mut w, t, SILENT);
+    }
+    assert!(
+        !valid(&w, &first[0], 91),
+        "a heartbeat sent h + jitter behind the one taken at 61 is due by 91"
+    );
+    tick(&mut w, 100);
+    answer(&mut w, 100, SILENT);
+    assert!(valid(&w, &first[0], 101), "three windows closed empty");
+}
+
+fn two_owners_heard_in_one_window_of_two_and_a_third_that_stops() -> (Vec<u32>, Option<RepairDemand>)
+{
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let (mut shards, mut repair) = (Vec::new(), None);
+    for n in 1..=11 {
+        let t = n * H;
+        if n <= 4 {
+            w.heartbeat(&beat(14, 7, n, &[]), key, t - 5).unwrap();
+        }
+        if n >= 4 && n % 2 == 0 {
+            for owner in [11, 12] {
+                w.heartbeat(&beat(owner, 7, n, &[]), key, t - 5).unwrap();
+            }
+        }
+        answer(&mut w, t - H, SILENT);
+        repair = tick(&mut w, t).or(repair);
+        shards.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    (shards, repair)
+}
+
+#[test]
+fn two_silent_suspects_heard_in_one_window_of_two_leave_the_self_suspicion_count() {
+    let (shards, repair) = two_owners_heard_in_one_window_of_two_and_a_third_that_stops();
+    assert_eq!(
+        repair, None,
+        "owners 11 and 12 are heard at 35, 55, 75 and 95, and owner 14 alone is silent from 70"
+    );
+    assert!(
+        shards.contains(&3),
+        "owner 14 stopped behind its heartbeat at 35: {shards:?}"
+    );
+    let (shards, repair) = planted(
+        "returning-reads-dead",
+        two_owners_heard_in_one_window_of_two_and_a_third_that_stops,
+    );
+    assert_eq!(
+        repair.map(|repair| repair.suspects),
+        Some(3),
+        "with the returning rule off, owners 11 and 12 count beside owner 14 at 70"
+    );
+    assert!(!shards.contains(&3), "{shards:?}");
+}
+
+fn three_owners_heard_in_one_window_of(every: u64, stagger: u64) -> (Vec<u32>, Option<usize>) {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let (mut shards, mut last) = (Vec::new(), None);
+    for n in 1..=18 {
+        let t = n * H;
+        for (i, owner) in [11, 12, 14].into_iter().enumerate() {
+            if n == 4 || (n > 4 && (n + i as u64 * stagger).is_multiple_of(every)) {
+                w.heartbeat(&beat(owner, 7, n, &[]), key, t - 5).unwrap();
+            }
+        }
+        answer(&mut w, t - H, SILENT);
+        last = tick(&mut w, t).map(|repair| repair.suspects);
+        shards.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    (shards, last)
+}
+
+#[test]
+fn three_silent_suspects_heard_now_and_then_hold_the_observer_in_self_suspicion_past_their_return_span()
+ {
+    for (every, stagger) in [(2, 0), (3, 1), (4, 1), (5, 1)] {
+        let (shards, last) = three_owners_heard_in_one_window_of(every, stagger);
+        assert_eq!(
+            (shards, last),
+            (vec![], Some(3)),
+            "one window of {every}: each owner is first heard at 35, the return span of 50 ends at 85, and the run ends at 180"
+        );
+        let rule_off = planted("returning-reads-dead", || {
+            three_owners_heard_in_one_window_of(every, stagger)
+        });
+        assert_eq!(rule_off, (vec![], Some(3)), "one window of {every}");
+    }
+}
+
+#[test]
 fn record_read_age_admitted_and_exported() {
     let records = [record(1, 11, 2), record(2, 12, 2)];
     let mut w = watch(&records);
@@ -1274,6 +1455,26 @@ fn record_read_age_admitted_and_exported() {
     let mut refreshed = Withhold::default();
     refreshed.refresh(10);
     assert_eq!(refreshed.read_age(9), None, "a time before the refresh");
+}
+
+#[test]
+fn a_later_heartbeat_with_an_earlier_read_leaves_the_peer_read_time() {
+    let records = [record(1, 11, 2), record(2, 12, 2)];
+    let mut w = watch(&records);
+    w.sent(1, 800).unwrap();
+    w.heartbeat(&acking(11, 7, 1, 1, &[entry(1, Some(100))]), key, 900)
+        .unwrap();
+    assert_eq!(w.peer_read_at(), Some(700));
+    w.heartbeat(&acking(12, 7, 1, 1, &[entry(2, Some(300))]), key, 910)
+        .unwrap();
+    assert_eq!(w.peer_read_at(), Some(700), "another peer's earlier read");
+    w.heartbeat(&acking(11, 7, 2, 1, &[entry(1, Some(250))]), key, 920)
+        .unwrap();
+    assert_eq!(
+        w.peer_read_at(),
+        Some(700),
+        "the same peer's next heartbeat with a greater age"
+    );
 }
 
 #[test]
@@ -1359,6 +1560,63 @@ fn a_vetoed_suspect_leaves_the_count_until_new_dead_evidence() {
         }),
         "a spent probe cycle keeps its suspicion counted"
     );
+}
+
+#[test]
+fn a_window_that_reads_alive_ends_a_veto() {
+    let mut b = bounds();
+    b.self_suspect = 2;
+    let mut w = watch_with(&[record(1, 11, 2), record(2, 12, 2)], b);
+    for t in [10, 20] {
+        tick(&mut w, t);
+    }
+    assert_eq!(
+        tick(&mut w, 30),
+        Some(RepairDemand {
+            suspects: 2,
+            until: 50
+        })
+    );
+    w.probe(reply(request_for(&w, 11), 24, Reading::Alive), 30)
+        .unwrap();
+    for (seq, t) in [(1, 35), (2, 45), (3, 55)] {
+        w.heartbeat(&beat(11, 7, seq, &[]), key, t).unwrap();
+        tick(&mut w, t + 5);
+    }
+    assert_eq!(
+        w.liveness(host(11)),
+        Some(Liveness::Alive),
+        "two healthy windows and the dwell end the vetoed suspicion"
+    );
+    for t in [70, 80] {
+        assert_eq!(tick(&mut w, t), None, "{t}: one suspect stands");
+    }
+    assert_eq!(
+        tick(&mut w, 90),
+        Some(RepairDemand {
+            suspects: 2,
+            until: 110
+        }),
+        "the peer's next suspicion counts with no DEAD vote"
+    );
+}
+
+#[test]
+fn an_alive_reply_to_a_peer_outside_a_probe_round_is_stale() {
+    let mut w = suspect();
+    let request = request_for(&w, 11);
+    w.probe(reply(request, 21, Reading::Alive), 30).unwrap();
+    let vetoed = w.snapshot();
+    let current = ProbeRequest {
+        cycle: request.cycle + 1,
+        ..request
+    };
+    assert_eq!(
+        w.probe(reply(current, 22, Reading::Alive), 31),
+        Err(WatchRefusal::Stale),
+        "the vetoed peer's own cycle takes no reply"
+    );
+    assert_eq!(w.snapshot(), vetoed);
 }
 
 #[test]
@@ -2417,7 +2675,7 @@ thread_local! {
 /// removes the brake on correlated declarations, `stale-declared` keeps a declared reading fresh across a healthy
 /// heartbeat, `gray-unread-after-quorum` reads no vote past the quorum's `k`-th counted one for gray evidence, and
 /// `stale-gray-counts` reads gray evidence from votes that do not count.
-const DEFECTS: [&str; 7] = [
+const DEFECTS: [&str; 9] = [
     "declared-as-gray",
     "declared-counts",
     "unbraked",
@@ -2425,6 +2683,8 @@ const DEFECTS: [&str; 7] = [
     "gray-unread-after-quorum",
     "stale-gray-counts",
     "recovering-counts",
+    "returning-reads-dead",
+    "read-by-last-sent",
 ];
 
 /// Whether the running control planted `defect`.

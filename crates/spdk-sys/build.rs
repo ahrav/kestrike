@@ -2,6 +2,11 @@
 //! the C shims and the registry tests' probe program against the same headers
 //! and flags.
 //!
+//! For an AArch64 Linux target the build also compiles `native/cpu.c` with
+//! `-mcpu=generic` after the install's flags, archives that object alone as
+//! `libspdk_sys_cpu.a` and links the archive with `+whole-archive`, so every
+//! executable and shared library that links this crate holds the CPU check.
+//!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`). Every SPDK and
 //! DPDK archive links with a scoped `+whole-archive` modifier, in the order the
@@ -476,12 +481,14 @@ fn main() {
         );
     }
 
+    let cpu = checks_cpu(&target);
     let compiled = compile_shim(
         &out,
         &generated,
         &cflags,
         &archive("rte_bus_pci"),
         sanitizer,
+        cpu,
     );
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
@@ -494,6 +501,9 @@ fn main() {
     publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
+    if cpu {
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle=spdk_sys_cpu");
+    }
     // With no digest handed on, a system library of the plan that stands in the library directory
     // links from there, behind the copies and the shim. Under a digest the script names no path of
     // that directory: a link then takes from it no archive that this run did not read, but for a
@@ -815,10 +825,25 @@ const REGISTRY_SOURCE: &str = "registry.c";
 /// The registry tests' probe program, compiled beside the shims to
 /// `OUT_DIR/probe.o` outside the shim archive.
 const PROBE_SOURCE: &str = "probe.c";
+/// The build archives [`CPU_SOURCE`]'s object alone so `+whole-archive` applies specifically to
+/// the CPU check.
+const CPU_SOURCE: &str = "cpu.c";
+/// A compile's last `-mcpu` selects its core, so this option after the install's flags compiles
+/// [`CPU_SOURCE`] for the base architecture.
+const BASE_CORE: &str = "-mcpu=generic";
 
-/// Starts every source but [`REGISTRY_SOURCE`], reads the PCI bus object's
+/// `native/cpu.c` holds code for Linux on AArch64, so the build compiles and links the CPU check
+/// for that target.
+fn checks_cpu(target: &str) -> bool {
+    let mut parts = target.split('-');
+    parts.next() == Some("aarch64") && parts.any(|part| part == "linux")
+}
+
+/// Starts the shim sources and the probe, reads the PCI bus object's
 /// size while they compile, then starts the registry source and archives
-/// every object but the probe's. Per-function and per-object sections let
+/// the shim and registry objects in `libspdk_sys_shim.a`. With `cpu` it also
+/// compiles [`CPU_SOURCE`] and archives that object in `libspdk_sys_cpu.a`.
+/// Per-function and per-object sections let
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
@@ -828,9 +853,10 @@ fn compile_shim(
     cflags: &[String],
     bus: &Archive,
     sanitizer: Option<&str>,
+    cpu: bool,
 ) -> Result<(), String> {
     let debug = env::var("DEBUG").as_deref() == Ok("true");
-    let compile = |source: &'static str, define: Option<String>| {
+    let compile = |source: &'static str, last: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
         cc.env_clear()
@@ -841,7 +867,7 @@ fn compile_shim(
             .arg(format!("-I{}", generated.display()))
             .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra"])
             .args(cflags)
-            .args(define)
+            .args(last)
             .arg("-o")
             .arg(&object)
             .stdout(Stdio::piped())
@@ -862,6 +888,9 @@ fn compile_shim(
         .chain([PROBE_SOURCE])
         .map(|source| compile(source, None))
         .collect();
+    if cpu {
+        compiles.push(compile(CPU_SOURCE, Some(BASE_CORE.into())));
+    }
     let mut failure = None;
     match pci_bus_size(bus) {
         Ok(size) => compiles.push(compile(
@@ -871,6 +900,7 @@ fn compile_shim(
         Err(reason) => failure = Some(reason),
     }
     let mut objects = Vec::new();
+    let mut check = Vec::new();
     let mut warnings = String::new();
     for (source, object, child) in compiles {
         match child.and_then(Child::wait_with_output) {
@@ -885,8 +915,10 @@ fn compile_shim(
                 failure.get_or_insert_with(|| format!("running cc on native/{source}: {e}"));
             }
         }
-        if source != PROBE_SOURCE {
-            objects.push(object);
+        match source {
+            PROBE_SOURCE => {}
+            CPU_SOURCE => check.push(object),
+            _ => objects.push(object),
         }
     }
     if let Some(failure) = failure {
@@ -895,13 +927,21 @@ fn compile_shim(
     for line in warnings.lines() {
         println!("cargo::warning={line}");
     }
-    let archive = out.join("libspdk_sys_shim.a");
-    let _ = fs::remove_file(&archive);
+    archived(&out.join("libspdk_sys_shim.a"), &objects)?;
+    if cpu {
+        archived(&out.join("libspdk_sys_cpu.a"), &check)?;
+    }
+    Ok(())
+}
+
+/// `ar r` retains unlisted members, so `archived` removes `archive` before writing `objects`.
+fn archived(archive: &Path, objects: &[PathBuf]) -> Result<(), String> {
+    let _ = fs::remove_file(archive);
     let archived = Command::new("ar")
         .arg(bfd_target())
         .arg("crsD")
-        .arg(&archive)
-        .args(&objects)
+        .arg(archive)
+        .args(objects)
         .output()
         .map_err(|e| format!("running ar: {e}"))?;
     if !archived.status.success() {
