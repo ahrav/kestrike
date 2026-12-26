@@ -51,7 +51,9 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason, State};
+use crate::failover::rollout::{
+    Bounds, Command, Decision, Detail, MoveId, Reason, State, cancel_identity,
+};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -306,12 +308,21 @@ impl Zone {
     }
 
     fn requests(&self) -> Vec<crate::failover::planned::PlannedRequest> {
-        let requests = &self.fixture.world.requests;
-        let key = |number: u64| RequestKey::derive(&host_key(number));
-        (requests.iter())
-            .map(|(to, bytes)| *decode(bytes, *to, &key(to.get())).unwrap().request())
-            .collect()
+        decoded(&self.fixture)
     }
+}
+
+fn decoded(fixture: &Fixture) -> Vec<crate::failover::planned::PlannedRequest> {
+    let key = |number: u64| RequestKey::derive(&host_key(number));
+    (fixture.world.requests.iter())
+        .map(|(to, bytes)| *decode(bytes, *to, &key(to.get())).unwrap().request())
+        .collect()
+}
+
+fn operations_sent(fixture: &Fixture) -> Vec<ExitOperation> {
+    (decoded(fixture).iter())
+        .map(|request| request.operation)
+        .collect()
 }
 
 /// Enrolls a pair for each shard's named standby in its active volume's record.
@@ -452,16 +463,15 @@ fn resend_failures(answer: Delivery) -> (Vec<&'static str>, Vec<Sequence>) {
             failures.push(SLOT);
         }
     }
-    let requests = zone.requests();
     let operation = ExitOperation::new([7; 16]).unwrap();
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.operation == operation)
-    );
+    let (own, others): (Vec<_>, Vec<_>) =
+        (zone.requests().into_iter()).partition(|request| request.operation == operation);
+    let cancel = cancel_identity(operation);
+    assert!(others.iter().all(|request| request.operation == cancel));
+    assert_eq!(others.is_empty(), !planted(Plant::TimeoutFreesSlot));
     (
         failures,
-        requests.iter().map(|request| request.sequence).collect(),
+        own.iter().map(|request| request.sequence).collect(),
     )
 }
 
@@ -1571,12 +1581,14 @@ fn an_open_whose_longest_life_is_at_most_one_tick_is_refused_and_leaves_the_phas
     let gate = StandbyGate::qualified();
     let with_life =
         |life_us: u64| Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
-    let refused = (zone.fixture.zone).open_served(&gate, with_life(10 * S), deadline(), 100);
-    assert_eq!(
-        (refused, zone.fixture.zone.rebuilt()),
-        (Err(OpenRefusal::Life), None),
-        "a longest life of one tick: an authorization taken on one tick has ended by the next"
-    );
+    for life_us in [1, 10 * S - 1, 10 * S] {
+        let refused = (zone.fixture.zone).open_served(&gate, with_life(life_us), deadline(), 100);
+        assert_eq!(
+            (refused, zone.fixture.zone.rebuilt()),
+            (Err(OpenRefusal::Life), None),
+            "a longest life of {life_us} us under a tick of 10 s: an authorization taken on one tick has ended by the next"
+        );
+    }
     let opened = (zone.fixture.zone).open_served(&gate, with_life(10 * S + 1), deadline(), 100);
     assert_eq!((opened, zone.fixture.zone.rebuilt()), (Ok(()), Some(false)));
 }
@@ -2190,7 +2202,30 @@ fn a_reopen_over_a_latched_halt_keeps_the_halt_on_the_new_gate_until_a_resume() 
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), halted);
     assert_eq!(outcome.decisions, [Decision::Refused(Reason::Halted)]);
-    assert_eq!((zone.unreleased(), zone.requests().len()), (0, sent));
+    let abandoned = ExitOperation::new([7; 16]).unwrap();
+    assert_eq!(outcome.abandoned.len(), 1);
+    assert_eq!(outcome.abandoned[0].id, abandoned);
+    let requests = zone.requests();
+    assert_eq!((zone.unreleased(), requests.len()), (0, sent + 1));
+    let (record, cancel) = (zone.record(), requests[sent]);
+    assert_eq!(
+        (cancel.kind, cancel.operation, cancel.sequence),
+        (
+            Kind::Transfer {
+                target: host(OWNER)
+            },
+            cancel_identity(abandoned),
+            Sequence::of(200, 1)
+        )
+    );
+    assert_eq!(
+        (cancel.owner, cancel.shard, cancel.generation),
+        (host(OWNER), record.shard, record.generation)
+    );
+    assert_eq!(
+        (cancel.attempts, cancel.deadline_us),
+        (record.attempts, NonZeroU32::MIN)
+    );
     zone.fixture.zone.command(Command::Resume).unwrap();
     zone.step();
     let outcome = zone.fixture.zone.deployed().unwrap();
@@ -2481,6 +2516,27 @@ fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_
 #[test]
 fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
     assert_eq!(requests_sent(Some(VolumeState::Retired)), (2, vec![Ok(())]));
+}
+
+#[test]
+fn an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend() {
+    let sent = requests_beside(|zone| {
+        let record = zone.record();
+        zone.sibling = Some(VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            }),
+            volume_state: Some(VolumeState::Retired),
+            ..entry(
+                volume(2).as_str(),
+                1,
+                record.generation.get(),
+                record.attempts - 1,
+            )
+        });
+    });
+    assert_eq!(sent, (2, vec![Ok(())]));
 }
 
 #[test]
@@ -4712,6 +4768,9 @@ fn the_phase_tracks_a_delivery_only_while_its_action_is_unreleased() {
     let id = ExitOperation::new([7; 16]).unwrap();
     zone.fixture.zone.command(Command::Abandon { id }).unwrap();
     zone.step();
+    assert_eq!((zone.unreleased(), tracked(&zone)), (0, 1));
+    zone.resume_in_place(cancel_identity(id));
+    zone.step();
     assert_eq!((zone.unreleased(), tracked(&zone)), (0, 0));
 }
 
@@ -5398,14 +5457,16 @@ fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_halts_unti
     let id = ExitOperation::new([7; 16]).unwrap();
     let freed = zone.decided(vec![Command::Abandon { id }, Command::Resume]);
     let accepted = vec![Decision::Accepted; 2];
-    assert_eq!(freed, (0, accepted, State::Idle, Some(Reason::NoWave)));
+    assert_eq!(freed, (1, accepted, State::Idle, Some(Reason::NoWave)));
     assert_eq!(zone.unreleased(), 0);
+    assert_eq!(zone.requests()[0].operation, cancel_identity(id));
+    zone.resume_in_place(cancel_identity(id));
     let (sent, decisions, ..) = zone.decided(vec![zone.handoff(8)]);
     assert!(
         matches!(decisions[..], [Decision::Admitted(_)]),
         "{decisions:?}"
     );
-    assert_eq!((sent, zone.decided(Vec::new()).0), (0, 1));
+    assert_eq!((sent, zone.decided(Vec::new()).0), (1, 2));
 }
 
 #[test]
@@ -6849,7 +6910,13 @@ impl Zone {
         assert_eq!((outcome.state, outcome.reason), halted);
         assert_eq!(self.fixture.zone.gate().unwrap().halt(), halted.1);
         assert_eq!(self.unreleased(), 0);
+        self.resume_in_place(cancel_identity(id));
         halted
+    }
+
+    fn resume_in_place(&mut self, operation: ExitOperation) {
+        self.exit = Some(operation);
+        self.exit_status = ExitStatus::Resumed(Resume::Deadline);
     }
 }
 
@@ -6953,6 +7020,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
             state: state.0,
             reason: state.1,
             hold_alarm: false,
+            abandoned: Vec::new(),
             now_us,
         }
     };
@@ -7238,7 +7306,26 @@ fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves
         (Vec::new(), 0, None),
         "the installed wave admits no restart under the identity that the log left out"
     );
-    assert_eq!(zone.requests().len(), sent, "the loop sends no request");
+    let requests = zone.requests();
+    let cancel = cancel_identity(restart.id);
+    assert_eq!(requests.len(), sent + 1);
+    assert_eq!(requests[sent].operation, cancel);
+    let own = Kind::Transfer {
+        target: restart.host,
+    };
+    assert_eq!(
+        (requests[sent].kind, requests[sent].deadline_us),
+        (own, NonZeroU32::MIN)
+    );
+    let (shard, generation, attempts) = restart.shard;
+    assert_eq!(
+        (requests[sent].owner, requests[sent].shard),
+        (restart.host, shard)
+    );
+    assert_eq!(
+        (requests[sent].generation, requests[sent].attempts),
+        (generation, attempts)
+    );
 }
 
 /// The phase stands open under a host cap of two and no spacing when a restart's progress bound latches a halt
@@ -7538,6 +7625,310 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
     assert_eq!(read(&zone), (Some(true), before));
 }
 
+fn cancels_of(
+    zone: &Zone,
+    abandoned: ExitOperation,
+) -> Vec<crate::failover::planned::PlannedRequest> {
+    let cancel = cancel_identity(abandoned);
+    let mut requests = zone.requests();
+    requests.retain(|request| request.operation == cancel);
+    requests
+}
+
+fn held_slots(zone: &Zone) -> Vec<(u64, ExitOperation)> {
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    (outcome.abandoned.iter())
+        .map(|action| (action.host.get(), action.id))
+        .collect()
+}
+
+fn abandoned_handoff() -> (Zone, ExitOperation) {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+    (zone, id)
+}
+
+#[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_sends_no_request_behind_an_abandon() {
+    let (mut zone, id) = abandoned_handoff();
+    assert_eq!(cancels_of(&zone, id).len(), 1);
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert_eq!(cancels_of(&zone, id).len(), 1);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    zone.step();
+    assert_eq!(cancels_of(&zone, id).len(), 2);
+}
+
+#[test]
+fn the_phase_that_decides_an_abandon_sends_the_owner_a_transfer_toward_itself_and_resends_it_until_an_end()
+ {
+    let (mut zone, id) = abandoned_handoff();
+    let record = zone.record();
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    let sent = cancels_of(&zone, id);
+    assert_eq!(sent.len(), 1);
+    let own = Kind::Transfer {
+        target: host(OWNER),
+    };
+    assert_eq!(
+        (sent[0].kind, sent[0].sequence),
+        (own, Sequence::of(100, 2))
+    );
+    assert_eq!(
+        (sent[0].owner, sent[0].shard, sent[0].generation),
+        (host(OWNER), record.shard, record.generation)
+    );
+    assert_eq!(
+        (sent[0].attempts, sent[0].deadline_us),
+        (record.attempts, NonZeroU32::MIN)
+    );
+    let mut copies = Vec::new();
+    for _ in 0..6 {
+        zone.step();
+        copies.push(cancels_of(&zone, id).len());
+        assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    }
+    assert_eq!(copies, [1, 2, 2, 3, 3, 4]);
+    let sequences: Vec<Sequence> = (cancels_of(&zone, id).iter())
+        .map(|request| request.sequence)
+        .collect();
+    let counters = [2, 3, 4, 5].map(|counter| Sequence::of(100, counter));
+    assert_eq!(sequences, counters);
+    assert_eq!(zone.requests().len(), 5);
+
+    zone.resume_in_place(cancel_identity(id));
+    for _ in 0..6 {
+        zone.step();
+        assert_eq!(held_slots(&zone), []);
+    }
+    assert_eq!(zone.requests().len(), 5);
+    let flight = |zone: &Zone| {
+        let survey = zone.fixture.zone.gate().unwrap();
+        survey.abandoned().count()
+    };
+    assert_eq!(flight(&zone), 0);
+}
+
+#[test]
+fn a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time() {
+    let (mut zone, id) = abandoned_handoff();
+    zone.exit = Some(cancel_identity(id));
+    zone.exit_status = ExitStatus::Received;
+    for _ in 0..6 {
+        zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    }
+    assert_eq!(cancels_of(&zone, id).len(), 1);
+}
+
+#[test]
+fn the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let halted = zone.latch();
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    let mut copies = Vec::new();
+    for _ in 0..5 {
+        zone.step();
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        assert_eq!((outcome.state, outcome.reason), halted);
+        copies.push(cancels_of(&zone, id).len());
+    }
+    assert_eq!(copies, [1, 1, 2, 2, 3]);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+}
+
+#[test]
+fn a_successor_that_takes_the_record_holds_the_abandoned_slot_and_sends_the_cancel_request_itself()
+{
+    let (mut zone, id) = abandoned_handoff();
+    let handed = zone.fixture.zone.handover();
+    assert!(handed.is_some());
+    zone.open(200);
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let before = cancels_of(&zone, id).len();
+    zone.step();
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    let sent = cancels_of(&zone, id);
+    assert_eq!(sent.len(), before + 1);
+    assert_eq!(sent[before].sequence, Sequence::of(200, 1));
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let busy = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    zone.resume_in_place(cancel_identity(id));
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let freed = zone.fixture.zone.deployed().unwrap();
+    assert!(matches!(freed.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(held_slots(&zone), []);
+}
+
+#[test]
+fn a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restart_moves_the_record()
+{
+    let (mut zone, id) = abandoned_handoff();
+    for _ in 0..8 {
+        zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    }
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let busy = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    let sent = zone.requests().len();
+    zone.restart_owner();
+    zone.serving = Serving::Recovering;
+    for _ in 0..2 {
+        zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    }
+    zone.serving = Serving::Serving;
+    zone.step();
+    assert_eq!(held_slots(&zone), []);
+    assert_eq!(zone.requests().len(), sent);
+    zone.fixture.zone.command(zone.handoff(9)).unwrap();
+    zone.step();
+    let freed = zone.fixture.zone.deployed().unwrap();
+    assert!(matches!(freed.decisions[..], [Decision::Admitted(_)]));
+}
+
+#[test]
+fn a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read() {
+    for taking in [false, true] {
+        let mut cell = Actuated::new(6, 1);
+        let gate = StandbyGate::qualified();
+        let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
+        assert_eq!(opened, Ok(()));
+        let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+        let record = cell.shard(1);
+        let named = (planned.plan().steps.iter())
+            .find_map(|step| match *step {
+                Step::Designate { host, .. } => Some(host),
+                _ => None,
+            })
+            .expect("a planned designation");
+        let third = (1..=6)
+            .map(host)
+            .find(|at| *at != named && *at != record.owner && Some(*at) != record.standby)
+            .unwrap();
+        let (from, to) = match taking {
+            true => (third, named),
+            false => (named, record.owner),
+        };
+        let row = crate::failover::rollout::Action {
+            id: ExitOperation::new([8; 16]).unwrap(),
+            host: from,
+            shard: (record.shard, record.generation, record.attempts),
+            volume: record.active,
+            kind: crate::failover::rollout::ActionKind::Transfer { target: to },
+            seen: Some(([1; 16], 1)),
+            admitted_us: cell.now_us,
+            retry: 0,
+            saved: record.checkpoint.is_some(),
+        };
+        let restored = (cell.zone).rebuild_deploy(vec![row], Vec::new(), None, cell.now_us);
+        assert_eq!(restored, Some(Ok(())));
+        let designated = |survey: &Survey| {
+            let designates =
+                |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
+            survey.plan().steps.iter().any(designates)
+        };
+        let draining = Exit {
+            operation: ExitOperation::new([9; 16]).unwrap(),
+            status: ExitStatus::Draining,
+        };
+        cell.zone.command(Command::Abandon { id: row.id }).unwrap();
+        let unreleased = turn_over(&mut cell, Some((1, draining)));
+        assert!(!designated(&unreleased), "{taking}");
+        let held = cell.zone.gate().unwrap();
+        assert_eq!(
+            (held.unreleased().count(), held.abandoned().count()),
+            (0, 1),
+            "{taking}"
+        );
+        let abandoned = surveyed_with(&mut cell, Some(draining));
+        assert!(
+            !designated(&abandoned),
+            "{taking}: {:?}",
+            abandoned.plan().steps
+        );
+        let alone = surveyed_with(&mut cell, None);
+        assert!(designated(&alone), "{taking}: {:?}", alone.plan().steps);
+    }
+}
+
+#[test]
+fn the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    let record = zone.record();
+    let row = |id: u8| crate::failover::rollout::Action {
+        id: ExitOperation::new([id; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+        saved: record.checkpoint.is_some(),
+    };
+    let (first, second) = (row(7), row(8));
+    zone.rebuild(vec![first, second]);
+    for action in [first, second] {
+        let abandon = Command::Abandon { id: action.id };
+        zone.fixture.zone.command(abandon).unwrap();
+    }
+    let sent = |zone: &Zone| {
+        let first = cancels_of(zone, first.id).len();
+        (first, cancels_of(zone, second.id).len())
+    };
+    zone.step();
+    assert_eq!(held_slots(&zone), [(OWNER, first.id), (OWNER, second.id)]);
+    assert_eq!(sent(&zone), (1, 0));
+    for _ in 0..4 {
+        zone.step();
+    }
+    assert_eq!(sent(&zone), (3, 0));
+    zone.resume_in_place(cancel_identity(first.id));
+    zone.step();
+    assert_eq!(held_slots(&zone), [(OWNER, second.id)]);
+    assert_eq!(sent(&zone), (3, 1));
+    zone.resume_in_place(cancel_identity(second.id));
+    zone.step();
+    assert_eq!(held_slots(&zone), []);
+    assert_eq!(sent(&zone), (3, 1));
+}
+
 #[test]
 fn a_whole_survey_ahead_of_the_first_deploy_phase_publishes_the_gate_as_it_stands() {
     use crate::failover::rollout::{Action, ActionKind, GateReading};
@@ -7769,7 +8160,16 @@ fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::st
     assert_eq!(gate_pair(&next), Some(halted));
     assert_eq!(decisions, [Decision::Refused(Reason::Halted)]);
     assert_eq!(cell.zone.unreleased().unwrap(), []);
-    assert_eq!(cell.fixture.world.requests.len(), sent);
+    let ended = &cell.zone.deployed().unwrap().abandoned;
+    assert_eq!(ended.len(), usize::from(matches!(halt, Halt::Reopened)));
+    let cancels: Vec<ExitOperation> = (ended.iter())
+        .map(|action| cancel_identity(action.id))
+        .collect();
+    let later = &operations_sent(&cell.fixture)[sent..];
+    assert!(
+        later.iter().all(|sent| cancels.contains(sent)),
+        "each request behind the rebuild ends an action that the rebuild abandoned: {later:?}"
+    );
     cell.zone.command(Command::Resume).unwrap();
     acted(&mut cell, next);
     let resumed = cell.zone.deployed().unwrap();
@@ -7910,6 +8310,33 @@ fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
     let request = *decode(bytes, *to, &key).unwrap().request();
     assert!(cell.fixture.world.requests.len() > sent);
     assert_eq!(request.operation, log[0].id);
+}
+
+#[test]
+fn a_resume_queued_ahead_of_the_first_rebuild_is_refused_by_the_first_phase_behind_it() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    cell.zone.command(Command::Resume).unwrap();
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    turn_over(&mut cell, None);
+    let first = cell.zone.deployed().unwrap();
+    assert_eq!(first.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(deployed_state(&cell), (State::Halted, Some(Reason::Halted)));
+    assert_eq!(cell.zone.unreleased().unwrap(), log);
+    assert_eq!(cell.fixture.world.requests.len(), sent);
+    cell.zone.command(Command::Resume).unwrap();
+    turn_over(&mut cell, None);
+    assert_eq!(
+        cell.zone.deployed().unwrap().decisions,
+        [Decision::Accepted]
+    );
+    assert_ne!(deployed_state(&cell).0, State::Halted);
 }
 
 #[test]

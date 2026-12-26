@@ -1710,9 +1710,24 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.suffix_overlong, 1, "{name}");
             assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{name}");
+            let first = |count: u64, at: u64| match count {
+                0 => "-".to_owned(),
+                _ => at.to_string(),
+            };
+            let account = match unread {
+                (0, 0) => String::new(),
+                (units, blocks) => format!(
+                    " unread_units={units} first_unread_unit={} unread_blocks={blocks} first_unread_lsn={} \
+                     disputed_units=0 disputed_blocks=0",
+                    first(u64::from(units), 1),
+                    first(blocks, lap + 1)
+                ),
+            };
             assert_eq!(
-                owner.open_reason().to_string(),
-                "LoadRefusal::Unreadable cause=Saved",
+                (owner.open_reason().to_string())
+                    .split(" second_reads=")
+                    .next(),
+                Some(&format!("LoadRefusal::Unreadable cause=Saved{account}")[..]),
                 "{name}"
             );
             assert_eq!(
@@ -2679,7 +2694,8 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an overlong suffix with one block unread",
             false,
             &inside,
-            "LoadRefusal::Unreadable cause=Saved",
+            "LoadRefusal::Unreadable cause=Saved unread_units=0 first_unread_unit=- unread_blocks=1 \
+             first_unread_lsn=2 disputed_units=0 disputed_blocks=0",
             2,
             Some(Held::Unread),
         ),
@@ -2687,7 +2703,8 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an overlong suffix with one checkpoint unit unread",
             false,
             &slot_unit,
-            "LoadRefusal::Unreadable cause=Saved",
+            "LoadRefusal::Unreadable cause=Saved unread_units=1 first_unread_unit=1 unread_blocks=0 \
+             first_unread_lsn=- disputed_units=0 disputed_blocks=0",
             2,
             Some(Held::Unread),
         ),
@@ -2736,7 +2753,12 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
                 panic!("{row}: the load reached Live");
             };
             let owner = owner(unbrought);
-            assert_eq!(owner.open_reason().to_string(), reason, "{row}");
+            let printed = owner.open_reason().to_string();
+            assert_eq!(
+                printed.split(" second_reads=").next(),
+                Some(reason),
+                "{row}"
+            );
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.cold_root, held.is_none(), "{row}: {warm:?}");
             let unread = match faults {

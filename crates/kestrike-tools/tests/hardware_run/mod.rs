@@ -617,3 +617,65 @@ fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_d
         "the digest behind the case is the second bytes'"
     );
 }
+
+/// `ends_with_no_mappings_file` runs the reset role with its observer's log at the default place
+/// and a stand-in that runs the shell text `then` while its case runs, each `{root}` of it read
+/// as the state's path; `then` leaves no regular file at the mappings path. The lane fails
+/// nothing for it: the role ends credited by the lane's own word, with no first failure, and the
+/// case records the digest of the file it started over, computed here from the case's own copy,
+/// its exit and a null digest behind its run. The judge credits no such receipt: its line names
+/// the first defect of the receipt's own values, the digest at the case's end, and the judge then
+/// reads no file of the run. The observer's log stands at its default place so that a lane which
+/// records the first digest again where its second read finds no file meets no other refusal and
+/// earns the judge's credit.
+fn ends_with_no_mappings_file(then: &str) {
+    let (mut state, reset, root) = reset_role();
+    let before = fs::read(state.at("mappings")).expect("the mappings file reads");
+    fs::write(state.at("plan.then"), then.replace("{root}", &root))
+        .expect("the stand-in's step is planned");
+    let observer = state.observer();
+    let ran = state.lane(reset.profile, &["--observer", &observer]);
+    let credited = format!("{}/owner: credited on platform row {ROW}\n", reset.profile);
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (0, credited.as_str()),
+        "{}",
+        ran.err
+    );
+    let section = ran.section();
+    assert_eq!(member(&section, "first_failure"), Value::Null);
+    let case = first_case(&section);
+    let Value::Object(mappings) = member(&case, "mappings") else {
+        panic!("the case records the mappings file it started over: {case:?}");
+    };
+    assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
+    assert_eq!(member(&case, "exit"), integer(0));
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert!(
+        !state.at("mappings").is_file(),
+        "no regular file stands at the mappings path"
+    );
+    let refused = format!(
+        "{}: not credited: role owner uncredited by its evidence: {} names a mappings file that \
+         has another digest at the case's end than before it, or none\n",
+        reset.profile, reset.case
+    );
+    let receipt = ran.receipt_path();
+    assert_eq!(state.judge(reset.profile, &[&receipt]), (1, refused));
+}
+
+/// The stand-in unlinks the mappings file while its case runs, so the lane's read behind the case
+/// finds no file at the path.
+#[test]
+fn a_mappings_file_removed_while_its_case_runs_ends_with_a_null_digest_the_judge_does_not_credit() {
+    ends_with_no_mappings_file("/usr/bin/unlink '{root}/mappings'\n");
+}
+
+/// The stand-in unlinks the mappings file while its case runs and makes a directory at its path,
+/// so the lane's read behind the case finds an entry there that is no regular file.
+#[test]
+fn a_directory_in_the_mappings_file_s_place_ends_with_a_null_digest_the_judge_does_not_credit() {
+    ends_with_no_mappings_file(
+        "/usr/bin/unlink '{root}/mappings' && /usr/bin/mkdir '{root}/mappings'\n",
+    );
+}

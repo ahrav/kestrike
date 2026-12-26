@@ -39,7 +39,8 @@
 //!   `handed` is the tenure a committed transfer intended, which enables its target's bump above the top and its
 //!   witness until that bump is acknowledged. The form holds a request, the world's or the
 //!   one a parked flip carries, by its target and volume: every request comes from `Retirement::new` for the active
-//!   role on the volume-state trigger, so its role, trigger and recovery flag are the same in every reached world.
+//!   role on the volume-state trigger, so its role, trigger and recovery flag are the same in every reached world,
+//!   and so is its issuing shard, since the model holds one shard.
 //! - `parked`: the parked write's kind, writer, expected version, the read its value comes from and the request it
 //!   carries, in the form. In an unplanted world the client computes the parked value from that read and kind; the
 //!   `unnamed-standby` plant computes it from the read and the writer. As
@@ -1138,6 +1139,7 @@ impl Model for Records {
                 seen.decision("Retirement::new");
                 let read = next.reconciler.read.as_ref().expect("enabled").value();
                 next.request = Retirement::new(
+                    shard(),
                     read.active,
                     Role::Active,
                     Target::of(read),

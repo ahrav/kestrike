@@ -1296,6 +1296,7 @@ fn the_first_rebuild_of_a_reopen_spaces_a_host_from_an_admission_that_its_log_le
     alarmed(&mut replaced, &mut world);
     world.later(1);
     assert_eq!(world.now_us, first[0].admitted_us + 3);
+    resumed_in_place(&mut world, &first[0], first[0].id);
 
     let next = [Command::Resume, handoff(&world, 5, 7)];
     let [(_, on_replaced), (mut gate, on_reopened)] =
@@ -1900,6 +1901,46 @@ fn a_halted_gate_fits_no_lower_host_cap_beside_a_finished_host_s_abandoned_resta
         replaced.fits(&bounds()),
         Err(Reason::HostCap),
         "two hosts stand in the flight, so the state fits no host cap of one"
+    );
+}
+
+#[test]
+fn the_first_rebuild_of_a_reopen_reads_its_log_ahead_to_one_row_past_the_bound() {
+    let (mut world, action, retry) = retried();
+    let other = world.records[&shard(5)];
+    let row = Action {
+        shard: (other.shard, other.generation, other.attempts),
+        ..retry
+    };
+    let mut replaced = Gate::new(bounds());
+    let both = replaced.rebuild([action, row], [], None, world.now_us);
+    assert_eq!(both, Ok(()));
+    alarmed(&mut replaced, &mut world);
+
+    let bound = 4 * MAX_HOSTS;
+    let last = std::iter::repeat_n(action, bound - 1).chain([row]);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let taken = gate.rebuild(last, [], None, world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&gate)),
+        (Ok(()), vec![action, row]),
+        "a row at the log's last place within the bound supplies the row the gate holds"
+    );
+
+    let mut read = 0;
+    let past = std::iter::repeat_n(action, 2 * bound).inspect(|_| read += 1);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let refused = gate.rebuild(past, [], None, world.now_us);
+    assert_eq!(
+        (refused, read, unreleased_rows(&gate)),
+        (Err(RebuildError::Length), bound + 1, vec![action, row]),
+        "a log past the bound is read to its first row past the bound, and the refusal ends no row"
+    );
+    let taken = gate.rebuild([action], [], None, world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&gate)),
+        (Ok(()), vec![action]),
+        "the rebuild behind the refusal is still the first, and ends the row its log leaves out"
     );
 }
 

@@ -2663,6 +2663,27 @@ fn a_witness_is_counted_without_overlap() {
     assert_eq!(count("", "a"), 0);
 }
 
+/// The reads take an observation from a transcript's line as the lane's relay takes it: a line
+/// that starts with `observe: ` states the rest, split at its first space into the name and the
+/// detail, and a rest without a space is the whole name with an empty detail. A reading that
+/// splits at each space cuts a detail of two words, one that strips the line takes the indented
+/// one, and one that looks for the words anywhere in the line takes the last.
+#[test]
+fn an_observation_is_read_from_a_line_as_the_relay_reads_it() {
+    let read = super::run_files::observation;
+    assert_eq!(
+        read("observe: mappings-selected abc"),
+        Some(("mappings-selected", "abc"))
+    );
+    assert_eq!(read("observe: name two words"), Some(("name", "two words")));
+    assert_eq!(read("observe: name"), Some(("name", "")));
+    assert_eq!(read("observe:  name"), Some(("", "name")));
+    assert_eq!(read("observe: "), Some(("", "")));
+    assert_eq!(read(" observe: name detail"), None);
+    assert_eq!(read("observe:name detail"), None);
+    assert_eq!(read("the case says observe: name detail"), None);
+}
+
 /// Under a scratch directory whose name holds an apostrophe, a backslash and a byte that is no UTF-8
 /// the paired profile credits beside its run's files, and with the owner's standard output
 /// transcript gone the judge writes the transcript's path by [`Text::repr`]: between double quotes,
@@ -2940,4 +2961,50 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
             "{cases}"
         );
     }
+}
+
+/// The reads ask the pass's own rule whether a case ends as a release, and a fault of that rule is
+/// a defect of the case. Over the paired owner's receipt with its run's files, the reads find no
+/// defect under the roles the manifest declares. With the owner's declared case stripped of its
+/// `inputs`, which the pass returns as a fault ahead of every read of a run's files, the reads
+/// leave the role uncredited by that fault's sentence. Reads that took a fault for no release
+/// would find no defect there.
+#[test]
+fn a_fault_of_the_release_rule_is_a_defect_of_the_reads() {
+    let mut written = Written::new();
+    let place = resolved(Path::new(&written.token("@receipt:paired-owner")));
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let profiles = object(member(object(&manifest), "profiles"));
+    let mut roles = object(member(object(member(profiles, "host-pair")), "roles")).clone();
+    let read = |roles: &Object| {
+        let found =
+            super::run_files::defect(&place, Some(section), Some(roles), &mut Default::default());
+        found.map(|defect| defect.to_string())
+    };
+    assert_eq!(
+        read(&roles),
+        None,
+        "the roles as the manifest declares them"
+    );
+    let Some(Value::Object(owner)) = roles.get_mut("owner") else {
+        panic!("the profile declares its owner")
+    };
+    let Some(Value::Array(cases)) = owner.get_mut("cases") else {
+        panic!("the owner declares its cases")
+    };
+    let [Value::Object(case)] = cases.as_mut_slice() else {
+        panic!("the owner declares one case")
+    };
+    assert!(
+        case.remove("inputs").is_some(),
+        "the case declares its inputs"
+    );
+    assert_eq!(
+        read(&roles),
+        Some(format!(
+            "role owner uncredited by its run's files: {OWNER_CASE} has a release that cannot be \
+             judged: the declared case holds no `inputs`"
+        ))
+    );
 }

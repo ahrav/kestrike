@@ -1,8 +1,10 @@
 # The promises of a block storage volume
 
-A block storage engine in this repository keeps each promise below.
+A block storage engine in this repository has to keep each promise below.
 
 The names S1 to S6, B1 to B7, D1 to D8 and V1 to V4 belong to this document. A record elsewhere writes the word ahead of the name, as `promise S1`. The four supplies that the cache takes from a device are other statements under the names S1 to S4, in `crates/kestrike/src/storage/device/acceptance.rs`, and a record writes one of those as `supply S1`.
+
+Four words of this document name things outside it. The panel is the body that approves a change of these promises. The campaign is the work that builds the engine. The approved text is this document as it stands on the main branch. The plugin is the tool that takes a property into a ledger from that text.
 
 A design that cannot keep one is dropped. How to keep them is open. A promise says what a user can rely on. If one turns out to demand a mechanism, that is a fault in its wording, and the panel may reword it as long as users lose nothing.
 
@@ -47,9 +49,9 @@ Terms. The plugin treats a limit or fault assumption missing from the approved t
 
 - A crash can come at any point, any number of times in a row, and during recovery. Every host crashing at once is a crash, so B1 covers it.
 - A logical block is 4 KiB and aligned. In a write of several blocks, each block is whole on its own.
-- One write is newer than another if it was submitted after the other was acknowledged. Writes that overlap in time may take either order.
+- One write is newer than another if it was submitted after the other was acknowledged. Writes that overlap in time may take either order. It is one order: the answer of every read, ahead of a crash and behind it, fits that order, and no recovery changes it.
 - Damage is wrong bytes or a read error from one 4 KiB block of a device at a time, the last record written included. An engine may claim more. A device write that was reported done and never landed, or landed at the wrong address, is outside B4, because one device may hold no evidence of it. With copies on other hosts it is covered by D5.
-- A device is proven stopped when a read of its state shows it can start no more transfers.
+- A device is proven stopped when a read of its state shows that every transfer it started has ended, that it can start no more, and that no write it accepted can still land.
 - A volume has one writer at a time.
 - A copy is any form of the data kept on another host, whole or coded in fragments.
 - Memory and processors are assumed to compute correctly. A fault there, before the engine has protected the data, is outside these promises.
