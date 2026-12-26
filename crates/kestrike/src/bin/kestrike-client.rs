@@ -278,11 +278,12 @@
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
 //! (another holder has the state directory's lock: a start of this client
-//! that has not exited, or another `check` that runs at that moment), `check:count` (the
+//! that has not exited, or another `check` that runs at that moment),
+//! `check:release` (a whole `end` record names the stage its release held
+//! at, whatever the host's count reads), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
-//! host's count differs from the first), `check:release` (the release
-//! held), `check:start` (the start did not meet its own rule, the arena's
+//! host's count differs from the first), `check:start` (the start did not meet its own rule, the arena's
 //! backing pages among its facts). It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
@@ -528,8 +529,8 @@
 //! the first of its reasons, listed above, that then holds:
 //! `check:running` while another holder has the lock, `check:record`
 //! where no whole `end` record stands, as behind a park that published
-//! none, and `check:release` only where no reason ahead of it is the
-//! answer. A start that proved its port's stop, and one that did not
+//! none, and `check:release` where the whole `end` record names a held
+//! stage, whatever the host's count reads then. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
 //! function. Where the release of such a start held, it ends at 1 and
 //! `held` names the stage; else its word's own criterion and the record's

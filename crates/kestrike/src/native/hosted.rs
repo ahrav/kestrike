@@ -91,7 +91,10 @@
 //!   host's count, read
 //!   behind the end record, equals the recorded first count and the end
 //!   record reads a release that ran to its end behind a start that met
-//!   its own rule with the host's count as its third. `check` tries the
+//!   its own rule with the host's count as its third. A whole end record
+//!   whose release held answers `check:release` ahead of every reason that
+//!   reads the host's count, so no unread or unequal count answers in the
+//!   place of a held release. `check` tries the
 //!   lock once and answers at once, so its `check:running` names any
 //!   holder: a start that has not exited, or another `check` that runs at
 //!   that moment. A monitor runs one `check` at a time for one state
@@ -2509,7 +2512,10 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// pages the environment holds to the process's exit are back by then,
 /// so a start whose own third count fell short of them can read `ok` true
 /// here while its own status and record read otherwise. `reason_code`
-/// names the first of these that fails.
+/// names the first of these that fails, with one fact ahead of its place: a
+/// whole end record whose release held answers `check:release` whatever the
+/// host's count reads, an unread count among them, since that fact is the
+/// record's alone.
 /// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 /// After process exit, `check` compares the host's count with the first count.
 /// `state` is the state directory the step holds the lock of, with the
@@ -2534,6 +2540,13 @@ pub(crate) fn check(
     let host = counts();
     let (code, cause) = match (&end, &host) {
         (Err(refused), _) => (Some(*refused), None),
+        // STATUS: a release that held is the record's own fact and the one answer that leaves a stop unresolved, so it stands ahead of every reason that reads the host's count: a count that is unread or unequal, as another user of hugepages leaves it, answers for no held release.
+        (Ok(Ok(end)), _) if end.held != "none" => {
+            let (held, rest) = clipped(&end.held, SHOWN);
+            let held = held.escape_debug();
+            let cause = format!("{}: the release held at {held}{rest}", judged(end));
+            (Some("check:release"), Some(cause))
+        }
         (Ok(end), None) => {
             let read = end.as_ref().map_or_else(String::clone, judged);
             let cause =
@@ -2575,14 +2588,6 @@ fn compared(end: &End, host: &Free) -> (Option<&'static str>, String) {
                 counted(Some(first))
             ),
         ),
-        Some(_) if end.held != "none" => {
-            let (held, rest) = clipped(&end.held, SHOWN);
-            let held = held.escape_debug();
-            (
-                Some("check:release"),
-                format!("the release held at {held}{rest}"),
-            )
-        }
         Some(_) => match end.unmet_with(Some(host)) {
             Some(unmet) => (
                 Some("check:start"),

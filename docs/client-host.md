@@ -149,9 +149,9 @@ ran.
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
-| `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
-| `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
-| `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
+| `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). `check` gives this answer for every whole `end` record that names a held stage, whatever the host's counts read. |
+| `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. |
+| `check:first ...`, `check:unequal ...` | Read the fact the line names. The record's release ran to its end: a release that held reads `check:release`. |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |

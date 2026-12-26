@@ -645,8 +645,8 @@ fn lowered(count: &str) -> Option<String> {
 /// arena's stage can have taken one, the same record reads a start that
 /// did not meet its rule. A first count that differs from the host's makes it false with
 /// its reason, and the record that lost its last line feed alone is no
-/// record. A host that shows no readable count answers every record
-/// with `check:count`, and a state directory that is absent or that
+/// record. A host that shows no readable count answers the directory
+/// with no record with `check:count`, and a state directory that is absent or that
 /// another user can write answers `check:state`.
 #[test]
 fn check_prints_one_result_line_and_exits_zero() {
@@ -771,10 +771,14 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
     );
     let (line, said) = check_of(&dir);
     let release = "kestrike-client: check:release: the end record names run=0f8fad5b-d9cb-469f-a165-70867728950b word=serve ok=false (the release held): the release held at PortStop\n";
-    match line == result(false, "\"check:release\"") {
-        true => assert_eq!(said, release),
-        false => assert_eq!(line, moved, "{said}"),
-    }
+    // A held release is the record's own fact, so the answer holds whatever the host's count reads at the child's read.
+    assert_eq!(line, result(false, "\"check:release\""));
+    assert_eq!(said, release);
+    // The same hold beside a first count the host's count cannot equal: a form that compares the counts first answers `check:unequal` here.
+    end_record(&end, ("serve", B), [other, other, other], "PortStop", false);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:release\""));
+    assert_eq!(said, release);
     // A start refused before it takes its locks preserves the end record, so `check` names `run=0f8fad5b-d9cb-469f-a165-70867728950c` on stderr.
     let met = second != host;
     end_record(&end, ("serve", C), [&host, &second, &host], "none", met);

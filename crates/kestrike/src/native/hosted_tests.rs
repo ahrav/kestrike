@@ -2363,7 +2363,8 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 /// count and the end record, the host's count equals the recorded first
 /// count, the record reads a release that ran to its end, and the start
 /// met its own rule with the host's count as its third; `reason_code`
-/// names the first of these that fails.
+/// names the first of these that fails, and a release that held ahead of
+/// every reason that reads the host's count.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2601,13 +2602,10 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             (Some(QUIET), 1),
             "the stopped function, cleared once more"
         );
-        assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
-        let unequal = line(&held, free(9));
-        assert_eq!(
-            unequal,
-            result(false, "\"check:unequal\""),
-            "the count first"
-        );
+        // The hold is the record's own fact: no count of the host's, equal, unequal or unread, answers in its place. A form that compares the counts first answers `check:unequal` and `check:count` here.
+        for host in [free(10), free(9), None] {
+            assert_eq!(line(&held, host), result(false, "\"check:release\""));
+        }
         let _ = std::fs::remove_dir_all(&held);
 
         let unread = no_share(None, free(6), free(10));
@@ -2861,6 +2859,9 @@ fn check_states_the_cause_of_each_reason_code_it_decides() {
         "check:release: the end record names run={RUN} word=serve ok=false (the release held): the release held at Undo"
     );
     stated(&served, free(10), &release);
+    // The stage is named whatever the host's count reads: an unequal count and an unread one give the same line.
+    stated(&served, free(9), &release);
+    stated(&served, None, &release);
     let stage = format!("{}\t{}", "h".repeat(10), "h".repeat(60));
     let long_held = other("held=none", &format!("held={stage}")).replace("ok=true", "ok=false");
     std::fs::write(&end, long_held).unwrap();
