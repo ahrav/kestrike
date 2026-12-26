@@ -25,6 +25,7 @@ mod replace;
 mod replace_displaced;
 mod retention;
 mod returned_owner;
+mod rising_counts;
 mod silent;
 mod single_reach;
 mod slot_host;

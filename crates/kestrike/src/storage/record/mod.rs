@@ -40,6 +40,8 @@ mod inspect;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_chunk_len_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_offset_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_read_error_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_tests;
@@ -56,6 +58,10 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod layout_total_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod opened;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod opened_tests;
 mod predicate;
 #[cfg(test)]
 mod predicate_tests;
@@ -63,6 +69,10 @@ mod predicate_tests;
 mod scan_fuzz_tests;
 #[cfg(test)]
 mod sealed_header_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod stream;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod stream_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod vector_tests;
 mod window;
@@ -86,4 +96,8 @@ pub use inspect::{Finding, Image, Report, Verdict, Window, WindowError, inspect}
 pub(crate) use layout::RecordPricer;
 pub use layout::{RecordConfig, RecordConfigError, RecordLayout, ValidRecordConfig};
 pub(crate) use layout::{first_window_end, header_bytes};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use opened::{Differs, Identity, Opened, Sha256Value, Stated};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use stream::{Node, Target, Withheld, withheld};
 pub(crate) use window::window_crc;
