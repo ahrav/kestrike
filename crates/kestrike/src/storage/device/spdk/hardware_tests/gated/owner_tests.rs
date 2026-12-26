@@ -560,7 +560,10 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(first.ended, None);
     assert_eq!((rig.stops, drivers.get(), rig.attached()), (1, 1, false));
     let (start, open) = at_open.borrow()[0].clone();
-    assert_eq!(start["first_publish"]["cause"], "time-ceiling");
+    assert_eq!(
+        start["first_publish"]["cause"], "cold-open",
+        "the word of a start whose store named no checkpoint"
+    );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
         (&"cold".into(), &"opened fresh".into())
@@ -601,7 +604,10 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
     );
-    assert!(start["first_publish"].is_object());
+    assert_eq!(
+        start["first_publish"]["cause"], "time-ceiling",
+        "the word of a start that loaded a named checkpoint"
+    );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
         (&"warm".into(), &"opened warm".into())
@@ -807,6 +813,43 @@ fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once(
         (&"refused".into(), &tenured.code.clone().into())
     );
     assert_eq!(shard_record(&setup).checkpoint, None);
+}
+
+/// A restart over a shard record that names no checkpoint seeds nothing and opens cold, and its start's record
+/// states the open as the cause of its first Publish: the word follows the record's `checkpoint_named` and not
+/// what the start seeded.
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first_publish_s_cause() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let run = Run {
+        stopped: true,
+        ..Run::of(1)
+    };
+    let first = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert_eq!(
+        (first.open, &first.stopped),
+        (Opened::Refused, &Stopped::Clean),
+        "{first:?}"
+    );
+    assert_eq!(shard_record(&setup).checkpoint, None);
+
+    let second = tenured_by(&mut rig, &mut doubled, &setup, Run::of(2));
+    assert_eq!(
+        (second.open, second.code.as_str(), &second.stopped),
+        (Opened::Cold, "opened cold", &Stopped::Clean),
+        "{second:?}"
+    );
+    let start = record(&setup, "cell-gated.2");
+    assert_eq!(
+        (&start["checkpoint_named"], &start["seeded"]),
+        (&false.into(), &serde_json::json!([])),
+        "{start}"
+    );
+    assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
+    assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
 }
 
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
@@ -1063,12 +1106,20 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
 
-    let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
-    let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
-                  Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+    let opens = "\n    let connect = |built: Option<&crate::bind::NvmeBinding>| {\n";
+    let connect = body(owner, opens, "\n    };\n");
+    let handed = "None=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
+                  started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
+                  Ok((capped,_))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
-    assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
+    // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
+    // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
+    let restarted = "letrestart=held.ok().zip(restarting.get()).zip(built);letstarted=matchrestart{\
+                     Some(((record,reach),entry))=>{letheld=(record,reach,entry);letstarted=\
+                     (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
+    assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 2, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
@@ -1103,13 +1154,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
     let (mut starts, mut forwards) = (0, 0);
+    let (mut restarts, mut inner_restarts) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
         let text = tokens(source).concat();
         starts += text.matches("fngated(").count();
         forwards += text.matches(forward).count();
+        restarts += text.matches("fnrestart(").count();
+        inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
     }
+    assert_eq!(
+        (restarts, inner_restarts),
+        (5, 3),
+        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+         inner adapter's"
+    );
     assert_eq!(
         (starts, forwards),
         (5, 3),
@@ -1124,6 +1184,19 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
                    rig.start_gated()}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
+    let restart = "rig.restart_gated(held).map(|disk|(disk,Attacher::Restart))";
+    assert_eq!(direct.matches(restart).count(), 1, "{direct}");
+    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
+    let attach = "letstarted=self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,\
+                  |host,lock,registration,config,_,limits|{\
+                  SpdkDisk::attach_single_restart(&host.0,&lock.0,registration,config,held,limits,)";
+    assert_eq!(
+        kinds.matches(attach).count(),
+        1,
+        "the device rig's restart attach"
+    );
+    assert_eq!(kinds.matches("attach_single_restart(").count(), 1);
+    assert_eq!(kinds.matches(".start_by(").count(), 1);
 
     let start = body(
         device,
@@ -2293,7 +2366,7 @@ fn clock_ended(setup: &Setup, rig: &Sim<'_>, tenured: &Tenured, what: &str) -> b
     let start = record(setup, "cell-gated.1");
     let first = &start["first_publish"];
     assert!(
-        first.is_null() || first["cause"] == "time-ceiling",
+        first.is_null() || first["cause"] == "cold-open",
         "{what}: {start}"
     );
     let turn = &first["turn_us"];
@@ -4388,7 +4461,7 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
     let named = shard_record(&setup).checkpoint.expect("a named checkpoint");
     let start = record(&setup, "cell-gated.1");
     let first = &start["first_publish"];
-    assert_eq!(first["cause"], "time-ceiling", "{start}");
+    assert_eq!(first["cause"], "cold-open", "{start}");
     assert!(
         first["turn_us"].as_u64().is_some_and(|turn| turn > 0),
         "{start}"
@@ -5427,7 +5500,7 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     let start = record(&setup, "cell-gated.1");
     assert_eq!(
         start["first_publish"],
-        serde_json::json!({"cause": "time-ceiling", "turn_us": null})
+        serde_json::json!({"cause": "cold-open", "turn_us": null})
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
 
