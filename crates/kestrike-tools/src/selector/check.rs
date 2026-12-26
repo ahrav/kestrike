@@ -1106,13 +1106,18 @@ fn measure_setters(
             Some(bytes) => {
                 let mut joined = Vec::with_capacity(bytes.len());
                 let mut at = 0;
-                while let Some(&byte) = bytes.get(at) {
-                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
-                        at += 2;
-                    } else {
-                        joined.push(byte);
-                        at += 1;
-                    }
+                // One carriage return directly ahead of a line feed is part of that line's end, as a
+                // checkout that converts line endings writes it. Any other is a byte of its line.
+                while let Some(rest @ [byte, ..]) = bytes.get(at..) {
+                    at += match rest {
+                        [b'\\', b'\n', ..] => 2,
+                        [b'\\', b'\r', b'\n', ..] => 3,
+                        [b'\r', b'\n', ..] => 1,
+                        _ => {
+                            joined.push(*byte);
+                            1
+                        }
+                    };
                 }
                 joined.split(|&byte| byte == b'\n').any(|line| {
                     line.windows(name.len()).any(|part| part == name.as_bytes())
