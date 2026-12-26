@@ -75,7 +75,7 @@
 //!   that time), since a surplus page leaves the free count where it was.
 //!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) is the drop across the environment's stage, which the rule takes for the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay.
 //!   The arena's stage maps the validated configuration's backing and populates every page of it, in pages of the words' size, so the first count less the arena count is the backing pages for that size and nothing for every other size; the end record holds the size as `page` and the pages as `backing`.
-//!   One count stands between the view's drop and the arena's release: it shows the pages still out with every release step run but the arena's unmap, so a deficit that `check` reports behind the exit can be told to the stage that held the page: that reading less the second count is what the release steps ahead of the unmap returned, and the third count less that reading is what came back from the unmap on.
+//!   One count stands between the view's drop and the arena's release: it shows the pages still out with every release step run but the arena's unmap, so a deficit that `check` reports behind the exit can be told to the stage that held the page: that reading less the second count, where the start asked for one, is what the release steps ahead of the unmap returned, and the third count less that reading is what came back from the unmap on.
 //!   That reading is one observation and no bound: no status, no verdict and no `check` reads it, an unread or unasked reading changes none, and the rule still cannot tell a page the environment keeps from another stage's page within that share.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
@@ -144,7 +144,10 @@
 //!   its last pair, so a record cut at a pair's end holds none, and one
 //!   cut inside a pair, its last line feed alone included, does not end
 //!   as the writer ends it: each reads as no
-//!   record. No step judges the stages' times, which are for the record's
+//!   record. One record the writer does not make is taken: an end record
+//!   that holds neither key of the reading ahead of the arena's release,
+//!   which a writer of this format that makes no such reading leaves, and
+//!   which reads as unasked; one that holds both keys is none. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
 //!   mode, on the descriptor its bytes are read from, and the inventory
 //!   it decodes to is held to a client's: it records the client's network
@@ -1468,16 +1471,13 @@ impl End {
             value.parse::<bool>().map_err(|_| spelled(key, value))
         };
         // RECORDS: the writer writes the reading under one of its two keys. A record of this format may hold neither, as a program that makes no such reading writes it, and reads as a start that made none.
-        let reading = |key: &'static str| pairs.get(key).map(|value| (key, value.as_str()));
-        let viewed = || match (reading("view"), reading("noview")) {
-            (Some(_), Some(_)) => {
+        let viewed = || match (pairs.contains_key("view"), pairs.contains_key("noview")) {
+            (true, true) => {
                 Err("holds view and noview, where the writer writes one of the two".to_owned())
             }
-            (None | Some((_, "unasked")), None) => Ok(None),
-            (Some((key, value)), None) | (None, Some((key, value))) => {
-                let count = count_of(value).ok_or_else(|| spelled(key, value))?;
-                Ok(Some((key == "view", count)))
-            }
+            (true, false) => Ok(asked("view")?.map(|count| (true, count))),
+            (false, true) => Ok(Some((false, count("noview")?))),
+            (false, false) => Ok(None),
         };
         let (size, word, run) = (text("page")?, text("word")?, text("run")?);
         let page = page_of(size).ok_or_else(|| spelled("page", size))?;
@@ -1607,7 +1607,7 @@ impl Observer for Probe {
         second_count(&self.seen, &self.counts);
     }
 
-    /// COUNTS: one read behind the view's drop and ahead of the arena's unmap, kept with whether the start made a view. The teardown watchdog has ended, and SIGNAL holds: the read writes no line.
+    /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
     fn ahead_of_arena_release(&mut self, view: bool) {
         let read = count(&self.counts);
         shared(&self.seen).view = Some((view, read));

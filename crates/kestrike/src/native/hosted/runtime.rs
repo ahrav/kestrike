@@ -426,7 +426,7 @@ pub(crate) trait Observer {
     /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told.
     fn release_begins(&mut self) {}
 
-    /// Between the bring-up's finish and the arena's release, with every release stage run but the arena's and the teardown watchdog ended: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it.
+    /// Between the bring-up's finish and the arena's release, with every release stage of the start run but the arena's and the teardown watchdog ended, or, where the environment's stage refused, behind no finish and no watchdog: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it.
     fn ahead_of_arena_release(&mut self, _view: bool) {}
 
     /// Behind the release, with the environment's native log where the stages kept it for their caller.

@@ -1169,9 +1169,7 @@ impl<P: Platform> Stages<P> for Native {
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
 /// claim that unwinds does so ahead of the start's reservation, with nothing
-/// acquired. A caller's `ahead_of_arena_release` that unwinds does so
-/// behind every release stage but the arena's: the arena stays mapped, the
-/// reservation is kept and no result returns. A started port stops as
+/// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
@@ -1184,7 +1182,10 @@ impl<P: Platform> Stages<P> for Native {
 /// kernel refused, and a refused environment configuration behind which
 /// the arena's release held. A caller's
 /// stop or detach that unwinds ends the release there: the stages ahead of
-/// it ran, and no later stage runs. A caller that outlives an unwind keeps
+/// it ran, and no later stage runs. A caller's `ahead_of_arena_release`
+/// that unwinds does so behind every release stage of the start but the
+/// arena's: the arena stays mapped, the reservation is kept and no result
+/// returns. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
 /// life of the process, as behind a held release.
 ///

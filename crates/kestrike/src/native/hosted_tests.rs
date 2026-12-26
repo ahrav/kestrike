@@ -903,16 +903,8 @@ fn reads_one_count_between_the_view_s_drop_and_the_arena_s_release(plant: Option
     let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, true);
     let end = record(&state, "end");
     let _ = std::fs::remove_dir_all(&state);
-    let places = [
-        (0, 0),
-        (1, 0),
-        (2, 0),
-        (UPS, 0),
-        (UPS, DOWNS - 1),
-        (UPS, DOWNS),
-    ];
     assert_eq!(
-        shown.reads, places,
+        shown.reads, SERVED_READS,
         "the reading stands where every release step is recorded but the arena's"
     );
     assert!(shown.ok && shown.reported);
@@ -1064,8 +1056,12 @@ fn a_start_that_made_no_view_records_its_reading_as_noview() {
         let script = (Some(fail), None);
         let shown = run_given(scene, "start-fail", &state, UNROUTED, script, counts, true);
         let end = record(&state, "end");
+        // The reader takes the record: `check` judges the start by its rule, as it does a start whose record holds `view`.
+        let judged = check(Ok((&held(&state), trusted())), &mut || free(10)).0;
         let _ = std::fs::remove_dir_all(&state);
         assert!(!shown.ok, "{fail:?}");
+        let unmet = "\"reason_code\": \"check:start\"";
+        assert!(judged.contains(unmet), "{fail:?}: {judged}");
         let [.., reading, third] = shown.reads[..] else {
             panic!("{fail:?}: the start read its counts: {:?}", shown.reads);
         };
@@ -1102,6 +1098,74 @@ fn a_start_that_made_no_view_records_its_reading_as_noview() {
     assert!(!keys.contains(&"noview"), "{keys:?}");
     let facts = ["failed", "view"].map(|key| value(&end, key));
     assert_eq!(facts, ["Arena", "unasked"]);
+}
+
+/// A reading the host did not give changes no verdict: a `serve` whose
+/// count between its view's drop and its arena's release is unreadable
+/// ends by its rule for 0, its end record holds `view` as `unread`, and
+/// `check` reads that record as it reads one that holds a count.
+///
+/// The case rejects a rule that counts the reading among the counts a
+/// start must have read, and a reader that refuses an unread reading.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_reading_the_host_did_not_give_changes_no_verdict() {
+    let state = scratch("view-unread");
+    let counts = [free(10), free(9), free(9), free(6), None, free(10)];
+    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+    let end = record(&state, "end");
+    let judged = check(Ok((&held(&state), trusted())), &mut || free(10)).0;
+    let _ = std::fs::remove_dir_all(&state);
+    assert!(shown.ok && shown.reported, "{:?}", shown.said);
+    assert_eq!(
+        ["view", "ok"].map(|key| value(&end, key)),
+        ["unread", "true"]
+    );
+    assert!(judged.contains("\"ok\": true"), "{judged}");
+}
+
+/// A reader takes the reading only as the writer writes it: the end record
+/// of a served start with `noview` beside its `view`, with `noview` as
+/// `unasked` in its place, or with a reading spelled another way, is no
+/// record to `check`. The control: the record as the start wrote it.
+///
+/// The case rejects a reader that takes a record with both keys, and one
+/// that takes a reading the writer cannot have written.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_end_record_holds_its_reading_only_as_the_writer_writes_it() {
+    let state = scratch("view-unmade");
+    let counts = no_share(free(10), free(6), free(10));
+    assert!(run_start("serve", &state, ROUTED, (None, None), &counts, true).ok);
+    let whole = std::fs::read_to_string(state.join("end")).unwrap();
+    let judged = |text: &str| {
+        std::fs::write(state.join("end"), text).unwrap();
+        check(Ok((&held(&state), trusted())), &mut || free(10)).0
+    };
+    let view = "view=2048kB:9,1048576kB:0\n";
+    let rows = [
+        ("both keys", format!("{view}noview=2048kB:9,1048576kB:0\n")),
+        ("noview as unasked", "noview=unasked\n".to_owned()),
+        ("a reading that is no count", "view=some\n".to_owned()),
+    ];
+    let lines = rows.map(|(what, pair)| {
+        let changed = whole.replacen(view, &pair, 1);
+        assert_ne!(changed, whole, "{what}");
+        (what, judged(&changed))
+    });
+    let control = judged(&whole);
+    let _ = std::fs::remove_dir_all(&state);
+    assert!(control.contains("\"ok\": true"), "{control}");
+    for (what, line) in lines {
+        let unmade = "\"reason_code\": \"check:record\"";
+        assert!(line.contains(unmade), "{what}: {line}");
+    }
 }
 
 /// The ready record names its run to a `stop` only as the `serve` published it. The record of a scripted
