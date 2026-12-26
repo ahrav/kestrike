@@ -806,7 +806,8 @@ fn link_start(
                 let refused = StartError::stage(stage, cause, release, Vec::new());
                 tell.send(Err(refused));
             }
-            // Behind the body's run a cutting transport over the end, under a gate of its own, and a loan over that transport each give the end's draws, the frames the case's gate cut among them.
+            // Behind the body's run the body's own cutting transport gives its end's draws, the frames its gate cut among them. A second one over the end, under a gate of its own so that no counter of the case's gate moves, and a loan over it hold that count through calls that draw none.
+            assert_eq!(cutting.rx_drawn(), cutting.end.rx_drawn());
             let (drawn, quiet) = (end.rx_drawn(), Gate::default());
             let mut cutting = Cutting {
                 end: &mut end,
