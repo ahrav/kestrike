@@ -4257,19 +4257,19 @@ fn tight_sweep(shape: Shape) -> Swept {
 fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
     let same = made((tight, tight), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("one pair", &same);
-    assert_eq!((warm_cuts(&same), same.cuts), (31, 31), "one pair");
+    assert_eq!((warm_cuts(&same), same.cuts), (32, 32), "one pair");
     let rekeyed = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("another pair", &rekeyed);
     assert_eq!(
         (warm_cuts(&rekeyed), rekeyed.cuts),
-        (31, 31),
+        (32, 32),
         "another pair"
     );
     let writing = |row: &&Row| row.waiting.contains("slot1.unit");
     let writing: Vec<u64> = (rekeyed.rows.iter().filter(writing))
         .map(|row| row.round)
         .collect();
-    assert_eq!(writing, [26, 32], "premise: cuts inside a checkpoint write");
+    assert_eq!(writing, [26, 33], "premise: cuts inside a checkpoint write");
 }
 
 #[test]
@@ -4290,7 +4290,7 @@ fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a
     ] {
         let returned = made((tight_third, tight_rekeyed), wrote, || tight_sweep(shape));
         unmarked(what, &returned);
-        assert_eq!((warm_cuts(&returned), returned.cuts), (31, 31), "{what}");
+        assert_eq!((warm_cuts(&returned), returned.cuts), (32, 32), "{what}");
         let publications = "publications 1";
         assert!(
             returned.lines[0].contains(publications),
@@ -4308,10 +4308,10 @@ fn a_tenure_of_this_build_over_a_slot_that_states_no_pair_holds_only_ahead_of_th
     });
     let failure = failure_of("an earlier build's slot", &adopted);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&adopted), [33, 34, 35, 36], "{failure}");
+    assert_eq!(held_rounds(&adopted), [35, 36, 37, 38], "{failure}");
     assert_eq!(
         (marked_cuts(&adopted), warm_cuts(&adopted), adopted.cuts),
-        (4, 27, 31),
+        (4, 28, 32),
         "{failure}"
     );
 }
@@ -4324,7 +4324,7 @@ fn a_takeover_under_the_same_limits_and_another_index_key_pair_opens_warm_at_eve
     };
     let taken = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(shape));
     unmarked("the standby's pair", &taken);
-    assert_eq!((warm_cuts(&taken), taken.cuts), (31, 31));
+    assert_eq!((warm_cuts(&taken), taken.cuts), (32, 32));
 }
 
 #[test]
@@ -4336,7 +4336,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     let failure = failure_of("no stated pair", &unstated);
     let holds = held_cuts(&unstated);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&unstated), Vec::from_iter(33..=45), "{failure}");
+    assert_eq!(held_rounds(&unstated), Vec::from_iter(35..=44), "{failure}");
     assert_eq!(
         (
             holds,
@@ -4344,7 +4344,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
             warm_cuts(&unstated),
             unstated.cuts
         ),
-        (13, 13, 18, 31),
+        (10, 10, 22, 32),
         "{failure}"
     );
 }
@@ -4378,7 +4378,7 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
             warm_cuts(&own),
             own.cuts
         ),
-        (13, 13, 18, 31),
+        (10, 10, 22, 32),
         "{failure}"
     );
 }

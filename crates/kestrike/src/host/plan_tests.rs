@@ -1214,12 +1214,14 @@ struct Stepping {
     view_us: u64,
     period_only: bool,
     store_us: u64,
+    load_after: u64,
 }
 
 const LAB: Stepping = Stepping {
     view_us: 50_000,
     period_only: false,
     store_us: 0,
+    load_after: 0,
 };
 
 fn tenure_under(
@@ -2242,7 +2244,10 @@ fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64, Optio
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        let began = *began.get_or_insert(rounds);
+        let began = *began.get_or_insert(rounds + stepping.load_after);
+        if rounds < began {
+            return;
+        }
         let each = (&object[..], keys.min(8), rounds - began);
         let (more, fewer) = put_each(round, &mut uploads, &mut sent, each);
         if fewer > 0 && ahead.is_none() {
@@ -2310,11 +2315,33 @@ fn under_a_store_of_ten_milliseconds_a_client_s_puts_are_each_published_at_a_vie
     let stepping = Stepping {
         view_us: 500_000,
         store_us: 10_000,
+        load_after: 2_000,
         ..LAB
     };
     let (published, refused, _) = loaded(&lab().0, 1, stepping);
     assert_eq!(refused, 0, "{published} published");
     assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuses_fewer_than_one_put_in_20()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
+    assert_eq!(
+        ahead,
+        Some(512),
+        "{refused} refused: the load starts at the open, and the first view period ends as the head stands within \
+         the margin of the reserved end, so the view holds the lane ahead of the step"
+    );
+    assert!(
+        refused >= 1 && refused * 20 <= published,
+        "{refused} refused beside {published} published"
+    );
 }
 
 #[test]
