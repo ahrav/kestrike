@@ -11777,31 +11777,62 @@ fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_f
     }
 }
 
-/// The watcher takes the fill's word for a record that it relays and for nothing else: a turn that finds no record
-/// leaves the word open, so an error of a call can still close it ahead of a record that comes later.
+/// `last_turn` gives the watcher of start 1 under `SESSION` one turn that is its last, with a whole request written
+/// and ask 1 published. It returns what the watcher returned, what it wrote and whether it left `word` open.
+fn last_turn(
+    cycle: &Cycle,
+    instant: Instant,
+    word: &std::sync::OnceLock<Word>,
+    (limit, now): (Option<u64>, Shared<'_>),
+) -> (Result<bool, String>, String, bool) {
+    let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+    let mut out = Vec::new();
+    let relayed = watched(
+        (cycle.dir(), cycle.base(), 1),
+        (instant, Some(SESSION), cycle.exercise.keys),
+        (&asked, &raised),
+        (&raised, word),
+        (&Mutex::new(limit), now),
+        &mut out,
+    );
+    let open = word.get().is_none();
+    (relayed, String::from_utf8(out).unwrap(), open)
+}
+
+/// The record that fits a fill at `instant` under `SESSION`: a held instant's record names its word, and the record
+/// beside `streaming` answers ask 1.
+fn fitting(instant: Instant, ranges: &[[u64; 2]]) -> Record {
+    match instant.held() {
+        true => held_record(instant.word(), (1, 0), ranges),
+        false => {
+            let mut record = held_record(super::instants::ASKED, (0, 0), ranges);
+            record.ask = Some(1);
+            record
+        }
+    }
+}
+
+/// The watcher takes the fill's word where it is about to write its lines and not before: a turn that finds no
+/// record leaves the word open, so an error of a call can still close it ahead of a record that comes later.
 #[test]
 fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relays_a_record_takes_it()
  {
     let cycle = Cycle::new();
-    let (instant, dir) = (Instant::PayloadWrite, cycle.dir());
-    let (asked, sent, done) = (
-        AtomicU64::new(0),
-        AtomicBool::new(true),
-        AtomicBool::new(true),
+    let (instant, word) = (Instant::PayloadWrite, std::sync::OnceLock::new());
+    let turn = || last_turn(&cycle, instant, &word, (None, &clock_us));
+    assert_eq!(turn(), (Ok(false), String::new(), true), "no record stands");
+    let (name, record) = (record_name("instant", 1), fitting(instant, &[]));
+    state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
+    let (relayed, out, open) = turn();
+    assert_eq!((relayed, open), (Ok(true), false), "the record stands");
+    assert!(
+        out.ends_with(&format!("\nINSTANT {}\n", instant.word())),
+        "{out}"
     );
-    let (word, limit) = (std::sync::OnceLock::new(), Mutex::new(None));
-    let last_turn = || {
-        let mut out = Vec::new();
-        let (asks, ends) = ((&asked, &sent), (&done, &word));
-        let of = (instant, Some(SESSION));
-        let at = (dir, cycle.base(), 1);
-        let relayed = watched(at, of, asks, ends, (&limit, &clock_us), &mut out);
-        (relayed, out.is_empty(), word.get().is_none())
-    };
-    assert_eq!(last_turn(), (Ok(false), true, true), "no record stands");
-    let record = held_record(instant.word(), (1, 0), &[]);
-    state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
-    assert_eq!(last_turn(), (Ok(true), false, false), "the record stands");
+    assert!(
+        matches!(word.get(), Some(Word::Taken)),
+        "the watcher's take"
+    );
 }
 
 /// The watcher relays a record that it read inside the limit of the fill's wait and none that it read at the limit
@@ -11820,43 +11851,70 @@ fn a_watcher_relays_a_record_read_a_microsecond_inside_the_limit_of_the_fill_s_w
         (None, false),
     ];
     for instant in [Instant::PayloadWrite, Instant::Streaming] {
+        let cycle = Cycle::new();
+        let (dir, name) = (cycle.dir(), record_name("instant", 1));
+        let (entry, record) = (dir.join(&name), fitting(instant, &[]));
         for (reading, relays) in readings {
-            let cycle = Cycle::new();
-            let dir = cycle.dir();
-            // A held instant's record names its word, and the record beside `streaming` answers ask 1.
-            let mut record = match instant.held() {
-                true => held_record(instant.word(), (1, 0), &[]),
-                false => held_record(super::instants::ASKED, (0, 0), &[]),
-            };
-            record.ask = (!instant.held()).then_some(1);
-            let name = record_name("instant", 1);
             state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            let entry = dir.join(name);
             let now = || {
                 std::fs::remove_file(&entry).unwrap();
                 reading
             };
-            let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
-            let (word, limit) = (std::sync::OnceLock::new(), Mutex::new(Some(LIMIT)));
-            let mut out = Vec::new();
-            let relayed = watched(
-                (dir, cycle.base(), 1),
-                (instant, Some(SESSION)),
-                (&asked, &raised),
-                (&raised, &word),
-                (&limit, &now),
-                &mut out,
-            );
+            let word = std::sync::OnceLock::new();
+            let (relayed, out, open) = last_turn(&cycle, instant, &word, (Some(LIMIT), &now));
             assert_eq!(
-                (
-                    relayed,
-                    out.is_empty(),
-                    word.get().is_none(),
-                    entry.exists()
-                ),
+                (relayed, out.is_empty(), open, entry.exists()),
                 (Ok(relays), !relays, !relays, false),
                 "{instant:?}, {reading:?}: the clock's reading behind the record, against a limit of {LIMIT}"
             );
+        }
+    }
+}
+
+/// The watcher refuses a record that fits its fill and that no owner writes: a hold that counts one acknowledged act
+/// fewer than half of the keys, behind which an owner arms its watch, and a streaming answer that names a range,
+/// which an armed watch alone takes. It ends with an error, prints no line and leaves the word open. The same hold
+/// at half of the keys and the same answer with no range are relayed.
+#[test]
+fn a_watcher_refuses_a_hold_behind_fewer_acts_than_half_of_the_keys_and_a_streaming_answer_that_names_a_range()
+ {
+    let half = KEYS / 2;
+    let (bare, ranged): (&[[u64; 2]], &[[u64; 2]]) = (&[], &[[4096, 8192]]);
+    let rows = [
+        (
+            Instant::PayloadWrite,
+            half - 1,
+            bare,
+            Some("is armed behind 4"),
+        ),
+        (Instant::PayloadWrite, half, bare, None),
+        (Instant::Streaming, half, ranged, Some("names a range")),
+        (Instant::Streaming, half, bare, None),
+    ];
+    for (instant, acked, ranges, refusal) in rows {
+        let cycle = Cycle::new();
+        let mut record = fitting(instant, ranges);
+        (record.acked, record.owed) = (acked, acked);
+        let name = record_name("instant", 1);
+        state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
+        let read = Record::read(cycle.dir(), cycle.base(), 1);
+        assert_eq!(
+            read,
+            Ok(Some(record)),
+            "premise: the reader admits the record"
+        );
+        let word = std::sync::OnceLock::new();
+        let (relayed, out, open) = last_turn(&cycle, instant, &word, (None, &clock_us));
+        let row = format!("{instant:?}, {acked} acts, {ranges:?}: {relayed:?}: {out}");
+        assert_eq!(out.contains("INSTANT"), refusal.is_none(), "{row}");
+        assert_eq!(
+            (out.is_empty(), open),
+            (refusal.is_some(), refusal.is_some()),
+            "{row}"
+        );
+        match refusal {
+            Some(text) => assert!(relayed.is_err_and(|why| why.contains(text)), "{row}"),
+            None => assert_eq!(relayed, Ok(true), "{row}"),
         }
     }
 }

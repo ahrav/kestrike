@@ -394,6 +394,9 @@ impl Drop for Ended<'_> {
 /// or behind the limit; a clock that gives no reading reads as behind it. It looks at the limit and takes the word
 /// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
 /// record that finds no limit there was read ahead of that wait.
+/// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
+/// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range: no
+/// owner writes either one. It refuses such a record ahead of its look at the limit and of its take of the word.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
 /// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
 /// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call's
@@ -404,7 +407,7 @@ impl Drop for Ended<'_> {
 /// `watched` returns the refusal of the owner's record and the failure of a line's write.
 pub(super) fn watched(
     (dir, base, ordinal): At<'_>,
-    (instant, session): (Instant, Option<u64>),
+    (instant, session, keys): (Instant, Option<u64>, u64),
     (asked, sent): (&AtomicU64, &AtomicBool),
     (done, word): (&AtomicBool, &OnceLock<Word>),
     (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
@@ -425,6 +428,15 @@ pub(super) fn watched(
             false => None,
         };
         if let Some(record) = read {
+            if instant.held() {
+                halfway(&record, ordinal, keys)?;
+            } else if !record.ranges.is_empty() {
+                return Err(format!(
+                    "{} names a range, and a watch beside {} records none",
+                    record_name("instant", ordinal),
+                    instant.word()
+                ));
+            }
             let limit = limit.lock().unwrap();
             let late = limit.is_some_and(|end| !inside(now(), end));
             if late || word.set(Word::Taken).is_err() {
@@ -443,6 +455,27 @@ pub(super) fn watched(
         }
         std::thread::sleep(WATCH);
     }
+}
+
+/// `halfway` holds `record`, the owner's record of start `ordinal`, to the count of acknowledged acts at which a
+/// watch over `keys` keys is armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a
+/// record that names a range are each written by an armed watch alone, on a turn that counts no fewer acknowledged
+/// acts than the turn that armed it.
+///
+/// # Errors
+///
+/// `halfway` returns an error where `record` counts fewer acknowledged acts than half of `keys`.
+fn halfway(record: &Record, ordinal: u64, keys: u64) -> Result<(), String> {
+    if record.acked >= keys / 2 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} states a hold or names a range behind {} acknowledged acts, and a watch over {keys} keys is armed \
+         behind {}",
+        record_name("instant", ordinal),
+        record.acked,
+        keys / 2
+    ))
 }
 
 /// `refill` sends the fill of `key` at `version` and appends its ledger row behind the owner's acknowledgment.
@@ -599,8 +632,9 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// the take and that [`Relay`] read behind it. Where the call that the cut ended wrote no request whole, it lost
 /// no reply, and `filling` states that cut in one line of the error stream. It exits 1
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
-/// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
-/// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
+/// or a clock that cannot be read, and where the owner's record is refused, as a record that no owner beside the
+/// fill's instant writes is, or stands under another session, the streaming ask could not be published, the relay's
+/// line cannot be written or the watcher ended in a panic.
 /// Where a call's error or the fill's own end closes the word ahead of the watcher's take, it exits 1 and neither
 /// line follows, whatever record the watcher sees afterwards. The fill ends where its wait for the relay reaches
 /// its limit, and at an act that failed though its call returned a reply, such as a refused act or an
@@ -774,7 +808,8 @@ pub(super) fn filling_with<C: Call>(
         let watcher = (given.instant).map(|instant| {
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
-                let relayed = watched(at, (instant, session), asks, ends, (limit, now), out);
+                let of = (instant, session, exercise.keys);
+                let relayed = watched(at, of, asks, ends, (limit, now), out);
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
@@ -1033,29 +1068,18 @@ impl Interrupted {
         self.armed.as_ref().map(|armed| armed.instant)
     }
 
-    /// `halved` holds the start's record to the count of acknowledged acts at which a watch over `keys` keys is
-    /// armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a record that names a
-    /// range are each written by an armed watch alone, on a turn that counts no fewer acknowledged acts than
-    /// the turn that armed it. `reuse` and `check` call it with their exercise's count of keys, which the
-    /// owner's command hands its watch, for each interrupted start whose record they read.
+    /// `halved` holds the start's record to [`halfway`] of `keys` keys where it is a hold's record or names a range.
+    /// `reuse` and `check` call it with their exercise's count of keys, which the owner's command hands its watch,
+    /// for each interrupted start whose record they read. The watcher of a fill holds a hold's record to the same
+    /// count ahead of its relay.
     ///
     /// # Errors
     ///
-    /// `halved` returns an error for a hold's record and for a record that names a range where the record
-    /// counts fewer acknowledged acts than half of `keys`.
+    /// `halved` returns the error of [`halfway`] for such a record.
     fn halved(&self, keys: u64) -> Result<(), String> {
         let claims = |record: &&Record| record.ask.is_none() || !record.ranges.is_empty();
-        let early = |record: &&Record| record.acked < keys / 2;
-        match self.record.as_ref().filter(claims).filter(early) {
-            None => Ok(()),
-            Some(record) => Err(format!(
-                "{} states a hold or names a range behind {} acknowledged acts, and a watch over {keys} keys \
-                 is armed behind {}",
-                record_name("instant", self.ordinal),
-                record.acked,
-                keys / 2
-            )),
-        }
+        let claim = self.record.as_ref().filter(claims);
+        claim.map_or(Ok(()), |record| halfway(record, self.ordinal, keys))
     }
 
     /// The count of the ranges that the start's hold names: 0 for a start whose record is an answer to an ask,
