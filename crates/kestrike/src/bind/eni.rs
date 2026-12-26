@@ -3119,8 +3119,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
     RouteWords::read(&words, false).map_or(2, |route| route.order())
 }
 
-/// Whether the recorded route `route` holds a type of service that spells a number in another form than `0x`
-/// and hexadecimal digits ([`names::respells_number`]).
+/// Whether the recorded route `route` holds, behind the word `tos`, a type of service that spells a number in
+/// another form than `0x` and hexadecimal digits ([`names::respells_number`]).
 pub(crate) fn respells_tos(route: &str) -> bool {
     let words: Vec<&str> = route.split_whitespace().collect();
     (RouteWords::read(&words, false).and_then(|route| route.tos))
@@ -3346,10 +3346,11 @@ pub(crate) fn respells_tos(route: &str) -> bool {
 ///   the record kept while the alias stands. The ENI's own link line is
 ///   not read for the word, so its own alias fails no release.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
-///   with a `table` word or a type of service under another name than `ip`
-///   lists, is outside what the read compares (a release refuses, ahead of
-///   its first command, the record whose type of service spells a number
-///   in another form than `ip` lists, [`respells_tos`]): it holds a recorded key
+///   with a `table` word, or with a type of service behind another word
+///   than `tos` or under another name than `ip` lists, is outside what the
+///   read compares (a release refuses, ahead of its first command, the
+///   record whose word behind `tos` spells a number in another form than
+///   `ip` lists, [`respells_tos`]): it holds a recorded key
 ///   against main-table routes, whatever table the recorded route names.
 ///   A recorded route with a `table` word is replaced in that table where
 ///   no main-table route that is not the ENI's holds its key, under a key

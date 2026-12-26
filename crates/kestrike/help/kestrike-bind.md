@@ -267,8 +267,9 @@ listing; the judgment of the listings by a route that lists a `table`
 stays for a name this check did not read. A release
 also refuses with `Mappings(Format("eni.routes"))`, ahead of any
 command and with the mappings file kept, a mappings file whose route
-holds a type of service that spells a number in another form than `0x`
-and hexadecimal digits, the form in which `ip` lists one.
+holds behind the word `tos` a type of service that spells a number in
+another form than `0x` and hexadecimal digits, the form in which `ip`
+lists one.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
@@ -341,19 +342,24 @@ hold:
   file kept, while the alias stands, though no device holds the word.
   The ENI's own alias with such words fails no release.
 - The mappings file holds each route as a bind wrote it. A route
-  another hand wrote into it, with a `table` word or a type of service
-  under another name than `ip` lists, is outside what a release
+  another hand wrote into it, with a `table` word, or with a type of
+  service behind another word than `tos` or under another name than
+  `ip` lists, is outside what a release
   compares: a release holds such a route's destination, type of
   service and metric against the main table's routes, whatever table
   the route names. With a `table` word it replaces the route in that
   table where no main-table route that is not the ENI's stands under
   those three, and otherwise appends it there, or runs no command
   where the ENI's own listing holds the route in the file's words.
-- The host's names files stay as the bind and the release judged them
-  while each runs, and each name a mappings file holds keeps its value
-  from the bind through the release's last replay. The check reads the
-  files once, and each `ip` reads them again by itself. The release
-  replays a route under the value its name has at the replay: where the
+- The host's `ip` reads its names files from `/etc/iproute2`,
+  `/usr/share/iproute2` or `/usr/lib/iproute2`, the three directories
+  the check reads; the files stay as the bind and the release judged
+  them while each runs; and each name a mappings file holds keeps its
+  value from the bind through the release's last replay. The check
+  reads the files once, and each `ip` reads its own again by itself.
+  An `ip` built to read another directory reads files the check never
+  judged. The release replays a route under the value its name has at
+  the replay: where the
   kernel takes it, the release ends with status 0 with the route under
   another protocol, scope, realm or type of service than the bind
   found, and removes the mappings file; where the name stands for no
@@ -368,7 +374,8 @@ reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; labels, rule device
 names and link
 aliases with no newline, and aliases with no backslash ahead of
-`altname`; names
+`altname`; an `ip` that reads its names files from the three
+directories the tool judges, names
 files that stay as the tool judged them, with each recorded name at
 its value through the release; one device
 lock directory, `/run/kestrike-bind`, that every release and every

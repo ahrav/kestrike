@@ -1453,6 +1453,8 @@ pub(super) struct FakeKernel {
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
     pub(super) processes: RefCell<Vec<usize>>,
+    /// How many tool programs were started, whether or not one was fed.
+    pub(super) starts: Cell<usize>,
     /// Each run asked for with a standard-output bound of its own, in
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
@@ -1611,6 +1613,7 @@ impl FakeKernel {
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
+            starts: Cell::new(0),
             wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
@@ -1773,6 +1776,7 @@ impl Fed for Ran {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        self.starts.set(self.starts.get() + 1);
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),

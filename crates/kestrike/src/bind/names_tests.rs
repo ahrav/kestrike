@@ -18,7 +18,7 @@ use std::os::unix::fs::symlink;
 use super::binder::mappings_path;
 use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::identity::ControllerIdentity;
 use super::names;
 
@@ -71,7 +71,8 @@ fn noted(kernel: &FakeKernel) -> (Vec<String>, usize, bool) {
 /// names files give a handed spelling to another value it runs no command:
 /// the first assertion fails where the release replays the record, since
 /// the fake kernel then holds `ip route replace 10.9.0.0/16 proto 4 scope
-/// 253 dev if6` among its command lines. The record stays byte for byte.
+/// 253 dev if6` among its command lines. The record stays byte for byte,
+/// and no group file is opened: the check answers ahead of the guards.
 #[test]
 fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_its_record() {
     for (files, refusal) in [NUMBERS, TABLE_0, TABLE_ALL] {
@@ -94,6 +95,7 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
             (Vec::new(), 0, true),
             "(the command lines, the ip processes, no driver write) of a release beside {files:?}"
         );
+        assert!(binder.kernel.group_opens.borrow().is_empty(), "{files:?}");
         assert_eq!(answer, Err(refusal.to_owned()));
         assert_eq!(fs::read(&record).ok(), Some(written), "{files:?}");
     }
@@ -103,7 +105,9 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
 /// no `ip` process: the first assertion fails where the bind makes its
 /// listing, since the fake kernel then holds `ip -4 -o route show table all
 /// dev ens6` among its command lines. It writes no driver file and leaves
-/// no record.
+/// no record. The fake kernel notes a process when it is fed, so the count
+/// of its starts is held to 0 beside it: a bind that started its two `ip`
+/// programs ahead of the check would feed them nothing.
 #[test]
 fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leaves_no_record() {
     for (files, refusal) in [TABLE_0, TABLE_ALL, NUMBERS] {
@@ -120,6 +124,7 @@ fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leav
             (Vec::new(), 0, true),
             "(the command lines, the ip processes, no driver write) of a bind beside {files:?}"
         );
+        assert_eq!(binder.kernel.starts.get(), 0, "{files:?}");
         assert_eq!(answer, Err(refusal.to_owned()));
         assert!(!mappings_path(&fixture.state_dir()).exists(), "{files:?}");
     }
@@ -176,13 +181,17 @@ fn refusal_beside(files: &[(&str, &str)]) -> Option<(String, usize, &'static str
 }
 
 /// Each refused construct of the closed form, one a host, is refused by its file and its line, and the check
-/// reads on past the lines it takes. `ip` takes the line with text behind its name and passes over the line
-/// with a sign or a number out of range, and the check refuses each; a vertical tab ends a name to C and not to
-/// Rust's ASCII white space, so a name split at the second would hide `tic` inside it.
+/// reads on past the lines it takes. `ip` takes the line with text behind its name, reads a `+` as part of a
+/// number, passes over a negative number, takes 256 one place past its table and ends its read of a file at a
+/// line with no number and name; the check refuses each. A vertical tab, a form feed and a carriage return end
+/// a name to C, and the first is no white space to Rust's ASCII set, so a name split at that set would hide
+/// `tic` inside it. The last line needs no line feed, an entry may stand behind spaces and tabs, and a drop-in
+/// file is judged as its kind's own file is. Each name the stock files give a protocol or a scope is built
+/// into `ip`, but for `openr`, and is refused at another value.
 #[test]
 fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() {
     let number = "a number outside the form or its range";
-    let line = "a line outside the form";
+    let form = "a line outside the form";
     let name = "a name that spells a number";
     let built_in = "a built-in name at another value";
     let unread = "an entry that cannot be read";
@@ -190,9 +199,9 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
     let large = "#\n".repeat(32_768) + "#";
     let many: String = (0..1025).map(|n| format!("{n}\tt{n}\n")).collect();
     let texts = [
-        ("rt_protos", "4\tstatic\n4\n", 2, line),
-        ("rt_protos", "4 static junk\n", 1, line),
-        ("rt_protos", "4\tsta\x0btic\n", 1, line),
+        ("rt_protos", "4\tstatic\n4\n", 2, form),
+        ("rt_protos", "4 static junk\n", 1, form),
+        ("rt_protos", "4\tsta\x0btic\n", 1, form),
         ("rt_protos", "-1\tx\n", 1, number),
         ("rt_scopes", "+253\tlink\n", 1, number),
         ("rt_realms", "256\tx\n", 1, number),
@@ -201,13 +210,16 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         ("rt_protos", "4static\n", 1, number),
         ("rt_protos", "4\tstatic\r\n\r\n", 2, number),
         ("rt_protos", "101\t4\n", 1, name),
+        ("rt_protos", " \t101\t4\n", 1, name),
+        ("rt_protos", "101\t4\r\n", 1, name),
+        ("rt_protos", "101\t4\x0c\n", 1, name),
         ("rt_dsfield", "0x05\t0x1f\n", 1, name),
         ("rt_scopes", "51\t-253\n", 1, name),
         ("rt_realms", "7\t+0x10\n", 1, name),
         ("rt_protos", "4\tstatic\n3\tstatic\n", 2, built_in),
-        ("rt_scopes", "5\tlink\n", 1, built_in),
         ("rt_realms", "1\ta\n# b\n2\ta\n", 3, "a name at two values"),
         ("rt_tables", "7\tall\n", 1, "a table named all"),
+        ("rt_tables", "7\tall", 1, "a table named all"),
         ("rt_protos", "4\tstatic\0 x\n", 1, "a NUL byte"),
         ("rt_tables", "254\tmain\0 x\n", 1, "a NUL byte"),
         ("rt_protos", &long, 1, "a line of 511 bytes or more"),
@@ -219,53 +231,72 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         let beside = refusal_beside(&[(&format!("etc/iproute2/{file}"), text)]);
         assert_eq!(beside, refused, "{:?}", &text[..text.len().min(40)]);
     }
-    let refused = |file: &str, line, row| Some((file.to_owned(), line, row));
-    assert_eq!(
-        refusal_beside(&[("etc/iproute2/rt_scopes/x", "")]),
-        refused(
-            "/etc/iproute2/rt_scopes",
-            0,
-            "an entry that is no regular file"
-        )
-    );
-    assert_eq!(
-        refusal_beside(&[("usr/share/iproute2/rt_tables.d", "")]),
-        refused("/usr/share/iproute2/rt_tables.d", 0, unread)
-    );
-    let two = [
-        ("etc/iproute2/rt_realms", "1\ta\n"),
-        ("usr/lib/iproute2/rt_realms", "2\ta\n"),
+    for (file, text) in &STOCK[..2] {
+        let entries = text.lines().filter_map(|entry| entry.split_once('\t'));
+        for (value, built) in entries.filter(|(_, built)| *built != "openr") {
+            let moved = format!("{}\t{built}\n", 255 - value.parse::<u32>().unwrap());
+            let refused = Some((format!("/etc/iproute2/{file}"), 1, built_in));
+            let beside = refusal_beside(&[(&format!("etc/iproute2/{file}"), &moved)]);
+            assert_eq!(beside, refused, "{built}");
+        }
+    }
+    let hosts = [
+        (
+            &[("etc/iproute2/rt_scopes/x", "")][..],
+            (
+                "/etc/iproute2/rt_scopes",
+                0,
+                "an entry that is no regular file",
+            ),
+        ),
+        (
+            &[("usr/share/iproute2/rt_tables.d", "")],
+            ("/usr/share/iproute2/rt_tables.d", 0, unread),
+        ),
+        (
+            &[
+                ("etc/iproute2/rt_realms", "1\ta\n"),
+                ("usr/lib/iproute2/rt_realms", "2\ta\n"),
+            ],
+            ("/usr/lib/iproute2/rt_realms", 1, "a name at two values"),
+        ),
+        (
+            &[("etc/iproute2/rt_tables.d/x.conf", "7\tall\n")],
+            ("/etc/iproute2/rt_tables.d/x.conf", 1, "a table named all"),
+        ),
+        (
+            &[("usr/lib/iproute2/rt_protos.d/x.conf", "101\t4\n")],
+            ("/usr/lib/iproute2/rt_protos.d/x.conf", 1, name),
+        ),
     ];
-    assert_eq!(
-        refusal_beside(&two),
-        refused("/usr/lib/iproute2/rt_realms", 1, "a name at two values")
-    );
+    for (files, (file, line, row)) in hosts {
+        assert_eq!(refusal_beside(files), Some((file.to_owned(), line, row)));
+    }
     let files: Vec<String> = (0..65)
         .map(|n| format!("usr/lib/iproute2/rt_protos.d/{n}.conf"))
         .collect();
     let files: Vec<(&str, &str)> = files.iter().map(|file| (file.as_str(), "")).collect();
-    assert_eq!(
-        refusal_beside(&files),
-        refused(
-            "/usr/lib/iproute2/rt_protos.d",
-            0,
-            "more drop-in files than the bound"
-        )
+    let refused = (
+        "/usr/lib/iproute2/rt_protos.d".to_owned(),
+        0,
+        "more drop-in files than the bound",
     );
+    assert_eq!(refusal_beside(&files), Some(refused));
     let looped = Fixture::new(4096);
     looped.file("etc/iproute2/rt_protos", "");
     symlink("rt_realms", looped.root.join("etc/iproute2/rt_realms")).unwrap();
     assert_eq!(
         refusal(&looped),
-        refused("/etc/iproute2/rt_realms", 0, unread)
+        Some(("/etc/iproute2/rt_realms".to_owned(), 0, unread))
     );
 }
 
 /// The stock files, written in the stock form into each of the three directories, pass, and a bind and a
 /// release beside them run as on a host with no names file. A host at each bound of the form passes as well:
 /// a line of 510 bytes, 65,536 bytes and 1,024 entries a file, 64 drop-in files, the greatest number of each
-/// kind, a name of hexadecimal digits alone, a built-in name at its built-in value and one name at one value
-/// in two directories. A drop-in entry that is no `*.conf` file is not read.
+/// kind, a name of hexadecimal digits alone, a built-in name at its built-in value, one name at one value
+/// in two directories, and a line of spaces and tabs, a comment and an entry behind such a lead. A drop-in
+/// entry that is no `*.conf` file is not read.
 #[test]
 fn the_stock_files_and_a_host_at_each_bound_of_the_form_pass() {
     let stock = Fixture::new(4096);
@@ -305,8 +336,26 @@ fn the_stock_files_and_a_host_at_each_bound_of_the_form_pass() {
         "etc/iproute2/rt_protos.d/notes",
         "no line of a names file\n",
     );
-    bounds.file("usr/lib/iproute2/rt_protos", "4\tstatic\n100\tp0\n");
+    bounds.file(
+        "usr/lib/iproute2/rt_protos",
+        "4\tstatic\n100\tp0\n255\tlast\n",
+    );
+    bounds.file("etc/iproute2/rt_realms", " \t\n \t# note\n \t255\tlast\n");
     assert_eq!(refusal(&bounds), None);
+}
+
+/// The check answers ahead of a release's device checks: a record whose interface no longer shows its PCI
+/// vendor, which the device check refuses as `NotRecorded`, is refused for the names files.
+#[test]
+fn a_release_judges_the_names_files_ahead_of_its_device_checks() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind");
+    fixture.file("etc/iproute2/rt_tables", "7\tall\n");
+    fs::remove_file(fixture.host.pci(ENI_BDF).join("vendor"))
+        .expect("premise: the vendor attribute");
+    let answer = binder.release(&[]).map_err(|error| error.to_string());
+    assert_eq!(answer, Err(TABLE_ALL.1.to_owned()));
 }
 
 /// A record that holds no interface hands `ip` no word, so its release reads no names file: it restores the
@@ -336,7 +385,8 @@ fn a_bind_that_names_no_interface_reads_no_names_file() {
 
 /// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and
 /// the check's table covers those two forms. A release refuses the record that holds one as a number in
-/// another form, ahead of any command and with the record kept, and replays the record that holds either form.
+/// another form, ahead of any command and with the record kept, and replays the record that holds either form,
+/// handing `ip` the word as recorded.
 #[test]
 fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_form() {
     for (tos, refused) in [
@@ -367,7 +417,11 @@ fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_
                     "{tos}"
                 );
             }
-            false => assert_eq!((answer, kept), (Ok(()), false), "{tos}"),
+            false => {
+                let replayed = format!("ip route replace 10.9.0.0/16 tos {tos} scope link dev if6");
+                assert!(binder.kernel.runs.borrow().contains(&replayed), "{tos}");
+                assert_eq!((answer, kept), (Ok(()), false), "{tos}");
+            }
         }
     }
 }

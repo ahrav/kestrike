@@ -25,14 +25,16 @@
 //! The closed form. One check reads every file of the set whole, within
 //! its bounds, and refuses the first text outside the form by its file and
 //! its line ([`NamesRefusal`]). White space is C's: space, tab, line feed,
-//! vertical tab, form feed and carriage return.
+//! vertical tab, form feed and carriage return. What the rows say of `ip`
+//! is read from `lib/rt_names.c` of iproute2 6.10.0, whose reader of a line
+//! and whose built-in tables hold the same text at 6.1.0.
 //!
 //! | Text | Accepted | Refused |
 //! |---|---|---|
 //! | the set | `rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`, and each `*.conf` of `rt_protos.d` and `rt_tables.d` there; an absent file or directory | an entry that is no regular file; one that cannot be read; more than 64 `*.conf` files in one drop-in directory |
 //! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` reads in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
-//! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#` | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name |
-//! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | a sign and a number out of range, for the safe side: `ip` passes over such a line and reads on |
+//! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#`; each behind leading spaces and tabs or none | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name, and ends its read of a file at a line in which it reads no number and name |
+//! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | every other first word, a sign and a number out of range among them, for the safe side: `ip` passes over a line with a negative number and reads on, reads a `+` as part of the number, and takes 256 one place past its table of 256; this reader refuses a greater number whatever `ip` makes of it |
 //! | the name | text with no white space that spells no number (not digits alone, not `0x` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name at another value than its built-in one; one name at two values among the files of its kind |
 //!
 //! All three directories are judged, whichever the installed `ip` reads:
@@ -100,8 +102,8 @@ pub(crate) fn check(host: &Host) -> Result<(), NamesRefusal> {
         for directory in DIRECTORIES.map(Path::new) {
             judge(host, &directory.join(file), kind, &mut names)?;
             if drop_ins {
-                for file in conf_files(host, &directory.join(format!("{file}.d")))? {
-                    judge(host, &file, kind, &mut names)?;
+                for conf in conf_files(host, &directory.join(format!("{file}.d")))? {
+                    judge(host, &conf, kind, &mut names)?;
                 }
             }
         }
@@ -237,9 +239,9 @@ fn spells_number(word: &[u8]) -> bool {
     spelled(signed.unwrap_or(word)).is_some()
 }
 
-/// Whether `tos`, a recorded route's type of service, spells a number in another form than `0x` and hexadecimal
-/// digits. `ip` lists a type of service under its name or in that form, so a capture records no other, and the
-/// module's table covers no other: a release refuses the record that holds one.
+/// Whether `tos`, the word a recorded route holds behind `tos`, spells a number in another form than `0x` and
+/// hexadecimal digits. `ip` lists a type of service under its name or in that form, so a capture records no
+/// other, and the module's table covers no other: a release refuses the record that holds one.
 pub(crate) fn respells_number(tos: &str) -> bool {
     spells_number(tos.as_bytes()) && !matches!(spelled(tos.as_bytes()), Some((_, 16)))
 }

@@ -1937,8 +1937,8 @@ impl<K: Kernel> Binder<K> {
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; for a record that holds an ENI, `Eni(Names)` when the
     /// host's names files of `ip` are outside their closed form and
-    /// `Mappings(Format("eni.routes"))` when a recorded type of service
-    /// spells a number in another form than `ip` lists, each ahead of the
+    /// `Mappings(Format("eni.routes"))` when a recorded route's word behind
+    /// `tos` spells a number in another form than `ip` lists, each ahead of the
     /// device checks, the guards, every restore and every `ip` process;
     /// `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
@@ -2118,7 +2118,7 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` and restores every recorded device while the caller holds
     /// the device locks. For a record that holds an ENI it first judges the
     /// host's names files ([`names::check`]) and the spelling of each
-    /// recorded type of service ([`respells_tos`]), ahead of the device
+    /// recorded route's word behind `tos` ([`respells_tos`]), ahead of the device
     /// checks, the guards and the first driver write: `Eni(Names)` and
     /// `Mappings(Format("eni.routes"))` restore nothing and keep the record.
     fn restore_checked(
