@@ -822,7 +822,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 "--mappings names the `mappings` file of kestrike-bind's directory".to_owned(),
             );
         }
-        let millis = |text: &str| number(text).map(Duration::from_millis);
+        // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
+        let millis = |text: &str| {
+            let deadline = number(text).map(Duration::from_millis);
+            deadline.filter(|deadline| config::watchable(*deadline))
+        };
         let start = Start {
             state: words.path("--state")?,
             mappings,
