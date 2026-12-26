@@ -25,7 +25,20 @@
 //! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//!
+//! The report is the standard output, which the scan writes through a buffer: a record's line can reach it
+//! as late as the closing lines do. Beside it the scan writes on standard error, unbuffered, one line each
+//! time a read first starts at or past a further whole 1,073,741,824 bytes of the image:
+//!
+//! ```text
+//! kestrike-inspect: the scan reads at <offset> of [<start>, <end>)
+//! ```
+//!
+//! `<offset>` is that read's first byte and `[<start>, <end>)` the window. The marks are whole multiples of
+//! that length in the image, so a window that ends at or below the first of them above its start writes no
+//! such line.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
@@ -36,7 +49,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Window, inspect};
+use kestrike::storage::{Crc32c, Image, Window, inspect};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -925,6 +938,57 @@ fn usage(message: &str) -> ExitCode {
     refused(format_args!("{message}; {SCAN_USAGE}"))
 }
 
+/// The bytes of the image from one progress line of a scan to the next.
+const STRIDE: u64 = 1 << 30;
+
+/// The image as the scan reads it: `file`, with what a person who waits on a long scan reads beside the
+/// report.
+///
+/// - Each time a read first starts at or past `mark`, `read_into` writes one line on standard error ahead of
+///   the read, with the read's offset and the window's `bounds`, and moves `mark` to the next whole multiple
+///   of [`STRIDE`] above that offset. `mark` starts at the first such multiple above the window's start. The
+///   line is a function of the image's bytes and the window, so two scans of one image write the same lines.
+struct Watched<'a> {
+    file: &'a File,
+    bounds: (u64, u64),
+    mark: Cell<u64>,
+}
+
+impl<'a> Watched<'a> {
+    fn new(file: &'a File, bounds: (u64, u64)) -> Self {
+        Self {
+            file,
+            bounds,
+            mark: Cell::new(next_mark(bounds.0)),
+        }
+    }
+}
+
+/// The lowest whole multiple of [`STRIDE`] above `offset`, or `u64::MAX` where none fits a `u64`.
+fn next_mark(offset: u64) -> u64 {
+    (offset / STRIDE)
+        .checked_add(1)
+        .and_then(|strides| strides.checked_mul(STRIDE))
+        .unwrap_or(u64::MAX)
+}
+
+impl Image for Watched<'_> {
+    /// # Errors
+    ///
+    /// The error of a progress line that standard error refuses, or the error of `file`'s read.
+    fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        if offset >= self.mark.get() {
+            let (start, end) = self.bounds;
+            writeln!(
+                io::stderr(),
+                "kestrike-inspect: the scan reads at {offset} of [{start}, {end})"
+            )?;
+            self.mark.set(next_mark(offset));
+        }
+        self.file.read_into(buf, offset)
+    }
+}
+
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) {
@@ -1045,7 +1109,10 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
+        .and_then(|()| {
+            let image = Watched::new(&file, (start, end));
+            inspect(&image, window, Crc32c::detect(), |f| emit(&f))
+        })
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()

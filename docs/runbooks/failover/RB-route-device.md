@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -167,7 +167,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
-- **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
+- **Timeout:** none; the scan reads every unit of the image, so its time grows with the image's length, and
+  output that lacks the closing lines is no report. The report is written through a buffer, so the standard
+  output's file can stay empty until the scan ends. The standard error's file gains one line each time a read
+  first starts at or past a further whole 1,073,741,824 bytes of the image,
+  `kestrike-inspect: the scan reads at <offset> of [0, <length>)`: the last line's offset beside the length
+  says how far the scan has read, and a file that gains no line is a scan that waits on a read.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
   cannot tell from a damaged record in service. Exit 1 with `0 records found`, or with no `whole block` on the

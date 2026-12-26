@@ -448,6 +448,105 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The bytes of an image from one progress line of a scan to the next.
+const STRIDE: u64 = 1 << 30;
+
+/// The progress line of a read at `offset` in a scan of the window `[start, end)`.
+fn progress(offset: u64, start: u64, end: u64) -> String {
+    format!("kestrike-inspect: the scan reads at {offset} of [{start}, {end})\n")
+}
+
+/// Makes `path` a file of `len` zero bytes by its length alone, so a file system that keeps holes writes no
+/// block for it.
+fn holes(path: &Path, len: u64) {
+    fs::File::create(path).unwrap().set_len(len).unwrap();
+}
+
+/// The image is zeros, so each scan reads the fixed fields at every unit boundary of its window and nothing
+/// else: its reads start at the window's unit boundaries in order. Each window's lines are worked from that.
+///
+/// - A window that ends where the image's first whole gibibyte starts makes no read there and writes no line.
+/// - A window of one unit below that gibibyte and two units from it on writes one line, for the read at the
+///   gibibyte: the window's start plus a gibibyte lies past the window, so the marks are whole gibibytes of
+///   the image, and the read one unit later writes no second line.
+/// - A window from one unit below the first whole gibibyte to one unit past the second writes a line at
+///   each, so the mark moves on by a gibibyte.
+/// - A line that standard error refuses ends the scan with exit 2 and no closing lines.
+#[test]
+fn a_read_that_first_reaches_a_further_whole_gibibyte_writes_one_line_on_standard_error() {
+    let dir = scratch("progress");
+    let image = dir.join("holes.img");
+    let unit = UNIT as u64;
+    holes(&image, 2 * STRIDE + unit);
+    let windows = [
+        (STRIDE - unit, STRIDE, String::new()),
+        (
+            STRIDE - unit,
+            STRIDE + 2 * unit,
+            progress(STRIDE, STRIDE - unit, STRIDE + 2 * unit),
+        ),
+        (
+            STRIDE - unit,
+            2 * STRIDE + unit,
+            progress(STRIDE, STRIDE - unit, 2 * STRIDE + unit)
+                + &progress(2 * STRIDE, STRIDE - unit, 2 * STRIDE + unit),
+        ),
+    ];
+    for (start, end, lines) in windows {
+        let range = format!("{start}:{end}");
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--range".as_ref(),
+            range.as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            lines,
+            "the window {range}"
+        );
+        assert_eq!(
+            status(&output),
+            Some(1),
+            "a window of zeros holds no record: {range}"
+        );
+        let units = (end - start) / unit;
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!(
+                "\nscanned [{start}, {end}) read-only: {units} units, "
+            )),
+            "the window {range}: {output:?}"
+        );
+    }
+
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let range = format!("{}:{}", STRIDE - unit, STRIDE + unit);
+    let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args([
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--range".as_ref(),
+            OsStr::new(&range),
+        ])
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(
+        status(&refused),
+        Some(2),
+        "a progress line that /dev/full refuses: {refused:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&refused.stdout).contains("scanned "),
+        "{refused:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
 /// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
 /// states a chunk length of 8,192 bytes and every other record 4,096.
