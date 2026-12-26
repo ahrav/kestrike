@@ -95,7 +95,7 @@ impl Cycle {
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -7872,7 +7872,7 @@ fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_ope
     assert_eq!(left, [None, None], "and the reuse asks and records nothing");
 }
 
-const SESSION: u64 = (1 << 32) | 2;
+pub(super) const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {
     acts: 1,
@@ -7880,7 +7880,7 @@ const ONE: Stream = Stream {
     written: 1,
 };
 
-fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
+pub(super) fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
         seq,
         op,

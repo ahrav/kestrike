@@ -853,12 +853,12 @@ fn sized(exercise: &Exercise, layout: &Layout) -> Result<Storage<TestPlatform>, 
 /// What a cycle's records state of damage behind the start that `check` judged, `last`.
 pub(super) struct Behind {
     /// `damages` are the cycle's records below `last`, each with the session its start opened under, if any.
-    damages: Vec<(Damage, Option<u64>)>,
+    pub(super) damages: Vec<(Damage, Option<u64>)>,
     /// The account of `last`.
-    account: Option<Account>,
+    pub(super) account: Option<Account>,
     /// The account of the latest start whose refused open an account gives a cause, behind the first damage and
     /// with no accepted open between it and `last`.
-    refused: Option<Account>,
+    pub(super) refused: Option<Account>,
 }
 
 impl Behind {

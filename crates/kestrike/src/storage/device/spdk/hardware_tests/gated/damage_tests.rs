@@ -5,38 +5,44 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied, Reply};
-use super::super::cell::commands::{self, Seen, last_open, own_euid};
+use super::super::cell::commands::{self, Put, Seen, last_open, own_euid, put};
 use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
-use super::super::cell::rules::{Event, Opening};
-use super::super::cell::sim::Sim;
+use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::units::{Live, Units};
+use super::commands::{counted, watched};
 use super::commands_tests::Lingering;
-use super::crash::{checking, filled};
-use super::crash_tests::{Cycle, Stale, check, fill, tagged, tenure};
+use super::crash::{Reused, checking, filled};
+use super::crash_tests::{Cycle, SESSION, Stale, check, fill, rows_of, tagged, tenure};
 use super::damage::{
-    Account, Damage, Kind, Place, UNACCOUNTED, Volume, chosen, damage_command, damaging, owing,
-    refused, served,
+    Account, Behind, Damage, First, Kind, Place, UNACCOUNTED, Volume, chosen, damage_command,
+    damaging, owing, refused, served,
 };
 use super::hold_tests::Scratch;
-use super::instants::{Given, line, recorded};
-use super::owner::Tenured;
-use super::owner_tests::{Doubled, shape, shard_read};
+use super::instants::{Given, Watch, line, recorded};
+use super::owner::{Publisher, Tenured};
+use super::owner_tests::{Doubled, Run, shape, shard_read, tenured_by};
+use super::reading::{Found, Open, node};
 use crate::bind::OwnerLock;
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::host::incarnation::SHORT;
+use crate::storage::checkpoint::UnitDamage;
 use crate::storage::device::sim::{Media, media};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::record::HeaderMismatch;
+use crate::storage::store::Key;
 use crate::storage::{IO_UNIT, RecoveryReport};
 
 const MARKER: &str = "marker-of-the-case";
@@ -57,12 +63,16 @@ struct Laid {
     media: Media,
     doubled: Doubled,
     scratch: Scratch,
+    /// The byte of the volume file at which its last whole block starts, the marker's: two units above the
+    /// exercise's bytes unless a case moves it.
+    marked: u64,
 }
 
 impl Laid {
     fn over(cycle: Cycle) -> Self {
         Self {
             media: media(cycle.shape.bytes + IO_UNIT as u64),
+            marked: cycle.base().bytes + LAST,
             cycle,
             doubled: Doubled::new(),
             scratch: Scratch::new(),
@@ -117,20 +127,40 @@ impl Laid {
         (tenured, done)
     }
 
-    /// The volume file, over the medium's bytes as they stand, with `last` in its last whole block. Two more units
-    /// lie between the exercise's bytes and that block, and a part of one behind it.
+    /// `tenured` runs the tenure of start `ordinal` over the medium up to its open, where it stops, with `publish`
+    /// as the publisher of its records.
+    fn tenured(&mut self, (ordinal, given): (u64, &Given), publish: &Publisher<'_>) -> Tenured {
+        self.cycle.started(ordinal, given);
+        let arena = self.cycle.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, self.cycle.shape.bytes);
+        rig.media = Rc::clone(&self.media);
+        let (base, keys) = (self.cycle.base(), self.cycle.exercise.keys);
+        let park = Box::new(|| ());
+        let watch = Watch::of(self.cycle.dir(), base, (ordinal, keys), given.instant, park);
+        let _watching = watched((base, ordinal), given, watch.unwrap());
+        let run = Run {
+            pattern: counted(&self.cycle.acts),
+            keys,
+            shape: self.cycle.shape.clone(),
+            publish,
+            ..Run::of(ordinal)
+        };
+        tenured_by(&mut rig, &mut self.doubled, &self.cycle.setup, run)
+    }
+
+    /// The volume file, over the medium's bytes as they stand, with `last` in its last whole block, which starts at
+    /// [`Laid::marked`], and a part of a block behind it.
     fn volume(&self, last: &[u8]) -> PathBuf {
         const CHUNK: usize = 1 << 20;
         let path = self.scratch.path().join("volume");
         let file = std::fs::File::create(&path).unwrap();
-        let bytes = self.cycle.base().bytes;
-        file.set_len(bytes + LAST + IO_UNIT as u64 + 512).unwrap();
+        file.set_len(self.marked + IO_UNIT as u64 + 512).unwrap();
         for (at, chunk) in self.media.borrow().chunks(CHUNK).enumerate() {
             if chunk.iter().any(|byte| *byte != 0) {
                 file.write_all_at(chunk, (at * CHUNK) as u64).unwrap();
             }
         }
-        file.write_all_at(last, bytes + LAST).unwrap();
+        file.write_all_at(last, self.marked).unwrap();
         path
     }
 
@@ -177,8 +207,7 @@ impl Laid {
         let len = self.media.borrow().len();
         let mut bytes = vec![0; len + IO_UNIT];
         file.read_exact_at(&mut bytes[..len], 0).unwrap();
-        let last = self.cycle.base().bytes + LAST;
-        file.read_exact_at(&mut bytes[len..], last).unwrap();
+        file.read_exact_at(&mut bytes[len..], self.marked).unwrap();
         bytes
     }
 
@@ -278,6 +307,18 @@ fn each_kind_damages_one_unit_that_the_product_s_reader_then_fails_and_names_the
         assert_eq!(record.keys.len(), 3, "the entries of the last unit");
         assert!(record.keys.iter().all(|key| written.contains(key)));
     }
+    // A block that holds the record of an invalidation names its key. The eight keys' fill writes one act a block,
+    // so with each of them certified the middle block is the ninth act's, the first invalidation.
+    let mut small = Laid::small();
+    let exercise = small.cycle.exercise.clone();
+    assert_eq!(small.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    let acts = small.cycle.acts.acts();
+    certified_at(&small, acts.len() as u64);
+    let path = small.volume(&marker(MARKER));
+    let record = damaged_as(&mut small, (Kind::BlockChunk, "block-chunk"), 1, &path);
+    let gone = acts[acts.len() / 2];
+    let named = (gone.op, record.blocks, record.keys);
+    assert_eq!(named, (Op::Invalidate, vec![8], vec![gone.key]));
 }
 
 /// `damaged_as` runs `damage` over the volume file at `path` and holds what it did to `kind`: one unit changed, as
@@ -419,19 +460,29 @@ fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
     let mut trailing = good.clone();
     trailing[IO_UNIT - 1] = b'x';
     let unnamed = b"CELL-MARKER 1\n{\"cell\":\"cell-a\",\"slot\":3}";
+    let spare = json!({"cell": "cell-a", "marker": MARKER, "slot": 3, "spare": 0});
+    let spare = format!("CELL-MARKER 1\n{spare}");
     let headless = &good["CELL-MARKER 1\n".len()..];
-    let blocks: [(&[u8], &str); 5] = [
+    let blocks: [(&[u8], &str); 6] = [
         (&[0; IO_UNIT], "no marker"),
         (&marker("another"), "another marker"),
         (&trailing, "bytes behind the object"),
         (unnamed, "an object with no marker"),
+        (spare.as_bytes(), "an object with a fourth member"),
         (headless, "no first line"),
     ];
     for (last, why) in blocks {
         refused(&mut laid, last, block, &mut idle(), why);
     }
+    // The marker's block lies above the exercise's bytes: one inside them is refused though it holds the marker,
+    // and one that starts where they end is the volume's.
+    let bytes = laid.cycle.base().bytes;
+    laid.marked = bytes - IO_UNIT as u64;
+    let inside = "a marker inside the exercise's bytes";
+    refused(&mut laid, &good, block, &mut idle(), inside);
     assert_eq!(laid.record(1), None, "no refusal leaves a record");
     // The medium keeps its bytes, so the unit that a second run would take passes its reader.
+    laid.marked = bytes;
     let path = laid.volume(&good);
     assert_eq!(laid.damage(&path, (block, MARKER), &mut idle()).0, 0);
     refused(&mut laid, &good, block, &mut idle(), "behind a record");
@@ -497,6 +548,16 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
         ruled(changed, warm(false), "check:1");
         let intact = check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
         ruled(intact, warm(false), "check:2");
+        // A hit with other bytes that a reuse of this recovery read fails the cycle as one of the check's own.
+        let reused = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 3, "earlier": null, "read": 1,
+            "keys": [served], "exact": 0, "other": [served], "missed": [], "ranges": 0, "covered": 0,
+        });
+        let reused = line(&serde_json::from_value::<Reused>(reused).unwrap());
+        let reuse = exercise.base.state.join(record_name("reuse", 3));
+        std::fs::write(&reuse, reused).unwrap();
+        ruled(check(&exercise), warm(false), "check:1");
+        std::fs::remove_file(&reuse).unwrap();
         let mut cut = exercise.clone();
         cut.event = Event::Cut;
         assert_eq!(check(&cut), none(), "a cycle of an event");
@@ -655,6 +716,20 @@ fn an_account_holds_each_count_of_the_report_and_the_guard_s_drop_ends_it_and_th
         );
     }
     assert_eq!(SHORT.get(), None, "the plant is gone");
+    // The first unit damage under its row of the recovery's corruption table: a count mismatch is unit 0's.
+    let mismatch = HeaderMismatch::Magic { found: 0 };
+    let (recorded, named) = (6, 7);
+    let firsts = [
+        (UnitDamage::Header { unit: 3, mismatch }, 3, "unit-header"),
+        (UnitDamage::Chunk { unit: 4 }, 4, "unit-chunk"),
+        (UnitDamage::Content { unit: 5 }, 5, "unit-content"),
+        (UnitDamage::Units { recorded, named }, 0, "unit-count"),
+        (UnitDamage::Unread { unit: 8 }, 8, "unit-unread"),
+    ];
+    for (damage, unit, row) in firsts {
+        let first = serde_json::to_value(First::from(&damage)).unwrap();
+        assert_eq!(first, json!({"unit": unit, "row": row}));
+    }
     let late = |_: &str, _: &[u8]| panic!("an account that no tenure owes");
     served(|| report, &late).unwrap();
     refused(("code", None), &late).unwrap();
@@ -672,4 +747,233 @@ fn damage_follows_no_link_to_the_volume_s_block_node() {
     std::os::unix::fs::symlink(&target, node).unwrap();
     let refused = Volume::opened(&host, "nvme1n1", "vol0").err().unwrap();
     assert!(refused.contains("FilesystemLoop"), "{refused}");
+}
+
+/// A regular file at the node's name is no volume, though the host's entries name the file's numbers under the
+/// namespace and the volume's serial under those numbers.
+#[test]
+fn damage_takes_no_regular_file_at_the_name_of_the_volume_s_block_node() {
+    let scratch = Scratch::new();
+    let mappings = crate::bind::mappings_tests::sample(None);
+    let root = scratch.path().join("host");
+    let host = Host::rooted(&root, &mappings.instance, &mappings.boot);
+    std::fs::create_dir_all(host.dev()).unwrap();
+    std::fs::write(host.dev().join("nvme1n1"), [7; IO_UNIT]).unwrap();
+    let named = [
+        (host.sys().join("block/nvme1n1"), "dev", "0:0\n"),
+        (host.sys().join("dev/block/0:0/device"), "serial", "vol0"),
+    ];
+    for (dir, name, text) in named {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    // Premise: the entries admit a block device of the file's numbers, so the file's kind alone refuses it.
+    let block: Open = Arc::new(|_: &Path| {
+        Ok(Found {
+            rdev: 0,
+            block: true,
+            read: Box::new(|_, _| Ok(0)),
+        })
+    });
+    assert!(node(&host, "nvme1n1", ("vol0", 0), block).is_ok());
+    let refused = Volume::opened(&host, "nvme1n1", "vol0").err();
+    let refused = refused.expect("a regular file is no volume");
+    assert!(refused.contains("no block device"), "{refused}");
+}
+
+/// `certified_at` has the store hold `end` as the certified end of its last suffix, as the lane's step does.
+fn certified_at(laid: &Laid, end: u64) {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&laid.cycle.setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let mut suffixes = read.value().ancestry.as_slice().to_vec();
+    suffixes.last_mut().unwrap().certified = end;
+    let next = ShardRecord {
+        ancestry: Ancestry::new(&suffixes).unwrap(),
+        ..*read.value()
+    };
+    client.replace(&read, next).unwrap();
+}
+
+/// What a cycle's records state of one damage behind start 1, with a stated end of 2, as a rule's case makes them:
+/// the record is of `kind` and names `keys`, and no start holds an account.
+fn behind(kind: Kind, keys: &[u64]) -> Behind {
+    let damage = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "kind": kind, "offset": 0,
+        "slot": null, "unit": null, "blocks": [2, 3], "units": null, "cut": 0,
+        "suffix": {"session": SESSION, "start": 0, "certified": 2, "end": 16},
+        "keys": keys, "ahead": "whole", "behind": "block-header",
+    });
+    Behind {
+        damages: vec![(serde_json::from_value(damage).unwrap(), Some(SESSION))],
+        account: None,
+        refused: None,
+    }
+}
+
+/// The open record of the judged start of a rule's case: an open of the kind `open` whose reason code is `reason`.
+fn opened_as(open: Opened, reason: &str) -> Opening {
+    Opening {
+        open,
+        reason_code: reason.to_owned(),
+        generation: Some(1),
+        session: Some(SESSION + 2),
+        owner_file: false,
+        run: RUN.to_owned(),
+        cycle: CYCLE,
+        format_version: 1,
+        composition: Composition::Cache { named: None },
+    }
+}
+
+/// Made accounts of one refused start, with no act on a volume: the rule on a refused open and on the cold open
+/// behind it. An account gives the loss a cause by the refusal's code beside a failed unit, an unread unit, a
+/// damaged suffix or a first unit damage, and the report states the account that the rule judged by with its
+/// fall back.
+#[test]
+fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_report_states_it() {
+    let code = "LoadRefusal::StaleWrite cause=Saved";
+    let made = |count: &str, first: Value, refusal: Option<&str>| -> Account {
+        let mut counts = json!({
+            "installed": 0, "omitted": 0, "failed-units": 0, "unread-units": 0, "suffix-damage": 0,
+            "suffix-tails": 0, "suffix-dropped": 0, "suffix-unread": 0, "slot-superseded": 0,
+            "slot-withheld": 0,
+        });
+        if !count.is_empty() {
+            counts[count] = 1.into();
+        }
+        let account = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "kind": Kind::BlockChunk,
+            "counts": counts, "first": first, "cause": "Saved", "refusal": refusal,
+            "fallback": refusal.map(|_| "dropped"),
+        });
+        serde_json::from_value(account).unwrap()
+    };
+    let unit = json!({"unit": 1, "row": "unit-chunk"});
+    let cases = [
+        ("failed-units", Value::Null, Some(code), true),
+        ("unread-units", Value::Null, Some(code), true),
+        ("suffix-damage", Value::Null, Some(code), true),
+        ("", unit.clone(), Some(code), true),
+        ("", Value::Null, Some(code), false),
+        ("suffix-tails", Value::Null, Some(code), false),
+        ("installed", Value::Null, Some(code), false),
+        ("failed-units", unit, None, false),
+    ];
+    let ledger = rows_of(&[(Op::Fill, 0, 1, SESSION)]);
+    for (count, first, refusal, accounts) in cases {
+        let account = made(count, first, refusal);
+        let stated = serde_json::to_value(&account).unwrap();
+        let judged = |behind: Behind, open: Opened, passed: &str, missed: &[u64]| {
+            let mut result = json!({"ok": false, "reason_code": "check:open"});
+            let missed = missed.iter().copied().collect();
+            let opening = opened_as(open, passed);
+            let report = behind.ruled(&opening, (&ledger, &missed), &mut result);
+            let code = match accounts {
+                true => passed,
+                false => UNACCOUNTED,
+            };
+            let read = (&result["ok"], &result["reason_code"], &report["open"]);
+            let word = open.word();
+            assert_eq!(
+                read,
+                (&json!(accounts), &json!(code), &json!(word)),
+                "{count}"
+            );
+            let read = (&report["account"], &report["fallback"]);
+            assert_eq!(read, (&stated, &stated["fallback"]), "{count}: {word}");
+        };
+        // Behind the refused open the account is the judged start's own, and no key is read.
+        let own = Behind {
+            account: Some(account.clone()),
+            ..behind(Kind::BlockChunk, &[])
+        };
+        judged(own, Opened::Refused, code, &[]);
+        // Behind the cold open that follows, the judged start's own account holds no refusal.
+        let later = Behind {
+            account: Some(made("installed", Value::Null, None)),
+            refused: Some(account.clone()),
+            ..behind(Kind::BlockChunk, &[])
+        };
+        judged(later, Opened::Cold, "opened cold", &[0]);
+    }
+}
+
+/// A start that was given no kind owes no account. Behind a damaged block its open is refused as any other's, with
+/// no account, and its bring-up leaves no report in the plant that only an owed account makes.
+#[test]
+fn a_start_that_was_given_no_kind_writes_no_account_and_its_short_bring_up_leaves_no_report() {
+    let mut laid = Laid::small();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    laid.damaged(Kind::BlockChunk);
+    let (refused, ()) = laid.start((2, &plain), |_| ());
+    assert_eq!(refused.open, Opened::Refused, "{refused:?}");
+    assert_eq!(SHORT.get(), None, "no account is owed, so none plants");
+    let account = Account::read(laid.cycle.dir(), laid.cycle.base(), 2);
+    assert_eq!(account, Ok(None));
+}
+
+/// The account stands ahead of the open record, at a refused open and at an accepted one. A tenure whose account
+/// does not publish serves no turn: its open is recorded as refused, with the failure of the account.
+#[test]
+fn a_tenure_publishes_its_account_ahead_of_its_open_record_and_serves_no_turn_where_that_fails() {
+    let mut laid = Laid::small();
+    let given = given(Kind::BlockChunk);
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
+    laid.damaged(Kind::BlockChunk);
+    let early = Mutex::new(Vec::new());
+    let noting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        if let Some(ordinal) = name.strip_prefix("cell-account.") {
+            let open = dir.join(format!("cell-open.{ordinal}"));
+            let ahead = !open.exists();
+            early.lock().unwrap().push((name.to_owned(), ahead));
+        }
+        put(dir, name, bytes, form)
+    };
+    // The one account of start `ordinal`, published where no open record of the start stood.
+    let ordered = |ordinal: u64| {
+        let put = std::mem::take(&mut *early.lock().unwrap());
+        assert_eq!(put, [(record_name("account", ordinal), true)]);
+        let open = exercise.base.state.join(record_name("open", ordinal));
+        assert!(open.exists(), "the open record of start {ordinal}");
+    };
+    let refused = laid.tenured((2, &given), &noting);
+    assert_eq!(refused.open, Opened::Refused, "{refused:?}");
+    ordered(2);
+    let cold = laid.tenured((3, &given), &noting);
+    assert_eq!(cold.open, Opened::Cold, "{cold:?}");
+    ordered(3);
+    laid.cycle.ended(3);
+    let account = record_name("account", 4);
+    let failing = |dir: &Path, name: &str, bytes: &[u8], form: Put| match name == account {
+        true => Err(std::io::ErrorKind::StorageFull.into()),
+        false => put(dir, name, bytes, form),
+    };
+    let unserved = laid.tenured((4, &given), &failing);
+    assert_eq!(unserved.open, Opened::Refused, "{unserved:?}");
+    let ended = unserved.ended.clone().unwrap_or_default();
+    assert!(ended.contains(&account), "{unserved:?}");
+}
+
+/// A start of a new store over a used medium is refused by the volume's metadata, ahead of any owner, so its
+/// bring-up ends with the volume in custody. The account then holds the counts of the volume's report, of a
+/// recovery that loaded nothing, and not the null of a refusal ahead of any volume.
+#[test]
+fn a_refused_open_that_leaves_the_volume_in_custody_takes_its_account_from_the_volume_s_report() {
+    let mut used = Laid::small();
+    let given = given(Kind::UnitHeader);
+    assert_eq!(used.start((1, &given), |_| ()).0.open, Opened::Cold);
+    let mut laid = Laid::small();
+    laid.media = Rc::clone(&used.media);
+    let code = "MetadataOutcome::StaleSession";
+    let (refused, ()) = laid.start((1, &given), |_| ());
+    let read = (refused.open, refused.code.as_str());
+    assert_eq!(read, (Opened::Refused, code), "{refused:?}");
+    let account = laid.account(1);
+    assert_eq!(account.refusal.as_deref(), Some(code));
+    let counts = account.counts.expect("the counts of the volume's report");
+    let read = (counts.installed, counts.failed_units, counts.suffix_damage);
+    assert_eq!((read, &account.first), ((0, 0, 0), &None));
 }
