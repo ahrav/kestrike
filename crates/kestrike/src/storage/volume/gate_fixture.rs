@@ -406,7 +406,7 @@ pub(crate) struct Registry {
     pub(crate) budget: Option<usize>,
     /// An entry the Acquire adds after it succeeds, as a racing host would.
     pub(crate) after_acquire: Option<Registrant>,
-    /// The reservation type the Acquire leaves, 2 unless a test sets another.
+    /// The reservation type a successful Acquire leaves, 2 unless a test sets another.
     pub(crate) acquired_rtype: u8,
     /// The reservation type a preempt that a [`Reserving`] double executes leaves when it moves the reservation to
     /// its issuer, 2 unless a test sets another.
@@ -517,8 +517,8 @@ pub(crate) fn registry() -> Control {
     Rc::new(RefCell::new(Registry::default()))
 }
 
-/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire and a
-/// preempt that moves the reservation to its issuer each leave type 2.
+/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and a successful
+/// Acquire and a preempt that moves the reservation to its issuer each leave type 2.
 #[cfg(test)]
 impl Default for Registry {
     fn default() -> Self {
