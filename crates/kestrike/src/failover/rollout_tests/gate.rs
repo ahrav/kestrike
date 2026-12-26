@@ -677,6 +677,84 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
+/// This build places a key's coverage page by format 2, writes that format alone and reads format 1 beside it, so
+/// its table declares page reads of 1 to 2 over writes of 2. The gate refuses it beside a build that reads and
+/// writes page format 1 alone, which cannot read a format-2 page: as the target of a release over that build, and
+/// as the present build where the older binary returns. It admits it, in both directions, beside a build that
+/// reads both formats and writes format 1.
+#[test]
+fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let with_page = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::CoveragePage.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    assert_eq!(
+        current.versions(Family::CoveragePage),
+        Versions {
+            reads: (1, 2),
+            writes: (2, 2)
+        },
+        "this build declares page reads of 1 to 2 over writes of 2"
+    );
+    let older = with_page((1, 1), (1, 1));
+    let reader = with_page((1, 2), (1, 1));
+    let unread = Family::CoveragePage;
+    let cases = [
+        (
+            "this build over a build that reads page format 1 alone",
+            older,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the older binary returning over this build",
+            current,
+            older,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "this build over a reader of both formats",
+            reader,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to that reader",
+            current,
+            reader,
+            Ok(()),
+        ),
+        ("this build beside itself", current, current, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
+    }
+}
+
 fn status_schema_lines(source: &str) -> Vec<&str> {
     (source.lines())
         .map(|line| line.split("//").next().unwrap_or_default())
