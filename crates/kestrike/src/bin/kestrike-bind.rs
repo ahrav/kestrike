@@ -32,10 +32,14 @@ use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
 /// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
-/// for the ENI a second time behind the volume's second check and its move, and that check is the longest
-/// part of a bind: three readings of the processes that each wait through up to 300 windows of one pass and
-/// 100 ms, 90 seconds of waiting with the time of 900 passes on top. The token outlasts that check while
-/// its passes average under 3.9 seconds.
+/// for the ENI a second time behind the volume's second check and its move and behind its wait for the
+/// host's route-step lock, 180 seconds at the most. That check is the longest part of a bind: three
+/// readings of the processes that each wait through up to 300 windows of one pass and 100 ms, 90 seconds
+/// of waiting with the time of 900 passes on top, and the check can be made four times, with three waits
+/// of 10 seconds between its tries. The token outlasts one try of that check and the lock's wait while
+/// the check's passes average under 3.7 seconds, and four tries with their waits and the lock's wait
+/// while they average under 0.84 seconds. The first check and the bind's other steps run on the same
+/// token and are counted in neither figure.
 const TOKEN_TTL: u32 = 3600;
 
 /// The usage and requirements `--help` prints.
@@ -403,10 +407,11 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
     let file = path.display();
     let named = "give --wc-manifest the path of the manifest's own regular file";
     match (step, kind) {
-        (ManifestStep::Identity, _) => Slip::of(
+        (ManifestStep::Identity, kind) => Slip::of(
             format!(
                 "the tool opened {file} and could not read the device, the inode or the mount ID of \
-                 the opened file or of its pin, so it could not hold the two to one file"
+                 the opened file or of its pin, so it could not hold the two to one file; the failed \
+                 read's error is of the kind {kind:?}"
             ),
             "run the bind again; where the line stays, escalate with this output to the owner of \
              the host's bindings",
@@ -2821,7 +2826,7 @@ mod tests {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 8] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 9] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2834,6 +2839,16 @@ mod tests {
                 &[
                     "the tool opened /etc/kestrike/wc.manifest and could not read the device, the \
                      inode or the mount ID of the opened file or of its pin",
+                    "the failed read's error is of the kind NotFound",
+                ],
+                &["run the bind again"],
+            ),
+            (
+                file(ManifestStep::Identity, io::ErrorKind::PermissionDenied),
+                "file",
+                &[
+                    "the tool opened /etc/kestrike/wc.manifest and could not read",
+                    "the failed read's error is of the kind PermissionDenied",
                 ],
                 &["run the bind again"],
             ),

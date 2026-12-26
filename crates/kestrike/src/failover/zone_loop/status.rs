@@ -31,10 +31,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it. When
-//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` or at
-//!   `attach_starts_per_window`, the shard reads `Enrolling` with no blocker for that limit, and no status field
-//!   names the limit. [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
+//!   `Enrolling` shard's step, the plan's holds report it.
+//!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
 //!   holds a unit and whose host's attach the tick ends passes the limit and adds none. The start window stops a
@@ -43,7 +41,7 @@
 //!   attach record and the attach request of a shard in phase `Reserved` or `Recorded` wait where its census slot
 //!   asked for a unit and found none free (UNITS in `plan`): the slot gave its unit away or the loop had not read
 //!   it, and the slots that kept theirs and those asked ahead of it, fresh need first, then by shard, hold the
-//!   limit.
+//!   limit. When all units are held, a census slot waiting for a unit reports [`Limit::EnrollInflightMax`].
 //!   While a deploy phase is open ([`ZoneStatus::gate`] reads `Some`), the plan also leaves out the start, the
 //!   designation and the release of a shard that an unreleased transfer of the phase holds (TRANSFER-HOLD in
 //!   `plan`), and the survey drops the designation of a host that the deploy gate counts in flight, or that another
@@ -131,6 +129,7 @@ pub enum ShardState {
     /// entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`). No host holds or takes
     /// the shard's census slot in its place, and the standby stays named.
     StandbySilent,
+    StandbyUnhealthy,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
@@ -173,6 +172,7 @@ impl ShardState {
             | Self::Closed
             | Self::StandbyUnknown
             | Self::StandbySilent
+            | Self::StandbyUnhealthy
             | Self::OwnerUnknown => None,
         }
     }
@@ -224,10 +224,8 @@ pub enum Blocker {
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
     /// owner's next incarnation restarts and serves, a standby takes it over or an operator acts.
     RestartHeld,
-    /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
-    /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
-    /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
-    /// of a successor, until the record names another standby.
+    /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
+    /// successor, until the record names another standby.
     StandbySilent,
     ForeignVolume,
 }
@@ -325,6 +323,17 @@ const _: () = {
     }
 };
 
+/// `Limit` identifies the admission bound delaying a shard's step on this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// The shard's start opens a new attach, and the start window holds `attach_starts_per_window` starts inside
+    /// `attach_window_us`.
+    AttachStartsPerWindow,
+    /// The admission counted `enroll_inflight_max` units ahead of the shard's start, or the shard's census slot
+    /// requested a unit after all units were held.
+    EnrollInflightMax,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Holds {
     /// Warm-up ends when the settle time since startup has elapsed and the loop has had, from each source, one
@@ -383,6 +392,8 @@ pub struct ShardStatus {
     pub shard: Shard,
     pub state: ShardState,
     pub blocker: Option<Blocker>,
+    /// The limit the shard's reservation, attach record or attach request waits behind on this tick.
+    pub limit: Option<Limit>,
     /// The `(g, owner, E)` of the shard's census slot, when the plan read the shard's records and the census lists
     /// a slot for it.
     pub target: Option<Target>,
@@ -414,6 +425,10 @@ pub struct ZoneStatus {
     /// lost. The count
     /// leaves out the reservations this tick's plan admits. `None` when the tick read no directory or no census.
     pub inflight: Option<usize>,
+    /// The shard and host of each unit the tick's admission counted against `enroll_inflight_max`: the census
+    /// slots `inflight` counts, by shard, then each fresh need the plan charged and each reservation it admitted,
+    /// in admission order.
+    pub holders: Option<Vec<(Shard, Host)>>,
     /// If the directory read fails or is refused, `operator` retains the last admitted directory's hold and
     /// `zone_host` is false.
     pub holds: Holds,
@@ -439,12 +454,14 @@ pub struct Exposure {
     // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
+    turns: BTreeMap<Shard, u64>,
 }
 
 impl Exposure {
     pub fn observe(&mut self, shard: Shard, protected: bool, now_us: u64) -> Option<u64> {
         if protected {
             self.since.remove(&shard);
+            self.turns.remove(&shard);
             return None;
         }
         let since = *self.since.entry(shard).or_insert(now_us);
@@ -468,8 +485,17 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
+    pub fn turn(&self, shard: Shard) -> Option<u64> {
+        self.turns.get(&shard).copied()
+    }
+
+    pub fn took(&mut self, shard: Shard, now_us: u64) {
+        self.turns.insert(shard, now_us);
+    }
+
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
+        self.turns.retain(|&shard, _| listed(shard));
     }
 }
