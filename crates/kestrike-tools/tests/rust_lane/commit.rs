@@ -306,4 +306,3 @@ fn a_checkout_that_moves_during_a_failing_suite_leaves_no_report_of_it() {
     let exit = fs::read_to_string(moved.join("evidence/exit.txt")).expect("the suite's exit");
     assert_eq!(exit, "101\n");
 }
-

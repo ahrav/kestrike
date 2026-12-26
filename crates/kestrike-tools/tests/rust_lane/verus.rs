@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 
-use crate::rust_lane_checker_tools::mounting;
 use super::{Lane, made};
+use crate::rust_lane_checker_tools::mounting;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const DECLARATION: &str = "verification/verus/expected.json";

@@ -596,7 +596,10 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
     for (name, call) in &by_output {
         let argv = &call.argv;
         if name == "tla2tools.jar" {
-            assert_eq!(argv[0], "-q", "curl reads its startup file ahead of a later -q");
+            assert_eq!(
+                argv[0], "-q",
+                "curl reads its startup file ahead of a later -q"
+            );
             let options = argv.join(" ");
             for held in ["--proto =https ", "--proto-redir =https "] {
                 assert!(options.contains(held), "{held}: {argv:?}");
@@ -933,8 +936,18 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         ("mount", "", 0, removal),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk", 0, "the lane could not make "),
-        ("rm", "*/jar.auth", 2, "the lane could not remove the header file "),
-        ("mv", "*", 2, "the lane could not put the TLC install in place at "),
+        (
+            "rm",
+            "*/jar.auth",
+            2,
+            "the lane could not remove the header file ",
+        ),
+        (
+            "mv",
+            "*",
+            2,
+            "the lane could not put the TLC install in place at ",
+        ),
     ] {
         let lane = Lane::new();
         let mut inherited = Vec::new();
@@ -966,7 +979,10 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         );
         let row = format!("{program} {on}: {}", shown(&lane, &ran.step));
         assert_eq!(ran.step.code, Some(1), "{row}");
-        assert!(lane.read("evidence/failure.txt").starts_with(reason), "{row}");
+        assert!(
+            lane.read("evidence/failure.txt").starts_with(reason),
+            "{row}"
+        );
         assert_eq!(ran.calls.len(), fetched, "{row}");
         if program == "mount" {
             assert_eq!(lane.read("root/kept"), "mounted\n", "{row}");

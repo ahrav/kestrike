@@ -177,8 +177,7 @@ fn a_start_removes_every_untracked_record_ahead_of_its_lock_digest() {
 fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_command() {
     let lane = Lane::new();
     let seen = lane.path("seen");
-    let probe =
-        "#!/bin/bash\n[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\"\nexit ";
+    let probe = "#!/bin/bash\n[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\"\nexit ";
     executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
     executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
     let loom = &["loom", "a_module"][..];

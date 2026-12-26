@@ -14,9 +14,9 @@ use crate::fis_support::entry_rejections::root;
 use crate::planted_support::{WORD, note, url};
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane_checker_tools::mounting;
 use crate::rust_lane::tool::{host, peak_binary};
 use crate::rust_lane::{LIMIT, Lane};
+use crate::rust_lane_checker_tools::mounting;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -783,7 +783,10 @@ fn an_apalache_version_that_is_no_directory_name_or_no_text_leaves_the_quint_cac
             assert_eq!((calls(&kept.lane).as_str(), starts), ("", None), "{row}");
             let failure = kept.lane.read("evidence/failure.txt");
             assert!(failure.starts_with(reason), "{row}: {failure}");
-            assert!(failure.contains("quint_apalache") || reason == no_name, "{row}: {failure}");
+            assert!(
+                failure.contains("quint_apalache") || reason == no_name,
+                "{row}: {failure}"
+            );
             assert_eq!(read(&outside), "kept\n", "{row}");
             let java = kept.entry.join("jdk/bin/java");
             assert_eq!(java.is_file(), planted.is_some(), "{row}");
@@ -800,8 +803,18 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
         ("cp", "verification/*", 4, staged),
-        ("rm", "*/archives.sha256", 4, "the lane could not remove the archives and npm's lockfile from "),
-        ("mv", "-T*", 4, "the lane could not put the Quint install in place at "),
+        (
+            "rm",
+            "*/archives.sha256",
+            4,
+            "the lane could not remove the archives and npm's lockfile from ",
+        ),
+        (
+            "mv",
+            "-T*",
+            4,
+            "the lane could not put the Quint install in place at ",
+        ),
     ] {
         let kept = cached(Some("java"), "none");
         executable(&kept.lane.bin().join("curl"), FETCHED);
@@ -814,9 +827,8 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
             }
         } else {
             let real = shell_word(&which(program));
-            let fails = format!(
-                "#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n"
-            );
+            let fails =
+                format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n");
             executable(&kept.lane.bin().join(program), &fails);
         }
         let inherited: Vec<(&str, &str)> = startup.iter().map(|at| ("BASH_ENV", &**at)).collect();
@@ -825,7 +837,10 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         assert_eq!(step.code, Some(1), "{row}");
         let failure = kept.lane.read("evidence/failure.txt");
         assert!(failure.starts_with(reason), "{row}: {failure}");
-        assert!(failure.contains("; the lane starts nothing of the cached Quint install, "), "{row}: {failure}");
+        assert!(
+            failure.contains("; the lane starts nothing of the cached Quint install, "),
+            "{row}: {failure}"
+        );
         assert_eq!(calls(&kept.lane), "curl\n".repeat(fetched), "{row}");
         if startup.is_some() {
             assert_eq!(read(&kept.root.join("kept")), "mounted\n", "{row}");
@@ -1952,7 +1967,8 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
     assert_eq!(lane.read("evidence/report.json"), "{\"code\": 0}\n");
     assert_eq!(lane.read("evidence/exit.txt"), "0\n");
     assert!(absent(&evidence.join("failure.txt")));
-    let lock = "Cargo.lock changed during the lane; a command resolved the workspace without --locked\n";
+    let lock =
+        "Cargo.lock changed during the lane; a command resolved the workspace without --locked\n";
     for (at, code, failure) in [
         ("kill -KILL \"$PPID\"", None, None),
         ("printf '# resolved\\n' >> Cargo.lock", Some(1), Some(lock)),
