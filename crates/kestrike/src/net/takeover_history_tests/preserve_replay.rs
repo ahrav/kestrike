@@ -969,7 +969,7 @@ fn a_publish_that_abandons_its_unknown_write_fails_at_the_possible_slots() {
 #[test]
 fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 43] = [
+    let rows: [(&str, &str, Edit); 50] = [
         ("warmTakeover", "state 1: resident slots", |trace| {
             *at(trace, 1, ("live", 0)) = int(0);
         }),
@@ -1039,6 +1039,12 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("warmTakeover", "state 5: unit 0", |trace| {
             at(trace, 5, ("meta", 1))["kind"] = "row".into();
         }),
+        ("warmTakeover", "state 5: unit 0", |trace| {
+            at(trace, 5, ("meta", 1))["unit"] = int(2);
+        }),
+        ("warmTakeover", "state 5: unit 0", |trace| {
+            at(trace, 5, ("meta", 1))["ref"] = int(2);
+        }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             *at(trace, 3, ("img", 4)) = int(0);
         }),
@@ -1051,6 +1057,12 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             at(trace, 3, ("meta", 3))["lsn"] = int(1);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("meta", 3))["kind"] = "payload".into();
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("meta", 3))["unit"] = int(5);
         }),
         ("tombCompleted", "state 7: free payload units", |trace| {
             *st(trace, 7, "free") = set(&[0, 2, 5, 6, 7, 8, 10]);
@@ -1083,6 +1095,15 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         }),
         ("tombLost", "state 6: removal record 6", |trace| {
             at(trace, 6, ("meta", 6))["ref"] = int(2);
+        }),
+        ("tombLost", "state 6: removal record 6", |trace| {
+            at(trace, 6, ("meta", 6))["kind"] = "row".into();
+        }),
+        ("tombLost", "state 6: removal record 6", |trace| {
+            at(trace, 6, ("meta", 6))["key"] = int(1);
+        }),
+        ("tombLost", "state 6: removal record 6", |trace| {
+            at(trace, 6, ("meta", 6))["unit"] = int(10);
         }),
         ("tombLost", "state 6: journal position", |trace| {
             *st(trace, 6, "lsn") = int(0);
