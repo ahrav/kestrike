@@ -2023,36 +2023,6 @@ fn the_stop_ends_a_pending_request_and_a_request_behind_it_ends_on_its_return() 
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
 }
 
-/// A service call of a stopped driver consumes no request and publishes nothing. Behind the stop a request
-/// consumes its own flag and publishes in one hold of the statistics mutex. The seam
-/// `StatisticsHandle::flag_request` reaches, on one thread, the state of a request on another thread that has
-/// counted itself and set its flag and whose stop check has not run. Across the service call the receipt reads
-/// open, the driver has published no reading, and the flag stands: the next consumption, which is that
-/// request's stop check, returns its receipt. A service call that consumed the flag would publish in a later
-/// hold, where a request with a later receipt can have published first.
-#[test]
-fn a_stopped_driver_s_service_call_consumes_no_request_and_publishes_nothing() {
-    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-stopped", limits(2));
-    let handle = disk.statistics();
-    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
-    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    let published = || handle.latest().map(|reading| reading.sequence);
-    assert_eq!(published(), None, "no request stood at the stop");
-    let flagged = handle.flag_request();
-    disk.service();
-    assert!(
-        !handle.ended(flagged),
-        "the service call leaves the request to its own stop check"
-    );
-    assert_eq!(published(), None, "the service call publishes no reading");
-    assert_eq!(
-        handle.0.take_request(),
-        Some(flagged),
-        "the flag stands across the service call"
-    );
-    assert!(disk.detach(&Unregistered::scripted()).is_ok());
-}
-
 /// The completion of the driver's read of the Changed Namespace List ends no receipt. A request made while that
 /// read is outstanding waits behind it: the read's callback runs, the request reads open and the driver has
 /// submitted no page command for it. Its own page command, submitted at the next service call, ends it.

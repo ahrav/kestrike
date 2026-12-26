@@ -166,7 +166,7 @@ pub struct StatisticsReceipt(u64);
 #[derive(Debug, Default)]
 struct Published {
     reading: Option<Reading>,
-    /// When set, [`StatisticsHandle::request`] publishes `DeviceGone` for the pending request it consumes.
+    /// When set, [`StatisticsHandle::request`] publishes `DeviceGone` for its own receipt and sets no flag.
     stopped: bool,
     /// The requests made. A request's receipt is this count behind the request's own increment.
     asked: u64,
@@ -212,7 +212,7 @@ impl Shared {
     }
 
     /// Publishes the outcome of the consumption that returned `answered` under the next number, and ends every request up to that receipt.
-    /// One number states every ended request only while requests end in the order of their receipts. The driver holds one consumption's receipt at a time and publishes with it, or with a later consumption's where it abandons a command with requests coalesced behind it, so a publication's receipt never stands below one published before it.
+    /// One number states every ended request only while requests end in the order of their receipts. The driver holds one consumption's receipt at a time and publishes with it, or with a later consumption's where it abandons a command with requests coalesced behind it, so a publication's receipt never stands below one published before it. Behind the stop the driver consumes nothing, and each request publishes with its own receipt in the hold that counts it.
     pub(super) fn publish(
         &self,
         answered: StatisticsReceipt,
@@ -222,7 +222,7 @@ impl Shared {
     }
 
     /// Sets the stop mark and publishes `DeviceGone` for a pending request.
-    /// The mark and [`StatisticsHandle::request`]'s check both run under the `latest` mutex, so a request either finds the mark or sets its flag before this call consumes it.
+    /// The mark and the consumption stand in one hold of the `latest` mutex, and [`StatisticsHandle::request`] decides in one hold, so a request either sets its flag ahead of this call, which consumes it, or finds the mark and answers itself: no request stands flagged behind the stop.
     pub(super) fn stop(&self) {
         let mut latest = self.latest();
         latest.stopped = true;
@@ -238,33 +238,18 @@ pub struct StatisticsHandle(pub(super) Arc<Shared>);
 
 impl StatisticsHandle {
     /// Asks for a reading and returns the request's receipt. Requests coalesce: a running driver submits one log-page command at its first service call with no command outstanding, and that command's reading answers every request made before that call.
-    /// The request counts itself and sets the flag in one hold of the `latest` mutex, so no consumption can land between the two: a consumption that finds the flag set has counted every request that set it, and one that ran earlier leaves the flag to the next.
-    /// After `Shared::stop` sets `stopped`, this call publishes `DeviceGone` for the pending request it consumes.
+    /// The request decides in one hold of the `latest` mutex: it counts itself, and it sets the flag unless the stop mark stands. No consumption can land between the count and the flag: a consumption that finds the flag set has counted every request that set it, and one that ran earlier leaves the flag to the next.
+    /// After `Shared::stop` sets `stopped`, this call sets no flag and publishes `DeviceGone` for its own receipt in that hold, so the receipt reads ended when the call returns.
     pub fn request(&self) -> StatisticsReceipt {
-        let receipt = {
-            let mut latest = self.0.latest();
-            latest.asked += 1;
-            self.0.requested.store(true, Ordering::Relaxed);
-            StatisticsReceipt(latest.asked)
-        };
-        // The stop check could stand in the hold above. It stands in a hold of its own so that a request can set its flag ahead of a stop's hold and take the mutex behind it: the model `statistics_model` holds that execution as a witness of the obligation `mc-statistics-stop`.
-        let mut latest = self.0.latest();
-        if latest.stopped
-            && let Some(answered) = latest.consume(&self.0.requested)
-        {
-            latest.push(answered, Err(StatisticsFailure::DeviceGone(None)));
-        }
-        receipt
-    }
-
-    /// The first hold of [`request`](Self::request) alone: counts a request and sets its flag, and makes no stop check.
-    /// A case reaches with it, on one thread, the state in which another thread's request stands between its two holds.
-    #[cfg(test)]
-    pub(super) fn flag_request(&self) -> StatisticsReceipt {
         let mut latest = self.0.latest();
         latest.asked += 1;
-        self.0.requested.store(true, Ordering::Relaxed);
-        StatisticsReceipt(latest.asked)
+        let receipt = StatisticsReceipt(latest.asked);
+        if latest.stopped {
+            latest.push(receipt, Err(StatisticsFailure::DeviceGone(None)));
+        } else {
+            self.0.requested.store(true, Ordering::Relaxed);
+        }
+        receipt
     }
 
     pub fn latest(&self) -> Option<Reading> {

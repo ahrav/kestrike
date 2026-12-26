@@ -2083,11 +2083,11 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
-    /// A driver that left `State::Running` and has not proven its stop answers `DeviceGone` ([`abandon_statistics`](Self::abandon_statistics)).
-    /// A stopped driver consumes no request and publishes nothing: behind `Shared::stop` each request consumes its own flag and publishes in one hold of the `latest` mutex, and a consumption here would publish in a later hold, where a request with a later receipt can have published first.
+    /// A driver that left `State::Running` answers `DeviceGone` for its outstanding command and its pending requests ([`abandon_statistics`](Self::abandon_statistics)).
+    /// A stopped driver's call finds neither: the quiesce that proved the stop abandoned the command, and behind `Shared::stop` a request sets no flag and publishes its own `DeviceGone`, so the call consumes no request and publishes nothing.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
-            self.serve_not_running();
+            self.abandon_statistics();
             return;
         }
         if let LogPage::Outstanding(request, _) | LogPage::Listing(request) = self.log_page {
@@ -2137,16 +2137,6 @@ impl<N: Native> SpdkDisk<'_, N> {
                 self.gone_failure()
             };
             self.statistics.publish(answered, Err(failure));
-        }
-    }
-
-    /// The service call of a driver that left `State::Running`: it abandons unless the stop is proven, since `Shared::stop` has run in `State::Stopped` and `State::Detached`.
-    /// The function is cold and out of line so that a running driver's call tests its state with one compare; inlined, the test for the two stopped states adds a decode of the state to that path.
-    #[cold]
-    #[inline(never)]
-    fn serve_not_running(&mut self) {
-        if !matches!(self.state, State::Stopped | State::Detached) {
-            self.abandon_statistics();
         }
     }
 
