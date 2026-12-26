@@ -535,6 +535,7 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
     );
     declaring(&mut w, 80, 10);
     assert!(!valid(&w, &first, 90), "one window behind 80");
+    assert!(!valid(&w, &first, 99), "one tick short of two windows");
     declaring(&mut w, 90, 11);
     assert!(valid(&w, &first, 100), "two windows behind 80");
 
@@ -549,4 +550,143 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
         !valid(&w, &anew[0], 82),
         "a lower attempt count at 42: the wait starts again at 82"
     );
+}
+
+#[test]
+fn a_silent_owner_is_nominated_between_rises_more_than_the_onset_count_and_one_window_apart() {
+    let nominated = |every: u64| {
+        let mut w = watch(&[at(2)]);
+        let (mut attempts, mut published) = (2, Vec::new());
+        for t in 1..=300 {
+            if t % every == 0 {
+                attempts += 1;
+                w.sync(&[at(attempts)], &placement(), t).unwrap();
+            }
+            if w.deadline() == Some(t) {
+                answer_one_class(&mut w, t, &|_| SILENT);
+                tick(&mut w, t);
+                published.extend(w.published().iter().map(|_| t));
+            }
+        }
+        published
+    };
+    let none: [u64; 0] = [];
+    for every in [25, 35, 40] {
+        assert_eq!(nominated(every), none, "a rise every {every}");
+    }
+    let behind_each = |every: u64| {
+        let rises = (1..).map(move |n| n * every + 4 * H);
+        let mut ticks = vec![4 * H];
+        ticks.extend(rises.take_while(|&at| at <= 300));
+        ticks
+    };
+    for every in [41, 45] {
+        assert_eq!(nominated(every), behind_each(every), "a rise every {every}");
+    }
+}
+
+#[test]
+fn a_tick_budget_of_one_starts_the_wait_at_the_owner_s_first_publication() {
+    let mut one_a_tick = bounds();
+    one_a_tick.per_tick = 1;
+    let mut w = declared(&[at(2), record(4, 11, 2)], one_a_tick);
+    let mut nominated = Vec::new();
+    for (from, sequence, shards) in [(30, 4, 1), (40, 5, 2), (50, 6, 2)] {
+        nominated.extend(declaring(&mut w, from, sequence));
+        let published: Vec<_> = nominated.iter().map(|n| n.shard.get()).collect();
+        assert_eq!(published, [1, 4][..shards], "the tick at {}", from + H);
+        for n in &nominated {
+            assert_eq!(
+                valid(&w, n, from + H),
+                from == 50,
+                "shard {} at {}: two windows behind the tick at 40",
+                n.shard.get(),
+                from + H
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reboot_ends_a_declared_nomination_s_wait() {
+    let mut w = declared(&[at(2)], bounds());
+    assert_eq!(
+        declaring(&mut w, 30, 4).len(),
+        1,
+        "the tick at 40 publishes"
+    );
+    let rebooted = |sequence: u64| {
+        let header = Header {
+            healthy: false,
+            io: 0,
+            completions: 0,
+            pending: 0,
+            ..header(11, 8, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut again = None;
+    let beats = [(1, 45), (2, 60), (3, 70), (4, 80), (5, 90), (6, 100)];
+    for (close, (sequence, received)) in (55..).step_by(10).zip(beats) {
+        w.heartbeat(&rebooted(sequence), key, received).unwrap();
+        answer_one_class(&mut w, close - H, &|_| DECLARED);
+        tick(&mut w, close);
+        again = again.or(w.published().first().copied());
+        assert_eq!(again.is_some(), close >= 85, "{close}");
+        if let Some(again) = again {
+            assert_eq!(
+                valid(&w, &again, close),
+                close == 105,
+                "{close}: two windows behind the new boot's tick at 85"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tick_that_returns_a_repair_demand_starts_the_wait_of_a_nomination_that_reads_declared_again() {
+    let others = [12, 14, 23];
+    let mut records = vec![at(2)];
+    records.extend(
+        (2..)
+            .zip(others)
+            .map(|(shard, owner)| record(shard, owner, 2)),
+    );
+    let mut w = watch_with(&records, bounds());
+    let mut first = None;
+    for from in (0..=100).step_by(10) {
+        let close = from + H;
+        if from == 40 {
+            w.heartbeat(&beat(11, 7, 5, &[]), key, 41).unwrap();
+        }
+        for owner in others.into_iter().filter(|_| from <= 40) {
+            let healthy = beat(owner, 7, from / H + 1, &[]);
+            w.heartbeat(&healthy, key, from + 5).unwrap();
+        }
+        let sequence = from / H + 1 + u64::from(from >= 40);
+        w.heartbeat(&held(11, sequence), key, from + 5).unwrap();
+        answer_one_class(&mut w, from, &|_| DECLARED);
+        let demand = tick(&mut w, close);
+        assert_eq!(
+            demand.map(|demand| demand.until),
+            [80, 90].contains(&close).then_some(100),
+            "{close}: three silent owners at 80"
+        );
+        if close == 80 {
+            assert_eq!(read(&w), Some(Failure::Declared), "declared again at 80");
+            for owner in others {
+                let open = request_for(&w, owner);
+                w.probe(reply(open, 24, Reading::Alive), 80).unwrap();
+            }
+        }
+        first = first.or(w.published().first().copied());
+        assert_eq!(first.is_some(), close >= 40, "{close}");
+        if let Some(first) = first {
+            assert_eq!(
+                valid(&w, &first, close),
+                close >= 100,
+                "{close}: two windows behind the demand's tick at 80"
+            );
+        }
+    }
 }

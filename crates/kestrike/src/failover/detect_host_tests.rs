@@ -2699,16 +2699,16 @@ fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
         "the heartbeat at 31 arrived ahead of the tick at 33"
     );
     assert!(!valid(&w, &nominated, 35), "no heartbeat since the tick");
-    w.heartbeat(&beat(12, 7, 4, &[]), key, 34).unwrap();
+    w.heartbeat(&held(12, 4), key, 34).unwrap();
     assert!(
         !valid(&w, &nominated, 35),
-        "the second owner's heartbeat at 34"
+        "the second owner's unhealthy heartbeat at 34"
     );
     w.heartbeat(&held(11, 5), key, 36).unwrap();
     assert!(valid(&w, &nominated, 36), "an unhealthy heartbeat at 36");
     w.heartbeat(&beat(12, 7, 5, &[]), key, 38).unwrap();
     tick(&mut w, 40);
-    w.heartbeat(&beat(12, 7, 6, &[]), key, 40).unwrap();
+    w.heartbeat(&held(12, 6), key, 40).unwrap();
     assert!(
         !valid(&w, &nominated, 40),
         "the heartbeat at 36 arrived ahead of the close at 40"
@@ -2787,6 +2787,53 @@ fn a_declared_nomination_revalidates_two_windows_behind_its_owner_s_first_nomina
         if let Some(nominated) = nominated {
             assert_eq!(valid(&w, &nominated, close), close == 60, "{close}");
         }
+    }
+}
+
+#[test]
+fn an_alive_vote_ends_a_declared_nomination_s_wait_as_a_healthy_heartbeat_does() {
+    for heard in [false, true] {
+        let mut w = watch(&[record(1, 11, 2)]);
+        let (shards, _) = run_one_class(&mut w, 4, &|n| vec![held(11, n)], &|_| DECLARED);
+        assert_eq!(shards, [1]);
+        let first = w.published()[0];
+        assert!(!valid(&w, &first, 40), "the heartbeat at 35");
+        tick(&mut w, 50);
+        if heard {
+            w.heartbeat(&beat(11, 7, 5, &[]), key, 51).unwrap();
+        } else {
+            let open = request_for(&w, 11);
+            let other_cycle = ProbeRequest {
+                cycle: open.cycle + 1,
+                ..open
+            };
+            let refused = w.probe(reply(other_cycle, 24, Reading::Alive), 51);
+            assert_eq!(refused, Err(WatchRefusal::Stale));
+            w.probe(reply(open, 24, Reading::Alive), 51).unwrap();
+        }
+        assert!(!valid(&w, &first, 51), "heard {heard}: refused at 51");
+        let mut nominated = heard.then_some(first);
+        for (close, sequence) in [(60, 6), (70, 7), (80, 8), (90, 9), (100, 10), (110, 11)] {
+            if heard || close >= 90 {
+                w.heartbeat(&held(11, sequence), key, close - 5).unwrap();
+                answer_one_class(&mut w, close - 5, &|_| DECLARED);
+            }
+            tick(&mut w, close);
+            let declared = matches!(
+                w.liveness(host(11)),
+                Some(Liveness::Dead(s)) if s.failure == Failure::Declared
+            );
+            assert_eq!(declared, close >= 90, "heard {heard}: the close at {close}");
+            nominated = nominated.or(w.published().first().copied());
+            if let Some(nominated) = nominated {
+                assert_eq!(
+                    valid(&w, &nominated, close),
+                    close == 110,
+                    "heard {heard}: two windows behind the declared tick at 90, at {close}"
+                );
+            }
+        }
+        assert!(nominated.is_some(), "heard {heard}");
     }
 }
 

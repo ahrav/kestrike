@@ -612,7 +612,9 @@ impl Agent {
             .filter(|&at| at > now)
             .min();
         let report_at = Some(self.writer.due_at()).filter(|&at| at > now);
-        out.deadline = [self.watch.deadline(), Some(self.beat_at), resend, report_at]
+        let wait_end = self.watch.wait_end(now);
+        let beat_at = Some(self.beat_at);
+        out.deadline = [self.watch.deadline(), beat_at, resend, report_at, wait_end]
             .into_iter()
             .flatten()
             .min();

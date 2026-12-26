@@ -514,6 +514,32 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
 }
 
 #[test]
+fn a_nomination_behind_a_rise_passes_at_the_end_of_its_wait_as_its_owner_serves() {
+    let h = 3 * SECOND;
+    let run = |outage: u64| Zone::out(bounds(h, h / 2), outage, &refused(1, outage)).run();
+    let taken = |at: u64, owner_unhealthy: bool| Move {
+        shard: 1,
+        at,
+        owner_unhealthy,
+    };
+    let zone = run(145 * SECOND + TURN);
+    let serves = 150 * SECOND + TURN;
+    assert_eq!(zone.turned[0], [104 * SECOND, serves]);
+    assert_eq!(
+        zone.moved,
+        [taken(153 * SECOND, false)],
+        "an outage of 145.5 s: the owner's bit reads true from 150.5 s"
+    );
+    let zone = run(145 * SECOND);
+    assert_eq!(zone.turned[0], [104 * SECOND, 145 * SECOND + TURN]);
+    assert_eq!(
+        zone.moved,
+        [taken(145 * SECOND, true)],
+        "an outage of 145 s: the shard moves as the store returns"
+    );
+}
+
+#[test]
 fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhealthy() {
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         for count in 1..=3 {
