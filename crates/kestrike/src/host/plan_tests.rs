@@ -1659,6 +1659,59 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     assert_eq!((record.cut, starts), (1027, vec![1027]));
 }
 
+#[test]
+fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
+    const OBJECTS: u8 = 10;
+    let config = Config {
+        keys_max: 8,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("eight keys plan");
+    let floor = plan.storage.volume().maintenance;
+    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(16 - 8 + 2));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut upload, mut published, mut idle) = (None, 0_u8, 0_u32);
+    let (mut fetch, mut fetched, mut removed) = (None, Vec::new(), None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if published < OBJECTS {
+            let (key, client) = (object_key(published + 1), &mut round.clients[0]);
+            match put(client, &mut upload, (key, 0), &object, round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => published += 1,
+                Some(other) => panic!("a PUT ended {other:?} behind {published} publications"),
+            }
+            return;
+        }
+        idle += 1;
+        if idle <= 2_000 {
+            return;
+        }
+        if fetched.len() == usize::from(OBJECTS) {
+            let totals = round.storage.maintain_totals();
+            removed = Some((totals.evicted, totals.expired));
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let key = object_key(fetched.len() as u8 + 1);
+        fetched.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        removed,
+        Some((4, 0)),
+        "maintenance evicts for the free-slot floor alone"
+    );
+    let served = |kept: &(Fetched, Vec<u8>)| *kept == (Fetched::Complete, object.clone());
+    let kept = fetched.iter().filter(|fetched| served(fetched)).count();
+    let missed = fetched
+        .iter()
+        .filter(|(outcome, _)| *outcome == Fetched::Missing);
+    assert_eq!((kept, missed.count()), (6, 4));
+}
+
 /// The delta region's ceiling holds a full journal's replay inside the start's budget beside the warm attach's
 /// other bounds that follow from the plan and the capture policy's largest side list. Each term stands at its
 /// bound for the entries the engine budget admits, so no sizing of that many entries or fewer reaches the sum.

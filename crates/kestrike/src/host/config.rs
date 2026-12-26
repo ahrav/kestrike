@@ -265,8 +265,8 @@ pub struct Config {
     /// The clock error the bounds were checked under, which they do not keep.
     pub clock_error_us: u64,
     pub periods: Periods,
-    /// The three sizing values are held to their type alone: their ranges are the storage constructors' to
-    /// refuse.
+    /// The loader accepts any `u64` for `volume_bytes`, `keys_max`, and `object_bytes`. The plan and storage
+    /// constructors enforce sizing limits.
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,

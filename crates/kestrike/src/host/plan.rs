@@ -144,9 +144,7 @@
 //! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
 //! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
 //! With these a fill's record is serviced behind its fill, and maintenance evicts from a volume whose slots
-//! pass the floor while the tenure can record the removal. The module's cases hold both over a simulated
-//! device: an owner started from the plan's values publishes a PUT past its four fill records, and an owner
-//! started warm over ten residents under a plan of eight keys evicts four.
+//! pass the floor while the tenure can record the removal.
 //!
 //! What the terms cost, and what stands open:
 //!
