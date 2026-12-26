@@ -5017,6 +5017,28 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         report.credit()
     };
     assert_eq!(held(true, &holder, own(earlier)), Verdict::Pass);
+    let fenced = |exit: &crate::host::Exit| {
+        let mut report = host_loss.clone();
+        let records = super::ExitRecords {
+            fenced: true,
+            ..seen(own(earlier), false, own(earlier))
+        };
+        report
+            .duties
+            .exits
+            .push((1, earlier, exit.clone(), records));
+        report.credit()
+    };
+    assert_eq!(
+        fenced(&holder),
+        Verdict::Pass,
+        "a fenced tenure's recorded-holder exit"
+    );
+    assert_eq!(
+        fenced(&unwound).rule(),
+        Some(hosts::DUTY_EXIT),
+        "a fenced tenure's unwind"
+    );
     assert_eq!(
         held(false, &holder, own(earlier)).rule(),
         Some(hosts::DUTY_EXIT)

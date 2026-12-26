@@ -2290,8 +2290,9 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.committed
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
-                let scripted =
-                    regression || foreign || planned || handed || rolled || records.fenced;
+                let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
+                let fenced = records.fenced && *exit == holder;
+                let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
                 let own = (tenure.g, tenure.a);
