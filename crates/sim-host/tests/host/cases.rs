@@ -244,6 +244,10 @@ pub const CASES: &[(&str, fn())] = &[
         status_exits_by_the_record_and_prints_the_hand_computed_share,
     ),
     (
+        "status_names_the_path_of_a_record_that_does_not_read",
+        status_names_the_path_of_a_record_that_does_not_read,
+    ),
+    (
         "check_reads_only_the_assignment",
         check_reads_only_the_assignment,
     ),
@@ -3457,6 +3461,56 @@ fn status_exits_by_the_record_and_prints_the_hand_computed_share() {
     assert_eq!(report["stale"], true);
     fs::write(state.join("health.json"), "{").expect("a damaged record");
     assert_eq!(case.status().0, Some(2));
+}
+
+/// Where no record reads, the report's `error` names the path `status`
+/// looked at. A `--state` that names no directory, as a mistyped path
+/// does, reads as a state directory that does not exist, and not as the
+/// directory of a runner that wrote no record.
+fn status_names_the_path_of_a_record_that_does_not_read() {
+    let case = Case::new("status-unread");
+    let state = case.state();
+    let record = state.join("health.json");
+    let (state_text, record_text) = (state.display(), record.display());
+    let unread = || {
+        let (code, report) = case.status();
+        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(report["verdict"], "unknown", "{report:#}");
+        assert_eq!(
+            report.as_object().map(serde_json::Map::len),
+            Some(2),
+            "the report holds its error and its verdict alone: {report:#}"
+        );
+        report["error"].as_str().expect("an error text").to_owned()
+    };
+    assert_eq!(
+        unread(),
+        format!("no health record: the state directory {state_text} does not exist")
+    );
+    fs::create_dir_all(&state).expect("the state directory");
+    assert_eq!(
+        unread(),
+        format!("no health record: {record_text} does not exist")
+    );
+    fs::write(&record, "").expect("a record of no bytes");
+    assert_eq!(unread(), format!("{record_text} is not a JSON object"));
+    fs::write(&record, "{").expect("a record cut short");
+    let cut = unread();
+    assert!(
+        cut.starts_with(&format!("{record_text} does not parse: ")),
+        "{cut}"
+    );
+    fs::remove_file(&record).expect("the record leaves");
+    fs::create_dir(&record).expect("a directory at the record's name");
+    assert_eq!(unread(), format!("{record_text} is not a regular file"));
+    fs::remove_dir_all(&state).expect("the state directory leaves");
+    fs::write(&state, "").expect("a file at the state directory's name");
+    let through_a_file = unread();
+    assert!(
+        through_a_file.starts_with(&format!("{record_text}: "))
+            && through_a_file.ends_with("(os error 20)"),
+        "the kernel's refusal of a path through a file carries the path: {through_a_file}"
+    );
 }
 
 fn check_reads_only_the_assignment() {

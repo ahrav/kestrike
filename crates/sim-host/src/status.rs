@@ -33,10 +33,33 @@ pub struct Verdict {
     pub report: Value,
 }
 
+/// What `status` says of a record that does not stand at `record`: a
+/// `--state` that names no directory, a mistyped path among them, is told
+/// from the state directory of a runner that has written no record.
+fn absent(state: &Path, record: &Path) -> String {
+    match state.is_dir() {
+        true => format!("no health record: {} does not exist", record.display()),
+        false => format!(
+            "no health record: the state directory {} does not exist",
+            state.display()
+        ),
+    }
+}
+
+/// The verdict of the health record in `state` at `now`. Where the record
+/// does not read, the report's `error` names its path: an error of the
+/// operating system carries none, and the record reader's refusals state
+/// what the record is not.
 pub fn status(state: &Path, now: u64) -> Verdict {
-    let health = match crate::file::read(&crate::health::path(state), crate::health::BOUND) {
-        Ok(Some(bytes)) => crate::health::parse(&bytes),
-        Ok(None) => Err("no health record".to_owned()),
+    let record = crate::health::path(state);
+    let health = match crate::file::read(&record, crate::health::BOUND) {
+        Ok(Some(bytes)) => {
+            crate::health::parse(&bytes).map_err(|error| format!("{} {error}", record.display()))
+        }
+        Ok(None) => Err(absent(state, &record)),
+        Err(error) if error.raw_os_error().is_some() => {
+            Err(format!("{}: {error}", record.display()))
+        }
         Err(error) => Err(error.to_string()),
     };
     match health {
@@ -425,7 +448,10 @@ mod tests {
         let verdict = status(&dir, 1_000);
         assert_eq!(verdict.code, 2);
         assert_eq!(verdict.report["verdict"], "unknown");
-        assert_eq!(verdict.report["error"], "is not a JSON object");
+        assert_eq!(
+            verdict.report["error"],
+            format!("{} is not a JSON object", dir.join("health.json").display())
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

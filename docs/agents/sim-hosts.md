@@ -2215,7 +2215,12 @@ and an outcome other than `idle` or `running` with its
 its whole length. `report` and the watch's host events copy these
 reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
-`verdict: unknown`.
+`verdict: unknown`. The `error` names the path it read: `no health record:`
+with the record's path where the state directory holds none, `no health
+record: the state directory <DIR> does not exist` where `--state` names no
+directory, as a mistyped path does, and the record's path ahead of the
+cause where the record does not open, is no regular file, holds more
+than 1 MiB or does not parse.
 
 | Exit | When |
 | --- | --- |
