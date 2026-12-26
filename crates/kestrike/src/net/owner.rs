@@ -19,6 +19,7 @@
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered.
+//! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -493,7 +494,7 @@ pub const INVALIDATIONS: usize = 64;
 /// A held INVALIDATE: its entry, and the asker of a wire INVALIDATE, which its INVALIDATED answers.
 type Held = (CoverageEntry, Option<Asker>);
 
-/// A kept INVALIDATED: the asker a page write's end acknowledged, and the entry of its applied INVALIDATE, which the asker's full reply ring refused.
+/// The owner keeps `(asker, entry)` when the asker's full reply ring refuses an INVALIDATED that follows a page write's acknowledged commit or a repeat of an acknowledged entry.
 type Kept = (Asker, CoverageEntry);
 
 /// Receive windows an owner prepared and the GETs they held, counted for tests.
@@ -4747,8 +4748,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Ok(None);
         }
-        // A kept answer holds its pair's place until a reply ring takes it, so the two lists together never pass the bound.
-        if self.invalidations.len() + self.kept.len() >= INVALIDATIONS {
+        // COMMITTED-REPEAT: an acknowledged coverage write satisfies a wire INVALIDATE that joins no held pair when `acknowledged_blocks(entry)` is true. After removal, the owner queues INVALIDATED in the same call, or retains it in `kept` if the asker's reply ring is full.
+        let repeat = asker.filter(|_| {
+            let blocked =
+                (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
+            #[cfg(test)]
+            let blocked = blocked || {
+                use super::owner_drain_tests::{Plant, planted};
+                let coverage = self.coverage.as_ref().and_then(Fencing::coverage);
+                planted(Plant::RepeatFromCoverage)
+                    && coverage.is_some_and(|held| held.covers(&entry.0, entry.1.low()))
+            };
+            blocked
+        });
+        // A pair keeps its slot in the shared `INVALIDATIONS` limit when it moves from `invalidations` to `kept`. A repeat needs a slot only if the asker's reply ring is full.
+        let full = self.invalidations.len() + self.kept.len() >= INVALIDATIONS;
+        if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {
             self.report.invalidations_full += 1;
             return Err(InvalidateError::Contended);
         }
@@ -4761,6 +4776,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             Some(removed?)
         };
+        if let Some(asker) = repeat {
+            if !self.serve.queue_invalidated(asker, entry) {
+                self.kept.push((asker, entry));
+            }
+            return Ok(removal);
+        }
         (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed")
             .hold(entry);
@@ -4768,7 +4789,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(removal)
     }
 
-    /// Takes an admitted INVALIDATE frame: its interval, the allocation field through the offset field, is held as [`Owner::invalidate_interval`] holds one, and its INVALIDATED is queued, or kept for a full reply ring while the asker's session is active, once [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges it. An inverted interval changes nothing.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner removes the key and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {

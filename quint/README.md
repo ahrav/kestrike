@@ -2864,7 +2864,10 @@ it. Each tenure keeps at most one request per page awaiting its reply, and the
 model issues at most `REQUESTS = 6` requests in a run; the fenced-first start
 uses two of them, and raising `BOUND` leaves the budget unchanged. The
 model always submits the coverage write, including on a saturated page or one
-that already blocks the entry, as the implementation does; per-key interval
+that already blocks the entry. The implementation answers a wire INVALIDATE
+with no write where an acknowledged coverage write of its tenure already
+blocks the entry; the model takes no such repeat, and that answer rests on the
+acknowledged write that `NoAckBeforeAuthoritative` judges. Per-key interval
 hulls lie outside the model and are covered by the implementation's tests.
 
 | Property | Guarantee |

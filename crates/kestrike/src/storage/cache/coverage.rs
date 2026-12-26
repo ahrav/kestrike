@@ -19,6 +19,8 @@
 //!   the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session.
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
+//! - COMMITTED-REPEAT: [`Fencing::acknowledged_blocks`] answers `true` for an entry only when the page's known value
+//!   comes from the tenure's acknowledged coverage write and blocks the entry.
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
 //!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
@@ -1652,6 +1654,9 @@ pub struct Fencing {
     shard: Shard,
     own: u64,
     known: Vec<Option<Arc<Read<CoveragePage>>>>,
+    /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged coverage write, and false when
+    /// it comes from a fence write or a read.
+    acknowledged: Vec<bool>,
     marks: Vec<Marks>,
     index: Vec<Option<Box<KeyIndex>>>,
     fenced: usize,
@@ -1737,6 +1742,7 @@ impl Fencing {
             shard: record.shard,
             own: session.get(),
             known: vec![None; usize::from(record.pages.get())],
+            acknowledged: vec![false; usize::from(record.pages.get())],
             marks: vec![Marks::default(); usize::from(record.pages.get())],
             index: vec![None; usize::from(record.pages.get())],
             fenced: 0,
@@ -1916,8 +1922,10 @@ impl Fencing {
     /// page's length can fall, as when a merge replaces a key's intervals with their hull or the page is written
     /// saturated, so each ancestor is recomputed from both children. Debug builds compare the kept figures with
     /// [`Fencing::recounted`] for a shard of at most [`RECOUNTED_PAGES`] pages, where that pass is cheap. The caller
-    /// keeps `marks[page]` holding the mark of every key of `read`.
-    fn install(&mut self, page: u16, read: Read<CoveragePage>) {
+    /// keeps `marks[page]` holding the mark of every key of `read`. `acknowledged` states whether `read` comes from
+    /// the tenure's acknowledged coverage write.
+    fn install(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
+        self.acknowledged[usize::from(page)] = acknowledged;
         let value = read.value();
         let (saturated, pairs, length) = (
             usize::from(value.saturated),
@@ -1954,7 +1962,7 @@ impl Fencing {
     /// Takes `read`, a value the store returned for page `page`, as the page's known value, and marks its keys.
     fn set_known(&mut self, page: u16, read: Read<CoveragePage>) {
         self.marks[usize::from(page)] = Marks::of(read.value(), &self.coverage);
-        self.install(page, read);
+        self.install(page, read, false);
     }
 
     /// Page `page`'s [`KeyIndex`] for a request of the page: the one the fencing holds, or a new one that names no
@@ -2339,6 +2347,40 @@ impl Fencing {
             .is_some_and(|coverage| !coverage.excludes(key, version))
     }
 
+    /// `acknowledged_blocks` returns `true` only when [`Fencing::coverage`] returns `Some` and the known value for
+    /// `key`'s page comes from the tenure's acknowledged coverage write. That value must be saturated or hold one
+    /// interval of `key` that contains `interval`, the condition ACK-ON-COMMIT sets for an acknowledgment of
+    /// `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
+    /// `acknowledged_blocks` tests the known page value. An interval that two or more of the key's intervals
+    /// contain only together yields `false`.
+    ///
+    /// In-memory coverage holds every interval of an unsaturated known value, whole or inside a hull, so an
+    /// interval that lies in no held interval of `key` yields `false` before `keyed` searches the page entries.
+    pub fn acknowledged_blocks(&self, (key, interval): Entry) -> bool {
+        if self.coverage().is_none() {
+            return false;
+        }
+        let page = usize::from(page_of(&key, self.coverage.pages));
+        let Some(known) = self.known[page]
+            .as_deref()
+            .filter(|_| self.acknowledged[page])
+        else {
+            return false;
+        };
+        let value = known.value();
+        if value.saturated {
+            return true;
+        }
+        let hash = self.coverage.hash(&key);
+        let held = |held: Interval| interval.within(held);
+        if self.coverage.find(&key, hash, held).is_none() {
+            return false;
+        }
+        let lookup = (self.index[page].as_deref()).map(|index| (index, known.version()));
+        let held = keyed(&value.entries, &[(key, interval)], &[false], lookup);
+        (held[0].iter().flatten()).any(|&(_, held)| interval.within(held))
+    }
+
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
     /// committed value on an acknowledged success, requests a re-read after a failed condition, and keeps the basis
     /// after an unknown outcome, which leaves the write's commit status unresolved, and after [`Refusal::Unsent`].
@@ -2358,7 +2400,7 @@ impl Fencing {
                 if written.value().saturated {
                     self.marks[usize::from(page)] = Marks::default();
                 }
-                self.install(page, written);
+                self.install(page, written, true);
                 Ok(Cover::Done)
             }
             Err(StoreError::Refused(Refusal::Condition)) => Ok(Cover::Next(

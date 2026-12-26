@@ -41,6 +41,7 @@ pub(crate) enum Plant {
     ReplaysCounted,
     /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
     RefusedAnswerDropped,
+    RepeatFromCoverage,
 }
 
 thread_local! {
@@ -105,32 +106,50 @@ fn hit(scene: &mut Scene<'_, '_>) -> bool {
 type Lane = Client<Shared, MemLog>;
 
 /// Installs a fencing over a fresh store seeded under the owner's tenure.
-fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
+pub(super) fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
     let (fencing, client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     (store, client)
 }
 
-fn commits(store: &Shared, name: u8) -> usize {
+pub(super) fn commits(store: &Shared, name: u8) -> usize {
     let page = Key::Page(shard(), page_of(&key(name), record().pages));
     store.0.borrow().commit_count(&page)
 }
 
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
 pub(super) fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
-    let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
-        header.allocation = 3;
-        header.offset = 5;
+    wire_invalidate_over(scene, 1, slot, name, (3, 5))
+}
+
+/// Client `peer` sends an INVALIDATE for key `name` and version interval `[low, high]` at slot `slot`; the scene
+/// then advances four turns.
+pub(super) fn wire_invalidate_over(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    slot: u16,
+    name: u8,
+    (low, high): (u64, u64),
+) -> Header {
+    let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
+        header.allocation = low;
+        header.offset = high;
     });
-    scene.inject(1, &frame);
+    scene.inject(peer, &frame);
     scene.turns(4);
     frame
 }
 
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
 pub(super) fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
-    let sent = scene.sent(1);
+    invalidated_toward(scene, 1)
+}
+
+/// `invalidated_toward` returns the `request` values from INVALIDATED frames the owner sent to client `peer` since
+/// the last read of that client's link.
+pub(super) fn invalidated_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<u64> {
+    let sent = scene.sent(peer);
     let acknowledged = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
     acknowledged.map(|frame| frame.request).collect()
 }
