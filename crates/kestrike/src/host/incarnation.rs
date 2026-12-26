@@ -1386,9 +1386,12 @@ pub struct Ending<S, L, Z, T> {
 /// restart observed and what its refusal asks, for a caller that keeps the request where an operator reads it.
 /// It is no status: it names no tenure, no phase and no flip flag, and the host's agent reads nothing of it.
 ///
-/// A holder reads it against its own run and its own observed record. A request of a later run of the volume
-/// supersedes it, and a shard record of another generation, owner or attempt than `observed` has moved on from
-/// what the restart read.
+/// A holder reads it against the volume's runs and the shard record. Any later run of the volume supersedes it,
+/// whether or not that run hands a request over, so it stands only while `run` is the volume's latest run; an
+/// incarnation number orders a volume's runs within one host boot alone. The request is current while the shard
+/// record holds `target` with `volume` active: a restart's request names its exact tenure and takes no later
+/// attempt. `observed` records what the role read returned and decides no currency: it can equal `target`, as
+/// where the restart refused ahead of its bump, and it stands an attempt below `target` behind that bump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retiring {
     pub host: Host,
