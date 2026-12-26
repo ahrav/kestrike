@@ -1389,7 +1389,7 @@ pub(super) fn single_entry(
 }
 
 /// The rule [`served`] applies to a single-reach entry.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(super) enum Rule {
     /// The entry passes [`serves_kind`](crate::storage::device::serves_kind).
     Serving,
