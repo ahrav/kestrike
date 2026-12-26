@@ -155,7 +155,7 @@ pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataplaneError {
-    /// The inventory is from another instance or boot, the host's identity is unreadable or stands under a mount, the calling thread's mount table cannot be read or checked, it names another port, or, for a hosted start's claim, it records a storage controller beside its ENI (`role`), its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
+    /// The inventory is from another instance or boot, the host's identity is unreadable or stands under a mount, the calling thread's mount table cannot be read or fails its check, the inventory names another port, or, for a hosted start's claim, it records a storage controller beside its ENI (`role`), its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
     Inventory(&'static str),
     /// The inventory records no ENI.
     NoEni,
@@ -234,7 +234,7 @@ pub fn stations(
 ///
 /// # Errors
 ///
-/// `Inventory` naming the host, instance or boot check: the host's where an ID cannot be read, stands under a mount, or the mount table cannot be read.
+/// `Inventory` naming the host, instance or boot check: the host's where an ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check.
 pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
     let (instance, boot) = host
         .shown_instance_and_boot()

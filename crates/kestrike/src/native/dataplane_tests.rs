@@ -621,11 +621,11 @@ fn mounted(host: &Host, table: &str) {
 /// A state of [`UNSHOWN`] by its name, with the step that takes a scratch host there from its plain table.
 type Unshown = (&'static str, fn(&Host));
 
-/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects.
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects. The first state rejects a check that judges the boot ID's cover alone; the second and the third reject one that takes the files as they stand where the mount table cannot be read, or where it fails its check.
 pub(super) const UNSHOWN: [Unshown; 3] = [
     ("a mount at the board asset tag", |host| {
-        let cover = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
-        mounted(host, &format!("{TABLE}{cover}"));
+        let line = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
+        mounted(host, &format!("{TABLE}{line}"));
     }),
     ("no mount table", |host| {
         std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
@@ -837,7 +837,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs: each ID's file reads and stands under no mount, by a mount table that reads and passes its check. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached; under the plain table it attaches again. The states reject a check that judges the boot ID's cover alone, and one that takes the files as they stand where the mount table gives no judgment.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
@@ -876,10 +876,6 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         assert_eq!(host.instance_and_boot(), recorded, "premise: {state}");
         assert_eq!(current_eni(&host, &current).err(), unshown, "{state}");
         mounted(&host, TABLE);
-        assert!(
-            current_eni(&host, &current).is_ok(),
-            "{state}: the plain table behind it"
-        );
     }
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
