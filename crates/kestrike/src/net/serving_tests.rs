@@ -36,7 +36,7 @@ const LIMIT: Duration = Duration::from_secs(600);
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// A SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64.
-pub(super) type Action = (libc::sighandler_t, libc::c_int, Vec<bool>);
+type Action = (libc::sighandler_t, libc::c_int, Vec<bool>);
 
 /// The process's SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64, the signal range of x86-64 and aarch64 Linux.
 fn sigterm_action() -> Action {
@@ -120,7 +120,7 @@ fn refused_start() -> String {
     panic_message(panic.as_ref()).to_owned()
 }
 
-pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
     panic
         .downcast_ref::<String>()
         .map(String::as_str)

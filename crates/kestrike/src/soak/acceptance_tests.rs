@@ -973,16 +973,7 @@ fn a_sigterm_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_stat
 }
 
 fn stopped_inside_connect(signal: libc::c_int, name: &str) {
-    let open = crate::net::serving::only(signal);
-    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
-    // and a null old mask is valid.
-    unsafe {
-        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
-        assert_eq!(
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
-            0
-        );
-    }
+    crate::exact_child::default_action(signal);
     let _serving = crate::net::serving::Serving::try_installed().unwrap();
     let mut out = Vec::new();
     let ran = hooked(0, Live::Recorded, "0000:5c:1a.6", &mut out, || {
@@ -4677,7 +4668,7 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
             );
             drop(held);
             assert!(!opened, "the mode went on with no guard");
-            let line = "kestrike-soak: SIGTERM: one serving loop owns SIGTERM at a time";
+            let line = "kestrike-soak: the stop signals: one serving loop owns SIGTERM at a time";
             assert_eq!(exit_status(outcome), (2, Some(line.to_owned())));
         },
     );

@@ -135,16 +135,7 @@ const BANNER: &str = "owner serving until 600s or SIGTERM, SIGINT, SIGHUP\n";
 
 fn terminal_defaults() {
     for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        let open = crate::net::serving::only(signal);
-        // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized
-        // set, and a null old mask is valid.
-        unsafe {
-            assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
-                0
-            );
-        }
+        crate::exact_child::default_action(signal);
     }
 }
 
@@ -3822,6 +3813,7 @@ struct Steps {
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
     lease_first: bool,
+    asks: Option<libc::c_int>,
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
     builds: Vec<(AttachShape, Log)>,
@@ -3856,6 +3848,7 @@ impl Steps {
             renamed: None,
             renumbered: None,
             lease_first: false,
+            asks: None,
             leases: Vec::new(),
             requests: Vec::new(),
             builds: Vec::new(),
@@ -3907,6 +3900,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         }
         disk.set_facts(facts);
         self.requests.push(config.queue_depth);
+        if let Some(signal) = self.asks.take() {
+            // SAFETY: `raise` takes the signal's number by value and sends it to the calling thread.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }
         Ok(disk)
     }
 
@@ -4591,6 +4588,110 @@ fn a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_throu
             for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
                 sent(signal);
             }
+        },
+    );
+}
+
+#[test]
+fn a_run_s_park_ignores_sigint_sighup_and_sigquit_while_its_lines_wait_on_a_full_pipe() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_s_park_ignores_sigint_sighup_and_sigquit_while_its_lines_wait_on_a_full_pipe",
+        Duration::from_secs(120),
+        || {
+            const TERMINAL: [libc::c_int; 3] = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+            terminal_defaults();
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let began = std::time::Instant::now();
+            let ignored = loop {
+                if TERMINAL
+                    .iter()
+                    .all(|signal| signal_state(*signal).0 == libc::SIG_IGN)
+                {
+                    break true;
+                }
+                if began.elapsed() >= Duration::from_secs(15) {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            for signal in TERMINAL.into_iter().filter(|_| ignored) {
+                // SAFETY: `getpid()` targets the test process, and the loop above confirmed `SIG_IGN` for every
+                // signal in `TERMINAL`.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let waiting = park.try_recv();
+            let (ended, attached) = (run.is_finished(), scripted_attached(GATE_ADDRESS));
+            let held = drained(saved, reader, writer);
+            assert!(
+                ignored,
+                "the run's park sets the three signals ignored ahead of its lines, which wait 30 s on the full \
+                 pipe"
+            );
+            assert_eq!(
+                waiting,
+                Err(std::sync::mpsc::TryRecvError::Empty),
+                "premise: the run still waited inside the write of its park's lines"
+            );
+            assert!(!ended, "the run ended instead of parking");
+            assert!(attached, "the parked run keeps its controller attached");
+            assert!(
+                held.ends_with(format!("{PARK_ACT}\n").as_bytes()),
+                "the park's lines reach the pipe once it drains: {}",
+                String::from_utf8_lossy(&held[held.len().saturating_sub(400)..])
+            );
+        },
+    );
+}
+
+#[test]
+fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_name_with_that_attach_unmade()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_name_with_that_attach_unmade",
+        Duration::from_secs(120),
+        || {
+            const FIRST: &str = "scripted:soak-asked-ahead-of-the-first";
+            const SECOND: &str = "scripted:soak-asked-ahead-of-the-second";
+            terminal_defaults();
+            let grant = (QUEUE_ENTRIES, 131_072);
+
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (storage, mut steps) = first_steps(FIRST, &[grant, grant]);
+            // SAFETY: the guard installed the process-wide SIGINT handler and unblocked SIGINT on the calling
+            // thread, which `raise` targets.
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+            assert_eq!(
+                attached_over(&mut steps, storage),
+                Err("SIGINT: the soak run stopped ahead of an attach".to_owned())
+            );
+            assert!(steps.requests.is_empty(), "{:?}", steps.requests);
+            assert!(!scripted_attached(FIRST), "no controller attached");
+            drop(serving);
+
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (storage, mut steps) = first_steps(SECOND, &[grant, grant]);
+            steps.asks = Some(libc::SIGHUP);
+            assert_eq!(
+                attached_over(&mut steps, storage),
+                Err("SIGHUP: the soak run stopped ahead of an attach".to_owned())
+            );
+            assert_eq!(steps.requests, [16], "the second attach is not made");
+            assert_unmapped_in_reverse(&steps.first);
+            assert!(
+                !scripted_attached(SECOND),
+                "the first controller stopped and detached"
+            );
+            assert!(!scripted_device_commanded(), "no driver took a command");
+            drop(serving);
         },
     );
 }

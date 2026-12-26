@@ -2,7 +2,7 @@
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::serving::Serving;
@@ -10,7 +10,8 @@ use super::serving_tests::{
     REFUSED_EPERM, action_of, answered, dispose, mask_one, reinstall_inherited, thread_blocks,
     thread_mask,
 };
-use crate::exact_child::{self, ExactChild, Outcome, on_standard_error};
+use crate::exact_child::{self, ExactChild, Outcome, default_action, on_standard_error};
+use crate::native::{ControllerSupervisor, Supervisor};
 use crate::storage::device::connect::{HELD, hold};
 
 const MODULE: &str = "net::serving_terminal_tests";
@@ -29,9 +30,8 @@ fn id(name: &str) -> String {
 
 fn defaults() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        dispose(signal, libc::SIG_DFL);
+        default_action(signal);
         reinstall_inherited(signal);
-        mask_one(libc::SIG_UNBLOCK, signal);
     }
 }
 
@@ -119,18 +119,32 @@ fn a_guard_takes_sigint_and_sighup_and_its_drop_restores_the_action_each_had() {
             guard.banner(LIMIT),
             "owner serving until 600s or SIGTERM, SIGINT, SIGHUP"
         );
+        let mut open = mask.clone();
+        open[usize::try_from(libc::SIGINT - 1).unwrap()] = false;
         assert_eq!(
             thread_mask(),
-            mask,
-            "the install left SIGINT blocked and SIGHUP unblocked on its thread"
+            open,
+            "the install opened SIGINT on its thread and changed no other bit of its mask"
         );
+        // SAFETY: The guard installed the process-wide SIGINT handler and unblocked SIGINT on the calling
+        // thread, which `raise` targets.
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(
+            Serving::requested(),
+            "a SIGINT the banner names reaches the handler on a thread that had it blocked"
+        );
+        assert_eq!(Serving::asked(), "SIGINT");
         drop(guard);
         assert_eq!(
             [libc::SIGTERM, libc::SIGINT, libc::SIGHUP].map(action_of),
             before,
             "the drop restored the handler, the flags and the mask of each action"
         );
-        assert_eq!(thread_mask(), mask);
+        assert_eq!(
+            thread_mask(),
+            mask,
+            "the drop blocked SIGINT again and left SIGHUP open"
+        );
     });
 }
 
@@ -190,6 +204,9 @@ fn a_close_notice_names_the_first_signal_that_asked_and_a_later_signal_leaves_th
                 assert_eq!(unsafe { libc::raise(first) }, 0);
                 assert!(Serving::requested(), "{name} requested the close");
                 assert_eq!(Serving::asked(), name);
+                // SAFETY: the guard installed a handler for `first`.
+                assert_eq!(unsafe { libc::raise(first) }, 0);
+                assert_eq!(Serving::asked(), name, "the handler takes a second {name}");
                 // SAFETY: the guard installed a handler for `second`.
                 assert_eq!(unsafe { libc::raise(second) }, 0);
                 assert_eq!(Serving::asked(), name, "the first signal's name stays");
@@ -353,10 +370,33 @@ fn until_ignored() {
     while !ignored() {
         assert!(
             began.elapsed() < PROMPT,
-            "the three signals are ignored once a thread has entered `hold`"
+            "the three signals are ignored once a thread has entered its park"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_caller_a_lost_containment_channel_parks_ignores_sigint_sighup_and_sigquit() {
+    let id = id("a_caller_a_lost_containment_channel_parks_ignores_sigint_sighup_and_sigquit");
+    exact_child::run(&id, DEADLINE, || {
+        defaults();
+        let lost = ControllerSupervisor::new("endpoint-0", Vec::new(), std::io::empty());
+        let lost = Arc::new(lost.unwrap());
+        let caller = {
+            let lost = Arc::clone(&lost);
+            std::thread::spawn(move || lost.contain())
+        };
+        until_ignored();
+        assert!(
+            lost.requested() && !lost.acknowledged(),
+            "premise: the request went out and the channel ended with no acknowledgement"
+        );
+        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+            sent(signal);
+        }
+        assert!(!caller.is_finished(), "the caller stays parked");
+    });
 }
 
 #[test]

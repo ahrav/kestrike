@@ -158,6 +158,9 @@ impl<W: Write + Send, R: BufRead + Send> Supervisor for ControllerSupervisor<W, 
             self.acknowledged.store(true, Ordering::Release);
         }
         drop(channel);
+        if !self.acknowledged() {
+            crate::net::serving::ignore_terminal_signals();
+        }
         while !self.acknowledged() {
             thread::park();
         }

@@ -2111,7 +2111,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
+            return failed(format_args!("the stop signals: {error}"));
         }
     };
     let Locked {

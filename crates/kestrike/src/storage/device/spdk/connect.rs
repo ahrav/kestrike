@@ -587,7 +587,6 @@ const ENDS: &str = "kestrike: a kill, another fatal signal or a unit's stop time
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    crate::net::serving::ignore_terminal_signals();
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
     // `pthread_sigmask` changes the mask of the calling thread alone.
@@ -595,6 +594,7 @@ pub(crate) fn hold(why: &str) -> ! {
         libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
             && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
     };
+    crate::net::serving::ignore_terminal_signals();
     if blocked {
         let _ = writeln!(
             std::io::stderr().lock(),

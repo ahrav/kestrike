@@ -73,7 +73,7 @@ pub(crate) struct Serving {
     previous: MaybeUninit<libc::sigaction>,
     /// Whether the installing thread had `signal` blocked when the install opened it.
     blocked: bool,
-    terminal: [Option<MaybeUninit<libc::sigaction>>; 2],
+    terminal: [Option<(MaybeUninit<libc::sigaction>, bool)>; 2],
     _thread: PhantomData<*const ()>,
 }
 
@@ -104,6 +104,24 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
         libc::sigaddset(&mut set, signal);
         set
     }
+}
+
+/// `opened` unblocks `signal` on the calling thread and returns whether that thread had it blocked.
+///
+/// # Errors
+///
+/// If `pthread_sigmask` fails, `opened` returns its error number as a `std::io::Error`.
+fn opened(signal: libc::c_int) -> std::io::Result<bool> {
+    let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
+    // `sigset_t` that receives the thread's earlier mask.
+    let opened =
+        unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
+    if opened != 0 {
+        return Err(std::io::Error::from_raw_os_error(opened));
+    }
+    // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
+    Ok(unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1)
 }
 
 /// The refusal of a second holder of `ACTIVE`.
@@ -195,7 +213,8 @@ impl Serving {
             if unsafe { libc::sigaction(signal, &close_action(), std::ptr::null_mut()) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            *saved = Some(inherited);
+            let taken = saved.insert((inherited, false));
+            taken.1 = opened(signal)?;
         }
         Ok(())
     }
@@ -248,19 +267,10 @@ impl Serving {
             terminal: [None; 2],
             _thread: PhantomData,
         };
-        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
-        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
-        // `sigset_t` that receives the thread's earlier mask.
-        let opened =
-            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
-        if opened != 0 {
-            // With `blocked` false, dropping `serving` attempts to restore the saved action, then
-            // releases `ACTIVE`. The drop leaves the thread's mask as the refused `pthread_sigmask`
-            // call left it.
-            return Err(std::io::Error::from_raw_os_error(opened));
-        }
-        // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
-        serving.blocked = unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1;
+        // With `blocked` false, dropping `serving` attempts to restore the saved action, then
+        // releases `ACTIVE`. The drop leaves the thread's mask as the refused `pthread_sigmask`
+        // call left it.
+        serving.blocked = opened(signal)?;
         Ok(serving)
     }
 
@@ -307,18 +317,22 @@ impl Serving {
 }
 
 impl Drop for Serving {
-    /// Blocks the signal if it was blocked before the install, then restores the saved action,
-    /// then releases the flag. The thread's other mask bits keep the values the thread gave them
-    /// while the guard lived.
     fn drop(&mut self) {
         let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*parked {
-            for (saved, (signal, _)) in self.terminal.iter().zip(TERMINAL).rev() {
-                if let Some(inherited) = saved {
-                    // SAFETY: `inherited` is the storage `sigaction` filled in `take_terminal` with the
-                    // action of `signal`, and a null old action is valid.
-                    unsafe { libc::sigaction(signal, inherited.as_ptr(), std::ptr::null_mut()) };
-                }
+        for (saved, (signal, _)) in self.terminal.iter().zip(TERMINAL).rev() {
+            let Some((inherited, blocked)) = saved else {
+                continue;
+            };
+            if *blocked {
+                // SAFETY: `only` returns an initialized set, and a null old mask is valid.
+                unsafe {
+                    libc::pthread_sigmask(libc::SIG_BLOCK, &only(signal), std::ptr::null_mut())
+                };
+            }
+            if !*parked {
+                // SAFETY: `inherited` is the storage `sigaction` filled in `take_terminal` with the
+                // action of `signal`, and a null old action is valid.
+                unsafe { libc::sigaction(signal, inherited.as_ptr(), std::ptr::null_mut()) };
             }
         }
         drop(parked);

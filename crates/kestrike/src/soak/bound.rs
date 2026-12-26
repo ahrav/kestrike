@@ -900,6 +900,7 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
+    unasked()?;
     let disk = steps.attach(&mut registration, SPDK)?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
         Ok(selected) if selected != SHAPE => selected,
@@ -933,6 +934,7 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     drop(storage);
     let (mut storage, arena) = steps.build(&selected)?;
     let mut registration = steps.register(env, &arena)?;
+    unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&selected))?;
     let second = named(&disk);
     let same = match (&first, &second) {
@@ -953,6 +955,17 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
         receipt,
     )?;
     Ok((outcome, watchdog, arena))
+}
+
+/// `unasked` refuses an attach while a close request stands, and its error names the signal that asked.
+fn unasked() -> Result<(), String> {
+    match Serving::requested() {
+        true => Err(format!(
+            "{}: the soak run stopped ahead of an attach",
+            Serving::asked()
+        )),
+        false => Ok(()),
+    }
 }
 
 fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
@@ -1641,6 +1654,7 @@ pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
 }
 
 fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+    crate::net::serving::ignore_terminal_signals();
     complain(park_lines(failure));
     hold(why)
 }
