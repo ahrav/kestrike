@@ -1,7 +1,6 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
-//! `HostGate::serving`, whose gate requires admission by the shape the device's grant selects
-//! ([`AttachShape::admit_granted`]).
+//! `HostGate::serving`, whose gate returns the refusals of [`AttachShape::admit_granted`].
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No

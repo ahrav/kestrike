@@ -645,6 +645,8 @@ pub struct Plan {
 impl Plan {
     /// The plan of `config`, whose recovery helpers run on `recovery`.
     ///
+    /// `mapped` is the entry the attach connects; `None` plans a shared volume.
+    ///
     /// # Errors
     ///
     /// In this order, each with the keys it names (KEYS-NAMED):
@@ -756,13 +758,13 @@ impl Plan {
         let (reads, metadata) = (shape.read_commands, shape.metadata_commands);
         let depth = shape.table_depth;
         // For `Reach::Shared`, attach charges the command count from the driver's reservation limits.
-        let charged = match reach {
+        let reserved = match reach {
             Reach::Shared => commands,
             Reach::Instance | Reach::Attached => 0,
         };
-        if !VolumeConfig::leaves_writes_a_slot(reads, metadata, charged, depth) {
+        if !VolumeConfig::leaves_writes_a_slot(reads, metadata, reserved, depth) {
             return Err(refused(&[])(format!(
-                "{charged} reservation commands leave a write no slot of the command table of {depth} slots \
+                "{reserved} reservation commands leave a write no slot of the command table of {depth} slots \
                  beside its {reads} read and {metadata} metadata commands; the count is the command reserve, \
                  which no key of the configuration sets"
             )));
@@ -797,12 +799,13 @@ impl Plan {
         // The owner's start refuses PUT slots over a write share that does not cover its peers, a write command
         // for each client. The share is what the depth leaves beside the three shares, which the attach's
         // comparison above holds under the depth, so the plan asks the owner's own comparison here.
-        let writes = u64::from(depth) - u64::from(reads) - u64::from(metadata) - u64::from(charged);
+        let writes =
+            u64::from(depth) - u64::from(reads) - u64::from(metadata) - u64::from(reserved);
         let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);
         if !planned.owner.put.write_share_covers(writes, clients) {
             return Err(refused(&CLIENTS)(format!(
                 "{clients} clients pass the write share of {writes} that the command table of {depth} slots \
-                 leaves beside its {reads} read, {metadata} metadata and {charged} reservation commands: each \
+                 leaves beside its {reads} read, {metadata} metadata and {reserved} reservation commands: each \
                  client's PUT needs a write command; the reservation commands' count is the command reserve, \
                  which no key of the configuration sets"
             )));
@@ -983,6 +986,8 @@ impl Plan {
     /// A volume record of another layout is refused with both layouts, the recorded one first, so the words
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
+    ///
+    /// A mismatch between `shard.reach` and `self.reach` takes precedence over a layout mismatch.
     pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);

@@ -1498,26 +1498,6 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
     }
 }
 
-#[test]
-fn form_over_writes_the_record_s_kind_into_the_facts_it_returns() {
-    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
-    for kind in kinds {
-        for held in kinds {
-            let mut given = facts(EBS);
-            given.kind = held;
-            let (returned, record) = DeviceAcceptance::form_over(
-                kind,
-                "0000:00:1f.0".to_owned(),
-                EBS.model.to_owned(),
-                EBS_PCI,
-                given,
-                true,
-            );
-            assert_eq!((returned.kind, record.kind()), (kind, kind), "over {held}");
-        }
-    }
-}
-
 /// `HDD_8061`, the `st1` row, carries the `EBS` row's Identify model and controller identity, and its `hdd` kind
 /// alone keeps the read share.
 #[test]

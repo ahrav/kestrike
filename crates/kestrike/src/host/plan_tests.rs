@@ -45,12 +45,12 @@ use crate::native::SOURCE_PORTS;
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
 use crate::net::{
-    Client, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId, Status,
-    UploadOutcome,
+    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
+    Status, UploadOutcome,
 };
 use crate::storage::checkpoint::SlotReader;
 use crate::storage::device::DeviceAcceptance;
-use crate::storage::device::identify_fixture::{Fields, NVME_CD01, facts_sized};
+use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
@@ -69,8 +69,6 @@ use crate::storage::{
     IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority, ShapeMember,
     ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
-
-const FRAGMENT: usize = 8192;
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
 /// values of the owner binary's lab configuration: its largest object fills one extent with its metadata, since
@@ -188,14 +186,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let plan = planned(&configured()).expect("the lab configuration plans");
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
-    let pools = plan.dataplane().arena.validate();
-    let mut unbounded = EngineBudget::new(usize::MAX);
-    let arena = BufferArena::initialize(
-        &pools.expect("the arena validates"),
-        TestPlatform::heap(4096),
-        &mut unbounded,
-    );
-    let arena = arena.expect("the arena initializes");
+    let arena = arena_of(&plan);
     let (disk, _control) = attached(SimConfig {
         seed: 7,
         capacity: MEDIA,
@@ -213,10 +204,10 @@ fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
 }
 
-fn stated(kind: DeviceKind, fields: Fields, capacity: u64) -> AttachFacts {
-    let facts = facts_sized(fields, capacity / 512);
-    let (name, pci) = (String::new, mapped(kind).pci);
-    DeviceAcceptance::form_over(kind, name(), name(), pci, facts, true).0
+fn nvme_facts(capacity: u64) -> AttachFacts {
+    let facts = facts_sized(NVME_CD01, capacity / 512);
+    let (name, pci) = (String::new, mapped(DeviceKind::Nvme).pci);
+    DeviceAcceptance::form_over(DeviceKind::Nvme, name(), name(), pci, facts, true).0
 }
 
 struct Composed {
@@ -344,7 +335,7 @@ fn a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservati
         ..configured()
     };
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-        for commands in [2, 6] {
+        for commands in [2, 7] {
             let plan = planned_on(&reserving(commands), kind);
             let plan = plan.expect("the write share covers the configuration's two clients");
             assert_eq!(plan.peers.len(), 2);
@@ -354,8 +345,9 @@ fn a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservati
             assert_eq!(reports, commands, "{kind:?}");
         }
     }
-    let (keys, _) = refusal(&reserving(6));
-    assert_eq!(keys, ["client"], "premise: a shared plan charges the six");
+    let shared = planned_on(&reserving(6), DeviceKind::Ebs);
+    let refused = shared.expect_err("a shared plan charges the six");
+    assert_eq!(refused.keys, ["client"]);
 }
 
 #[test]
@@ -1448,7 +1440,7 @@ fn served<D: Disk>(
 }
 
 /// An active upload records the request ID, whether PREPARE succeeded, and the zero-based chunk index into
-/// `object.chunks(FRAGMENT)`.
+/// `object.chunks(FRAGMENT_LEN)`.
 type Upload = Option<(RequestId, bool, u32)>;
 
 /// When `put_outcome(id)` returns an outcome, `put` retires `id` and clears `upload` before returning the outcome.
@@ -1476,7 +1468,8 @@ fn put<'m>(
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
-            } else if let Some(piece) = object.chunks(FRAGMENT).nth(supplied as usize) {
+            } else if let Some(piece) = object.chunks(FRAGMENT_LEN as usize).nth(supplied as usize)
+            {
                 let taken = client.supply(id, supplied, piece).is_ok();
                 *upload = Some((id, true, supplied + u32::from(taken)));
             }
@@ -1523,8 +1516,7 @@ fn uploads(
 fn single_reach_tenure(
     plan: &Plan,
     bytes: u64,
-    (fields, volume): (Fields, &Volume),
-    peers: usize,
+    volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let (storage, arena) = initialized(plan, Role::Fresh);
@@ -1532,12 +1524,12 @@ fn single_reach_tenure(
         seed: 7,
         capacity: bytes,
         queue_depth: plan.spdk().queue_depth,
-        max_transfer: fields.limits.command,
+        max_transfer: 131_072,
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
     };
-    let facts = stated(DeviceKind::Nvme, fields, bytes);
+    let facts = nvme_facts(bytes);
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
     let (record, own) = (volume.shard(), fresh_own());
     control.state_single_reach(own, record.reach);
@@ -1559,7 +1551,7 @@ fn single_reach_tenure(
         time,
         renewal: Some(&mut renewal),
     };
-    served(plan, (&storage, volume), acquired, (peers, false), script)
+    served(plan, (&storage, volume), acquired, (2, false), script)
 }
 
 #[test]
@@ -1583,7 +1575,7 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
     let objects = [vec![0x5A_u8; 253_888], vec![0xA5_u8; 253_888]];
     let (mut uploads, mut outcomes) = ([None, None], [None, None]);
     let mut fetches = [None, None];
-    let (mut fetched, mut room) = (Vec::new(), 0);
+    let (mut fetched, mut room) = ([false; 2], 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         room = round.write_room;
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -1591,22 +1583,20 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
             let key = object_key(peer as u8 + 1);
             if outcomes[peer].is_none() {
                 outcomes[peer] = put(client, &mut uploads[peer], (key, 0), object, round.now).0;
-            } else if !fetched.contains(&peer)
+            } else if !fetched[peer]
                 && let Some((outcome, bytes)) = get(client, &mut fetches[peer], key, round.now)
             {
                 assert_eq!((outcome, bytes == *object), (Fetched::Complete, true));
-                fetched.push(peer);
+                fetched[peer] = true;
             }
         }
-        if fetched.len() == 2 {
+        if fetched == [true; 2] {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let exit = single_reach_tenure(&plan, config.volume_bytes, (NVME_CD01, &volume), 2, script);
+    let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcomes, [Some(UploadOutcome::Published); 2]);
-    fetched.sort_unstable();
-    assert_eq!(fetched, [0, 1]);
     assert_eq!(
         room,
         7 + 1,
@@ -2268,7 +2258,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_it
         mode: Mode::Direct,
         script: SCRIPT,
     };
-    let facts = stated(DeviceKind::Nvme, NVME_CD01, bytes);
+    let facts = nvme_facts(bytes);
     let (disk, _control) = sim_attached(config, media(bytes), facts);
     let layout = plan.layout();
     let blocks = delta_blocks(&layout);
@@ -2279,7 +2269,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_it
         end: blocks,
     };
     let clock = ScriptedClock::trusted();
-    let attached = |coverage: &Coverage| {
+    let warm_charge = |coverage: &Coverage| {
         let authority = ServingAuthority::fixture();
         let session = authority.session();
         let record = ShardRecord {
@@ -2306,7 +2296,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_it
             key[..8].copy_from_slice(&entry.to_le_bytes());
             coverage.insert((key, versions));
         }
-        attached(&coverage)
+        warm_charge(&coverage)
     };
     let (full, past) = (cover(0..3_670_016), cover(3_670_016..3_670_017));
 

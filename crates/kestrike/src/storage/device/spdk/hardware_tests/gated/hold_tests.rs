@@ -431,6 +431,21 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
 fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind() {
     use crate::bind::DeviceKind;
     use crate::storage::device::identify_fixture;
+    const MEMBERS: [&str; 13] = [
+        "block_write",
+        "boundary",
+        "capacity",
+        "command",
+        "controller",
+        "identified",
+        "kind",
+        "namespace",
+        "namespace_max",
+        "nsid",
+        "read_share",
+        "sector_size",
+        "serial",
+    ];
     let stated = |kind| {
         let mut facts = identify_fixture::facts(identify_fixture::EBS);
         facts.kind = kind;
@@ -442,7 +457,9 @@ fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_k
         (DeviceKind::Hdd, "hdd"),
     ] {
         let mut evidence = super::hold::evidence(&stated(kind));
-        assert_eq!(evidence.as_object().unwrap().len(), 13, "{name}");
+        let mut members: Vec<&String> = evidence.as_object().unwrap().keys().collect();
+        members.sort_unstable();
+        assert_eq!(members, MEMBERS, "{name}");
         assert_eq!(evidence["kind"], name);
         assert_eq!(super::hold::attested(&evidence), Some(stated(kind)));
         evidence.as_object_mut().unwrap().remove("kind");
