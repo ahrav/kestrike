@@ -3890,8 +3890,9 @@ the entry it brings. A removal carries no unit: it must name the entry the
 driver appended for the model's old id, and that entry the removed key, id and
 unit. A pending block behind the front one is held to the part the driver
 sealed under its LSN. Where the model has no block pending, the log hands out
-one only behind a split record's append. A read of the front block leaves the
-log printing as before.
+one only behind a split record's append. The replay keeps that block, and the
+unit the log hands out for its LSN behind the `seal` must hold the same bytes.
+A read of the front block leaves the log printing as before.
 
 The replay compares each append's answer too: the block of a taken record's
 position, and for a refused one that the log is unchanged, that the record
@@ -3945,7 +3946,9 @@ another version of an entry fails `sameLevelDamage` at state 5, one that hands
 the log a REPLACE as an INSERT, or lands a split record's second block under
 another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
 landed block handed back as failed fails `splitCut` at state 3, and a front
-block that a comparison keeps fails `damagedTombReused` at state 2. A log
+block that a comparison keeps fails `damagedTombReused` at state 2. A split
+record's early block kept with a byte altered fails `splitCut` at state 2 on
+the early block. A log
 closed behind the first `fill` of `tombLost` holds no open record and fails
 at state 1 on the open record. A log
 closed ahead of the refused `fill` of `logFull` fails at state 10 on the

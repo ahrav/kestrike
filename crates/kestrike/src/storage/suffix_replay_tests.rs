@@ -46,7 +46,8 @@
 //! - The count of pending blocks, and the front one's LSN, session and record, read as the unit a write attempt
 //!   carries and handed back through `failed`, behind which the log prints as before. A pending block behind the front
 //!   is held to the part the driver sealed under its LSN; its bytes are read once it is the front or lands. Where the
-//!   model has none pending, the log hands out a block only behind a split record's append.
+//!   model has none pending, the log hands out a block only behind a split record's append. The replay keeps that
+//!   block, and the unit the log hands out for its LSN behind the `seal` must hold the same bytes.
 //! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session and record, or the bytes
 //!   the image was made with where the model holds its empty block.
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
@@ -210,6 +211,8 @@ enum Driver {
     LandFailed,
     /// A comparison takes the front block and keeps it.
     FrontKept,
+    /// The block of a split record that the replay keeps ahead of the `seal` is kept with one byte altered.
+    EarlyAltered,
     /// The log is closed ahead of an append that the model refuses.
     Closed,
     /// The log is closed behind an append that the model takes, which drops the open block's record.
@@ -450,6 +453,9 @@ struct Replay {
     sealed: BTreeMap<i64, Part>,
     /// The block that a `land` left as the log's outstanding write.
     landed: Option<i64>,
+    /// The block that the log handed out when the model last had none pending: a split record's first, ahead of the
+    /// `seal`.
+    early: Offered,
     /// The position of the newest removal of each model unit's entry.
     removals: BTreeMap<u64, u64>,
 }
@@ -464,6 +470,7 @@ impl Replay {
             open: None,
             sealed: BTreeMap::new(),
             landed: None,
+            early: None,
             removals: BTreeMap::new(),
         }
     }
@@ -768,18 +775,30 @@ impl Replay {
     /// Compares the block that `log` hands a write attempt with the model's lowest pending block, and each further
     /// pending block with the part sealed under its LSN, whose bytes the log hands out later. Where the model has none
     /// pending, the log hands out a block only behind a split record's append, which queued it at the model's head.
-    fn front(&self, log: &mut SuffixLog, st: &State) -> Result<(), String> {
+    /// That block is kept, and the unit handed out for its LSN once the model holds the block pending must equal it:
+    /// the log encodes the same bytes for every write attempt of a block.
+    fn front(&mut self, log: &mut SuffixLog, st: &State) -> Result<(), String> {
         let offered = self.offered(log)?;
         let Some(front) = st.pending.iter().min_by_key(|block| block.lsn) else {
             let early = self.open.as_ref().filter(|open| open.split);
-            return match offered.map(|(lsn, _)| lsn) == early.map(|_| st.lsn_head) {
-                true => Ok(()),
-                false => Err("block ahead of its seal".into()),
-            };
+            if offered.as_ref().map(|(lsn, _)| *lsn) != early.map(|_| st.lsn_head) {
+                return Err("block ahead of its seal".into());
+            }
+            self.early = offered;
+            if let (Driver::EarlyAltered, Some((_, kept))) = (self.driver, &mut self.early) {
+                kept[0] ^= 1;
+            }
+            return Ok(());
         };
         let (lsn, bytes) = offered.ok_or("front block")?;
         if lsn as i64 != front.lsn || !self.reads(front, &bytes[..]) {
             return Err("front block".into());
+        }
+        if let Some((early, kept)) = &self.early
+            && *early == lsn
+            && *kept != bytes
+        {
+            return Err("early block".into());
         }
         let sealed = |block: &Block| block.session == st.session && self.part(block).is_some();
         match st.pending.iter().all(sealed) {
@@ -789,7 +808,7 @@ impl Replay {
     }
 
     /// Compares `world` with the model state `st` and names the first component that differs.
-    fn agree(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+    fn agree(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         // The driver's own count of entries, which shows that a refused append left none.
         if self.entries.len() as u64 + 1 != st.next_id {
             return Err("next id".into());
@@ -971,9 +990,10 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 /// first state that shows it: a completed block the log is never told of; an entry under another version; an entry on
 /// another unit, on two units, with a second extent on a model unit, under another key and under another id; a removal
 /// of another version of its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a
-/// landed block handed back; a front block that a comparison keeps; a log that holds no open record behind a taken
-/// append; and a log that refuses for another cause than the model's state gives. A log under an uncertified limit of
-/// four blocks takes the REMOVE that the model refuses under its limit of two.
+/// landed block handed back; a front block that a comparison keeps; a split record's early block kept with a byte
+/// altered; a log that holds no open record behind a taken append; and a log that refuses for another cause than the
+/// model's state gives. A log under an uncertified limit of four blocks takes the REMOVE that the model refuses under
+/// its limit of two.
 #[test]
 fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_their_states() {
     let split = "splitTombFirstDamaged";
@@ -1022,6 +1042,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
             Driver::FrontKept,
             "state 2: the read of the front block changed the log",
         ),
+        ("splitCut", Driver::EarlyAltered, "state 2: early block"),
         ("logFull", Driver::Closed, "state 10: append Err(Closed)"),
         ("tombLost", Driver::OpenDropped, "state 1: open record"),
     ] {
