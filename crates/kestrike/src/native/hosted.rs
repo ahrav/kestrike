@@ -348,9 +348,8 @@ use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{
-    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, two_mounts,
+    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
 };
-pub(crate) use trust::{ruled_mappings, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -2489,16 +2488,23 @@ pub(crate) fn admitted_on(
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
+    let mut ruled = None;
+    let admit = |entry: &std::fs::Metadata| {
+        #[cfg(test)]
+        JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     let named = &words.mappings;
-    let mappings = ruled_mappings(named, trusted, |admit| {
-        let judged = |entry: &std::fs::Metadata| {
-            #[cfg(test)]
-            JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-            admit(entry)
-        };
-        pin.map_err(MappingsError::Io)
-            .and_then(|pin| OwnerLock::mappings_of(&pin, judged))
-    })?;
+    if let Some(held_by) = ruled {
+        return Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        ));
+    }
     let mappings =
         mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.

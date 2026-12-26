@@ -10,9 +10,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{
-    HeldDirectory, Host, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted,
-};
+use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, PathFault, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -26,7 +24,7 @@ use crate::bind::{
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
-pub(crate) fn trust() -> Result<Trusted, String> {
+pub(super) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
@@ -180,30 +178,6 @@ pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 pub(super) fn held_by(entry: &std::fs::Metadata) -> String {
     let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
     format!("it is user {owner}'s, with mode {mode:04o}")
-}
-
-/// `ruled_mappings` returns the mappings `read` decodes, with [`owned`] as the rule `read` asks of the file it opened.
-///
-/// # Errors
-///
-/// The line of a file [`owned`] refuses: it names `named` and the file's owner and mode.
-pub(crate) fn ruled_mappings(
-    named: &Path,
-    trusted: Trusted,
-    read: impl FnOnce(&mut dyn FnMut(&std::fs::Metadata) -> bool) -> Result<Mappings, MappingsError>,
-) -> Result<Result<Mappings, MappingsError>, String> {
-    let mut refused = None;
-    let mappings = read(&mut |entry| {
-        let admits = owned(entry, trusted);
-        refused = (!admits).then(|| held_by(entry));
-        admits
-    });
-    match refused {
-        Some(held_by) => Err(format!(
-            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
-        )),
-        None => Ok(mappings),
-    }
 }
 
 /// Refuses `mappings` unless they are a client's inventory: its network
