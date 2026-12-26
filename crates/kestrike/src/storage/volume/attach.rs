@@ -337,9 +337,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) recovery: super::report::Recorder,
     /// The volume's recovery I/O share, the one owner of its accounting.
     pub(super) recovery_io: super::super::recovery::IoShare,
-    /// The volume's budget: exactly the warm envelope attach charged to the caller's engine budget, and empty for a cold
-    /// attach. A warm bootstrap's reader estimate and install allocations are charged to it and stay charged for the
-    /// volume's life.
+    /// A warm bootstrap charges its reader estimate and install allocations to the volume's budget for the volume's
+    /// lifetime.
     pub(super) budget: EngineBudget,
     pub(super) record: ValidRecordConfig,
     pub(super) tick: TickConfig,
@@ -441,8 +440,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
     /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
-    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot, and attach charges the source's warm envelope to `budget` beside
-    /// the arrays.
+    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -952,10 +950,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             None => (None, cold, charge(cold, 0, 0)),
             Some(plan) => {
                 let read = cells(composed.metadata_commands, warm_buffers);
-                match (charge(read, plan.envelope, later), charge(cold, 0, later)) {
+                let envelope = plan.envelope.saturating_sub(plan.shared());
+                match (charge(read, envelope, later), charge(cold, 0, later)) {
                     (Ok(charged), _) => (Some(plan), read, Ok(charged)),
                     (Err(_), Ok(charged)) => (Some(plan.unfit()), cold, Ok(charged)),
-                    (Err(_), Err(_)) => (Some(plan), read, charge(read, plan.envelope, 0)),
+                    (Err(_), Err(_)) => (Some(plan), read, charge(read, envelope, 0)),
                 }
             }
         };
@@ -1037,6 +1036,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit: window.input as u32,
             });
         }
+        debug_assert!(
+            plan.shared() <= recovery.input_bytes.saturating_add(recovery.output_bytes),
+            "the plan's shared bytes pass the recovery limits' bytes"
+        );
         Ok(plan)
     }
 

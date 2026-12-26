@@ -1337,8 +1337,9 @@ cause. A label of its own goes in with the report's next change of form. The ope
 the cause, is `OpenReason::Unfit`, and the words behind it are the end's text.
 
 **What happened.** The attach judged two plans on the engine budget (`plan`, module `storage::volume::attach`). The
-warm plan is the attach's arrays over the warm count of cells, the warm envelope, the command table, the owner's
-start share (`Owner::charges`) and the capture policy's side list. The cold plan is the arrays over the cold
+warm plan is the attach's arrays over the warm count of cells, the warm envelope less the bytes of its held
+windows that the recovery limits' window charges also hold, the command table, the owner's start share
+(`Owner::charges`) and the capture policy's side list. The cold plan is the arrays over the cold
 count of cells, the command table and the same two shares. The warm plan did not fit and the cold plan did, so
 the volume attached over the cold plan. The bootstrap passed the attach gate and read the root slots as
 [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states, and it refused the load ahead of
