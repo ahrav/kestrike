@@ -111,8 +111,8 @@ Beside the section, three rules hold:
   dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=off`,
+  the `workspace` lane's two profile values and no LTO; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
@@ -147,8 +147,8 @@ Beside the section, three rules hold:
   run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
-  run
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  run, with the prefix of the rule on profile values above,
+  `cargo test -p kestrike-tools --lib -- selector::`.
   While editing qualified inventory rows,
   get quick sample-line feedback with
   `bash scripts/tool.sh select-tests samples`, which refuses a row with no
