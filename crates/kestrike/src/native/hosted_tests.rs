@@ -2126,6 +2126,36 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// A `serve` whose recovery worker cannot start publishes no ready record:
+/// the burst stage's own check refuses the start ahead of its body, so its
+/// ready step does not run, the release runs to its end behind the port's
+/// proven stop, nothing asks for containment, and the end record names the
+/// burst as the stage that failed.
+///
+/// The case rejects a start that takes a watch with no worker: it comes
+/// up, publishes the ready record and runs its ready step.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_recovery_worker_cannot_start_publishes_no_ready_and_fails_at_its_burst() {
+    let state = scratch("no-recovery-worker");
+    let counts = no_share(free(10), free(6), free(10));
+    let script = (None, Some(Plant::NoRecoveryWorker));
+    let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+    assert!(
+        !state.join("ready").exists(),
+        "a refused start publishes no ready record"
+    );
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(failed_and_held(&state), ["Burst", "none", "false"]);
+    assert_eq!(value(&record(&state, "end"), "ready"), "false");
+    let stopped = (shown.function, shown.clears, shown.contained);
+    assert_eq!(stopped, (Some(QUIET), 0, 0), "the port's own stop alone");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 /// A start run through the scripted process leaves the script nothing
 /// cached over its arena: a start that fails between its view stage and
 /// its receive pool made a receive mock that no stage took, and behind the

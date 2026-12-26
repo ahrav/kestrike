@@ -90,6 +90,7 @@ struct Loss {
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
+    expired: u64,
 }
 
 /// What the oracle's positive-preservation judgment counted over every group.
@@ -275,6 +276,7 @@ fn taken_over(count: u8) -> Seen {
         slot_superseded: warm.slot_superseded,
         slot_withheld: warm.slot_withheld,
         omitted: warm.omitted,
+        expired: warm.expired,
     };
 
     // One Restore row for each slot the successor's storage holds resident.

@@ -1327,7 +1327,7 @@ fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_
     }
 }
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 10] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
@@ -1373,6 +1373,11 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
             "capture SequenceArena",
             (capturing(), crate::storage::warm_sim::sequence_storage),
             capturing(),
+        ),
+        (
+            "capture SequenceArena",
+            (linked(), crate::storage::warm_sim::sequence_storage),
+            linked(),
         ),
         (
             "capture SideList",
