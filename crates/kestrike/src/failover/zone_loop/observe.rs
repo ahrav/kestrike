@@ -720,7 +720,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: volumes.is_ok(),
             store: store && looked_up && counted,
         };
-        let zone = Ok(ZoneView {
+        let zone = ZoneView {
             directory,
             hosts,
             volumes,
@@ -728,11 +728,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             census,
             shards,
             unnamed,
-        });
+        };
+        self.forget_relisted(&zone);
         Observation {
             complete,
             answered: answered && looked_up,
-            zone,
+            zone: Ok(zone),
             dropped: refused.len(),
             refused,
         }
