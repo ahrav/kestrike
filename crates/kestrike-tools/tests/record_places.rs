@@ -60,8 +60,18 @@ impl Fixture {
         reading: &str,
         set: &[(&str, &Path)],
     ) -> (Option<i32>, String, String) {
+        self.run_from(&self.repo.repo, top, reading, set)
+    }
+
+    fn run_from(
+        &self,
+        here: &Path,
+        top: &Path,
+        reading: &str,
+        set: &[(&str, &Path)],
+    ) -> (Option<i32>, String, String) {
         let mut command = self.repo.command(BINARY);
-        command.arg(top).arg(NAME).arg(reading);
+        command.arg(top).arg(NAME).arg(reading).current_dir(here);
         command.envs(set.iter().copied());
         let run = finished(spawn_with_input(&mut command, ""));
         (run.code, run.stdout, run.stderr)
@@ -109,7 +119,7 @@ fn pinned_counts(fixture: &Fixture, stand: &str, several: usize) -> String {
     ))
 }
 
-fn fault_line(reading: &str) -> String {
+fn fault_line(reading: &str, faults: usize) -> String {
     let advice = match reading {
         "pinned" => "bring each quotation to the words its path holds where the record reads it",
         _ => {
@@ -117,7 +127,11 @@ fn fault_line(reading: &str) -> String {
              that holds them"
         }
     };
-    format!("{NAME}: 1 line states a fault; {advice}\n")
+    let lines = match faults {
+        1 => "1 line states".to_owned(),
+        faults => format!("{faults} lines state"),
+    };
+    format!("{NAME}: {lines} a fault; {advice}\n")
 }
 
 fn moved_counts(stand: &str, several: usize) -> String {
@@ -151,7 +165,7 @@ fn pinned_fails_a_quotation_that_is_absent_at_the_record_s_commit() {
     let report = line + &pinned_counts(&fixture, "2 of 3", 0);
     assert_eq!(
         fixture.run("pinned"),
-        (Some(1), report, fault_line("pinned"))
+        (Some(1), report, fault_line("pinned", 1))
     );
     let moved = moved_counts("4 of 4", 0);
     assert_eq!(fixture.run("moved"), (Some(0), moved, String::new()));
@@ -167,7 +181,10 @@ fn moved_reports_a_quotation_that_the_working_tree_no_longer_holds() {
         RECORDS[0]
     );
     let report = line + &moved_counts("2 of 3", 0);
-    assert_eq!(fixture.run("moved"), (Some(1), report, fault_line("moved")));
+    assert_eq!(
+        fixture.run("moved"),
+        (Some(1), report, fault_line("moved", 1))
+    );
     let pinned = pinned_counts(&fixture, "2 of 2", 0);
     assert_eq!(fixture.run("pinned"), (Some(0), pinned, String::new()));
 }
@@ -201,7 +218,7 @@ fn a_path_that_names_no_text_file_is_a_fault_in_both_readings() {
             RECORDS[0]
         )
     };
-    let two = |reading: &str| fault_line(reading).replace("1 line states", "2 lines state");
+    let two = |reading: &str| fault_line(reading, 2);
     let pinned = lines("at the commit") + &pinned_counts(&fixture, "2 of 4", 0);
     assert_eq!(fixture.run("pinned"), (Some(1), pinned, two("pinned")));
     let moved = lines("in the tree") + &moved_counts("3 of 5", 0);
@@ -216,10 +233,13 @@ fn a_line_that_breaks_the_form_is_a_fault_in_both_readings() {
     let pinned = line.clone() + &pinned_counts(&fixture, "2 of 2", 0);
     assert_eq!(
         fixture.run("pinned"),
-        (Some(1), pinned, fault_line("pinned"))
+        (Some(1), pinned, fault_line("pinned", 1))
     );
     let moved = line + &moved_counts("3 of 3", 0);
-    assert_eq!(fixture.run("moved"), (Some(1), moved, fault_line("moved")));
+    assert_eq!(
+        fixture.run("moved"),
+        (Some(1), moved, fault_line("moved", 1))
+    );
 }
 
 #[test]
@@ -345,6 +365,9 @@ fn pinned_reads_the_repository_at_the_top_under_a_caller_s_git_variables() {
     ] {
         let passed = (Some(0), pinned.clone(), String::new());
         assert_eq!(fixture.run_in("pinned", &set), passed, "{set:?}");
+        let top = &fixture.repo.repo;
+        let from = fixture.run_from(&other.repo, top, "pinned", &set);
+        assert_eq!(from, passed, "from the other repository: {set:?}");
     }
     let lacking = fixture
         .repo
@@ -400,7 +423,7 @@ fn a_socket_and_a_name_past_the_limit_are_faults_beside_the_others() {
         "{0}:10: src/socket is no text file in the tree: \"words\"\n{0}:11: src/fifo is no text file in the tree: \"words\"\n{0}:12: src/{long} is no text file in the tree: \"words\"\n{0}:13: .git/config is no text file in the tree: \"bare\"\n{0}:14: src/a.rs in the tree holds \"absent\" on no line\n",
         RECORDS[0]
     ) + &moved_counts("3 of 8", 0);
-    let five = fault_line("moved").replace("1 line states", "5 lines state");
+    let five = fault_line("moved", 5);
     assert_eq!(fixture.run("moved"), (Some(1), report, five));
 }
 
@@ -450,7 +473,7 @@ fn pinned_reads_no_tag_in_the_place_of_a_listed_file() {
         fault(RECORDS[1]),
         lines.next().expect("a count line")
     );
-    let two = fault_line("pinned").replace("1 line states", "2 lines state");
+    let two = fault_line("pinned", 2);
     assert_eq!(fixture.run("pinned"), (Some(1), report, two));
 }
 
@@ -465,10 +488,13 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault_in_both_readings() {
     let pinned = line.clone() + &pinned_counts(&fixture, "2 of 2", 0);
     assert_eq!(
         fixture.run("pinned"),
-        (Some(1), pinned, fault_line("pinned"))
+        (Some(1), pinned, fault_line("pinned", 1))
     );
     let moved = line + &moved_counts("3 of 3", 0);
-    assert_eq!(fixture.run("moved"), (Some(1), moved, fault_line("moved")));
+    assert_eq!(
+        fixture.run("moved"),
+        (Some(1), moved, fault_line("moved", 1))
+    );
 }
 
 #[test]
@@ -480,7 +506,7 @@ fn a_faulted_line_ends_the_words_a_commit_declaration_follows() {
     let pinned = line + &pinned_counts(&fixture, "3 of 3", 0);
     assert_eq!(
         fixture.run("pinned"),
-        (Some(1), pinned, fault_line("pinned"))
+        (Some(1), pinned, fault_line("pinned", 1))
     );
 }
 
@@ -569,7 +595,7 @@ fn pinned_reads_a_packed_blob_under_a_caller_s_trace_variables() {
         RECORDS[0]
     );
     let report = line + &pinned_counts(&fixture, "2 of 3", 0);
-    let absent = (Some(1), report, fault_line("pinned"));
+    let absent = (Some(1), report, fault_line("pinned", 1));
     let out = Path::new("/dev/stdout");
     for set in [
         vec![("GIT_TRACE_PACK_ACCESS", out)],
