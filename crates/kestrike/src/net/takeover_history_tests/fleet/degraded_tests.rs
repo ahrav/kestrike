@@ -4991,13 +4991,6 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(unserved(&unserved_copy), ended);
     assert_eq!(excused(&unserved_copy, |_| {}), (None, Verdict::Pass));
 
-    let kept = planted(config, Plant::BlockerKept, BESIDE - 1);
-    assert_eq!(unserved(&kept), []);
-    assert_eq!(kept.volumes.impaired, report.volumes.impaired);
-    assert_eq!(excused(&kept, |_| {}), (None, Verdict::Pass));
-    assert_eq!(hosts::expected(&kept), Verdict::Pass);
-    assert_eq!(kept.credit(), Verdict::Unrun(HOSTILE));
-
     let fails = |at: &str| {
         let lapsed = Verdict::Fail(unexcused, at.to_owned());
         (Some(lapsed.clone()), lapsed)

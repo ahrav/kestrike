@@ -11,7 +11,7 @@ use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, holder_of};
 use crate::host::agent::tests::{boot_of, keys, reporting};
-use crate::host::agent::{Agent, Inputs, RESTART_GRACE_US, Synced};
+use crate::host::agent::{Agent, Inputs, PROGRESS_US, RESTART_GRACE_US, Synced};
 use crate::host::duties::STATUS_US;
 use crate::host::fencer_tests::commands;
 use crate::host::link::tests::run;
@@ -88,16 +88,29 @@ fn agent() -> Agent {
     .unwrap()
 }
 
+#[derive(Clone, Copy)]
+struct Turns {
+    behind: u64,
+    step: u64,
+    holds: Option<u64>,
+}
+
+const PLAIN: Turns = Turns {
+    behind: 0,
+    step: STEP_US,
+    holds: None,
+};
+
 fn risen(
     shape: (Option<Ended>, bool, bool),
     device: impl FnMut(u64, &SimControl),
     stop_at: Option<u64>,
 ) -> Risen {
-    risen_behind(0, shape, device, stop_at)
+    risen_in(PLAIN, shape, device, stop_at)
 }
 
-fn risen_behind(
-    behind: u64,
+fn risen_in(
+    clocked: Turns,
     (label, damaged, taking): (Option<Ended>, bool, bool),
     mut device: impl FnMut(u64, &SimControl),
     stop_at: Option<u64>,
@@ -163,23 +176,28 @@ fn risen_behind(
         marks,
     ));
     turned(WINDOW_US, true, Some(&control));
-    time.set(WINDOW_US + behind);
+    time.set(WINDOW_US + clocked.behind);
     let volume_storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let turn = Cell::new(0_u64);
+    let cell_held = RefCell::new(None);
     let now_us = || {
+        drop(cell_held.borrow_mut().take());
         turn.set(turn.get() + 1);
         assert!(turn.get() < 400, "the bring-up never ended");
         device(turn.get(), &control);
         control.tick(64);
-        time.set(time.get() + STEP_US);
+        time.set(time.get() + clocked.step);
         served.set(served.get() + 100);
         if stop_at == Some(turn.get()) {
             volume_storage.withdraw();
         } else if stop_at.is_none_or(|stop| turn.get() < stop) {
             turned(time.get(), false, Some(&control));
+        }
+        if clocked.holds == Some(turn.get()) {
+            *cell_held.borrow_mut() = Some(link.status.hold());
         }
         time.get()
     };
@@ -205,6 +223,7 @@ fn risen_behind(
             held,
         )
     });
+    drop(cell_held.borrow_mut().take());
     let last = *link.status.hold();
     for held in control.held() {
         control.release(held.token);
@@ -415,15 +434,21 @@ fn a_failed_command_publishes_no_progress_status() {
 
 #[test]
 fn a_load_publishes_a_progress_status_at_599_s_behind_its_start_and_none_at_601_s() {
-    use crate::host::duties::PROGRESS_US;
     const SECOND_US: u64 = 1_000_000;
-    assert_eq!(PROGRESS_US, 10 * RESTART_GRACE_US);
-    let healthy_at = |risen: &Risen, at: u64| {
-        let turn = risen.turns.iter().find(|turn| turn.at == at);
-        turn.unwrap_or_else(|| panic!("no turn at {at}")).healthy
+    assert_eq!(PROGRESS_US, 600 * SECOND_US);
+    let turn_at = |risen: &Risen, at: u64| {
+        let turn = risen.turns.iter().position(|turn| turn.at == at);
+        turn.unwrap_or_else(|| panic!("no turn at {at}"))
     };
+    let healthy_at = |risen: &Risen, at: u64| risen.turns[turn_at(risen, at)].healthy;
+    let reads_at = |risen: &Risen, at: u64| risen.turns[turn_at(risen, at)].reads;
     for (behind, published) in [(578 * SECOND_US, true), (580 * SECOND_US, false)] {
-        let risen = risen_behind(behind, (None, false, true), pace(4), None);
+        let risen = risen_in(
+            Turns { behind, ..PLAIN },
+            (None, false, true),
+            pace(4),
+            None,
+        );
         assert!(risen.live, "{:?}", risen.exit);
         let first_read = WINDOW_US + behind + 4 * STEP_US;
         let expected = if published { 599 } else { 601 };
@@ -436,12 +461,49 @@ fn a_load_publishes_a_progress_status_at_599_s_behind_its_start_and_none_at_601_
         let statuses: Vec<u64> = progress(&risen).into_iter().map(|(at, _)| at).collect();
         if published {
             assert_eq!(statuses, [taken]);
+            assert!(!healthy_at(&risen, first_read));
             assert!(healthy_at(&risen, taken));
             assert!(healthy_at(&risen, taken + RESTART_GRACE_US));
+            let behind_the_bound = reads_at(&risen, taken + RESTART_GRACE_US);
+            assert!(behind_the_bound > reads_at(&risen, taken));
             assert!(!healthy_at(&risen, taken + RESTART_GRACE_US + STEP_US));
         } else {
             assert_eq!(statuses, [0_u64; 0]);
+            assert!(!healthy_at(&risen, taken));
             assert!(risen.turns[2..].iter().all(|turn| !turn.healthy));
         }
     }
+}
+
+#[test]
+fn a_progress_status_the_held_cell_refused_is_published_at_the_next_turn() {
+    let turns = Turns {
+        holds: Some(8),
+        ..PLAIN
+    };
+    let risen = risen_in(turns, (None, false, true), pace(8), None);
+    assert!(risen.live, "{:?}", risen.exit);
+    let first_read = WINDOW_US + 8 * STEP_US;
+    let seen = (risen.turns.iter()).find(|turn| turn.reads > 0);
+    assert_eq!(seen.map(|turn| turn.at), Some(first_read + STEP_US));
+    let (first_status, _) = *progress(&risen).first().expect("a progress status");
+    assert_eq!(first_status, first_read + 2 * STEP_US);
+    let second_read = WINDOW_US + 16 * STEP_US;
+    assert!(first_status < second_read);
+}
+
+#[test]
+fn a_load_that_completes_a_command_each_quarter_second_publishes_once_a_status_period() {
+    let turns = Turns {
+        step: STATUS_US / 4,
+        ..PLAIN
+    };
+    let risen = risen_in(turns, (None, false, true), pace(1), None);
+    assert!(risen.live, "{:?}", risen.exit);
+    let last = risen.turns.last().expect("the last turn");
+    let published: Vec<u64> = progress(&risen).into_iter().map(|(at, _)| at).collect();
+    assert!(published.len() >= 2, "{published:?}");
+    assert!(last.reads > published.len(), "{published:?}");
+    let gaps = published.windows(2).map(|pair| pair[1] - pair[0]);
+    assert!(gaps.clone().all(|gap| gap >= STATUS_US), "{published:?}");
 }

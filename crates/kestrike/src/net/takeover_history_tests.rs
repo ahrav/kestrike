@@ -2767,8 +2767,6 @@ struct Serving<'w> {
     rising: Option<crate::failover::retire::Target>,
     /// How the production bring-up ended: `Live` or its exit short of `Live`.
     risen: Option<crate::host::serve::Rising>,
-    progress: crate::host::serve::Progress,
-    progressed: bool,
     /// The checkpoint of the warm source the tenure's authority carried into its attach
     /// ([`Restarted::warm`](crate::failover::restart::Restarted::warm)): the checkpoint a warm load restores, read once
     /// before the attach takes the source. `None` for a tenure whose record named no checkpoint when its restart or
@@ -2868,11 +2866,6 @@ impl<'w> Serving<'w> {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
                 let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
-                let rising = risen == crate::host::serve::Rising::Initializing;
-                self.progressed = rising && self.progress.due(&self.owner, now);
-                if self.progressed {
-                    self.progress.published(&self.owner, now);
-                }
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen) = (None, Some(risen));
                 }
@@ -3903,8 +3896,6 @@ impl<'w> Serving<'w> {
             now,
             rising: None,
             risen: None,
-            progress: crate::host::serve::Progress::behind(Some(turn * ROUND_US)),
-            progressed: false,
             restores: None,
             journal: Default::default(),
             recovery_line: None,

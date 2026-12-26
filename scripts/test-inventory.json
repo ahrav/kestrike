@@ -3837,7 +3837,10 @@
             "failover::zone_loop::tests::last_mark::a_gone_write_beside_a_live_owner_lands_while_a_stray_instance_is_listed",
             "failover::zone_loop::tests::takeover_set::an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile",
             "failover::zone_loop::tests::takeover_set::an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads",
-            "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host"
+            "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host",
+            "host::agent::tests::an_armed_agent_mutant_fires_only_on_a_decision_it_changes",
+            "host::agent::tests::the_host_is_unhealthy_only_for_a_held_or_silent_process_whose_shard_has_a_standby_elsewhere",
+            "failover::zone_loop::tests::silent::an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served_at_the_record_s_tenure"
           ]
         },
         "inspect_cli": {

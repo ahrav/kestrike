@@ -4732,15 +4732,6 @@ impl<'c> Fleet<'c> {
             };
             let short = matches!(serving.risen, Some(crate::host::serve::Rising::Short(_)));
             if serving.rising.is_some() || short {
-                if serving.progressed {
-                    let placement = &self.cells[at].placement;
-                    statuses.push(LinkStatus::idle(
-                        placement.shard,
-                        placement.volume,
-                        self.run_or_start(member, at),
-                        OwnerPhase::Recovering,
-                    ));
-                }
                 continue;
             }
             statuses.push(self.serving_status(serving, (at, member), t, flat));

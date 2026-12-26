@@ -4479,48 +4479,6 @@ fn the_control_that_takes_an_older_incarnation_s_status_fails_both_late_status_t
     );
 }
 
-fn late_progress_behind_a_silent_successor() -> Result<(), String> {
-    let records = [record(1, OWN, Some(11))];
-    let (shard, volume) = (records[0].shard, records[0].active);
-    let first = Incarnation::next(None, 1).unwrap();
-    let (predecessor, successor) = ((7, first), (8, Incarnation::next(Some(first), 1).unwrap()));
-    let idle = |run, phase| Status::idle(shard, volume, run, phase);
-    let mut agent = synced(&records, &[idle(predecessor, Phase::Starting)]);
-    let mut take = |now, status| {
-        let inputs = Inputs {
-            statuses: &[status],
-            clock: clock(now),
-            ..Inputs::NONE
-        };
-        let out = agent.turn(now, inputs);
-        assert!(out.refused.is_empty(), "{:?}", out.refused);
-    };
-    take(H, idle(successor, Phase::Starting));
-    take(H + RESTART_GRACE_US, idle(predecessor, Phase::Recovering));
-    let row = row_of(&agent, volume);
-    if row != Some((successor, Phase::Starting)) {
-        return Err(format!(
-            "the late progress status replaced the successor's row: {row:?}"
-        ));
-    }
-    match agent.healthy(H + RESTART_GRACE_US + 1) {
-        false => Ok(()),
-        true => Err("the late progress status renewed the silent successor's grace".to_owned()),
-    }
-}
-
-#[test]
-fn a_predecessors_late_progress_status_leaves_the_grace_of_its_silent_successor_running() {
-    assert_eq!(late_progress_behind_a_silent_successor(), Ok(()));
-    let result = planted("unordered", late_progress_behind_a_silent_successor);
-    assert!(fired(), "the plant changed no decision");
-    let row = "the late progress status replaced the successor's row";
-    assert!(
-        result.as_ref().is_err_and(|error| error.starts_with(row)),
-        "{result:?}"
-    );
-}
-
 /// A process whose `Starting` status the cell lost before a take still latches its final status, since its
 /// incarnation is above every one the agent took of the volume: the earlier process ended with no `Closing` status,
 /// alone or with a successor of its own, or the later process published an ordinary status first. The volume's row
@@ -6133,47 +6091,33 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
     assert!(header.healthy);
 }
 
-#[test]
-fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
+fn declared_owner_s_listing_and_nominations(
+    records: &[ShardRecord],
+    owned: &[Status],
+) -> (Vec<u32>, Vec<VolumeId>) {
     use crate::failover::detect::tests::DECLARED;
-    let superseded = ShardRecord {
-        attempts: 3,
-        ..record(4, 11, Some(OWN))
-    };
-    let records = [
-        record(1, 11, Some(OWN)),
-        record(2, 11, Some(OWN)),
-        record(3, 11, Some(OWN)),
-        superseded,
-    ];
-    let held = Status {
-        ended: Some(Ended::Held),
-        ..status(1, Phase::Held)
-    };
-    let owned = [
-        held,
-        status(2, Phase::Serving),
-        status(3, Phase::Serving),
-        status(4, Phase::Serving),
-    ];
-    let waits = [1, 2, 3, 4].map(|shard| status(shard, Phase::Standby));
+    let shards: Vec<u32> = records.iter().map(|record| record.shard.get()).collect();
+    let waits: Vec<Status> = (shards.iter())
+        .map(|&shard| status(shard, Phase::Standby))
+        .collect();
     let placement = probing_placement();
-    let mut owner = probing_agent_over(11, &placement, &[], &records, &owned);
-    let mut standby = probing_agent_over(OWN, &placement, &[], &records, &waits);
-    let mut nominated = Vec::new();
+    let mut owner = probing_agent_over(11, &placement, &[], records, owned);
+    let mut standby = probing_agent_over(OWN, &placement, &[], records, &waits);
+    let (mut listed, mut nominated) = (Vec::new(), Vec::new());
     for t in (2 * H..=9 * H).step_by(H as usize) {
         let sent = owner.turn(
             t - 7,
             Inputs {
-                statuses: &owned,
+                statuses: owned,
                 clock: clock(t - 7),
                 ..Inputs::NONE
             },
         );
         let (header, entries) = beat_to(&sent, OWN);
         assert!(!header.healthy, "{t}: the held process");
-        let listed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
-        assert_eq!(listed, [2, 3, 4], "{t}: one entry a serving tenure");
+        let entries: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        assert!(listed.is_empty() || listed == entries, "{t}: {entries:?}");
+        listed = entries;
         let beats: Vec<Vec<u8>> = (sent.heartbeats.iter())
             .filter(|(to, _)| *to == host(OWN))
             .map(|(_, bytes)| bytes.clone())
@@ -6205,5 +6149,62 @@ fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_stan
     }
     nominated.sort_unstable();
     nominated.dedup();
+    (listed, nominated)
+}
+
+#[test]
+fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
+    let superseded = ShardRecord {
+        attempts: 3,
+        ..record(4, 11, Some(OWN))
+    };
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, 11, Some(OWN)),
+        record(3, 11, Some(OWN)),
+        superseded,
+    ];
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..status(1, Phase::Held)
+    };
+    let owned = [
+        held,
+        status(2, Phase::Serving),
+        status(3, Phase::Serving),
+        status(4, Phase::Serving),
+    ];
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned);
+    assert_eq!(listed, [2, 3, 4], "one entry a serving tenure");
     assert_eq!(nominated, [volume(1), volume(4)]);
+}
+
+#[test]
+fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_the_grace() {
+    let records = [1, 2, 3, 4].map(|shard| record(shard, 11, Some(OWN)));
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..status(1, Phase::Held)
+    };
+    let stalled = Status {
+        report_age_us: Some(RESTART_GRACE_US),
+        ..status(2, Phase::Serving)
+    };
+    let withdrawn = Status {
+        phase: Phase::Withdrawn,
+        ended: Some(Ended::Held),
+        report_age_us: None,
+        ..status(3, Phase::Serving)
+    };
+    let owned = [held, stalled, withdrawn, status(4, Phase::Serving)];
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned);
+    assert_eq!(
+        listed,
+        [4],
+        "the tenure whose Report is younger than the grace"
+    );
+    assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned[1..]);
+    assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
+    assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }

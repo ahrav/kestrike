@@ -2897,12 +2897,25 @@ fn a_declared_owner_that_falls_silent_loses_the_shards_its_heartbeat_listed() {
 }
 
 #[test]
-fn a_listing_of_another_tenure_or_of_a_retired_volume_keeps_no_shard() {
+fn a_listing_of_another_epoch_another_generation_or_a_retired_volume_keeps_no_shard() {
     let mut w = three_shards_of_one_owner();
     let entries = [served(2, 1, ACTIVE), served(3, 2, VolumeState::Retired)];
     let beats = |n: u64| vec![listing(11, n, &entries)];
     let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
     assert_eq!(shards, [1, 2, 3]);
+    let another_generation = Entry {
+        generation: ShardGeneration::new(4).unwrap(),
+        ..served(2, 2, ACTIVE)
+    };
+    let mut w = three_shards_of_one_owner();
+    let entries = [another_generation, served(3, 2, ACTIVE)];
+    let beats = |n: u64| vec![listing(11, n, &entries)];
+    let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
+    assert_eq!(
+        shards,
+        [1, 2],
+        "the entry of generation 4 at the target's epoch"
+    );
 }
 
 #[test]

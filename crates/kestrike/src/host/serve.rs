@@ -65,8 +65,9 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::agent::PROGRESS_US;
 use super::cause;
-use super::duties::{PROGRESS_US, STATUS_US};
+use super::duties::STATUS_US;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
@@ -483,42 +484,38 @@ pub(crate) enum Rising {
 }
 
 #[derive(Debug)]
-pub(crate) struct Progress {
+struct Progress {
     done: u64,
-    due_us: Option<u64>,
+    due_us: u64,
     until_us: Option<u64>,
 }
 
 impl Progress {
-    pub(crate) fn behind(started_us: Option<u64>) -> Self {
+    fn behind(started_us: Option<u64>) -> Self {
         Self {
             done: 0,
-            due_us: None,
+            due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
             until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
         }
     }
 
-    pub(crate) fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
-        &mut self,
+    fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         at_us: u64,
     ) -> bool {
-        let Some(due_us) = self.due_us else {
-            self.due_us = Some(at_us.saturating_add(STATUS_US));
-            return false;
-        };
         let renews = self.until_us.is_some_and(|until| at_us <= until);
-        let loading = renews && at_us >= due_us && owner.readiness().initializing();
+        let loading = renews && at_us >= self.due_us && owner.readiness().initializing();
         loading && owner.volume_report().metadata_done > self.done
     }
 
-    pub(crate) fn published<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    fn published<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         at_us: u64,
     ) {
         self.done = owner.volume_report().metadata_done;
-        self.due_us = Some(at_us.saturating_add(STATUS_US));
+        self.due_us = at_us.saturating_add(STATUS_US);
     }
 }
 

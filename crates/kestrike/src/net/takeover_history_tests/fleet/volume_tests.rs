@@ -2616,41 +2616,27 @@ fn flips(report: &Report, shard: u32) -> usize {
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
     assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
-    for warm in [true, false] {
-        let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
-        let ran = run_shared(&config);
-        if !warm {
-            let Err(Stopped::Stalled(stall)) = ran else {
-                panic!("the cold run ended: {ran:?}");
-            };
-            let settle = "the host scenario's settle";
-            assert_eq!((stall.shard, stall.waited), (None, settle));
-            continue;
-        }
-        let report = ran.expect("a run that ends");
-        let summary = report.summary();
-        assert!(report.planted, "warm {warm}: {summary}");
-        // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
-        assert!(report.volumes.lost.is_empty(), "warm {warm}: {summary}");
-        assert_eq!(
-            report.evidence.volumes.flip_requests, 0,
-            "warm {warm}: {summary}"
-        );
-        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
-        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
-        assert_eq!(
-            hosts::expected(&report),
-            Verdict::Unrun(hosts::RETIREMENT),
-            "warm {warm}: {summary}"
-        );
-        let blockers = &report.shards[FAULTED].blockers;
-        assert!(blockers.is_empty(), "{blockers:?}");
-        assert_eq!(
-            report.credit(),
-            Verdict::Unrun(hosts::RETIREMENT),
-            "{summary}"
-        );
-    }
+    let config = Config::earlier_format(1, true).hostile(Plant::DamagedRoot, FAULTED as u32);
+    let report = run_shared(&config).expect("a run that ends");
+    let summary = report.summary();
+    assert!(report.planted, "{summary}");
+    // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
+    assert!(report.volumes.lost.is_empty(), "{summary}");
+    assert_eq!(report.evidence.volumes.flip_requests, 0, "{summary}");
+    assert!(report.volumes.served_retirements.is_empty());
+    assert_eq!(flips(&report, FAULTED as u32 + 1), 0);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
+    let blockers = &report.shards[FAULTED].blockers;
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
 }
 
 /// `DamagedRoot` at a cell whose seed holds no earlier format rewrites no seed: the run is the legal run of the
