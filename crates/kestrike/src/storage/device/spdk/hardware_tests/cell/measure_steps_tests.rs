@@ -12,15 +12,16 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
-    claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
-    finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
-    outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
-    read_label, read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, claim_kind, claimed,
+    cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
+    handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
+    persisted, persisted_by, pinned, placed, published, published_admitted, read_label,
+    read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
     shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
-    Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
+    Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_word,
+    stand_in, whole,
 };
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;

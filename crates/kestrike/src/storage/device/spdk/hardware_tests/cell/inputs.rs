@@ -106,6 +106,13 @@ The targets file is read once, ahead of the bind, into a memory file that the ke
 The judge reads that copy, and a file put at KESTRIKE_CELL_TARGETS behind the copy is not read.
 RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no targets file, and a copy that
 cannot be made or sealed refuses KESTRIKE_CELL_TARGETS as an unreadable targets file does.
+RECORD states the native library's two patch sets: install_patches, the digest that the build record of the
+linked install states, null where the build read none, and commit_patches, the digest of the patch set the
+build read. A run of the class candidate asks for a sealed row, which a run takes over the commit's library
+alone: where install_patches is null or differs from commit_patches, the input check refuses
+KESTRIKE_CELL_CLASS with both, ahead of the state directory's creation. Every other class runs on, and its
+RECORD shows the difference. A build of the start commit's form, whose binding crate states no patch set,
+writes the word start-form in both members and refuses no class by them.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
 by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object

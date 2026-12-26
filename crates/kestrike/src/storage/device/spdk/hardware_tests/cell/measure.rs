@@ -2584,21 +2584,37 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell)
+    checked_over(var, Arena::Cell, binding::patch_sets())
 }
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand)
+    checked_over(var, Arena::Stand, binding::patch_sets())
 }
 
-fn checked_over(
+/// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
+pub(crate) fn patched(
+    class: &str,
+    (installed, committed): (Option<&str>, &str),
+) -> Result<(), String> {
+    if class != "candidate" || installed == Some(committed) {
+        return Ok(());
+    }
+    let installed = installed.unwrap_or("none");
+    Err(format!(
+        "KESTRIKE_CELL_CLASS: candidate asks for a sealed row, which a run takes over the commit's native library: the install states the patch set {installed} and the commit {committed}"
+    ))
+}
+
+pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
+    sets: (Option<&str>, &str),
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());

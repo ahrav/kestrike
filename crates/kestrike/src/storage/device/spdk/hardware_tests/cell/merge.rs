@@ -705,6 +705,9 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     tools_sha256: Option<String>,
     rustc: String,
+    #[serde(deserialize_with = "stated")]
+    install_patches: Option<String>,
+    commit_patches: String,
     load_source: String,
     #[serde(deserialize_with = "stated")]
     load_start: Option<String>,

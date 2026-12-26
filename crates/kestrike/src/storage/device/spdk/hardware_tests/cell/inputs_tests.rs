@@ -9,8 +9,7 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure::cell_checked;
-use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};

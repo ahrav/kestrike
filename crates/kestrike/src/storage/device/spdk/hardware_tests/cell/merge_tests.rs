@@ -2751,7 +2751,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 39] = [
+const RECORD_KEYS: [&str; 41] = [
     "form",
     "run",
     "cycle",
@@ -2762,6 +2762,8 @@ const RECORD_KEYS: [&str; 39] = [
     "executable_sha256",
     "tools_sha256",
     "rustc",
+    "install_patches",
+    "commit_patches",
     "load_source",
     "load_start",
     "load_end",
@@ -2870,8 +2872,11 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 32] = [
+    let typed: [(&str, Value); 35] = [
         ("rustc", 1.into()),
+        ("install_patches", 1.into()),
+        ("commit_patches", Value::Null),
+        ("commit_patches", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
         ("load_end", json!([])),
@@ -2919,6 +2924,8 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     }
     let mut pair = recorded(0, |record| {
         record["rustc"] = "another compiler".into();
+        record["install_patches"] = Value::Null;
+        record["commit_patches"] = "start-form".into();
         record["load_source"] = "elsewhere".into();
         (record["load_start"], record["load_end"]) = (Value::Null, Value::Null);
         record["io"] = json!({"depth": 8});
