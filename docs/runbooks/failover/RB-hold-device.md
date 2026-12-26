@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -177,8 +177,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   A SIGTERM sent while the mode's native startup runs or while the mode writes that record
   does not end the mode until the startup has returned and the write has ended or met its bound, and neither
   does a SIGINT or a SIGHUP that the mode was not started with ignored. A SIGQUIT or a kill ends the mode
-  there, where it holds the owner lock and the device's claim and has attached no controller. An output whose
-  last line is not a device line that ends
+  there, where it holds the owner lock and the device's claim and has attached no controller, and the lines
+  it kept in memory end with it, so a startup that a signal ended shows none of them on standard error. An
+  output whose last line is not a device line that ends
   with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and
   a verdict that disagrees with the status route nothing in this step. Take an output only as the bytes of a
   file that the run's standard output was redirected to: a copy from a terminal, a pager or a log view can
