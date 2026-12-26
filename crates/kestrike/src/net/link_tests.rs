@@ -15,7 +15,7 @@ use super::link::{
     Draws, Faults, LinkLimits, Net, TxRelease, UNBOUNDED, network, network_drawn, network_later,
     rx_drawn_stands, sites,
 };
-use super::owner_tests::{ENDPOINT, PRINCIPALS};
+use super::owner_tests::{ENDPOINT, Mux, PRINCIPALS};
 use super::packet::{PacketLease, PacketPool, test_arena, test_pool};
 use super::put_tests::scene;
 use super::rules::{
@@ -1753,6 +1753,11 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
     );
     // The receive drew both: the datagram it wrote into a slot and the one that found no posted buffer.
     rx_drawn_stands(&mut far, &pool, 2);
+    // Through a multiplexer the same end draws two more and hands back one: the multiplexer gives the four draws, not the leases its links returned.
+    let (mut mux, mut into) = (Mux::new(vec![far]), [None, None]);
+    (0..2).for_each(|_| net.borrow_mut().inject(1, b"more"));
+    let handed = mux.receive(&pool, &mut into, &mut [Received::default(); 2]);
+    assert_eq!((handed, mux.rx_drawn()), (Ok(1), 4));
 }
 
 /// Each datagram's fate in carried order toward end 1 of a link that
