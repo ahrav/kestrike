@@ -390,7 +390,7 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     record.write_in_the_other_format(&cell.held());
     let before = unmoved();
     let lock = cell.lock();
-    let unread = "the mappings file: Version".to_owned();
+    let unread = "the mappings file: OtherVersion { record: 3, build: 4 }".to_owned();
     assert_eq!(local.held(&lock, pair), Err(unread.clone()));
     assert_eq!(probed(&base, &local, &lock), Err(unread));
     let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
