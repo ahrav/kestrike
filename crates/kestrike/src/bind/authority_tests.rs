@@ -6587,12 +6587,12 @@ fn the_authority_rule_refuses_a_directory_under_another_spelling_of_a_volatile_r
     );
 }
 
-/// The walk resolves the saved path to a directory outside `volatile`, and the identity read resolves it to the
-/// locked directory.
+/// The walk resolves the lock's path to a directory outside `volatile`, which is another directory than the
+/// lock's, so the control, which reaches its walk, refuses there; under the stand-in root the check refuses the
+/// saved path ahead of its walk.
 #[test]
 fn the_directory_check_refuses_another_spelling_of_a_volatile_root_ahead_of_a_walk_that_reads_another_place()
  {
-    let owner = fs::metadata("/proc/self").unwrap().uid();
     let scratch = VolatileRoot::new();
     let (state, elsewhere) = (scratch.state("volatile/parent"), scratch.state("durable"));
     let (parent, aside) = (
@@ -6611,9 +6611,12 @@ fn the_directory_check_refuses_another_spelling_of_a_volatile_root_ahead_of_a_wa
     let unregistered = checked();
     assert_eq!(
         (lock.state_dir(), unregistered),
-        (state.as_path(), (Ok(owner), 1, false)),
-        "the control with no stand-in root: (the lock's saved path, (the check, the parent's swaps, the \
-         parent still swapped))"
+        (
+            state.as_path(),
+            (Err(AdmissionError::StateDirectory), 1, false)
+        ),
+        "the control with no stand-in root: (the lock's saved path, (the check, whose walk ends at another \
+         directory than the lock's, the parent's swaps, the parent still swapped))"
     );
     let roots = scratch.named();
     let registered = checked();
@@ -6739,7 +6742,6 @@ fn the_directory_check_refuses_a_saved_path_that_crosses_a_volatile_root_to_a_he
 #[test]
 fn the_directory_check_refuses_a_walk_that_reads_a_place_below_a_volatile_root() {
     use super::authority::{held_volatile, volatile};
-    let owner = fs::metadata("/proc/self").unwrap().uid();
     let scratch = VolatileRoot::new();
     let (state, below) = (
         scratch.state("durable/parent"),
@@ -6772,10 +6774,16 @@ fn the_directory_check_refuses_a_walk_that_reads_a_place_below_a_volatile_root()
         (lock.state_dir(), unregistered),
         (
             state.as_path(),
-            ((Ok(false), Ok(false)), Ok(owner), 1, false)
+            (
+                (Ok(false), Ok(false)),
+                Err(AdmissionError::StateDirectory),
+                1,
+                false
+            )
         ),
         "the control with no stand-in root: (the lock's saved path, ((the saved path's place, the held \
-         directory's place), the check, the parent's swaps, the parent still swapped behind the check))"
+         directory's place), the check, whose walk ends at another directory than the lock's behind its path \
+         rules, the parent's swaps, the parent still swapped behind the check))"
     );
     let roots = scratch.named();
     let registered = checked();
@@ -7863,5 +7871,202 @@ fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
         [(overflow, overflow), (directory, directory)],
         "(authority_directory, check_authority_directory) of a state directory read as tmpfs with an absent \
          overflow user ID file, then with an ID no file carries"
+    );
+}
+
+/// The directory check walks the path its lock was given by, links as written. A lock given through a link
+/// that stands in a directory its group and others can write is refused: another user can re-point that link,
+/// so the path leads where that user chooses. The same lock given through a link in a private directory is
+/// admitted.
+#[test]
+fn a_lock_given_through_a_shared_link_is_refused() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let mut setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let linked = |name: &str, mode: u32| {
+        let above = setup.state.with_extension(name);
+        fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+        let link = above.join("state");
+        symlink(&setup.state, &link).unwrap();
+        fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+        (above, link)
+    };
+    let places = [linked("private", 0o700), linked("shared", 0o777)];
+    let mut checked = Vec::new();
+    for (_, link) in &places {
+        setup.lock = OwnerLock::acquire(&setup.root).unwrap();
+        setup.lock = OwnerLock::acquire(link).unwrap();
+        checked.push(setup.lock.check_authority_directory());
+    }
+    setup.relock();
+    for (above, link) in &places {
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(above).unwrap();
+    }
+    assert_eq!(
+        checked,
+        [Ok(owner), Err(AdmissionError::StateDirectory)],
+        "the check of a lock given through a link in a private directory, then through a link in a \
+         directory its group and others can write"
+    );
+}
+
+/// No case can give a thread another user than its thread-group leader's, which takes a capability over a
+/// second mapped user, so the rule is held in its source: the file reads the user it judges a state directory
+/// by once, as the owner of `/proc/thread-self`, and no code of it names an entry of `/proc/self`.
+#[test]
+fn the_rule_reads_the_calling_thread_s_user() {
+    const USER: &str = r#"fs::metadata("/proc/thread-self")"#;
+    let reads = |source: &str| {
+        let code = super::lock_directory_tests::code_of(source);
+        (
+            code.matches(USER).count(),
+            code.matches("\"/proc/self").count(),
+        )
+    };
+    let source = include_str!("authority.rs");
+    assert_eq!(
+        reads(source),
+        (1, 0),
+        "(reads of the calling thread's user, names of an entry of /proc/self) in the code of the rule's file"
+    );
+    let leader_s = source.replace(USER, r#"fs::metadata("/proc/self")"#);
+    assert_eq!(
+        reads(&leader_s),
+        (0, 1),
+        "the control: the same source with the thread-group leader's entry put back"
+    );
+}
+
+/// The one spelling the directory check does not walk as given is the entry of a descriptor of the calling
+/// thread, `/proc/thread-self/fd/<n>`, byte for byte: for it the check walks the lock's saved canonical path.
+/// Each neighbor of that form is walked as given and refused, since it names an entry of the process file
+/// system, though all but the last two lead to the locked directory. A form told by its path's components
+/// would take the spelling with a `/` behind the number as the entry itself. The lock keeps the absolute form
+/// of the path it was given, which holds no `.` and no doubled `/` but a leading pair; that pair is no part of
+/// the form, and the check walks it as given.
+#[test]
+fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::DirBuilderExt;
+    let mut setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let below = setup.state.join("below");
+    fs::DirBuilder::new().mode(0o700).create(&below).unwrap();
+    let open = |dir: &Path| fs::File::open(dir).unwrap();
+    let (held, above, inner) = (
+        open(&setup.state),
+        open(setup.state.parent().unwrap()),
+        open(&below),
+    );
+    let (held, above, inner) = (held.as_raw_fd(), above.as_raw_fd(), inner.as_raw_fd());
+    let name = setup.state.file_name().unwrap().to_str().unwrap();
+    let spellings = [
+        format!("/proc/thread-self/fd/{held}"),
+        format!("/proc/self/fd/{held}"),
+        format!("/proc/{}/fd/{held}", std::process::id()),
+        format!("/proc/thread-self/fd/{above}/{name}"),
+        format!("/proc/thread-self/fd/{inner}/.."),
+        format!("/proc/thread-self/fd/{held}/"),
+        format!("/proc/thread-self/fd/{held}x"),
+        "/proc/thread-self/fd".to_owned(),
+    ];
+    let reaches = |spelling: &String| {
+        let reached = fs::metadata(spelling).map(|entry| (entry.dev(), entry.ino()));
+        let state = fs::metadata(&setup.state).map(|entry| (entry.dev(), entry.ino()));
+        reached.ok() == state.ok()
+    };
+    assert_eq!(
+        spellings.each_ref().map(reaches),
+        [true, true, true, true, true, true, false, false],
+        "the premise: each spelling but the last two leads to the locked directory"
+    );
+    let mut lock = std::mem::replace(&mut setup.lock, OwnerLock::acquire(&setup.root).unwrap());
+    let mut checked = Vec::new();
+    for spelling in &spellings {
+        lock = lock.reached_by(Path::new(spelling)).unwrap();
+        checked.push(lock.check_authority_directory());
+    }
+    setup.lock = lock.reached_by(&setup.state).unwrap();
+    fs::remove_dir(&below).unwrap();
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        checked,
+        [
+            Ok(owner),
+            refused,
+            refused,
+            refused,
+            refused,
+            refused,
+            refused,
+            refused
+        ],
+        "the check of a lock given by the entry of a descriptor of the calling thread, by the same entry \
+         under /proc/self and under the process's id, with a further name behind the number, with `..` \
+         behind it, with a `/` behind it, with a letter in the number, and with no number"
+    );
+}
+
+/// The path rule judges the directory its walk ends at: it reads owner, mode and type on the descriptor the
+/// walk holds, and the entry the path names behind the walk must be that directory. The state directory stands
+/// below a directory its group and others can write. An act at the walk's open of the directory above that one
+/// moves it aside and puts a private directory with a private `state` at its path, and an act at the walk's
+/// open of that `state` puts the first back. A rule that judged the path's entry by name ahead of its walk and
+/// opened the path again behind it finds one directory at both readings and admits it, below a parent its
+/// walk never read. With no act the rule refuses the writable parent, and with that parent private it admits
+/// the directory.
+#[test]
+fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_read_a_stand_in() {
+    use std::cell::Cell;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::rc::Rc;
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let base = crate::scratch::own_dir(&states(owner), "put-back", 0o700);
+    let base = fs::canonicalize(base).unwrap();
+    let (shared, aside, private) = (base.join("at"), base.join("aside"), base.join("private"));
+    let (state, stand_in) = (shared.join("state"), private.join("state"));
+    for directory in [&state, &stand_in] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(directory)
+            .unwrap();
+    }
+    let _roots = stand_in_roots(&state);
+    let alone = super::authority_directory(&state);
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let below_a_shared_parent = super::authority_directory(&state);
+    let acts = Rc::new(Cell::new(0_usize));
+    let (ran, above, last) = (Rc::clone(&acts), base.clone(), state.clone());
+    let (from, held, to) = (shared.clone(), aside.clone(), private.clone());
+    super::binder::OPENED.set(Some(Box::new(move |opened: &Path| {
+        if opened == above && ran.get() == 0 {
+            fs::rename(&from, &held).unwrap();
+            fs::rename(&to, &from).unwrap();
+            ran.set(1);
+        } else if opened == last && ran.get() == 1 {
+            fs::rename(&from, &to).unwrap();
+            fs::rename(&held, &from).unwrap();
+            ran.set(2);
+        }
+    })));
+    let behind_a_stand_in = super::authority_directory(&state);
+    super::binder::OPENED.set(None);
+    let back = fs::metadata(&shared)
+        .map(|parent| parent.mode() & 0o777)
+        .ok();
+    fs::remove_dir_all(&base).unwrap();
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        (alone, below_a_shared_parent, acts.get(), back),
+        (Ok(owner), refused, 2, Some(0o777)),
+        "the premise: (the rule over the directory below a private parent, the same below a parent others \
+         can write, the acts that ran in the third walk, the mode of the parent at the path behind them)"
+    );
+    assert_eq!(
+        behind_a_stand_in, refused,
+        "the rule over the directory below a parent others can write, with a private stand-in at that \
+         parent's path while the walk read it"
     );
 }

@@ -481,7 +481,7 @@ const DEVICE_OPEN: &str =
 const ROUTE_STEP_OPEN: &str = r#"let owner = fs::metadata("/proc/thread-self")?.uid();
         let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;"#;
 
-fn code_of(source: &str) -> String {
+pub(super) fn code_of(source: &str) -> String {
     let mut code = String::new();
     let mut rest = source;
     let mut depth = 0usize;

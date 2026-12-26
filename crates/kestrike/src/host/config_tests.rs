@@ -1129,27 +1129,32 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
     assert_eq!(held(&waiting), ((1, 0), (0, 1)));
 }
 
-/// The reader names its path in one open, the open that opens nothing of the file, and reads through the
-/// entry of the descriptor that open gave it. A case that told that read from a second open of the path
-/// would need a step between the two that puts another file under the name, so the rule is held in the
-/// reader's source: one open of `path`, one entry built from the held descriptor, one open of that entry.
-/// Each control is the same source with the read taken by the path: at the open, and at the entry.
+/// The reader names its file once, as one entry of the directory that its walk of the file's parent judged and
+/// holds, in the open that opens nothing of the file, and reads through the entry of the descriptor that open
+/// gave it. It opens `path` nowhere. The binder's case on the loader puts another directory under the parent's
+/// name between the walk and the read; the rule is also held in the reader's source: one pin of the name in the
+/// judged parent, no open of `path`, one entry built from the held descriptor, one open of that entry. Each
+/// control is the same source with the read taken by the path: at the pin, at the open that reads, and at the
+/// entry.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const NAMED: &str = ".open(path)";
+    const PINNED: &str = "let named = above.entry(name, pin, 0)";
+    const BY_PATH: &str = ".open(path)";
     const ENTRY: &str =
         r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
     const HELD: &str = ".open(held)";
     let opens = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        (lines(NAMED), lines(ENTRY), lines(HELD))
+        (lines(PINNED), lines(BY_PATH), lines(ENTRY), lines(HELD))
     };
     let source = include_str!("config.rs");
-    assert_eq!(opens(source), (1, 1, 1));
-    let named_twice = source.replace(HELD, NAMED);
-    assert_eq!(opens(&named_twice), (2, 1, 0));
+    assert_eq!(opens(source), (1, 0, 1, 1));
+    let pinned_by_path = source.replace(PINNED, "let named = OpenOptions::new().open(path)");
+    assert_eq!(opens(&pinned_by_path), (0, 1, 1, 1));
+    let read_by_path = source.replace(HELD, BY_PATH);
+    assert_eq!(opens(&read_by_path), (1, 1, 1, 0));
     let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
-    assert_eq!(opens(&entry_of_the_name), (1, 0, 1));
+    assert_eq!(opens(&entry_of_the_name), (1, 0, 0, 1));
 }
 
 /// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only

@@ -3937,7 +3937,9 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
 
 /// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
 /// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
-/// [`UNBORNE`] as the ID, all four admit the directory.
+/// [`UNBORNE`] as the ID, all four admit the directory. Over root's `/`, whose every entry the owner rule admits,
+/// all four refuse a caller whose own user is the overflow UID, naming the path, and admit that caller with
+/// [`UNBORNE`] as the ID.
 #[test]
 fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -3987,18 +3989,139 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (0, 0),
         "the premise: / is root's and neither its group nor others can write it"
     );
-    let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
     let slash = Path::new("/");
-    assert_eq!(
+    let over_root = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
         (
             private_state_dir(slash, rooted),
             super::binder::private_canonical(slash, rooted).map(drop),
             super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
-        ),
+        )
+    };
+    assert_eq!(
+        over_root(UNBORNE),
         (Ok(()), Ok(()), Ok(()), Ok(())),
+        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+         prepare_state_dir) of root's / for a caller of user {rooted} with an overflow user ID no file carries"
+    );
+    let refused = || Err(slash.to_owned());
+    assert_eq!(
+        over_root(rooted),
+        (
+            refused(),
+            refused(),
+            refused(),
+            Err(io::ErrorKind::PermissionDenied)
+        ),
         "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
-         with an expected owner equal to the overflow user ID"
+         for a caller whose own user is the overflow user ID"
+    );
+}
+
+/// A caller whose own user reads as the overflow user ID cannot tell its entries from those of a user its
+/// namespace leaves unmapped, so the rule trusts no path for it: each walk refuses such a caller where it
+/// starts, as `PathFault::Overflow` of the caller's ID over the path it was given, and opens no entry. A path
+/// that names no entry and a path through `/proc` are refused so, ahead of the missing entry and of the proc
+/// arm; with an ID no file carries, the same caller's walks open their entries and refuse the two paths for
+/// what they are. A rule that refused such a caller by the owner of an entry alone would answer the two as the
+/// control does.
+#[test]
+fn a_caller_whose_user_reads_as_the_overflow_user_id_is_refused_where_its_walk_starts() {
+    use super::binder::{OPENED, PathFault, Trusted, Untrusted};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let scratch = private_scratch("overflow-caller");
+    let owner = euid();
+    let absent = scratch.path().join("absent");
+    let through = Path::new("/proc/self/cwd");
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        let trusted = Trusted::read(owner).unwrap();
+        let opens = Rc::new(Cell::new(0_usize));
+        let counted = Rc::clone(&opens);
+        OPENED.set(Some(Box::new(move |_: &Path| {
+            counted.set(counted.get() + 1);
+        })));
+        let fault = |refused: Untrusted| (refused.path, refused.fault);
+        let walked = (
+            trusted.canonical(&absent).map_err(fault),
+            (trusted.canonical_outside_proc(through, &[])).map_err(fault),
+        );
+        OPENED.set(None);
+        (walked, opens.get() > 0)
+    };
+    let refused = |fault: PathFault| {
+        (
+            Err((absent.clone(), fault)),
+            Err((through.to_owned(), fault)),
+        )
+    };
+    assert_eq!(
+        judged(UNBORNE),
+        (
+            (
+                Err((absent.clone(), PathFault::Unread)),
+                Err((through.to_owned(), PathFault::Proc))
+            ),
+            true
+        ),
+        "the control: ((the walk of a path that names no entry, the walk outside proc of a path through \
+         /proc), the walks opened an entry) with an overflow user ID no file carries"
+    );
+    assert_eq!(
+        judged(owner),
+        (refused(PathFault::Overflow(owner)), false),
+        "((the walk of a path that names no entry, the walk outside proc of a path through /proc), the \
+         walks opened an entry) for a caller whose own user is the overflow user ID"
+    );
+}
+
+/// The loader reads the file of the directory its walk judged, whatever directory the path names by then. An
+/// act behind the walk's open of the file's parent renames that directory away and puts another at its path,
+/// with a file of the same name that is no configuration: the loader returns the judged directory's
+/// configuration. A loader that judged the parent and then opened the whole path would read the planted
+/// file.
+#[test]
+fn the_loader_reads_the_judged_parent() {
+    use crate::host::config::Config;
+    use crate::host::config::tests::{Scratch, VALID};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    const OTHER: &str = "format=2\n";
+    let scratch = Scratch::new("judged-parent");
+    let place = |parent: &Path, text: &str| {
+        fs::DirBuilder::new().mode(0o700).create(parent).unwrap();
+        let file = parent.join("owner.conf");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    };
+    let file = place(&scratch.path("parent"), VALID);
+    let judged = Config::load(&file);
+    assert!(
+        judged.is_ok(),
+        "the premise: the judged directory's file loads: {judged:?}"
+    );
+    let from = fs::canonicalize(scratch.path("parent")).unwrap();
+    let (at, away) = (from.clone(), scratch.path("away"));
+    let mut act = Some(move || {
+        fs::rename(&from, &away).unwrap();
+        place(&from, OTHER);
+    });
+    super::binder::OPENED.set(Some(Box::new(move |opened: &Path| {
+        if opened == at {
+            act.take().into_iter().for_each(|act| act());
+        }
+    })));
+
+    let loaded = Config::load(&file);
+
+    super::binder::OPENED.set(None);
+    assert_eq!(
+        (loaded, fs::read_to_string(&file).ok().as_deref()),
+        (judged, Some(OTHER)),
+        "(the loader's configuration, the text of the file its path names behind the act at the walk's open \
+         of the parent)"
     );
 }
 
