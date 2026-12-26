@@ -121,8 +121,9 @@ fn replayed(runs: &[String]) -> Replayed {
                 out.routes
                     .push(rest.iter().map(|word| (*word).to_owned()).collect());
             }
-            // Release reads the device's index first and names the device by it.
-            ["ip", "-o", "link", "show"] => {}
+            // Release reads the tool's version ahead of its first driver write, and the device's
+            // index first of a replay, and names the device by it.
+            ["ip", "-V"] | ["ip", "-json", "-details", "link", "show"] => {}
             // Release reads the host's routes between the addresses and the routes.
             _ if ROUTE_READ.contains(&run.as_str()) => {}
             _ => panic!("a release command outside the ENI's network state: {run}"),

@@ -35,7 +35,10 @@
  * capture takes the environment's log stream and no other sink, and where
  * it cannot be set up the initialization runs with that stream as it stood)
  * and from the thread of a call that panics (the panic's report, ahead of
- * the guard's return). Under
+ * the guard's return). On AArch64 the load of the library writes one line
+ * there and ends the process with status 126 where the CPU lacks a feature
+ * the library's CPU check compares; that write first sets the action of
+ * SIGPIPE and of SIGXFSZ to ignore. Under
  * the default action of SIGPIPE a write to an error stream whose reader is
  * gone ends the process, so a host keeps that stream readable or sets the
  * action of SIGPIPE to ignore ahead of kestrike_start; the notice of a start
@@ -45,7 +48,8 @@
  * signal's default action ends the process, with the device as it stood. So
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
- * signals bind every write of the library to the error stream but the
+ * signals bind every write of the library to the error stream but the line
+ * of a refused load and the
  * notices written through the hold, whose thread first blocks both: the
  * notice of a start that holds, and the notice of a containment, which the
  * hosted client writes where the port's stop stays unproven, where the

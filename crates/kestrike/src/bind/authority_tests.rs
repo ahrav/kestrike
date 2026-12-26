@@ -1,7 +1,7 @@
 use super::authority::AttachAuthority;
 use super::fixture::Fixture;
 use super::mappings_tests;
-use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+use super::record_step::{RecordStep, SCRIPT, Script, Scripted, scripted_run};
 use super::{Mappings, Metadata, OwnerLock};
 use crate::failover::admission::{AdmissionError, FreshError};
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
@@ -1323,7 +1323,20 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
                 &mut monitor,
             )
             .unwrap_err();
-        SCRIPT.take().unwrap();
+        let script = SCRIPT.take().unwrap();
+        let renames = (script.reached.iter())
+            .filter(|(at, _)| *at == RecordStep::Rename)
+            .count();
+        assert_eq!(
+            renames,
+            match step {
+                RecordStep::DirectoryOpen | RecordStep::DirectorySync => 3,
+                RecordStep::Rename => 2,
+                _ => 1,
+            },
+            "{step:?}: a marker that landed is staged and renamed a second time, so the row's last fault \
+             falls in the second marker write and none in the local record's removal"
+        );
         let bumped = crate::failover::retire::Target {
             attempts: 1,
             ..crate::failover::retire::Target::of(&tests::shard_record(0))
@@ -1388,7 +1401,11 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
 struct MarkerFault {
     refused: crate::failover::fresh::Refused,
     failed: Vec<RecordStep>,
-    renames: usize,
+    /// For each `RecordStep::Rename`, `renamed` identifies which paths changed inode observations: the local
+    /// record, the marker, both, or neither.
+    renamed: Vec<&'static str>,
+    /// `behind` starts after the first step that returned `Scripted::Errno`.
+    behind: Vec<RecordStep>,
     record: bool,
     marker: bool,
     restarted: Option<(
@@ -1400,6 +1417,15 @@ struct MarkerFault {
 }
 
 fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
+    marker_fault_acting(outcomes, |_| {})
+}
+
+/// `marker_fault_acting` calls `act` ahead of each record step of the fresh run and drops it before the restart
+/// runs.
+fn marker_fault_acting(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    mut act: impl FnMut(RecordStep) + 'static,
+) -> MarkerFault {
     use crate::failover::fresh::Refusals;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::restart::LocalSource;
@@ -1409,37 +1435,64 @@ fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
     let log = Log::default();
     let mut card = Card::new(&log);
     card.fail = Some("write");
-    SCRIPT.set(Some(Script {
-        outcomes,
-        reached: vec![],
-        observe: Box::new(|_| {}),
-    }));
+    let names = [
+        setup.state.join("authority"),
+        marker_path(&setup, &tests::local_record()),
+    ];
+    let look = move || {
+        names
+            .clone()
+            .map(|name| fs::symlink_metadata(name).ok().map(|meta| meta.ino()))
+    };
+    let looks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, looking) = (std::rc::Rc::clone(&looks), look.clone());
+    let observe = move |step| {
+        seen.borrow_mut().push(looking());
+        act(step);
+    };
     let local = &mut owner_records(&setup);
-    let refused = tests::fresh_of(shard(), tests::holder())
-        .run(
-            &mut client(&store),
-            &mut tests::plane(),
-            local,
-            &mut card,
-            &mut Refusals::default(),
-        )
-        .unwrap_err();
-    let script = SCRIPT.take().unwrap();
+    let (refused, reached) = scripted_run(&outcomes, observe, || {
+        tests::fresh_of(shard(), tests::holder())
+            .run(
+                &mut client(&store),
+                &mut tests::plane(),
+                local,
+                &mut card,
+                &mut Refusals::default(),
+            )
+            .unwrap_err()
+    });
+    looks.borrow_mut().push(look());
+    let looks = looks.take();
     let record = local.local() != Err(crate::failover::restart::Local::Absent);
     let before = log.borrow().len();
     let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
         .run(&mut client(&store), local, &mut card)
         .map(drop)
         .err();
+    let errno = |outcome: &Option<Scripted>| matches!(outcome, Some(Scripted::Errno(_)));
+    let first = reached.iter().position(|(_, outcome)| errno(outcome));
     MarkerFault {
         refused,
-        failed: (script.reached.iter())
-            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+        failed: (reached.iter())
+            .filter(|(_, outcome)| errno(outcome))
             .map(|(step, _)| *step)
             .collect(),
-        renames: (script.reached.iter())
-            .filter(|(step, _)| *step == RecordStep::Rename)
-            .count(),
+        renamed: (reached.iter().enumerate())
+            .filter(|(_, (step, _))| *step == RecordStep::Rename)
+            .map(|(at, _)| {
+                let [record, marker] = [0, 1].map(|name| looks[at][name] != looks[at + 1][name]);
+                match (record, marker) {
+                    (true, false) => "the local record",
+                    (false, true) => "the marker",
+                    (false, false) => "neither",
+                    (true, true) => "both",
+                }
+            })
+            .collect(),
+        behind: first.map_or(Vec::new(), |at| {
+            reached[at + 1..].iter().map(|(step, _)| *step).collect()
+        }),
         record,
         marker: marker_path(&setup, &tests::local_record()).exists(),
         restarted: restarted.map(|refused| (refused.check, refused.flip)),
@@ -1448,39 +1501,181 @@ fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
     }
 }
 
+fn bumped() -> crate::failover::retire::Target {
+    let read = crate::failover::fresh::tests::shard_record(0);
+    crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&read)
+    }
+}
+
+/// The fresh run retries the marker write after directory step `step` fails.
+#[track_caller]
+fn written_once_more(step: RecordStep, fault: MarkerFault) {
+    use crate::failover::fresh::Check;
+    use crate::failover::restart::{self, Failed, Local};
+    assert_eq!(
+        (fault.refused.check, fault.refused.flip),
+        (Check::Write(Failed(None)), Some(bumped())),
+        "{step:?}"
+    );
+    assert_eq!(
+        (fault.failed, fault.renamed, fault.behind),
+        (
+            vec![step],
+            vec!["the local record", "the marker", "the marker"],
+            WRITE.to_vec()
+        ),
+        "{step:?}: (the failed step, the name whose inode each rename changed, the steps behind the failed \
+         one)"
+    );
+    assert_eq!((fault.record, fault.marker), (true, true), "{step:?}");
+    assert_eq!(
+        (fault.restarted, fault.restart_commands, fault.attempts),
+        (
+            Some((restart::Check::Local(Local::Retained), Some(bumped()))),
+            0,
+            1
+        ),
+        "{step:?}"
+    );
+}
+
 #[test]
 fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() {
-    use crate::failover::fresh::{Check, tests};
-    use crate::failover::restart::{self, Failed, Local};
-    let bumped = crate::failover::retire::Target {
-        attempts: 1,
-        ..crate::failover::retire::Target::of(&tests::shard_record(0))
-    };
     for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
         let fault = marker_fault(vec![
             (step, Scripted::Pass),
             (step, Scripted::Errno(libc::EIO)),
         ]);
+        written_once_more(step, fault);
+    }
+}
+
+type MarkerReads = std::rc::Rc<std::cell::RefCell<Vec<bool>>>;
+
+fn marker_reads(refused: usize) -> (MarkerReads, impl FnMut(RecordStep) + 'static) {
+    let record = crate::failover::fresh::tests::local_record();
+    let name = super::authority::refusal_name(record.binding(), record.pair().key.incarnation());
+    let stand_in = super::behind_open_tests::StandIn::not_found("read", &name, refused);
+    let reads = MarkerReads::default();
+    let seen = std::rc::Rc::clone(&reads);
+    (reads, move |_| {
+        let asked = stand_in.asked_of(&name).into_iter();
+        let payload = asked.filter(|(operation, _)| *operation == "read");
+        *seen.borrow_mut() = payload.map(|(_, failed)| failed).collect();
+    })
+}
+
+#[test]
+fn a_landed_marker_s_second_write_follows_the_check_that_found_it_with_no_later_read_of_the_marker()
+{
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let (reads, act) = marker_reads(1);
+        let outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        let fault = marker_fault_acting(outcomes, act);
+        assert_eq!(
+            *reads.borrow(),
+            [false],
+            "{step:?}: whether each read of the marker's bytes in the fresh run failed: one read, at the \
+             check behind the failed step, where the stand-in refuses a second"
+        );
+        written_once_more(step, fault);
+    }
+}
+
+#[test]
+fn a_landed_marker_whose_read_is_refused_gets_no_second_write_and_the_local_record_is_removed() {
+    use crate::failover::fresh::Check;
+    use crate::failover::restart::{self, Failed, Local};
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let (reads, act) = marker_reads(0);
+        let outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        let fault = marker_fault_acting(outcomes, act);
+        assert_eq!(
+            *reads.borrow(),
+            [true],
+            "{step:?}: whether each read of the marker's bytes in the fresh run failed: the check behind \
+             the failed step is refused at its read"
+        );
         assert_eq!(
             (fault.refused.check, fault.refused.flip),
-            (Check::Write(Failed(None)), Some(bumped)),
-            "{step:?}"
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped())
+            ),
+            "{step:?}: the retention's error is the first write's, where the refused read's is \
+             RecordCodec(Length)"
         );
         assert_eq!(
-            (fault.failed, fault.renames, fault.record, fault.marker),
-            (vec![step], 3, true, true),
-            "{step:?}: the local record's rename, the marker's and the marker's second"
+            (fault.failed, fault.renamed, fault.behind),
+            (
+                vec![step],
+                vec!["the local record", "the marker"],
+                vec![
+                    RecordStep::Unlink,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync
+                ]
+            ),
+            "{step:?}: no second write runs, and the steps behind the failed one are the local record's \
+             removal"
         );
+        assert_eq!((fault.record, fault.marker), (false, true), "{step:?}");
         assert_eq!(
             (fault.restarted, fault.restart_commands, fault.attempts),
-            (
-                Some((restart::Check::Local(Local::Retained), Some(bumped))),
-                0,
-                1
-            ),
+            (Some((restart::Check::Local(Local::Absent), None)), 0, 1),
             "{step:?}"
         );
     }
+}
+
+#[test]
+fn a_retention_whose_second_marker_write_fails_returns_the_first_attempt_s_error() {
+    use crate::failover::fresh::LocalRecords;
+    let setup = owner_setup();
+    let record = crate::failover::fresh::tests::local_record();
+    let marker = marker_path(&setup, &record);
+    owner_records(&setup).retain_refusal(&record).unwrap();
+    let (reads, act) = marker_reads(0);
+    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EIO))];
+    let (retained, reached) = scripted_run(&outcomes, act, || {
+        owner_records(&setup).retain_refusal(&record)
+    });
+    assert_eq!(
+        *reads.borrow(),
+        [true, false],
+        "whether each read of the marker's bytes failed: the first check is refused at its read, and the \
+         second check reads the marker"
+    );
+    assert_eq!(
+        retained,
+        Err(AdmissionError::RecordCodec(RecordError::Length)),
+        "the retention returns the first check's error, where the second write's is DurableWrite"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Create, Some(Scripted::Errno(libc::EIO))),
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, None),
+        ],
+        "the second write fails at its create, and the local record's removal follows"
+    );
+    assert_eq!(
+        (
+            fs::read(&marker)
+                .ok()
+                .map(|bytes| LocalRecord::decode(&bytes)),
+            setup.state.join("authority").exists()
+        ),
+        (Some(Ok(record)), false),
+        "(the marker, the local record)"
+    );
 }
 
 #[test]
@@ -1502,8 +1697,22 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectorySync, io),
                 (Unlink, io),
             ],
+            [&WRITE[..], &[Unlink]].concat(),
             (true, true),
             (restart::Check::Local(Local::Retained), Some(bumped)),
+        ),
+        (
+            "the marker landed, its second write failed at its create and the removal passed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (Create, Scripted::Pass),
+                (Create, Scripted::Pass),
+                (Create, io),
+            ],
+            vec![Create, Unlink, DirectoryOpen, DirectorySync],
+            (false, true),
+            (restart::Check::Local(Local::Absent), None),
         ),
         (
             "no marker landed and the removal's directory open failed behind its unlink",
@@ -1513,6 +1722,7 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectoryOpen, Scripted::Pass),
                 (DirectoryOpen, io),
             ],
+            vec![Unlink, DirectoryOpen],
             (false, false),
             (restart::Check::Local(Local::Absent), None),
         ),
@@ -1524,11 +1734,12 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
                 (DirectorySync, Scripted::Pass),
                 (DirectorySync, io),
             ],
+            vec![Unlink, DirectoryOpen, DirectorySync],
             (false, false),
             (restart::Check::Local(Local::Absent), None),
         ),
     ];
-    for (name, outcomes, stands, restarted) in rows {
+    for (name, outcomes, behind, stands, restarted) in rows {
         let scripted: Vec<RecordStep> = (outcomes.iter())
             .filter(|(_, outcome)| *outcome == io)
             .map(|(step, _)| *step)
@@ -1546,6 +1757,10 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
             "{name}"
         );
         assert_eq!(fault.failed, scripted, "{name}");
+        assert_eq!(
+            fault.behind, behind,
+            "{name}: the steps behind the first marker write's failed step"
+        );
         assert_eq!((fault.record, fault.marker), stands, "{name}");
         assert_eq!(
             (fault.restarted, fault.restart_commands, fault.attempts),
@@ -1559,9 +1774,7 @@ fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_
 fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_restart_runs() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
-    use crate::failover::records::ShardRecord;
     use crate::failover::restart::{self, Failed, LocalSource};
-    use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
     let setup = owner_setup();
     let store = tests::store(tests::shard_record(0), tests::volume_record());
@@ -1626,12 +1839,8 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         (false, Ok(tests::local_record()))
     );
     let request = refused.retirement(shard(), tests::holder().volume).unwrap();
-    let read = |store: &crate::storage::store::sim::Shared| {
-        let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
-        *record.unwrap().value()
-    };
     assert!(
-        request.admit(&read(&store)).is_ok(),
+        request.admit(&tests::shard_now(&store)).is_ok(),
         "at E = 1 the record admits the request"
     );
     card.fail = None;
@@ -1643,15 +1852,13 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         *log.borrow(),
         ["start", "ready", "host", "report", "preempt", "report"]
     );
-    let current = client(&store)
-        .read::<ShardRecord>(Key::Shard(shard()))
-        .unwrap();
+    let current = tests::shard_now(&store);
     assert_eq!(
-        (current.value().attempts, restarted.session().epoch().get()),
+        (current.attempts, restarted.session().epoch().get()),
         (2, 4)
     );
     assert_eq!(
-        request.admit(current.value()),
+        request.admit(&current),
         Err(crate::failover::retire::Stale::Target),
         "behind the restart's bump the returned request reads stale"
     );
