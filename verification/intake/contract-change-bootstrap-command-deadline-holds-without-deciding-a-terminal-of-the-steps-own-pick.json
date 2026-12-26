@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-bootstrap-command-deadline-holds-without-deciding-a-terminal-of-the-steps-own-pick",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of bootstrap-command-deadline-holds-without-deciding in verification/obligations.json; no rule text, model or linked item changes, and no code changes. Before: 'a terminal delivered in the expiring step is applied ahead of the deadline's check, so the deadline does not act in that tick'. After: 'a terminal that the expiring step's own pick delivered, the pick ahead of its sample, is applied ahead of the deadline's check, so the deadline does not act in that tick'. The earlier words were wider than the code for a terminal of the pick that the metadata step makes behind an overdue sample: that pick runs behind the check that read the sample, and a terminal it takes waits for the first later tick or terminals call of the owner with room in its output, as the record's clause on that pick states. The clause now names the tick's own pick alone, which is what the clause beside it says: each terminal a tick's own pick took is applied before the bound is read.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "bootstrap-command-deadline-holds-without-deciding",
+    "reason": "Two cases the record cites show the two picks apart. a_terminal_delivered_in_the_expiring_step_wins releases the held probe ahead of a tick past the bound, whose own pick delivers the terminal and applies it, and the open goes on. a_completion_ready_between_the_ticks_pick_and_its_overdue_reading_applies_and_the_bootstrap_goes_on makes the probe's completion ready behind the tick's pick, inside its overdue reading: the pick behind the reading takes it, that tick keeps the open loading, and the next tick applies the terminal."
+  }
+}
