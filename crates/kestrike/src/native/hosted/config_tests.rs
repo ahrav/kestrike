@@ -16,6 +16,7 @@ use super::config::{
     Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
+use super::runtime_tests::whole;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
@@ -539,7 +540,7 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
     );
 }
 
-/// At the bound: a debit equal to what the budget has left passes, and a budget one byte short refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
+/// At the bound: a debit equal to what the budget has left passes with the budget's use at its limit, and the configuration's checks, which hold the whole of the start's charges at load, refuse a budget of the entries' debit alone for the part behind the entries, the arena's backing, with the entries' bytes as the bytes the limit holds. A budget one byte short of the debit refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -548,15 +549,26 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
 fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_nothing_changed() {
     let buffers = entry_bytes(&config());
     let bytes = buffers + fixed_bytes(&config());
+    let whole = whole(&config());
     let mut exact = config();
     exact.dataplane.engine_bytes = bytes;
-    let valid = exact
-        .validate()
-        .expect("a debit equal to the budget passes");
-    let (_, charged) = valid.table();
+    let mut budget = EngineBudget::new(bytes);
+    assert_eq!(exact.charge_entries(&mut budget), Ok(()));
+    assert_eq!((budget.used(), budget.limit()), (bytes, bytes));
+    let refused = exact.validate();
+    let refused = refused.expect_err("the limit holds no part behind the entries");
+    let behind = EngineBudgetExceeded {
+        limit: bytes,
+        used: bytes,
+        requested: whole - bytes,
+    };
+    let backing = ConfigError::EngineBytes {
+        exceeded: behind,
+        part: "arena backing",
+    };
     assert_eq!(
-        (charged.budget.used(), charged.budget.limit()),
-        (bytes, bytes)
+        refused, backing,
+        "the entries fit, and the backing does not"
     );
     let mut short = config();
     short.dataplane.engine_bytes = bytes - 1;
@@ -571,7 +583,7 @@ fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_no
     let exceeded = EngineBudgetExceeded {
         limit: bytes - 1,
         used: 0,
-        requested: bytes,
+        requested: whole,
     };
     let short_of = |exceeded| ConfigError::EngineBytes {
         exceeded,
@@ -1080,7 +1092,7 @@ fn the_largest_count_of_entries_is_refused_for_its_room_at_no_byte_and_as_the_bu
     );
 }
 
-/// The entries' bytes at the bound, with one byte of room in the body's limit alone: a budget of exactly a record, a waiter and that buffer for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. The fixed term alone, at a room of zero, is held on the debit called directly, which judges no room: behind an earlier charge the bound is what the budget has left.
+/// The entries' bytes at the bound, with one byte of room in the body's limit alone. Under a limit that holds every part of the start, the checks pass with the budget's use at exactly a record, a waiter and that buffer for each of the fixture's entries, the bytes the table and its lock then ask the allocator for; the debit called on a budget of exactly those bytes passes with its use at its limit; and a limit one byte less than the debit is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. The fixed term alone, at a room of zero, is held on the debit called directly, which judges no room: behind an earlier charge the bound is what the budget has left.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1090,18 +1102,22 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
     let mut config = config();
     (config.metadata_cap, config.body_cap) = (0, 1);
     let debit = fixed_bytes(&config) + entry_bytes(&config);
+    let whole = whole(&config);
     let mut exact = config.clone();
-    exact.dataplane.engine_bytes = debit;
+    exact.dataplane.engine_bytes = whole;
     let before = crate::instrument::allocated_bytes();
     let valid = exact.validate();
     let heap_of_a_pass = crate::instrument::allocated_bytes() - before;
-    let valid = valid.expect("a debit equal to the budget passes");
+    let valid = valid.expect("a limit that holds every part passes");
     let (requested, charged) = built_bytes(valid);
     assert_eq!(
         (charged.budget.used(), charged.budget.limit()),
-        (debit, debit)
+        (debit, whole)
     );
     assert_eq!(requested, debit, "the table and its lock");
+    let mut budget = EngineBudget::new(debit);
+    assert_eq!(config.charge_entries(&mut budget), Ok(()));
+    assert_eq!((budget.used(), budget.limit()), (debit, debit));
     let mut short = config.clone();
     short.dataplane.engine_bytes = debit - 1;
     let (refused, heap) = refusal_and_its_heap(short);
@@ -1112,7 +1128,7 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
     let exceeded = EngineBudgetExceeded {
         limit: debit - 1,
         used: 0,
-        requested: debit,
+        requested: whole,
     };
     assert_eq!(refused, short_of(exceeded));
     assert_eq!(refused.field(), "dataplane.engine_bytes");

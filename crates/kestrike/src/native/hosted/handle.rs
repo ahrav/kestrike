@@ -83,6 +83,9 @@ struct Turns {
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
+    /// The bytes the start's one budget held as used where the body told its starter, behind the last charge of the start.
+    #[cfg(test)]
+    charged: usize,
 }
 
 /// What a case reads behind the return of the polling side's body, with the driver dropped and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
@@ -193,6 +196,20 @@ impl Shell {
     pub(crate) fn visited_records(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.visited_records
+    }
+
+    /// Notes the bytes the start's one budget holds as used, where the body tells its starter.
+    #[cfg(test)]
+    pub(crate) fn charged(&self, used: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.charged = used;
+    }
+
+    /// The bytes the start's one budget held as used where the body told its starter.
+    #[cfg(test)]
+    pub(crate) fn charged_bytes(&self) -> usize {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.charged
     }
 
     /// Notes the data leases of the receive view as a polling turn left them.

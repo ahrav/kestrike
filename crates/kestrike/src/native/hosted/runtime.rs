@@ -208,6 +208,12 @@ impl Runtime {
         self.shell.visited_records()
     }
 
+    /// The bytes the start's one budget held as used where the start returned: every charge of the start, from the table's entries to the driver's last.
+    #[cfg(test)]
+    pub(crate) fn charged(&self) -> usize {
+        self.shell.charged_bytes()
+    }
+
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return. The supervisor contains as well where a step of the release passed the teardown watchdog's deadline, which can stand behind a proven stop of the port, and where a recovery of the port in place passed its own deadline: it then holds that watchdog's thread, the polling thread waits on it, and this call does not return. It does not return either where the release shows no proven stop of the port and the clear of the network function's bus mastering that the polling thread then makes is not shown: that thread parks for good.
@@ -1390,6 +1396,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         };
         polling.await_ready(&mut driver, shell, board.as_ref(), &mut between)?;
     }
+    // A case's witness of the bytes the start charged: the budget's use behind the driver's build, the start's last charge, noted ahead of what the body tells its starter.
+    #[cfg(test)]
+    shell.charged(budget.used());
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell, board.as_ref()) {
         // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait.

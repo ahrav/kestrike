@@ -1430,7 +1430,7 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at the arena's stage, behind the entries' debit: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
+/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at load, ahead of the reservation: the whole of what the start charges is held against the stated limit, and the arena's backing, the arena's stage's first charge to the same budget, is the first part past it. The refusal is the configuration's and names `dataplane.engine_bytes`, with the entries' bytes as the bytes the limit holds; no stage runs, so the corrected budget starts in the same process. Before the whole was held at load the arena's stage refused this budget, behind the entries' debit, which is what the case's name still says of it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1439,20 +1439,74 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
 fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage() {
     let scene = Scripted::new();
     let mut short = config();
-    short.dataplane.engine_bytes =
-        config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    let entries = config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    short.dataplane.engine_bytes = entries;
     let refused = scene.start(short, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the arena's stage refuses the start: {refused:?}");
+    let Some(StartError::Config(ConfigError::EngineBytes { exceeded, part })) = refused else {
+        panic!("a budget that holds the entries alone is refused at load: {refused:?}");
     };
-    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Arena));
-    let Failure::Dataplane(error) = &refusal.cause else {
-        panic!("the bring-up's own error: {:?}", refusal.cause);
-    };
-    assert_eq!(error.stage(), Some(bringup::Stage::Arena));
-    assert!(refusal.times.is_empty(), "no stage completed");
-    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+    assert_eq!(part, "arena backing", "the first part past the limit");
+    assert_eq!(
+        (exceeded.limit, exceeded.used),
+        (entries, entries),
+        "the limit holds the entries and no part behind them"
+    );
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The bytes a start from `config` charges its one budget, from the table's entries to the driver's last charge: the use the start's budget reads where a start over the scripted stages returns, under the fixture's limit, which holds every part.
+pub(super) fn whole(config: &Config) -> usize {
+    let scene = Scripted::new();
+    let runtime = scene.start(config.clone(), None, None);
+    let runtime = runtime.expect("the fixture's limit holds every part");
+    let charged = runtime.charged();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    charged
+}
+
+/// One byte short of the whole: a start whose `dataplane.engine_bytes` is one byte less than what the start charges is refused at load as the configuration's, naming `dataplane.engine_bytes` with the bytes needed, the limit and the first part past the limit, which is the start's last charge, the upload core's. The refusal stands ahead of the reservation, which is not asked for, and no polling thread reaches a stage, so nothing is mapped. The same process then starts with the whole as its limit, and the start's budget reads the whole as used.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_one_byte_short_of_the_whole_is_refused_at_load_and_the_whole_then_starts() {
+    let whole = whole(&config());
+    let scene = Scripted::new();
+    let mut short = config();
+    short.dataplane.engine_bytes = whole - 1;
+    let refused = scene.start(short.clone(), None, None).err();
+    let Some(StartError::Config(error)) = refused else {
+        panic!("one byte short of the whole is refused at load: {refused:?}");
+    };
+    assert_eq!(error.field(), "dataplane.engine_bytes");
+    let ConfigError::EngineBytes { exceeded, part } = error else {
+        panic!("the refusal is the budget's shortage: {error:?}");
+    };
+    assert_eq!(
+        (exceeded.used + exceeded.requested, exceeded.limit),
+        (whole, whole - 1),
+        "the bytes needed and the limit"
+    );
+    assert_eq!(part, "upload core", "the first part past the limit");
+    let reached = scene.reached.load(Ordering::SeqCst);
+    assert_eq!(reached, 0, "no stage ran, so nothing was mapped");
+    // NO RESERVATION: the start's first half refuses the same value with its reservation not asked for.
+    let unasked = || -> Option<Reservation<'static>> { panic!("a refused start reserved") };
+    let refused = reserved(short, unasked).err();
+    assert!(
+        matches!(refused, Some(StartError::Config(_))),
+        "{refused:?}"
+    );
+    assert!(!scene.latch.load(Ordering::SeqCst), "no reservation stands");
+    let mut exact = config();
+    exact.dataplane.engine_bytes = whole;
+    let runtime = scene.start(exact, None, None);
+    let runtime = runtime.expect("the same process starts with the whole as its limit");
+    assert_eq!(runtime.charged(), whole, "the budget's use at the start");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 

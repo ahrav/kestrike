@@ -710,7 +710,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
         budget
-            .charge(POOL_CHARGES[0])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         all_free(arena, PoolKind::PacketHeader);
         // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
@@ -736,7 +736,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Count);
         }
         budget
-            .charge(POOL_CHARGES[1])
+            .charge(payload_charge(descriptors))
             .map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
@@ -755,7 +755,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Kind);
         }
         budget
-            .charge(POOL_CHARGES[2])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
         // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The comparison of the two pools' addresses is sound because the mock's leaked state holds the anchor that owns its arena's pool records: they stay allocated at their address for as long as the mock exists, through that arena's release, so no other arena's pool can stand there.
@@ -1223,8 +1223,11 @@ pub(super) fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
-/// `POOL_CHARGES` lists byte charges in header, payload, and receive pool order.
-const POOL_CHARGES: [usize; 3] = [3, 5, 11];
+/// What the scripted payload pool charges for `descriptors` descriptors: the bytes the native payload pool charges, by its own function. The scripted header and receive pools charge the native arena pool's own figure, so a scripted start charges for its three pools what a native one does.
+fn payload_charge(descriptors: u32) -> usize {
+    let charge = PacketMempool::payload_charge(descriptors);
+    charge.expect("a payload pool of at least one descriptor")
+}
 
 /// One process's scripted stages, its caller's stage and its supervisor.
 pub(super) struct Process {
@@ -3486,9 +3489,12 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     });
 }
 
-fn charges(peers: usize) -> [usize; 4] {
+/// What a start over the fixture's dataplane with `peers` peers charges at the bring-up's stages, by the figures the scripted stages charge: the arena with its three pools, the wire, the peers' station table and the burst.
+pub(super) fn charges(peers: usize) -> [usize; 4] {
     let arena = config().arena.validate().unwrap().charge();
-    let ahead = arena + POOL_CHARGES.iter().sum::<usize>();
+    // The pools' figures are the ones the scripted stages charge: the arena pool's for the header and the receive pool, and the payload pool's for the fixture's descriptors.
+    let pools = 2 * PacketMempool::ARENA_CHARGE + payload_charge(config().descriptors);
+    let ahead = arena + pools;
     let wire = Wire::charge(peers).unwrap();
     let table = peers * size_of::<Station>();
     let translations = POOLS[0].count as usize;

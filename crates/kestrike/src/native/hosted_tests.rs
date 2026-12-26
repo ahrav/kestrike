@@ -2063,10 +2063,13 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
     }
 }
 
-/// The words' engine budget is the start's: a stage whose charge passes
-/// it refuses with its typed error, the one release runs to its end, and
-/// the start ends otherwise than at 0. The same words with the fixture's
-/// budget come up.
+/// The words' engine budget is the start's, and the whole of what the start
+/// charges is held against it at load: a budget that holds the completion
+/// table's entries and no byte more, so that the arena's stage would make
+/// the first charge past it, refuses the start as the configuration's,
+/// naming the arena's backing as the first part past the limit. No stage is
+/// called, the end record reads `unstarted`, and the start ends otherwise
+/// than at 0. The same words with the fixture's budget pass the checks.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2074,7 +2077,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
 #[test]
 fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let state = scratch("budget");
-    // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
+    // The budget holds the completion table's entries and no byte more, so the arena's stage would make the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
     let checked = roomy.hosted(&credential()).validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
@@ -2093,13 +2096,23 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let two = [free(10), free(10)];
     let shown = run_in(kind, &start, &held(&state), (None, None), &two, true);
     assert!(!shown.ok && !shown.reported);
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
     let end = record(&state, "end");
     let facts =
         ["ready", "failed", "held", "arena", "share", "second", "ok"].map(|key| value(&end, key));
     let expected = [
-        "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
+        "false",
+        "unstarted",
+        "none",
+        "unasked",
+        "unasked",
+        "unasked",
+        "false",
     ];
     assert_eq!(facts, expected);
+    let refusal = format!("EngineBudgetExceeded {{ limit: {entries}, used: {entries}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"arena backing\"");
+    assert!(shown.said.iter().any(named), "{:?}", shown.said);
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -5401,8 +5414,9 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
 }
 
 /// The value of `failed` in the end record of a `serve` over the cases'
-/// words with `budget` as its engine budget, whatever its counts read.
-fn failed_under(budget: usize) -> String {
+/// words with `budget` as its engine budget, whatever its counts read, and
+/// the start's lines for the error stream.
+fn failed_under(budget: usize) -> (String, Vec<String>) {
     let state = scratch("funded");
     let budget = budget.to_string();
     let (kind, start) = start_with("serve", &state, ROUTED, &[("--engine-bytes", &budget)]);
@@ -5415,45 +5429,58 @@ fn failed_under(budget: usize) -> String {
         mappings: &mappings(false),
     };
     let read = reader(|| free(10));
-    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
+    let ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
-    failed
+    (failed, ran.unsaid)
 }
 
 /// The words' budget holds the program's own client behind the stages:
-/// the release board, the source slots, the routes and the driver with its
-/// engine client charge it too. The least budget that takes a start
-/// behind the bring-up's stages fails it at the runtime's `Memory` stage,
-/// the budget one byte below the least that comes up fails it at
-/// `Driver`, and the bytes between the two, the client's whole charge,
-/// stay below 64 KiB for the cases' eight source buffers.
+/// the release board, the polling side's storage, the source slots, the
+/// routes and the driver with its engine client charge it too, and the
+/// whole is held at load. A budget of exactly what the entries and the
+/// bring-up's stages charge is refused as the configuration's, with no
+/// stage called: the limit holds those bytes, and the release board, the
+/// first charge of the runtime's `Memory` stage, is the first part past
+/// it. The budget one byte below the least that comes up is refused the
+/// same way, naming the upload core, the last charge of the runtime's
+/// `Driver` stage. The bytes between the two budgets, the client's whole
+/// charge, stay below 64 KiB for the cases' eight source buffers.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runtime_s_own_stages() {
-    // The least budget whose start's `failed` meets `met`, which holds for every larger budget too.
-    let least = |met: &dyn Fn(&str) -> bool| {
-        let (mut low, mut high) = (1_usize, 1 << 24);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if met(&failed_under(mid)) {
-                high = mid;
-            } else {
-                low = mid + 1;
-            }
+    // What the entries and the bring-up's stages charge: the entries by the configuration's own debit, and the stages by the bring-up cases' own figures for the same dataplane and its one peer.
+    let state = scratch("staged");
+    let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
+    let checked = roomy.hosted(&credential()).validate();
+    let (_, charged) = checked.expect("the fixture's words pass").table();
+    let stages = charged.budget.used() + bringup_tests::charges(1).iter().sum::<usize>();
+    let _ = std::fs::remove_dir_all(&state);
+    // The least budget whose start comes up, which every larger budget does too.
+    let (mut low, mut high) = (stages, 1_usize << 24);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if failed_under(mid).0 == "none" {
+            high = mid;
+        } else {
+            low = mid + 1;
         }
-        low
-    };
-    let stages = least(&|failed| ["Memory", "Driver", "none"].contains(&failed));
-    let whole = least(&|failed| failed == "none");
-    assert_eq!(failed_under(stages), "Memory", "a budget of {stages}");
-    assert_eq!(
-        failed_under(whole - 1),
-        "Driver",
-        "a budget of {}",
+    }
+    let whole = low;
+    let (failed, said) = failed_under(stages);
+    assert_eq!(failed, "unstarted", "a budget of {stages}");
+    let refusal = format!("EngineBudgetExceeded {{ limit: {stages}, used: {stages}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"release board\"");
+    assert!(said.iter().any(named), "a budget of {stages}: {said:?}");
+    let (failed, said) = failed_under(whole - 1);
+    assert_eq!(failed, "unstarted", "a budget of {}", whole - 1);
+    let named = |line: &String| line.contains("part: \"upload core\"");
+    assert!(
+        said.iter().any(named),
+        "a budget of {}: {said:?}",
         whole - 1
     );
     let client = whole - stages;
