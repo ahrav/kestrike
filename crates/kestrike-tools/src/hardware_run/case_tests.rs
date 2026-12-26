@@ -645,6 +645,104 @@ fn a_signal_recorded_during_the_wait_for_the_predecessor_fails_the_case_ahead_of
     }
 }
 
+/// A mappings record of the release state's directory that binds the platform row's function.
+const RECORD: &str = "format=4\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`RECORD`]'s bytes, as `sha256sum` gives it.
+const RECORD_DIGEST: &str = "3ce86b42c12d8078c16f6813508b6e414390d675984c614bc299ff01de07da21";
+
+/// The bytes of another record, which take [`RECORD`]'s place behind the lane's read of it.
+const OTHER: &str = "format=4\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`OTHER`]'s bytes, as `sha256sum` gives it.
+const OTHER_DIGEST: &str = "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
+
+/// The lane hands a case the digest it recorded of the case's mappings file ahead of the case, under
+/// [`super::RECORD_SHA256`], and records it as no input. The case waits for its predecessor's
+/// readiness, the lane's first use of the log, behind the lane's read of the file; the test holds
+/// the log's lock until a second thread sees the lane's descriptor of the log, and that thread puts
+/// other bytes in the file's place before it releases the lock. The lane's own environment holds
+/// another value under the name.
+///
+/// The stand-in writes the value it starts with into a file: it is the digest of the first bytes,
+/// which the entry's `mappings` records, while `mappings_after` is the digest of the bytes put in
+/// their place. A lane that sets no such variable leaves the stand-in without one, a lane that
+/// reads the file again at the start hands over the second digest, a lane that passes its own
+/// environment's value through hands over that one, and a lane that takes the value as an input
+/// records it among the entry's `inputs`.
+#[test]
+fn a_case_starts_with_the_digest_the_lane_recorded_of_its_mappings_file_ahead_of_it() {
+    let declared = profile(
+        r#"{"after":"first"}"#,
+        r#"{"inputs":["KESTRIKE_RELEASE_STATE_DIR"]}"#,
+    );
+    let bench = Bench::new("case-record-digest", declared);
+    fs::create_dir(bench.at("state")).expect("the state directory is made");
+    let record = bench.at("state/mappings");
+    fs::write(&record, RECORD).expect("the record is written");
+    let handed = format!(
+        "printf '%s\\n' \"${{KESTRIKE_RECORD_SHA256-unset}}\" > '{}/handed'\nexit 0\n",
+        bench.root()
+    );
+    bench.set("then", &handed);
+    publish(&bench, "first", "ready");
+    let host = bench.host();
+    let ambient = [
+        ("KESTRIKE_RELEASE_STATE_DIR", "{root}/state"),
+        ("KESTRIKE_RECORD_SHA256", "the lane's own environment"),
+    ];
+    let mut execution = bench.execution(&host, &ambient, Path::new("/proc"));
+    let (lock, log) = (locked(&bench), log(&bench));
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the lane waits for the log's lock", || opened_twice(&log));
+            fs::write(&record, OTHER).expect("the record is replaced");
+            drop(lock);
+        });
+        run(&mut execution, &bench)
+    });
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    let value = fs::read_to_string(bench.at("handed")).expect("the case wrote its value");
+    let (first, inputs) = (
+        text(RECORD_DIGEST),
+        format!(r#"{{"KESTRIKE_RELEASE_STATE_DIR":"{}/state"}}"#, ran.root),
+    );
+    assert_eq!(
+        (
+            value,
+            mappings.get("sha256"),
+            ran.get("mappings_after"),
+            json::text(&ran.get("inputs")),
+        ),
+        (
+            format!("{RECORD_DIGEST}\n"),
+            Some(&first),
+            text(OTHER_DIGEST),
+            inputs,
+        ),
+        "(the value the case starts with, the digest recorded ahead of the case, the digest \
+         recorded behind it, the entry's inputs)"
+    );
+}
+
+/// The hardware release case reads the digest of its record under the name the lane sets it under:
+/// outside its comments, the case's file reads the variable [`super::RECORD_SHA256`] on exactly one
+/// line. A case that read another name would start without the lane's digest on a hardware host
+/// alone, where no case of a worker runs it.
+#[test]
+fn the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/bind/group_hardware_tests.rs");
+    let file = fs::read_to_string(&source).expect("the release case's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let read = format!("std::env::var(\"{}\")", super::RECORD_SHA256);
+    let lines = code.lines().filter(|line| line.contains(&read)).count();
+    assert_eq!(lines, 1, "{} reads {read} on one line", source.display());
+}
+
 /// `waits` returns one shell command for the stand-in's `then`: it blocks reading from the bench's
 /// `cue`.
 pub(crate) fn waits(bench: &Bench) -> String {

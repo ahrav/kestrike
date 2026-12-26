@@ -9,8 +9,14 @@
 //!
 //! ```text
 //! KESTRIKE_RELEASE_STATE_DIR=/run/kestrike-scratch \
+//! KESTRIKE_RECORD_SHA256=$(sha256sum /run/kestrike-scratch/mappings | cut -d' ' -f1) \
 //!     cargo test -p kestrike --lib group_hardware_tests -- --ignored --nocapture
 //! ```
+//!
+//! `KESTRIKE_RECORD_SHA256` names the one record the case may release: the
+//! SHA-256 of the mappings file's bytes, as 64 lowercase hexadecimal digits.
+//! The hardware lane sets it to the digest it recorded of the file ahead of
+//! the case, and a run by hand takes it with `sha256sum` as above.
 
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -28,10 +34,11 @@ const TYPE1_IOMMU: libc::c_ulong = 1;
 const NOIOMMU_IOMMU: libc::c_ulong = 8;
 
 /// A classic-container holder that keeps only its device descriptor holds
-/// the group file, so `Binder::release` returns `BindError::VfioInUse` and
-/// keeps the `vfio-pci` binding, in whichever VFIO mode the host runs; once
-/// the descriptor closes, release completes. The run prints the approved
-/// kernel, configuration digest and patch, and the mode.
+/// the group file, so a release of the device's record returns
+/// `BindError::VfioInUse` and keeps the `vfio-pci` binding, in whichever
+/// VFIO mode the host runs; once the descriptor closes, release completes.
+/// The run prints the approved kernel, configuration digest and patch, and
+/// the mode.
 ///
 /// The run prints two lines, each with the SHA-256 of a record's bytes as 64
 /// lowercase hexadecimal digits. `observe: mappings-selected <digest>` shows
@@ -39,12 +46,21 @@ const NOIOMMU_IOMMU: libc::c_ulong = 8;
 /// the one read it takes the device's address from. `observe:
 /// mappings-released <digest>` shows the record the release that succeeded
 /// consumed: the digest that release returns (THE RELEASE'S RECORD). The
-/// refused release prints neither. The two digests are equal only where the
-/// release consumed the bytes the device was selected from. A hardware lane
-/// run with an observer log records each line as an event of the case,
-/// beside the digest the lane took of the mappings file ahead of the case.
-/// The case itself compares no digest: to hold the two events to that digest
-/// is left to whoever judges the lane's record.
+/// refused release prints neither. A hardware lane run with an observer log
+/// records each line as an event of the case, beside the digest the lane
+/// took of the mappings file ahead of the case.
+///
+/// The case releases the record of `KESTRIKE_RECORD_SHA256` and no other.
+/// Behind the first line and ahead of any use of the device, it requires
+/// the digest of its selection read to equal that variable. It gives the
+/// variable's value to both releases as the digest they expect, so each
+/// acts on a record of that digest alone and returns
+/// `BindError::RecordChanged`, with no lock of a device taken and nothing
+/// written, for a record of another: the refusal the case expects is
+/// `VfioInUse` for that record, and the second line's digest is the
+/// variable's. That the variable held the digest the lane recorded, and
+/// that the two events in the observer's log carry it, is left to whoever
+/// judges the lane's record.
 #[test]
 #[ignore = "needs root, the approved kernel and a disposable device bound into KESTRIKE_RELEASE_STATE_DIR"]
 fn a_device_only_holder_refuses_release() {
@@ -52,8 +68,14 @@ fn a_device_only_holder_refuses_release() {
         std::env::var_os("KESTRIKE_RELEASE_STATE_DIR")
             .expect("set KESTRIKE_RELEASE_STATE_DIR; see the module docs"),
     );
+    let expected = std::env::var("KESTRIKE_RECORD_SHA256")
+        .expect("set KESTRIKE_RECORD_SHA256 to the mappings file's SHA-256; see the module docs");
     let (mappings, selected) = Mappings::read_digested(&mappings_path(&state_dir)).unwrap();
     eprintln!("observe: mappings-selected {selected}");
+    assert_eq!(
+        selected, expected,
+        "the record the device is selected from is the one KESTRIKE_RECORD_SHA256 names"
+    );
     let bdf = mappings.first_bdf().to_owned();
     let host = Host::system();
     assert_eq!(host.driver(&bdf).as_deref(), Some("vfio-pci"));
@@ -105,7 +127,7 @@ fn a_device_only_holder_refuses_release() {
         kernel: SysfsKernel,
         state_dir,
     };
-    let refused = binder.release(&[]);
+    let refused = binder.release_digested(&[], Some(&expected)).0;
     assert!(matches!(refused, Err(BindError::VfioInUse)), "{refused:?}");
     assert_eq!(binder.host.driver(&bdf).as_deref(), Some("vfio-pci"));
     drop(device);
@@ -117,7 +139,7 @@ fn a_device_only_holder_refuses_release() {
         Err(Some(libc::EBUSY))
     );
     drop(guard);
-    let (_, released) = binder.release_digested(&[]).0.unwrap();
+    let (_, released) = binder.release_digested(&[], Some(&expected)).0.unwrap();
     eprintln!("observe: mappings-released {released}");
     assert_ne!(binder.host.driver(&bdf).as_deref(), Some("vfio-pci"));
 }

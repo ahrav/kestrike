@@ -7480,7 +7480,7 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
         let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
         super::held_directory::PINNED.set(Some(renamed));
     });
-    let released = binder.release_digested(&[]).0;
+    let released = binder.release_digested(&[], None).0;
     drop(ahead);
     assert_eq!(
         released.map_err(|error| format!("{error:?}")),
@@ -7520,13 +7520,124 @@ fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_
     let ahead = super::replay_control::ahead_of("readRecord", move || {
         fs::write(&at, replacement).unwrap();
     });
-    let (outcome, released) = binder.release_digested(&[]).0.unwrap();
+    let (outcome, released) = binder.release_digested(&[], None).0.unwrap();
     drop(ahead);
     assert_ne!(
         selected, released,
         "the caller's read and the release decoded different bytes"
     );
     assert_eq!((outcome, released), (Released::Restored, replaced));
+}
+
+/// THE RELEASE'S RECORD: a release that is given an expected digest changes no driver, network state or
+/// record unless the record it decoded under the owner lock has that digest. The caller holds the digest of
+/// the bound record, and other bytes take the record's name ahead of the step that reads it under the lock:
+/// the bound record with its first line last, which decodes to the same record and names the same device,
+/// and a record of an earlier boot for another device, which a release would clear. The lock of the device
+/// the replacement names is held through the attempt, so a release that went on to its device locks would
+/// return `Lock`.
+///
+/// The refusal is `RecordChanged` with the binder's own directory, with nothing written or started, the
+/// ENI still on `vfio-pci` and the replacement's bytes in the file. A release that ignores the expected
+/// digest, one that compares behind its device locks or in its restore alone, one that compares the decoded
+/// record or its device's address, and one that compares the digest of a read ahead of the owner lock each
+/// return `Lock` for a row here. Once the lock is free, the same release with the replacement's own digest
+/// consumes the replacement.
+#[test]
+fn a_release_given_an_expected_sha256_refuses_a_replaced_record_ahead_of_its_device_locks() {
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for earlier in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let path = mappings_path(&binder.state_dir);
+        let (_, selected) = Mappings::read_digested(&path).unwrap();
+        let beside = fixture.root.join("replacement");
+        let (replacement, named, replaced, outcome) = if earlier {
+            let (digest, boot) = (EARLIER_RECORD_SHA256.to_owned(), EARLIER_BOOT.to_owned());
+            let outcome = Released::Cleared { boot };
+            (EARLIER_RECORD.to_owned(), BDF, digest, outcome)
+        } else {
+            let bound = fs::read_to_string(&path).unwrap();
+            let (first, rest) = bound.split_once('\n').unwrap();
+            let reordered = format!("{rest}{first}\n");
+            fs::write(&beside, &reordered).unwrap();
+            let (_, digest) = Mappings::read_digested(&beside).unwrap();
+            (reordered, ENI_BDF, digest, Released::Restored)
+        };
+        assert_ne!(selected, replaced, "the replacement holds other bytes");
+        let before = kernel_logs(&binder);
+        let held = fixture.lock_device(named);
+        let (at, bytes) = (path.clone(), replacement.clone());
+        let ahead = super::replay_control::ahead_of("readRecord", move || {
+            fs::write(&at, bytes).unwrap();
+        });
+        let refused = binder.release_digested(&[], Some(&selected)).0;
+        drop(ahead);
+        let refusal = (
+            refusal_of(&refused),
+            kernel_logs(&binder) == before,
+            observed(&fixture, ENI_BDF).0,
+            fs::read_to_string(&path).ok() == Some(replacement),
+        );
+        drop(held);
+        let released = binder.release_digested(&[], Some(&replaced)).0;
+        let released = released.map_err(|error| format!("{error:?}"));
+        seen.push((earlier, refusal, released, path.exists()));
+        let refusal = (
+            record_changed(&binder.state_dir),
+            true,
+            Some("vfio-pci".to_owned()),
+            true,
+        );
+        wanted.push((
+            earlier,
+            refusal,
+            Ok::<_, String>((outcome, replaced)),
+            false,
+        ));
+    }
+    assert_eq!(
+        seen, wanted,
+        "(the replacement is of an earlier boot, (result of the release given the bound record's digest, kernel logs unchanged, ENI driver, the replacement stands), result of the release given the replacement's digest, a record stands)"
+    );
+}
+
+/// A release that is given an expected digest answers `VfioInUse` for the record of that digest alone. While
+/// a process holds the ENI's VFIO group, a release given another digest returns `RecordChanged` with no
+/// group opened, and a release given the record's own digest returns `VfioInUse`; once the group is free,
+/// that call restores the ENI and returns the digest. A release that ignores the expected digest, or that
+/// reports a record of another digest as `VfioInUse`, returns `VfioInUse` for the first call.
+#[test]
+fn a_held_group_refuses_a_release_as_in_use_only_for_the_record_of_the_expected_sha256() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let (_, recorded) = Mappings::read_digested(&mappings_path(&binder.state_dir)).unwrap();
+    let group = format!("vfio/noiommu-{}", group_of(ENI_BDF));
+    let group_file = fixture.host.dev.join(group);
+    fixture.hold(&group_file);
+    let before = kernel_logs(&binder);
+    let other = binder.release_digested(&[], Some(EARLIER_RECORD_SHA256)).0;
+    assert_eq!(
+        (refusal_of(&other), kernel_logs(&binder) == before),
+        (record_changed(&binder.state_dir), true),
+        "(result, kernel logs unchanged): a release given another record's digest"
+    );
+    let own = binder.release_digested(&[], Some(&recorded)).0;
+    assert!(matches!(own, Err(BindError::VfioInUse)), "{own:?}");
+    assert_eq!(
+        observed(&fixture, ENI_BDF).0.as_deref(),
+        Some("vfio-pci"),
+        "both refusals keep the binding"
+    );
+    fixture.unhold(&group_file);
+    let released = binder.release_digested(&[], Some(&recorded)).0;
+    assert_eq!(
+        released.map_err(|error| format!("{error:?}")),
+        Ok((Released::Restored, recorded))
+    );
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 
 #[test]

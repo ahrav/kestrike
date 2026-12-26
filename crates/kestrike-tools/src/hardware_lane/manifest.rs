@@ -570,6 +570,11 @@ pub(crate) fn predecessors<'a>(
     }
 }
 
+/// The variables the lane sets in a case's environment itself, in the order the check refuses them:
+/// the episode's name, and the SHA-256 the lane recorded of the case's mappings file ahead of the
+/// case.
+const LANE_SET: [&str; 2] = ["KESTRIKE_EPISODE", "KESTRIKE_RECORD_SHA256"];
+
 /// The checks of one case, in order; `env` is its role's `env`, where the role holds one.
 ///
 /// The last check counts the names of [`PATH_INPUTS`] among the case's `inputs` and the keys of
@@ -577,6 +582,9 @@ pub(crate) fn predecessors<'a>(
 /// `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that releases its binding
 /// reads the state directory's file, so a case that can receive both names has two selectors of one
 /// file and is refused, whatever the values and also where both name one file.
+///
+/// A case's `inputs` and its role's `env` name no variable of [`LANE_SET`]: the lane sets each of
+/// them in the case's environment itself and takes none of them as an input.
 fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let names = keys(case);
     need(
@@ -628,11 +636,13 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
             " closes on SIGTERM while parked on its containment channel"
         )
     })?;
-    let episode = contains(inputs, "KESTRIKE_EPISODE").expect(read_inputs)
-        || env.is_some_and(|env| env.get("KESTRIKE_EPISODE").is_some());
-    need(!episode, || {
-        text!(at, " names KESTRIKE_EPISODE, which the lane sets itself")
-    })?;
+    for name in LANE_SET {
+        let named = contains(inputs, name).expect(read_inputs)
+            || env.is_some_and(|env| env.get(name).is_some());
+        need(!named, || {
+            text!(at, " names ", name, ", which the lane sets itself")
+        })?;
+    }
     need(
         matches!(member(case, "closes_on_sigterm"), Value::Bool(_)),
         || text!(at, " closes_on_sigterm"),

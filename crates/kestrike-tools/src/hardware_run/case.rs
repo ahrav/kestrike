@@ -10,6 +10,13 @@
 //! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
 //! no descriptor between the two reads: the two digests it records compare the bytes the two
 //! reads returned, and what the path held between them is not the lane's to show.
+//!
+//! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
+//! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
+//! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
+//! `KESTRIKE_EPISODE`: the value is no input of the case, the entry's `inputs` do not hold it, and
+//! a case with no mappings file starts without the variable whatever the lane's own environment
+//! holds under the name.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -30,6 +37,12 @@ use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
 use crate::test_run::{Supervised, supervise};
 use crate::text::{Text, text};
+
+/// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
+/// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this
+/// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
+/// or a role's `env` that names it.
+const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -338,6 +351,12 @@ impl Execution<'_> {
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        if let Some(Value::Object(facts)) = entry.get("mappings")
+            && let Some(Value::String(digest)) = facts.get("sha256")
+            && let Some(digest) = digest.to_os()
+        {
+            crate::environ::set(&mut env, RECORD_SHA256, digest);
+        }
         let arguments = match hl::case_arguments(case) {
             Ok(arguments) => arguments,
             Err(fault) => return Err(self.faulted(fault)),
