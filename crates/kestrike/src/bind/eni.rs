@@ -2122,10 +2122,12 @@ fn ipv6_state<'o>(
         // route lines print them as flags.
         if line.split_whitespace().next().is_some_and(priority) {
             ended = true;
-            if !link_line(line, netdev) {
-                rules.push(line);
-            } else if link.replace(line).is_some() {
-                return Err(EniError::Unverifiable("ip"));
+            let shown = link.is_some();
+            match (link_line(line, netdev), shown) {
+                (true, true) => return Err(EniError::Unverifiable("ip")),
+                (true, false) => link = Some(line),
+                (false, true) => return Err(EniError::Unverifiable("text")),
+                (false, false) => rules.push(line),
             }
             continue;
         }
