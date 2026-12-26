@@ -3,16 +3,17 @@
 //! The owner's caller reads a turn's time and then calls `Owner::poll`, whose first act is the transport's
 //! `reclaim`. A reset the port announces is recovered inside that call: the stop, the function reset, the
 //! re-initialization and the start hold the polling thread, and the restarted device receives before the
-//! start call returns. The rest of the turn then judges what the device took at the time read before the
-//! hold. A GET frame names the wait its client has left, so a request the turn admits gets a deadline that
-//! lies earlier than the client's by the hold, a resent GET tightens its request's deadline by as much, and
-//! the next turn, whose time follows the hold, ends the request `TimedOut` where the wait left is shorter
-//! than the hold.
+//! start call returns. A turn that went on behind that reclaim would judge what the device took at the time
+//! read before the hold: a GET frame names the wait its client has left, so a request admitted then gets a
+//! deadline that lies earlier than the client's by the hold, a resent GET tightens its request's deadline by
+//! as much, and the next turn, whose time follows the hold, ends the request `TimedOut` where the wait left is
+//! shorter than the hold. So the owner's turn ends behind a reclaim that restarted the device, and its next
+//! turn takes what the device received, at a time read behind the hold.
 //!
 //! The mock port's recovery takes no time and keeps the frames it was handed, so each history lays the hold
 //! ahead of the owner's turn: the client lives through the hold with the owner taking no turn and every
 //! datagram toward it lost, its next GET frame reaches the port, and the owner then takes one turn whose
-//! reclaim recovers the port and whose receive takes that frame.
+//! reclaim recovers the port while that frame waits at the port.
 //!
 //! - `a_get_taken_in_the_turn_a_recovery_held_keeps_the_wait_it_named`: the client asks inside the hold, and
 //!   the owner's turn runs at the time read before the hold, as its caller passes it. The GET names more than
