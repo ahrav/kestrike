@@ -51,8 +51,10 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
+use crate::failover::rollout::tests::{self as gate_tests, reads_above, with_row, writes_above};
 use crate::failover::rollout::{
-    Bounds, Command, Decision, Detail, MoveId, Reason, State, cancel_identity,
+    Bounds, Command, Decision, Detail, Family, FormatSet, MoveId, Reason, State, Versions,
+    cancel_identity,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -1253,9 +1255,9 @@ impl Zone {
 /// Every copy of the first zone's request reads `Unknown`, so with a 10 s tick and a 20 s resend interval a resend
 /// falls due 20 s after each copy. A host that is neither the shard's owner nor its standby suspects itself for three
 /// ticks after the first copy, which holds the gate and fails no admission check of the transfer: the resend due on
-/// the second of them leaves on the tick the hold clears. The last copy leaves 590 s after the admission, and from the
-/// halt at the 600 s progress bound no copy leaves on four ticks, on each of which a resend is due. The second zone's
-/// first copy reads `Delivered` and no second copy follows it.
+/// the second of them leaves on the tick the hold clears. The first zone sends its final copy 600 s after its first.
+/// The next tick halts the transfer. Counting the halt as tick one, a resend on ticks two and three
+/// is due. The second zone's first copy reads `Delivered` and no second copy follows it.
 #[test]
 fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     let mut zone = Zone::new();
@@ -1283,19 +1285,19 @@ fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     assert_eq!(ticks(&mut zone, 1), [(2, State::Verifying, None)]);
     // The ticks from 60 s to 570 s after the admission.
     ticks(&mut zone, 52);
-    let halt = (29, State::Halted, Some(Reason::ProgressUnverified));
+    let halt = (30, State::Halted, Some(Reason::ProgressUnverified));
     assert_eq!(
         ticks(&mut zone, 7),
         [
             (28, State::Verifying, None),
             (29, State::Verifying, None),
             (29, State::Verifying, None),
-            halt,
+            (30, State::Verifying, None),
             halt,
             halt,
             halt,
         ],
-        "the copy at 590 s is the last, and the next is due from 610 s, the tick of the halt"
+        "the copy 600 s behind the first is the last, and the next is due 20 s later, behind the tick of the halt"
     );
     assert_eq!(zone.unreleased(), 1);
     let mut zone = Zone::new();
@@ -5313,15 +5315,23 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let mut ticks = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         zone.step();
         let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
         ticks.push((zone.requests().len(), halted));
     }
     assert_eq!(
         ticks,
-        [(0, false), (1, false), (1, false), (2, false), (2, true)],
-        "the resend leaves on the last tick inside the progress bound"
+        [
+            (0, false),
+            (1, false),
+            (1, false),
+            (2, false),
+            (2, false),
+            (2, true)
+        ],
+        "the resend leaves 20 s behind the first copy, and the gate halts on the first tick more than 31 s \
+         behind that copy"
     );
 }
 
@@ -5441,34 +5451,50 @@ fn a_first_copy_the_operator_s_hold_withholds_leaves_on_the_tick_that_reads_the_
 }
 
 #[test]
-fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_halts_until_an_abandon_then_a_resume()
+fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_leaves_at_the_clear_with_its_whole_bound()
  {
     let mut zone = admitted_under_a_short_bound();
+    zone.fixture.world.deliveries.extend([Delivery::Unknown; 8]);
     zone.hold(true);
     let held = (0, vec![], State::Held, Some(Reason::OperatorHold));
-    for _ in 0..6 {
-        assert_eq!(zone.decided(Vec::new()), held);
+    for tick in 0..20 {
+        assert_eq!(
+            zone.decided(Vec::new()),
+            held,
+            "tick {tick}: a bound counted from the admission halts on the seventh tick, 70 s unsent"
+        );
+    }
+    zone.hold(false);
+    for sent in [1, 1, 2, 2, 3, 3, 4] {
+        assert_eq!(
+            zone.decided(Vec::new()),
+            (sent, vec![], State::Verifying, None),
+            "a copy leaves on the tick that reads the hold clear and each 20 s behind it"
+        );
     }
     let halt = Some(Reason::ProgressUnverified);
-    let halted = |decisions: Vec<Decision>| (0, decisions, State::Halted, halt);
-    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "70 s unsent");
-    zone.hold(false);
-    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "the hold clear");
+    let halted = |decisions: Vec<Decision>| (4, decisions, State::Halted, halt);
+    assert_eq!(
+        zone.decided(Vec::new()),
+        halted(vec![]),
+        "the first tick more than 60 s behind the first copy"
+    );
     let resumed = zone.decided(vec![Command::Resume]);
     assert_eq!(resumed, halted(vec![Decision::Accepted]), "a resume alone");
     let id = ExitOperation::new([7; 16]).unwrap();
     let freed = zone.decided(vec![Command::Abandon { id }, Command::Resume]);
     let accepted = vec![Decision::Accepted; 2];
-    assert_eq!(freed, (1, accepted, State::Idle, Some(Reason::NoWave)));
+    assert_eq!(freed, (5, accepted, State::Idle, Some(Reason::NoWave)));
     assert_eq!(zone.unreleased(), 0);
-    assert_eq!(zone.requests()[0].operation, cancel_identity(id));
+    let cancel = zone.requests().last().map(|request| request.operation);
+    assert_eq!(cancel, Some(cancel_identity(id)));
     zone.resume_in_place(cancel_identity(id));
     let (sent, decisions, ..) = zone.decided(vec![zone.handoff(8)]);
     assert!(
         matches!(decisions[..], [Decision::Admitted(_)]),
         "{decisions:?}"
     );
-    assert_eq!((sent, zone.decided(Vec::new()).0), (1, 2));
+    assert_eq!((sent, zone.decided(Vec::new()).0), (5, 6));
 }
 
 #[test]
@@ -5569,55 +5595,49 @@ fn the_status_names_the_operator_s_hold_and_the_zone_host_hold_apart_and_each_al
     }
 }
 
-/// The copies sent, the gate's state and its reason on each of eight ticks after an admitted handoff whose first
-/// delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a progress bound of 60 s. A failed
-/// instance listing holds the gate on the first `held` of those ticks.
+/// The copies sent, the gate's state and its reason on each of the eight ticks after the first `held` ticks behind
+/// an admitted handoff whose every delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a
+/// progress bound of 60 s. A failed instance listing holds the gate on each of the first `held` ticks, and
+/// `delayed` asserts that each of them reads that hold with no copy sent.
 fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
     let mut zone = admitted_under_a_short_bound();
-    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.world.deliveries.extend([Delivery::Unknown; 8]);
     let mut ticks = Vec::new();
-    for tick in 0..8 {
+    for tick in 0..held + 8 {
         zone.fixture.world.faults.instances = tick < held;
         zone.step();
         let outcome = zone.fixture.zone.deployed().unwrap();
         ticks.push((zone.requests().len(), outcome.state, outcome.reason));
     }
     assert_eq!(zone.unreleased(), 1, "the action keeps its slot");
-    ticks
+    let hold = (0, State::Held, Some(Reason::ControlPlane));
+    assert_eq!(ticks[..held], vec![hold; held], "{held} held ticks");
+    ticks.split_off(held)
 }
 
+/// The progress bound of an action counts from the first view that passes its copy. A bound that counts from the
+/// admission halts each of these handoffs `ProgressUnverified` under its hold, 70 s behind the admission, with no
+/// copy sent.
 #[test]
-fn a_first_copy_a_hold_delays_takes_what_is_left_of_the_progress_bound() {
-    let hold = (0, State::Held, Some(Reason::ControlPlane));
+fn a_first_copy_a_hold_delays_starts_the_progress_bound_of_its_action() {
     let halt = Some(Reason::ProgressUnverified);
-    assert_eq!(
-        delayed(3),
-        [
-            hold,
-            hold,
-            hold,
-            (1, State::Verifying, None),
-            (1, State::Verifying, None),
-            (2, State::Verifying, None),
-            (2, State::Halted, halt),
-            (2, State::Halted, halt),
-        ],
-        "a first copy at 40 s is resent at 60 s, the last tick inside the bound"
-    );
-    assert_eq!(
-        delayed(4),
-        [
-            hold,
-            hold,
-            hold,
-            hold,
-            (1, State::Verifying, None),
-            (1, State::Verifying, None),
-            (1, State::Halted, halt),
-            (1, State::Halted, halt),
-        ],
-        "a first copy at 50 s has no resend tick inside the bound, which runs from the admission"
-    );
+    for held in [0, 3, 20] {
+        assert_eq!(
+            delayed(held),
+            [
+                (1, State::Verifying, None),
+                (1, State::Verifying, None),
+                (2, State::Verifying, None),
+                (2, State::Verifying, None),
+                (3, State::Verifying, None),
+                (3, State::Verifying, None),
+                (4, State::Verifying, None),
+                (4, State::Halted, halt),
+            ],
+            "a hold of {held} ticks: the first copy leaves on the tick behind the hold, a copy follows each 20 s, \
+             and the gate halts on the first tick more than 60 s behind the first copy"
+        );
+    }
 }
 
 /// A zone of four hosts and two shards, each with a named standby, whose open deploy phase holds an unreleased
@@ -7625,6 +7645,171 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
     );
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), before));
+}
+
+const EXPIRY: u64 = 1 << 50;
+
+fn start_until(color: Color, sets: [FormatSet; 2], until_us: u64) -> Command {
+    use crate::failover::rollout::{Authorization, Release, Wave};
+    Command::Start {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us,
+        },
+        release: Release {
+            id: 1,
+            target: NEW,
+            configuration: [0x22; 32],
+            policy: 1,
+            colors: vec![color],
+            formats: vec![(OLD, sets[0]), (NEW, sets[1])],
+        },
+    }
+}
+
+fn unread_sets() -> [FormatSet; 2] {
+    let current = FormatSet::current();
+    [reads_above(current), writes_above(current)]
+}
+
+fn reopened(sets: [FormatSet; 2]) -> Zone {
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), sets, EXPIRY);
+    gate_tests::with_plant(gate_tests::Plant::OwnBuildUnread, || {
+        let (_, decisions, ..) = zone.decided(vec![command]);
+        assert_eq!(decisions, [Decision::Accepted]);
+        assert_eq!(zone.decided(Vec::new()).0, 1, "the first copy leaves");
+    });
+    let gate = zone.fixture.zone.gate().unwrap();
+    let log = gate.unreleased().copied().collect::<Vec<_>>();
+    assert_eq!(log.len(), 1);
+    let handed = zone.fixture.zone.handover();
+    zone.open(200);
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(log, Vec::new(), handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    zone
+}
+
+#[test]
+fn a_start_toward_a_target_whose_reports_this_build_cannot_read_installs_and_sends_nothing() {
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), unread_sets(), EXPIRY);
+    let refused = vec![Decision::Refused(Reason::Incompatible)];
+    let idle = |decisions| (0, decisions, State::Idle, Some(Reason::NoWave));
+    assert_eq!(zone.decided(vec![command]), idle(refused));
+    let family = Family::Report;
+    let details = &zone.fixture.zone.deployed().unwrap().details;
+    assert_eq!(details[..], [Some(Detail::OwnReads { family })]);
+    for _ in 0..4 {
+        assert_eq!(zone.decided(Vec::new()), idle(vec![]));
+    }
+    assert!(zone.fixture.zone.gate().unwrap().members().is_none());
+}
+
+#[test]
+fn a_reopened_phase_whose_build_cannot_read_the_installed_target_sends_no_copy_and_seals_the_hold()
+{
+    let mut zone = reopened(unread_sets());
+    let held = |decisions| (1, decisions, State::Held, Some(Reason::OwnBuild));
+    for _ in 0..4 {
+        assert_eq!(zone.decided(Vec::new()), held(vec![]));
+    }
+    let renewal = start_until(zone.owner_color(), unread_sets(), EXPIRY + 1);
+    let decisions = vec![Decision::Refused(Reason::Incompatible), Decision::Accepted];
+    let commands = vec![renewal, Command::Resume];
+    assert_eq!(zone.decided(commands), held(decisions));
+    let part = zone.sealed();
+    let sealed = (part.gate_state, part.gate_reason);
+    assert_eq!(sealed, (Some(State::Held), Some(Reason::OwnBuild)));
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
+#[test]
+fn a_reopened_phase_whose_build_reads_the_installed_target_sends_the_restored_action_s_copy() {
+    let current = FormatSet::current();
+    let mut zone = reopened([current, current]);
+    let lapsed = (1, vec![], State::Held, Some(Reason::Authorization));
+    assert_eq!(zone.decided(Vec::new()), lapsed);
+    let renewal = start_until(zone.owner_color(), [current, current], EXPIRY + 1);
+    let (sent, decisions, ..) = zone.decided(vec![renewal]);
+    assert_eq!((sent, decisions), (2, vec![Decision::Accepted]));
+    let [first, second] = zone.requests()[..] else {
+        panic!("two copies");
+    };
+    assert_eq!(first.operation, second.operation);
+    assert!(first.sequence < second.sequence);
+}
+
+const ADMITTED_ABOVE: &str =
+    "a restart was admitted toward a target that writes a volume record this build cannot read";
+const HELD_STORE: &str = "the zone's gate held store behind a volume record the target wrote";
+
+fn volume_above() -> (u16, [FormatSet; 2]) {
+    let current = FormatSet::current();
+    let family = Family::VolumeRecord;
+    let own = current.versions(family);
+    let above = own.reads.1 + 1;
+    let reads = (own.reads.0, above);
+    let present = Versions {
+        reads,
+        writes: own.writes,
+    };
+    let target = Versions {
+        reads,
+        writes: (own.writes.0, above),
+    };
+    let sets = [present, target].map(|versions| with_row(current, family, versions));
+    (u16::try_from(above).unwrap(), sets)
+}
+
+fn volume_above_failures() -> (Vec<&'static str>, Vec<Decision>, Vec<Option<Detail>>) {
+    let (above, sets) = volume_above();
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), sets, EXPIRY);
+    let (_, decisions, ..) = zone.decided(vec![command]);
+    let details = zone.fixture.zone.deployed().unwrap().details.clone();
+    let mut failures = Vec::new();
+    if zone.unreleased() > 0 {
+        failures.push(ADMITTED_ABOVE);
+        zone.decided(Vec::new());
+        zone.restart_owner();
+        let key = Key::Volume(zone.record().active);
+        let stored = zone
+            .fixture
+            .store
+            .0
+            .borrow()
+            .current(&key)
+            .unwrap()
+            .value
+            .clone();
+        let mut written = stored;
+        written[4..6].copy_from_slice(&above.to_be_bytes());
+        super::loss::overwrite(&zone.fixture.store, key, written);
+    }
+    let last = (0..3).map(|_| zone.decided(Vec::new())).last().unwrap();
+    if (last.2, last.3) == (State::Held, Some(Reason::Store)) {
+        failures.push(HELD_STORE);
+    }
+    (failures, decisions, details)
+}
+
+#[test]
+fn a_start_toward_a_target_that_writes_a_volume_record_above_this_build_s_reads_is_refused() {
+    let (failures, decisions, details) = volume_above_failures();
+    assert_eq!(failures, [""; 0]);
+    assert_eq!(decisions, [Decision::Refused(Reason::Incompatible)]);
+    let family = Family::VolumeRecord;
+    assert_eq!(details, [Some(Detail::OwnReads { family })]);
+}
+
+#[test]
+fn control_own_build_unread_admits_toward_a_volume_record_above_and_the_zone_holds_store() {
+    let plant = gate_tests::Plant::OwnBuildUnread;
+    let (failures, decisions, _) = gate_tests::with_plant(plant, volume_above_failures);
+    assert_eq!(decisions, [Decision::Accepted]);
+    assert_eq!(failures, [ADMITTED_ABOVE, HELD_STORE]);
 }
 
 fn cancels_of(

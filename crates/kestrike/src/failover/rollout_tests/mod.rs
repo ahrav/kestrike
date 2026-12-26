@@ -40,6 +40,7 @@ mod landed;
 mod moved;
 mod moves;
 mod operator_hold;
+mod own_build;
 mod parked;
 mod presumed;
 mod readings;
@@ -48,13 +49,15 @@ mod release;
 mod reopen;
 mod rules;
 mod send;
+mod stood;
 mod succession;
 mod unknown_build;
 mod wait;
 mod ways_on;
 mod wide;
 
-pub(crate) use self::gate::{admitted_pairs, solo, tick};
+pub(crate) use self::gate::{admitted_pairs, solo, tick, with_row};
+pub(crate) use self::own_build::{reads_above, writes_above};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
@@ -87,6 +90,7 @@ pub(crate) enum Plant {
     /// omits, where the host's own report lists none.
     ListingUnread,
     DisplacedUnread,
+    OwnBuildUnread,
     SavedUnread,
     EndsUncompared,
 }

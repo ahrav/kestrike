@@ -333,7 +333,7 @@ fn an_ended_exit_read_beside_a_stale_target_counts_once_the_target_reads_role_ch
 #[test]
 fn a_view_that_shows_a_displacement_delivers_nothing_ahead_of_its_tick() {
     for by_owner in [true, false] {
-        let (mut world, gate, action) = displaced(by_owner, true);
+        let (mut world, mut gate, action) = displaced(by_owner, true);
         let read = gate.deliverable(action.id, &world.observation());
         assert_eq!(read, Err(Reason::Takeover), "{by_owner}");
     }

@@ -166,7 +166,8 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::Moved
         | R::Inventory
         | R::Receipts
-        | R::OperatorHold => &[State::Held],
+        | R::OperatorHold
+        | R::OwnBuild => &[State::Held],
         R::Digest
         | R::RestartRefused
         | R::Takeover

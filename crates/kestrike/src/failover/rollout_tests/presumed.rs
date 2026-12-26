@@ -223,7 +223,7 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
             Decision::Accepted,
         ),
     ];
-    let read = |gate: &Gate, world: &mut World| {
+    let read = |gate: &mut Gate, world: &mut World| {
         let end = gate.installed().map(|(_, granted)| granted.until_us);
         (
             gate.halt(),
@@ -237,7 +237,7 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
         assert_eq!(outcome.decisions, [decision], "{row}");
         let state = (outcome.state, outcome.reason, outcome.admitted.len());
         assert_eq!(state, (State::Halted, Some(Reason::Halted), 0), "{row}");
-        assert_eq!(read(&gate, &mut world), halted, "{row}");
+        assert_eq!(read(&mut gate, &mut world), halted, "{row}");
     }
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
@@ -245,11 +245,11 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
     let lapsed = (State::Held, Some(Reason::Authorization));
     assert_eq!((resumed.state, resumed.reason), lapsed);
     let unrenewed = (None, Some(held_us), Err(Reason::Authorization));
-    assert_eq!(read(&gate, &mut world), unrenewed);
+    assert_eq!(read(&mut gate, &mut world), unrenewed);
     world.later(1);
     let renewed = tick(&mut gate, &mut world, vec![start_until(near_us)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
-    assert_eq!(read(&gate, &mut world), (None, Some(near_us), Ok(())));
+    assert_eq!(read(&mut gate, &mut world), (None, Some(near_us), Ok(())));
 }
 
 #[test]

@@ -1146,7 +1146,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 35] = [
+    let cases: [Edit<'_>; 37] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
@@ -1211,6 +1211,18 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason operator-hold beside verifying",
             &[(gate, verifying), (gate + 1, code(Reason::OperatorHold))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside halted",
+            &[(gate + 1, code(Reason::OwnBuild))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside verifying",
+            &[(gate, verifying), (gate + 1, code(Reason::OwnBuild))],
             0,
             ReportError::Field,
         ),
@@ -1615,6 +1627,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::Incompatible,
         R::Receipts,
         R::OperatorHold,
+        R::OwnBuild,
     ];
     let halts = [
         R::Digest,
@@ -1642,7 +1655,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 41, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 42, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1661,5 +1674,5 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 42, "the 41 pairs and the closed phase");
+    assert_eq!(sealed, 43, "the 42 pairs and the closed phase");
 }

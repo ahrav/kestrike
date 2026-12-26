@@ -17,9 +17,9 @@ pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -
     let outcome = gate.tick(&observation, commands);
     let pair = (outcome.state, outcome.reason);
     assert!(published(pair.0, pair.1), "{pair:?} is no published pair");
-    let waiting: Vec<ExitOperation> = (gate.unreleased())
-        .filter(|action| gate.deliverable(action.id, &observation).is_ok())
-        .map(|action| action.id)
+    let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+    let waiting: Vec<ExitOperation> = (unreleased.into_iter())
+        .filter(|id| gate.deliverable(*id, &observation).is_ok())
         .collect();
     for id in waiting {
         gate.sent(id);
@@ -244,7 +244,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 3), (2, 2));
+    let reader = with_volume(current, (2, 4), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -674,7 +674,7 @@ fn the_format_table_s_source_names_no_status_schema() {
     assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
-type Make = fn(Release) -> Command;
+pub(super) type Make = fn(Release) -> Command;
 
 /// The decision on a `Start` or a `Rollback` of color A for a release that lists `sets[0]` for the build the hosts
 /// report and `sets[1]` for the build sent. Where `third` is given, host 4, of color B and last in zone order,
@@ -703,7 +703,7 @@ fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: boo
 }
 
 /// `set` with `versions` as the row of `family`.
-pub(super) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+pub(crate) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     let mut rows = Family::ALL.map(|at| set.versions(at));
     rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()

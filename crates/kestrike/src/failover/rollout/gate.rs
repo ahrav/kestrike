@@ -375,7 +375,10 @@ pub enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
-    Move { host: Host, id: MoveId },
+    Move {
+        host: Host,
+        id: MoveId,
+    },
     /// The last accepted report of `host` shows `exit` in progress on its entry of `shard`. `fresh` is that
     /// report's [`HostFact::fresh`].
     Exit {
@@ -392,9 +395,15 @@ pub enum Detail {
         fresh: bool,
     },
     /// The action `id` of [`Gate::in_flight`] has `host` as its host or as its transfer's target.
-    Unreleased { host: Host, id: ExitOperation },
+    Unreleased {
+        host: Host,
+        id: ExitOperation,
+    },
     /// The unreleased action `id` and the refused handoff share `shard`.
-    Predecessor { shard: Shard, id: ExitOperation },
+    Predecessor {
+        shard: Shard,
+        id: ExitOperation,
+    },
     /// The decision answers a `Handoff` from its receipt ([`Gate::replayed`]): its action is the row the gate
     /// holds under the command's id, with the time and the target of its admission, and the answer adds nothing
     /// to the tick's admissions. The rebuild sets each restored row's `action.admitted_us` to `now_us` and
@@ -414,6 +423,13 @@ pub enum Detail {
         host: Host,
         digest: [u8; 32],
         refusal: FormatRefusal,
+    },
+    OwnReads {
+        family: Family,
+    },
+    OwnWrites {
+        family: Family,
+        digest: [u8; 32],
     },
 }
 
@@ -603,10 +619,11 @@ pub enum Reason {
     Inventory,
     /// The operator's zone hold stands ([`Inputs::operator`]).
     OperatorHold,
+    OwnBuild,
 }
 
 impl Reason {
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 41;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -648,6 +665,7 @@ impl Reason {
         Self::Owns,
         Self::Inventory,
         Self::OperatorHold,
+        Self::OwnBuild,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -694,6 +712,7 @@ impl Reason {
             owns,
             inventory,
             operator_hold,
+            own_build,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -736,6 +755,7 @@ impl Reason {
             Self::Owns => owns,
             Self::Inventory => inventory,
             Self::OperatorHold => operator_hold,
+            Self::OwnBuild => own_build,
         }
     }
 
@@ -1054,6 +1074,9 @@ struct Admitted {
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
+    /// When `begun_us` is `Some`, `stood` adds the time since that value to `stood_us` for the progress bound.
+    begun_us: Option<u64>,
+    stood_us: u64,
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
     latched: Latched,
     rebooted: bool,
@@ -1188,6 +1211,13 @@ impl Debt {
 }
 
 impl Admitted {
+    /// [`Gate::action_halt`] compares the total that `stood` returns with `bounds.progress_us` for an unverified row.
+    /// `stood` returns `stood_us` alone while `begun_us` is `None`.
+    fn stood(&self, now_us: u64) -> u64 {
+        let here = (self.begun_us).map_or(0, |begun_us| now_us.saturating_sub(begun_us));
+        here.saturating_add(self.stood_us)
+    }
+
     fn spend(&mut self, observation: &Observation<'_>) {
         if let Progress::Abandoned { past, spent: false } = self.progress {
             let spent = spent(&self.action, observation);
@@ -1265,7 +1295,7 @@ impl Admitted {
         }
         #[cfg(test)]
         if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
-            let age = observation.now_us.saturating_sub(row.action.admitted_us);
+            let age = row.stood(observation.now_us);
             if row.progress == Progress::Unverified && age > bounds.progress_us {
                 row.progress = Progress::Abandoned {
                     past: false,
@@ -1469,6 +1499,7 @@ pub struct Gate {
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
+    ticked_us: u64,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeMap<Shard, Option<Host>>,
     debts: BTreeMap<Shard, Debt>,
@@ -1601,8 +1632,8 @@ pub struct Member {
     pub complete: bool,
 }
 
-/// A release's canary that is verified short of full evidence, or that an `Abandon` ended. Such a row is in no
-/// action log, since the log holds the unverified actions.
+/// A release's canary that is verified short of full evidence, or that an `Abandon` ended.
+/// A rebuild preserves the canary row when the logged action matches it under [`repeats`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Canary {
     pub action: Action,
@@ -1673,6 +1704,7 @@ impl Gate {
             actions: Vec::new(),
             halt: None,
             held_us: None,
+            ticked_us: 0,
             owners: BTreeMap::new(),
             kept: BTreeMap::new(),
             debts: BTreeMap::new(),
@@ -1852,6 +1884,10 @@ impl Gate {
             !left
         });
         for admitted in &mut self.actions {
+            if admitted.progress == Progress::Unverified {
+                admitted.stood_us = admitted.stood(self.ticked_us);
+            }
+            admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
         }
@@ -1864,6 +1900,7 @@ impl Gate {
             refused: false,
             surveyed: false,
             held_us: None,
+            ticked_us: now_us,
             began: Began::default(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
@@ -2031,6 +2068,8 @@ impl Gate {
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
+                begun_us: Some(now_us),
+                stood_us: 0,
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
@@ -2248,6 +2287,7 @@ impl Gate {
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let observation = &*observation.keyed();
+        self.ticked_us = observation.now_us;
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
@@ -2276,6 +2316,16 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
+        if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
+            let earlier = |row: &&mut Admitted| {
+                row.progress == Progress::Unverified
+                    && row.begun_us.is_none()
+                    && admitted.iter().all(|action| action.id != row.action.id)
+            };
+            for row in self.actions.iter_mut().filter(earlier) {
+                row.begun_us.get_or_insert(observation.now_us);
+            }
+        }
         self.read_starts(observation);
         if let Some(shard) = raised {
             self.consume(shard);
@@ -2304,6 +2354,7 @@ impl Gate {
     /// the alarm.
     /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
+        self.ticked_us = now_us;
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -3126,8 +3177,9 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    let age = observation.now_us.saturating_sub(action.admitted_us);
-                    if age > self.bounds.progress_us {
+                    let opens_us = action.admitted_us.saturating_add(self.bounds.window_us);
+                    let overdue = admitted.stood(observation.now_us) > self.bounds.progress_us;
+                    if overdue && observation.now_us >= opens_us {
                         return Some(Reason::ProgressUnverified);
                     }
                 }
@@ -3262,7 +3314,10 @@ impl Gate {
     /// The first zone hold input that stands determines the reason the gate reports.
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
+        let unread =
+            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release).is_err());
         let holds = [
+            (unread, Reason::OwnBuild),
             (inputs.warming, Reason::Rebuilding),
             (!inputs.store, Reason::Store),
             (!inputs.control_plane, Reason::ControlPlane),
@@ -3696,9 +3751,10 @@ impl Gate {
             Head::Decided(decision) => return decision,
         };
         let wave = authorization.wave;
-        if release.formats(&release.target).is_none() {
-            return Decision::Refused(Reason::Digest);
+        if let Err((reason, _)) = own_build(&release) {
+            return Decision::Refused(reason);
         }
+        let own = FormatSet::current();
         let mut passed = Passed::default();
         for fact in &observation.hosts {
             let report = observation.report(fact.host);
@@ -3707,6 +3763,9 @@ impl Gate {
             };
             if let Err(reason) = passed.check(&release, &digest) {
                 return Decision::Refused(reason);
+            }
+            if !requests_read(&release, &digest, &own) {
+                return Decision::Refused(Reason::Incompatible);
             }
         }
         let renewed = (self.wave.as_ref()).is_some_and(|started| {
@@ -3916,8 +3975,9 @@ impl Gate {
     ///
     /// A standing halt input on the graded rows ([`Gate::graded`]) blocks delivery. Where the grading of
     /// `observation` changes a row, the halt inputs are read against the watch the gate holds on `observation`
-    /// ahead of that grading, as a tick reads them ([`Gate::begin`]). The gate retains its halt state and row
-    /// values.
+    /// ahead of that grading, as a tick reads them ([`Gate::begin`]). The gate retains its halt state.
+    /// `deliverable` sets an unset `begun_us` of the action to the later of `observation.now_us` and the action's
+    /// `admitted_us` once the checks ahead of `delivers` pass.
     ///
     /// # Errors
     ///
@@ -3926,15 +3986,15 @@ impl Gate {
     /// precedence over a standing halt input when both block delivery, and both take precedence over
     /// [`Reason::Moved`] and the refusals behind it.
     pub fn deliverable(
-        &self,
+        &mut self,
         id: ExitOperation,
         observation: &Observation<'_>,
     ) -> Result<(), Reason> {
         let observation = &*observation.keyed();
-        let action = (self.unreleased())
-            .find(|action| action.id == id)
-            .copied()
+        let at = (self.actions.iter())
+            .position(|row| row.progress == Progress::Unverified && row.action.id == id)
             .ok_or(Reason::Unknown)?;
+        let action = self.actions[at].action;
         if !self.rebuilt {
             return Err(Reason::Rebuilding);
         }
@@ -3950,6 +4010,8 @@ impl Gate {
         if let Some(reason) = self.graded(observation).standing_halt(observation) {
             return Err(reason);
         }
+        let begun_us = observation.now_us.max(action.admitted_us);
+        self.actions[at].begun_us.get_or_insert(begun_us);
         self.delivers(&action, observation)
     }
 
@@ -4279,6 +4341,8 @@ impl Gate {
             logged_us: action.admitted_us,
             progress: Progress::Unverified,
             resumed_us: None,
+            begun_us: None,
+            stood_us: 0,
             latched: Latched::default(),
             rebooted: false,
             owes: false,
@@ -4712,6 +4776,13 @@ impl Gate {
         if self.unwritten(action, observation).is_some() {
             return Err(Reason::Incompatible);
         }
+        let unread =
+            (self.bound().zip(report.host.build.digest)).is_some_and(|(release, digest)| {
+                !requests_read(release, &digest, &FormatSet::current())
+            });
+        if unread {
+            return Err(Reason::Incompatible);
+        }
         let running = report.host.build.digest;
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
@@ -5082,6 +5153,41 @@ fn attached(
     })
 }
 
+/// For each family, the first flag requires the running build to read every version the target writes, and the
+/// second requires the target to read every version the running build writes.
+const OWN: [(Family, bool, bool); 4] = [
+    (Family::ShardRecord, true, true),
+    (Family::VolumeRecord, true, true),
+    (Family::Report, true, false),
+    (Family::Request, false, true),
+];
+
+/// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
+/// each row of [`OWN`] in the directions the row marks.
+fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
+    let digest = release.target;
+    let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::OwnBuildUnread) {
+        return Ok(());
+    }
+    let own = FormatSet::current();
+    let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
+    for (family, reads, writes) in OWN {
+        if reads && !own.reads(target, family) {
+            return unread(Detail::OwnReads { family });
+        }
+        if writes && !target.reads(&own, family) {
+            return unread(Detail::OwnWrites { family, digest });
+        }
+    }
+    Ok(())
+}
+
+fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool {
+    (release.formats(digest)).is_none_or(|listed| listed.reads(own, Family::Request))
+}
+
 /// Whether the build of `digest` and the release's target each read every format version the other writes.
 fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
     #[cfg(test)]
@@ -5103,24 +5209,36 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
+    if let Err((_, Some(unread))) = own_build(release) {
+        return Some(unread);
+    }
+    let own = FormatSet::current();
     let mut passed = Passed::default();
     (observation.hosts.iter()).find_map(|fact| {
         let host = fact.host;
         let digest = observation.report(host)?.host.build.digest?;
-        passed.check(release, &digest).err()?;
-        let refusal =
-            (release.formats(&digest)).and_then(|present| compatible(present, target).err());
-        Some(match refusal {
-            Some(refusal) => Detail::Incompatible {
-                host,
-                digest,
-                refusal,
-            },
-            None => Detail::Digest {
-                host: Some(host),
-                digest,
-            },
-        })
+        let family = Family::Request;
+        let unread = || {
+            let read = requests_read(release, &digest, &own);
+            (!read).then_some(Detail::OwnWrites { family, digest })
+        };
+        let mut listed = || {
+            passed.check(release, &digest).err()?;
+            let refusal =
+                (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+            Some(match refusal {
+                Some(refusal) => Detail::Incompatible {
+                    host,
+                    digest,
+                    refusal,
+                },
+                None => Detail::Digest {
+                    host: Some(host),
+                    digest,
+                },
+            })
+        };
+        listed().or_else(unread)
     })
 }
 

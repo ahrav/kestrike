@@ -310,6 +310,10 @@ impl FormatSet {
     pub fn versions(&self, family: Family) -> Versions {
         self.0[family.position()]
     }
+
+    pub fn reads(&self, writer: &Self, family: Family) -> bool {
+        self.versions(family).reads_all(&writer.versions(family))
+    }
 }
 
 /// Whether the builds of `present` and `target` each read every version in the other's declared write range. For
