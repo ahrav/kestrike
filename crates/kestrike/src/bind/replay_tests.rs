@@ -971,7 +971,7 @@ fn committed_traces_replay() {
 /// The supervisor binds each child's socket, and each child connects to
 /// it, in a fixture tree whose path alone is longer than a socket address
 /// holds: one component of 108 bytes passes the limit wherever the
-/// temporary directory lies.
+/// scratch base lies.
 #[test]
 fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
     let base = crate::scratch::own_dir(&temp_base(), "bind-replay", 0o700);

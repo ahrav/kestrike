@@ -1173,3 +1173,69 @@ fn the_tmpfs_probe_rows_hold_where_faccessat2_answers_enosys_or_eperm() {
         }
     });
 }
+
+fn reads_tmpfs_at(at: &Path) -> impl Fn(BorrowedFd<'_>) -> std::io::Result<Magic> {
+    let at = identity_of(at);
+    move |file| match identity(file) == at {
+        true => Ok(libc::TMPFS_MAGIC),
+        false => Ok(libc::XFS_SUPER_MAGIC),
+    }
+}
+
+#[test]
+fn the_disk_base_gives_the_fallback_s_canonical_path_under_a_home_that_is_a_link() {
+    let own = Own(own_dir(&private_home_base(), "disk-base-link", 0o700));
+    let (base, real) = (dir_at(&own.0, "base", 0o700), dir_at(&own.0, "real", 0o700));
+    let home = own.0.join("home");
+    symlink(&real, &home).unwrap();
+    let fallback = ".tmp/kestrike-disk-scratch";
+    assert_eq!(
+        [
+            super::disk_base_on(base.clone(), Some(&home), &reads_tmpfs_at(&base)),
+            super::disk_base_on(base.clone(), Some(&home), &reads_tmpfs_at(&real)),
+        ],
+        [Ok(real.join(fallback)), Ok(base.clone())],
+        "(a base read as tmpfs under a home that is a link, then the control with the base read as XFS): the \
+         first is the fallback under the link's target, where a path as `HOME` spells it holds the link's name"
+    );
+    assert!(
+        !home.join(fallback).starts_with(&real),
+        "premise: the fallback as the home spells it is another text than its canonical path"
+    );
+}
+
+#[test]
+fn the_disk_base_takes_a_base_and_a_fallback_only_on_a_type_read_that_succeeds() {
+    let own = Own(own_dir(&private_home_base(), "disk-base-unread", 0o700));
+    let (base, home) = (dir_at(&own.0, "base", 0o700), dir_at(&own.0, "home", 0o700));
+    let fallback = home.join(".tmp/kestrike-disk-scratch");
+    let unread_at = |at: PathBuf| {
+        move |file: BorrowedFd<'_>| match fs::symlink_metadata(&at)
+            .is_ok_and(|meta| (meta.dev(), meta.ino()) == identity(file))
+        {
+            true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+            false => Ok(libc::XFS_SUPER_MAGIC),
+        }
+    };
+    assert_eq!(
+        super::disk_base_on(base.clone(), Some(&home), &unread_at(base.clone())),
+        Ok(fallback.clone()),
+        "a base whose type read fails gives the fallback, where a failed read counted as a disk gives the base"
+    );
+    let both = |file: BorrowedFd<'_>| match identity(file) == identity_of(&base) {
+        true => Ok(libc::TMPFS_MAGIC),
+        false => unread_at(fallback.clone())(file),
+    };
+    assert_eq!(
+        [
+            super::disk_base_on(base.clone(), Some(&home), &both),
+            super::disk_base_on(base.clone(), None, &reads_tmpfs_at(&base)),
+        ],
+        [
+            Err((base.clone(), Some(fallback.clone()))),
+            Err((base.clone(), None))
+        ],
+        "(a base read as tmpfs beside a fallback whose type read fails, then beside no home): each gives back the \
+         base and the fallback it had"
+    );
+}

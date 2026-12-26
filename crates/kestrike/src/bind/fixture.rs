@@ -513,44 +513,68 @@ pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
     fs::remove_dir_all(root.path()).unwrap();
 }
 
-/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
+/// `temp_base` uses the path selected by [`disk_base_on`] on success and the original scratch base on error.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let base = crate::scratch::temp_base(euid());
+    disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(|(base, _)| base)
+}
+
+/// State-directory tests use [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
+#[cfg(test)]
+pub(crate) fn disk_temp_base() -> PathBuf {
     disk_base(crate::scratch::temp_base(euid()))
 }
 
-/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
-/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
-/// `disk_base` returns `base`.
+/// `disk_base` returns `base` when its filesystem type is known and differs from both tmpfs and ramfs. Otherwise,
+/// `disk_base` prepares `$HOME/.tmp/kestrike-disk-scratch` and returns that directory's canonical path.
 ///
 /// # Panics
 ///
-/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` fails,
-/// or the filesystem check identifies the fallback as tmpfs or ramfs.
+/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` or the
+/// canonicalization fails, or the fallback's filesystem type is unknown, tmpfs or ramfs.
 #[cfg(test)]
 pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
-    use std::os::fd::AsFd;
-    let volatile = |base: &Path| {
-        let kind = File::open(base).and_then(|held| super::local_fs::type_of(held.as_fd()));
-        kind.is_ok_and(super::authority::tmpfs_or_ramfs)
-    };
-    if !volatile(&base) {
-        return base;
-    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(
+        |(base, fallback)| {
+            panic!(
+                "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} \
+                 and {fallback:?} meet none",
+                base.display()
+            )
+        },
+    )
+}
+
+/// # Errors
+///
+/// On error, `disk_base_on` returns the original `base` paired with `Some(fallback)` for an absolute `home` and
+/// `None` otherwise.
+#[cfg(test)]
+pub(super) fn disk_base_on(
+    base: PathBuf,
+    home: Option<&Path>,
+    read_type: crate::scratch::ReadType<'_>,
+) -> Result<PathBuf, (PathBuf, Option<PathBuf>)> {
+    use std::os::fd::AsFd;
+    let durable = |base: &Path| {
+        let kind = File::open(base).and_then(|held| read_type(held.as_fd()));
+        kind.is_ok_and(|kind| !super::authority::tmpfs_or_ramfs(kind))
+    };
+    if durable(&base) {
+        return Ok(base);
+    }
     let fallback = home
         .filter(|home| home.is_absolute())
         .map(|home| home.join(".tmp/kestrike-disk-scratch"));
-    let made = (fallback.clone()).filter(|fallback| {
-        super::prepare_state_dir(fallback, euid()).is_ok() && !volatile(fallback)
+    let made = fallback.as_deref().and_then(|fallback| {
+        super::prepare_state_dir(fallback, euid()).ok()?;
+        let resolved = fs::canonicalize(fallback).ok()?;
+        durable(&resolved).then_some(resolved)
     });
-    made.unwrap_or_else(|| {
-        panic!(
-            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
-             {fallback:?} meet none",
-            base.display()
-        )
-    })
+    made.ok_or((base, fallback))
 }
 
 #[cfg(test)]
@@ -1144,6 +1168,33 @@ impl Drop for StandInOverflow {
     }
 }
 
+/// Dropping `StandInType` clears the calling thread's stand-in type reader.
+#[must_use]
+#[cfg(test)]
+pub(crate) struct StandInType(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl StandInType {
+    /// # Panics
+    ///
+    /// `set` panics if the calling thread already has a stand-in type reader.
+    pub(crate) fn set(reader: super::binder::TypeReader) -> Self {
+        assert!(
+            super::binder::STAND_IN_TYPE.get().is_none(),
+            "a thread holds one stand-in type reader at a time"
+        );
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for StandInType {
+    fn drop(&mut self) {
+        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
+    }
+}
+
 #[cfg(test)]
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -1271,6 +1322,16 @@ pub(crate) fn make_fifo(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// A Unix socket address holds at most 107 bytes of path. The address names the directory by a descriptor, so
+/// its length is independent of the directory's own path.
+#[cfg(test)]
+pub(crate) fn make_socket(path: &Path) {
+    let (directory, name) = (path.parent().unwrap(), path.file_name().unwrap());
+    let held = File::open(directory).unwrap();
+    let address = super::replay_control::address(&held, Path::new(name));
+    drop(std::os::unix::net::UnixListener::bind(address).unwrap());
 }
 
 /// Opens `fifo` for reading without waiting and returns the open end, or

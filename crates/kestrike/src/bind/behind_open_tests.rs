@@ -94,7 +94,7 @@ fn behind(operation: &'static str, opened: &str) -> Cause {
 
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
-        &super::fixture::temp_base(),
+        &super::fixture::disk_temp_base(),
         &format!("behind-{name}"),
         0o700,
     )

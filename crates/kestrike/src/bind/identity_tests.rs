@@ -7023,7 +7023,7 @@ fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck>
     })
 }
 
-/// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
+/// The export fixture tries the scratch base first, then `/dev/shm` if it is a distinct tmpfs base.
 fn export_bases() -> Vec<PathBuf> {
     let temp = temp_base();
     let shm = tmpfs_or_temp_dir();
@@ -7035,7 +7035,7 @@ fn export_bases() -> Vec<PathBuf> {
 }
 
 /// What a case of the export fixture reports where no base holds the fixture.
-const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///

@@ -170,7 +170,7 @@ const ROWS: [(&str, Plant, Swept); 32] = [
     ),
     (
         "authority.tmp",
-        |at| drop(std::os::unix::net::UnixListener::bind(at).unwrap()),
+        |at| super::fixture::make_socket(at),
         Swept::Kept("a socket"),
     ),
     (

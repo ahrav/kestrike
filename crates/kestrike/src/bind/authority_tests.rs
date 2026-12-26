@@ -1,5 +1,5 @@
 use super::authority::AttachAuthority;
-use super::fixture::Fixture;
+use super::fixture::{Fixture, StandInType};
 use super::mappings_tests;
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use super::{Mappings, Metadata, OwnerLock};
@@ -20,8 +20,6 @@ pub(crate) struct Setup {
     root: PathBuf,
     parent: PathBuf,
     pub(crate) state: PathBuf,
-    /// When present, `stand_in` holds the calling thread's registration of stand-in volatile roots.
-    stand_in: Option<Roots>,
 }
 impl Setup {
     pub(crate) fn new() -> Self {
@@ -39,7 +37,6 @@ impl Setup {
         let state = parent.join("s");
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let stand_in = stand_in_roots(&state);
         let mut lock = OwnerLock::acquire(&state).unwrap();
         mappings_tests::sample(None)
             .write(&state.join("mappings"))
@@ -56,7 +53,6 @@ impl Setup {
             parent,
             state,
             lock,
-            stand_in,
         }
     }
     pub(crate) fn host(&self) -> &super::Host {
@@ -90,14 +86,6 @@ pub(crate) fn states(owner: u32) -> PathBuf {
         .join(".tmp/kestrike-authority-tests");
     super::prepare_state_dir(&states, owner).unwrap();
     states
-}
-pub(crate) fn stand_in_roots(state: &Path) -> Option<Roots> {
-    use std::os::fd::AsFd;
-    let held = fs::File::open(state).unwrap();
-    let kind = super::local_fs::type_of(held.as_fd()).unwrap();
-    let named = super::authority::STAND_IN_ROOTS.with_borrow(Option::is_some);
-    (super::authority::tmpfs_or_ramfs(kind) && !named)
-        .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
 fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
@@ -5972,12 +5960,12 @@ fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_ser
         .expect("premise: the held directory's descriptor number");
     let checked = |answer: Option<Result<super::local_fs::Magic, i32>>| {
         HELD_TYPE.set(answer.map(|answer| (held, answer)));
-        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let reader = StandInType::set(held_reads);
         let checked = (
             super::authority_directory(&setup.state),
             setup.lock.check_authority_directory(),
         );
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         HELD_TYPE.set(None);
         checked
     };
@@ -6013,9 +6001,9 @@ fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_lo
         .expect("premise: the held directory's descriptor number");
     let runs = [Ok(libc::FUSE_SUPER_MAGIC), Err(libc::EIO)].map(|answer| {
         HELD_TYPE.set(Some((held, answer)));
-        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let reader = StandInType::set(held_reads);
         let run = cleanup_run(&setup, &locked_record, Some(&stored), vec![]);
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         HELD_TYPE.set(None);
         let left = fs::symlink_metadata(&locked_record)
             .err()
@@ -6061,22 +6049,28 @@ fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::
 /// While `Typed` lives, [`directory_reads`] gives its answer for each descriptor of one directory on the calling
 /// thread, and every other descriptor reads its own type.
 #[must_use]
-pub(crate) struct Typed(std::marker::PhantomData<*const ()>);
+pub(crate) struct Typed(StandInType);
 
 impl Typed {
     pub(crate) fn new(dir: &Path, answer: TypeAnswer) -> Self {
         let meta = fs::metadata(dir).unwrap();
+        let reader = StandInType::set(directory_reads);
         DIRECTORY_TYPE.set(Some(((meta.dev(), meta.ino()), answer)));
-        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
-        Self(std::marker::PhantomData)
+        Self(reader)
     }
 }
 
 impl Drop for Typed {
     fn drop(&mut self) {
-        super::binder::STAND_IN_TYPE.set(None);
         DIRECTORY_TYPE.set(None);
     }
+}
+
+#[test]
+#[should_panic(expected = "a thread holds one stand-in type reader at a time")]
+fn a_second_stand_in_type_reader_on_one_thread_is_refused() {
+    let _first = StandInType::set(directory_reads);
+    let _second = Typed::new(Path::new("/"), Ok(libc::XFS_SUPER_MAGIC));
 }
 
 /// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
@@ -6089,11 +6083,11 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
     let meta = fs::metadata(&state).unwrap();
     let acquired = |answer: Option<TypeAnswer>| {
         DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
-        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let reader = StandInType::set(directory_reads);
         let acquired = OwnerLock::acquire(&state)
             .map(drop)
             .map_err(|error| error.kind());
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         DIRECTORY_TYPE.set(None);
         let listed: Vec<_> = fs::read_dir(&state)
             .unwrap()
@@ -6340,8 +6334,7 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
  {
     use std::os::unix::fs::DirBuilderExt;
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let mut elsewhere = Setup::new();
-    drop(elsewhere.stand_in.take());
+    let elsewhere = Setup::new();
     let name = elsewhere.state.file_name().unwrap().to_owned();
     let own = elsewhere.parent.file_name().unwrap();
     let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
@@ -7556,8 +7549,7 @@ fn a_lost_authority_record_behind_a_simulated_e_0_commit_refuses_the_connect_and
 /// The type override uses the state directory's device and inode so both checks see the same file system type.
 #[test]
 fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let checked = |answer: TypeAnswer| {
         let _typed = Typed::new(&setup.state, answer);
@@ -7614,9 +7606,9 @@ fn the_path_rule_refuses_a_state_directory_replaced_between_its_check_and_its_op
     let swapped = |put: Put| {
         let at = (meta.dev(), meta.ino());
         SWAP.set(Some((at, setup.state.clone(), aside.clone(), put)));
-        super::binder::STAND_IN_TYPE.set(Some(swapping_reads));
+        let reader = StandInType::set(swapping_reads);
         let swapped = super::authority_directory(&setup.state);
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         assert!(
             SWAP.take().is_none(),
             "premise: the walk read the state directory's type"
@@ -7666,51 +7658,61 @@ fn swapping_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::l
     super::local_fs::type_of(file)
 }
 
-type Counted = ((u64, u64), usize, usize);
+/// The device and inode of a directory, whether a type read through a descriptor opened with `O_DIRECTORY`
+/// fails, and the number of reads through such descriptors so far.
+type Opened = ((u64, u64), bool, usize);
 
 thread_local! {
-    static COUNTED: std::cell::Cell<Option<Counted>> = const { std::cell::Cell::new(None) };
+    static OPENED: std::cell::Cell<Option<Opened>> = const { std::cell::Cell::new(None) };
 }
 
-fn counted_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+/// `opened_reads` counts type reads on `O_DIRECTORY` descriptors for the tracked directory and returns `EIO` for
+/// those reads when `fails` is true.
+fn opened_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
     let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
-    match COUNTED.get() {
-        Some((at, seen, failing)) if at == (meta.dev(), meta.ino()) => {
-            COUNTED.set(Some((at, seen + 1, failing)));
-            match seen + 1 == failing {
-                true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
-                false => Ok(libc::XFS_SUPER_MAGIC),
-            }
-        }
-        _ => super::local_fs::type_of(file),
+    let Some((at, fails, seen)) = OPENED
+        .get()
+        .filter(|(at, ..)| *at == (meta.dev(), meta.ino()))
+    else {
+        return super::local_fs::type_of(file);
+    };
+    // SAFETY: `F_GETFL` takes no argument and reads the status flags of the borrowed descriptor.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if flags & libc::O_DIRECTORY == 0 {
+        return Ok(libc::XFS_SUPER_MAGIC);
+    }
+    OPENED.set(Some((at, fails, seen + 1)));
+    match fails {
+        true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+        false => Ok(libc::XFS_SUPER_MAGIC),
     }
 }
 
 #[test]
 fn the_path_rule_refuses_a_failed_type_read_of_the_descriptor_it_opened() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let meta = fs::metadata(&setup.state).unwrap();
-    let judged = |failing: usize| {
-        COUNTED.set(Some(((meta.dev(), meta.ino()), 0, failing)));
-        super::binder::STAND_IN_TYPE.set(Some(counted_reads));
+    let judged = |fails: bool| {
+        OPENED.set(Some(((meta.dev(), meta.ino()), fails, 0)));
+        let reader = StandInType::set(opened_reads);
         let judged = super::authority_directory(&setup.state);
-        super::binder::STAND_IN_TYPE.set(None);
-        let seen = COUNTED.take().map(|(_, seen, _)| seen);
+        drop(reader);
+        let seen = OPENED.take().map(|(_, _, seen)| seen);
         (judged, seen)
     };
-    let (admitted, reads) = judged(usize::MAX);
-    assert_eq!(admitted, Ok(owner), "premise: every read answered XFS");
-    let reads = reads.expect("premise: the counter stood");
-    assert!(
-        reads >= 2,
-        "premise: the walk and the opened descriptor read the type"
-    );
     assert_eq!(
-        judged(reads),
-        (Err(AdmissionError::StateDirectory), Some(reads)),
-        "(the path rule, the reads seen) with the last read, the opened descriptor's, failed"
+        [judged(false), judged(true)],
+        [
+            (Ok(owner), Some(1)),
+            (Err(AdmissionError::StateDirectory), Some(1))
+        ],
+        "(the path rule, the type reads through a descriptor of the state directory opened with `O_DIRECTORY`) \
+         with every read answered XFS, then with that descriptor's read failed"
     );
 }
 
@@ -7728,8 +7730,7 @@ fn held_tmpfs_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super:
 
 #[test]
 fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_that_reads_xfs() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let held = setup
         .lock
@@ -7739,12 +7740,12 @@ fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_th
         .and_then(|number| number.to_str()?.parse::<i32>().ok())
         .expect("premise: the held directory's descriptor number");
     HELD_TMPFS.set(Some(held));
-    super::binder::STAND_IN_TYPE.set(Some(held_tmpfs_reads));
+    let reader = StandInType::set(held_tmpfs_reads);
     let checked = (
         super::authority_directory(&setup.state),
         setup.lock.check_authority_directory(),
     );
-    super::binder::STAND_IN_TYPE.set(None);
+    drop(reader);
     HELD_TMPFS.set(None);
     assert_eq!(
         checked,
@@ -7756,8 +7757,7 @@ fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_th
 #[test]
 fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
     use super::fixture::StandInOverflow;
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let judged = |overflow: StandInOverflow| {
         let typed = Typed::new(&setup.state, Ok(libc::TMPFS_MAGIC));
         let judged = (

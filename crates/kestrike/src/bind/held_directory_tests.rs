@@ -971,7 +971,7 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
     fs::create_dir(dir.join("directory")).unwrap();
     std::os::unix::fs::symlink("record", dir.join("link")).unwrap();
     super::fixture::make_fifo(&dir.join("fifo"));
-    drop(std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap());
+    super::fixture::make_socket(&dir.join("socket"));
     let held = HeldDirectory::open(&dir).unwrap();
     let kind = |opened: std::io::Result<fs::File>| {
         opened
