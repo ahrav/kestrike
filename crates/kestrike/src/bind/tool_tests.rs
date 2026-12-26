@@ -1134,7 +1134,7 @@ pub(crate) fn errno_action(errno: libc::c_int) -> u32 {
 
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
-pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
+pub(crate) fn refuse(call: libc::c_long, errno: libc::c_int) {
     filter(call, None, errno_action(errno));
 }
 
