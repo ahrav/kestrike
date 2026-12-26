@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::cell::binding::BOOT;
 use super::cell::inputs_tests::fifo;
-use super::cell::measure::{Device, Standing};
+use super::cell::measure::{Device, Standing, begun};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::Plan;
 use super::cell::record::Binding;
@@ -150,7 +150,9 @@ fn a_retirement_that_fails_ends_the_beginning_with_the_admitted_step_s_standing(
         (Binding::Refuse, Standing::Stale),
     ] {
         let began = begun_composed(dir, &device(step), None);
-        assert_eq!(began, Err((why.clone(), standing)));
+        assert_eq!(began, Err((why.clone(), standing.clone())));
+        let (_, cell) = begun(dir, &device(step), Some(String::new())).unwrap_err();
+        assert_eq!(cell, standing, "the standing of the cell's beginning");
     }
     assert!(dir.join(COMPOSED).is_dir());
     let left = Some("its sync".to_owned());
