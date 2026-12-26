@@ -1390,7 +1390,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     Ok(lock)
 }
 
-fn unread(state: &Path) -> std::io::Result<()> {
+pub(super) fn unread(state: &Path) -> std::io::Result<()> {
     crate::bind::overflow_uid()?;
     let state = std::fs::canonicalize(state)?;
     let mut below = None;
