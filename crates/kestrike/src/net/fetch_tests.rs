@@ -4748,7 +4748,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4780,6 +4780,11 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         client.core.attempts(&client.requests, id),
         Some(1),
         "get-retry-unsend: the refusal returns no retry"
+    );
+    assert_eq!(
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the next retry stays armed one doubled wait behind the counted one"
     );
     let start = start_for(&get, 2 * 8192);
     client.start(SESSION, &start, retry);
