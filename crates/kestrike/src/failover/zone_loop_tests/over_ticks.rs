@@ -14,7 +14,7 @@ use super::actuate::Cell;
 use super::observe::S;
 use super::survey::state_of;
 use super::takeover_fence::{
-    FRESH_US, advanced_end, fenced_cell, marked, nominated_tick, nomination, requested,
+    FRESH_US, advanced_end, fenced_cell, marked, nominated_tick, nomination, plans_end, requested,
 };
 
 const MS: u64 = 1_000;
@@ -52,11 +52,6 @@ fn view_of(survey: &Survey, host: Host) -> &HostView {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
     view.unwrap()
-}
-
-fn plans_end(survey: &Survey, owner: Host) -> bool {
-    let mut steps = survey.plan().steps.iter();
-    steps.any(|step| matches!(*step, Step::End { host, .. } if host == owner))
 }
 
 fn note(slot: &mut Option<usize>, survey: usize, hit: bool) {
@@ -370,7 +365,8 @@ fn a_held_nomination_ends_at_a_read_with_no_report_and_at_a_report_that_fails_it
             let view = view_of(&held, standby);
             assert_eq!(view.verdict, HostEvidence::Live, "{row}");
             assert!(view.answered, "{row}");
-            views.push((view.held_us, view.advanced_us, view.down));
+            let answered_us = cell.zone.reports.answered_us(standby, cell.now_us);
+            views.push((view.held_us, view.advanced_us, view.down, answered_us));
             cell.fixture
                 .world
                 .reports

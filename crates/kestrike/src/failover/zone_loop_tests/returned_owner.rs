@@ -90,6 +90,14 @@ fn an_owner_that_stays_silent_is_ended_on_the_nomination_s_tick_and_behind_a_lat
     }
 }
 
+fn raise(cell: &Cell) {
+    let mut client = super::actuate::owner(cell.store());
+    let key = Key::Shard(cell.shard(1).shard);
+    let read = client.read::<ShardRecord>(key).unwrap();
+    client.bump(&read).unwrap();
+    assert_eq!(cell.shard(1).attempts, read.value().attempts + 1);
+}
+
 #[test]
 fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_him() {
     let (mut cell, owner, standby) = cell();
@@ -102,11 +110,8 @@ fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_h
     };
     let survey = nominate(&mut cell);
     assert!(plans_end(&survey, owner), "the plan ahead of the raise");
-    let mut client = super::actuate::owner(cell.store());
-    let read = client.read::<ShardRecord>(Key::Shard(entry.shard)).unwrap();
-    client.bump(&read).unwrap();
+    raise(&cell);
     let (raised, held) = (cell.shard(1), cell.volume(1));
-    assert_eq!(raised.attempts, read.value().attempts + 1);
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
     let waits = |of: &Outcome| {
@@ -127,10 +132,10 @@ fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_h
 
 fn fence_alarms(ages: impl Fn(usize) -> Option<u64>) -> (Vec<usize>, bool) {
     let mut config = super::config::config_of(8);
-    config.silent_periods = 40;
+    config.silent_periods = 50;
     config.detach_settle_us = 131 * S;
     let bounds = config.validate().unwrap();
-    assert!(bounds.fence_us() < bounds.silent_us());
+    assert!(bounds.fence_us() + TICK + WINDOW < bounds.silent_us());
     let (mut cell, owner) = fenced_under(bounds);
     let standby = cell.shard(1).standby.unwrap();
     cell.ends = false;
@@ -216,8 +221,9 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
     type Entries<'a> = (&'a str, Box<dyn Fn(&Cell) -> Vec<VolumeEntry>>);
     let earlier = |entry: &mut VolumeEntry| {
         let (generation, epoch) = entry.tenure.unwrap();
-        let epoch = ActivatedEpoch::new(epoch.get() - 2);
-        entry.tenure = Some((generation, epoch.unwrap()));
+        let epoch = ActivatedEpoch::new(epoch.get() - 2).unwrap();
+        assert!(epoch.is_activated());
+        entry.tenure = Some((generation, epoch));
     };
     let rows: [Entries<'_>; 4] = [
         ("no entry", Box::new(|_| Vec::new())),
@@ -240,6 +246,7 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
         };
         let third = free_host(&cell, &[]);
         attach(&mut cell, third);
+        raise(&cell);
         for (row, entries) in &rows {
             let row = format!("the owner marked {marked}: {row}");
             for _ in 0..4 {

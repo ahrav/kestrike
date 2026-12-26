@@ -463,7 +463,7 @@ impl ShardPlan {
 }
 
 impl ShardPlan {
-    fn name_foreign(&mut self, records: &ShardRecords) {
+    pub(super) fn name_foreign(&mut self, records: &ShardRecords) {
         let named = match self.blocker {
             None
             | Some(

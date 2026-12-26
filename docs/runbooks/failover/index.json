@@ -2687,7 +2687,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
-     "symbol": "fn name_foreign",
+     "symbol": "pub(super) fn name_foreign",
      "sha256": null
     },
     {
