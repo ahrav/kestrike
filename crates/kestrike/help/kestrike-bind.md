@@ -390,7 +390,10 @@ wait. Behind the bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
-the exit status is the bind's.
+the exit status is the bind's. From ahead of its first check a bind or
+a release ignores a hangup, `SIGINT` and `SIGTERM`, so it ends by its
+own outcome, also behind a lost session, and a kill alone ends it
+sooner.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a

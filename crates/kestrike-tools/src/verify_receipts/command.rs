@@ -3,6 +3,7 @@
 //! bounds come from `scripts/rust-lane.sh`, so the verifier applies the lane's own bounds.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -19,11 +20,11 @@ use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
-use super::records::{MALFORMED, keyed, malformed, records_of};
+use super::records::{MALFORMED, absent, failing, keyed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
-use super::shapes::receipt_shape_gap;
-use super::shared::{Crash, READ_LIMIT, dict_of, read_json, same_json, spelled};
+use super::shapes::{ID_CHARS, receipt_shape_gap};
+use super::shared::{Crash, READ_LIMIT, cut, dict_of, line_cut, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
@@ -32,14 +33,12 @@ use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::text::{no_memory, text};
+use crate::text::text;
 use crate::{hit_gate, python};
 
 const UNHELD: &str = "unheld.txt";
 
 const MALFORMED_LISTED: usize = 100;
-
-const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -88,8 +87,9 @@ struct Bounds {
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
     let read = read_committed(&path, READ_LIMIT).and_then(|bytes| {
-        String::from_utf8(bytes)
-            .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+        String::from_utf8(bytes).map_err(|error| {
+            Fault::new("UnicodeDecodeError", text!(*path, ": ", error.to_string()))
+        })
     })?;
     let script = read.as_str();
     let missing = |name: &str| {
@@ -551,7 +551,7 @@ fn credited(
     let mut committed: Vec<Text> = COMMITTED.iter().map(|name| Text::from(*name)).collect();
     if let Some(checker) = Checker::of(word) {
         committed.extend(
-            checker_inputs(starts, REJUDGE, checker)?
+            checker_inputs(starts, REJUDGE, checker, evidence)?
                 .iter()
                 .map(|path| relative(top, path)),
         );
@@ -673,48 +673,53 @@ pub(super) fn admission_refusals(
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 
-fn listed_refusal(refusal: Refusal) -> Refused {
-    let cut = {
-        let id = match &refusal.record {
-            Value::String(id) => Cow::Borrowed(id),
-            other => Cow::Owned(Text::from(json::line(other))),
-        };
-        let more = id.len().saturating_sub(ID_SHOWN);
-        (more > 0).then(|| (id.try_prefix(ID_SHOWN).unwrap_or_else(no_memory), more))
+fn listed_refusal(reason: Text, named: &Value) -> Refused {
+    let part = match named {
+        Value::String(id) => cut(id, ID_CHARS),
+        other => line_cut(other, ID_CHARS),
     };
-    let Some((shown, more)) = cut else {
-        return lane_refusal(refusal);
+    let Some((shown, more)) = part else {
+        return Refused {
+            code: MALFORMED,
+            record: named.clone(),
+            reason: Value::String(reason),
+        };
     };
     let reason = text!(
-        refusal.reason,
+        reason,
         "; the record is named by the first ",
-        ID_SHOWN,
+        ID_CHARS,
         " characters of its id, which holds ",
         more,
         " more"
     );
     Refused {
-        code: refusal.code,
+        code: MALFORMED,
         record: Value::String(shown),
         reason: Value::String(reason),
     }
 }
 
-/// `malformed_records` returns the refusal [`malformed`] builds for each item of the catalog's
-/// `records` that the shape rule fails under the lanes of `fuzz`: the items of [`keyed`], then
-/// the items of a `records` list in its order.
+/// `malformed_records` lists at most [`MALFORMED_LISTED`] individual shape failures. A catalog
+/// object without a `records` member gets one refusal under a null record.
 ///
 /// # Errors
 ///
 /// `malformed_records` returns the fault of [`records_of`].
 fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
+    if let Some(refusal) = absent(catalog)? {
+        return Ok(vec![lane_refusal(refusal)]);
+    }
     let records = records_of(catalog)?.iter().enumerate();
-    let listed = records.filter_map(|(index, record)| malformed(index, record, fuzz));
-    let mut failing = keyed(catalog, fuzz).chain(listed);
+    let listed = records
+        .filter_map(|(index, record)| failing(index, record, fuzz))
+        .map(|(problem, named)| (Text::from(problem), named));
+    let keyed = keyed(catalog, fuzz).map(|refusal| (refusal.reason, Cow::Owned(refusal.record)));
+    let mut failing = keyed.chain(listed);
     let mut refusals: Vec<Refused> = failing
         .by_ref()
         .take(MALFORMED_LISTED)
-        .map(listed_refusal)
+        .map(|(reason, named)| listed_refusal(reason, &named))
         .collect();
     let more = failing.count();
     if more > 0 {
@@ -795,7 +800,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         extra.insert("executions", get("executions"));
         extra.insert("completion", get("completion"));
         let blocked = (job == "quint")
-            .then(|| quint_blocks(top, &checkout.catalog))
+            .then(|| quint_blocks(top, &checkout.catalog, &checkout.fuzz))
             .transpose()?;
         if let Some(blocked) = &blocked {
             extra.insert("blocked", Value::Object(blocked.clone()));
@@ -853,25 +858,34 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
 /// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: the
 /// catalog's malformed records by [`malformed_records`] over the catalog that credit reads, a
 /// checker lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an
-/// empty `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers the
-/// malformed records and every credit with that fault.
+/// empty `LaneRun::ci` object. The first call of `malformed_records` or `credit` reads the
+/// checkout's committed inputs, and later calls of either method reuse the cached result. A
+/// checkout whose committed inputs cannot be read answers the malformed records and every
+/// credit with that fault.
 pub(super) struct Rejudges<'a> {
-    checkout: Result<Checkout<'a>, Fault>,
+    top: &'a Path,
+    checkout: OnceCell<Result<Checkout<'a>, Fault>>,
     starts: Starts,
 }
 
 impl<'a> Rejudges<'a> {
     pub(super) fn new(top: &'a Path) -> Self {
         Self {
-            checkout: Checkout::read(top),
+            top,
+            checkout: OnceCell::new(),
             starts: Starts::own(top),
         }
+    }
+
+    fn checkout(&self) -> Result<&Checkout<'a>, Fault> {
+        let read = self.checkout.get_or_init(|| Checkout::read(self.top));
+        read.as_ref().map_err(Clone::clone)
     }
 }
 
 impl super::rejudge::LaneJudges for Rejudges<'_> {
     fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
-        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        let checkout = self.checkout()?;
         malformed_records(&checkout.catalog, &checkout.fuzz)
     }
 
@@ -906,7 +920,7 @@ impl super::rejudge::LaneJudges for Rejudges<'_> {
         revision: &Text,
         evidence: &Path,
     ) -> Result<Vec<Refused>, Fault> {
-        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        let checkout = self.checkout()?;
         let ci = Object::new();
         let run = LaneRun {
             top: checkout.top,
@@ -922,6 +936,8 @@ impl super::rejudge::LaneJudges for Rejudges<'_> {
     }
 }
 
+/// The judges `child` builds read the checkout at their first judgment, so that read runs under
+/// the address-space bound [`serve_child`](super::children::serve_child) sets.
 pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 {
     let judges = Rejudges::new(top);
     super::children::serve_child(top, args, &Starts::own(top), &judges, out)
