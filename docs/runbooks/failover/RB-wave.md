@@ -1512,8 +1512,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   before the `Resume`, where a wave is installed, read step 1's two
   lists again and apply its stops to the installed release's target and, where the rollout plan names a rollback release, step 1's stops for that rollback's artifact; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
   step 1 and apply its two history-list stops and its stop on a writer of a wide shard format to the earlier
-  artifact, its stop on a receipt format to each reconciler of the zone as well, and each other stop that its
-  step 3 names ahead of this `Resume`. That read takes with it,
+  artifact, its stop on a receipt format to each reconciler of the zone as well, where a range that cannot be
+  read counts as a list that cannot be read, and each other stop that its step 3 names ahead of this `Resume`. That read takes with it,
   under the hold of step 2's Action, the read of every shard row's shard record and step 1's stored-format
   stop for the same target and, where the rollout plan names a rollback release, for that rollback's artifact, for an installed rollback those of RB-rollback step 1; a record that cannot be
   read, or a shard row of the current directory that read did not reach, counts as a list that cannot be
