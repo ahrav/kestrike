@@ -580,23 +580,26 @@ impl OwnerLock {
     }
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
-    /// the file system type from the held descriptor and walks two paths, links as written: the canonical path
-    /// the acquisition saved ([`state_dir`](Self::state_dir)) and the path the lock was given by
-    /// ([`named`](Self::named)). It requires each walk to end at the directory the lock holds, by device and
-    /// inode. A walk holds the directory it ends at, so the owner and mode it judged there are the held
-    /// directory's, and the comparison is of that descriptor with the lock's: it resolves no name. Where the
-    /// given path is the saved path, one walk reads both. A lock whose [`named`](Self::named) form is the entry
-    /// of a descriptor of the calling thread (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`]
-    /// tells) was given by no path of the file system; for it the check walks the saved path alone. `named` is
-    /// the absolute form of the given path, so a spelling that form folds into the entry, as
-    /// `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart, as a trailing `/` or a `..`, is walked as
-    /// given. The locality and durability checks use the
-    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
+    /// the file system type from the held descriptor and walks two paths, links as written. It walks the
+    /// canonical path the acquisition saved ([`state_dir`](Self::state_dir)) and requires that walk to end at
+    /// the directory the lock holds, by device and inode. The walk holds the directory it ends at, so the owner
+    /// and mode it judged there are the held directory's, and the comparison is of that descriptor with the
+    /// lock's: it resolves no name. Ahead of it the check judges the path the lock was given by
+    /// ([`named`](Self::named)) by the same walk, each entry on the way and each link's target, so a lock given
+    /// through a directory or a link another user can change is refused. Where that walk ends is not compared:
+    /// the path's owner and root may lead their own link elsewhere behind the acquisition, and the lock's
+    /// records stay in the directory it holds. Where the given path is the saved path, one walk reads both. A
+    /// lock whose [`named`](Self::named) form is the entry of a descriptor of the calling thread
+    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by no path of the file
+    /// system and has none to judge. `named` is the absolute form of the given path, so a spelling that form
+    /// folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart, as a trailing `/`
+    /// or a `..`, is walked as given. The locality and durability checks use the same file system type reading.
+    /// A failed read or a type that `local_fs::local` rejects yields
     /// `StateDirectory` before the durability check. These checks establish the directory and path conditions
     /// only at the time of the reads. The lock's record reads, writes and removals that follow the check
     /// resolve their names in the held directory, whatever directory the path names by then.
     ///
-    /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
+    /// Before walking a path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
     /// directory's ancestry even when the saved path names a different directory. Behind the walk, [`volatile`]
@@ -615,10 +618,7 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("directoryWalk");
         let given = self.named();
         if !HeldDirectory::anchors(given) && given != self.state_dir() {
-            let (_, reached) = admitted_directory(given)?;
-            if !reached.is(&held).map_err(refused)? {
-                return Err(AdmissionError::StateDirectory);
-            }
+            admitted_directory(given)?;
         }
         let (owner, walked) = admitted_directory(self.state_dir())?;
         #[cfg(test)]
