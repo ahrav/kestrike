@@ -6552,12 +6552,18 @@ The weakened-test scan holds the head of each range it scans to that rule: in
 the hook, in the `Weakened-test scan` step and in a run by hand,
 `bash scripts/tool.sh scan-weakened-tests --base origin/main`. The rule reads
 the head's own history and names no base, so one head gets one verdict from
-every base. The scan walks back from the head. From a commit it steps to the
-commit's first parent whose `TABLE` equals the commit's own, so it passes over
-a merge that carries one parent's table forward and over a commit that changes
-other text of the file. The walk ends at the last change, the first commit
-whose `TABLE` differs from the `TABLE` of each parent, and `LANDED` at the head
-equals the `TABLE` of a parent of that commit. A branch that moves the table in
+every base. The scan walks back from the head through Git's simplified history
+of the file. From a commit it steps to a parent whose `TABLE` equals the
+commit's own, so it passes over a merge that carries one parent's table forward
+and over a commit that changes other text of the file. The walk ends at the
+last change, the first commit whose `TABLE` differs from the `TABLE` of each
+parent, and `LANDED` at the head equals the `TABLE` of a parent of that commit.
+Where both parents of a merge hold the commit's `TABLE`, the walk follows the
+parent whose whole file the merge took, and otherwise the first. The two differ
+where two branches reached one table from different tables: the reviewer of
+such a merge reads which branch landed. A parent that declares no `TABLE`
+counts with the table of the nearest older commit that declares one, so a table
+that one commit removes and a later one restores is held to the table it was. A branch that moves the table in
 two commits therefore holds, at its second move, the table of its first move.
 Where the last change is a merge whose `TABLE` differs from each parent's, as
 the merge of two branches that each moved another family is, `LANDED` equals
@@ -6571,10 +6577,11 @@ equals `4294967295`.
 
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
-and where no parent of the last change declares one, as at the commit that
-first wrote it. Where one parent of the last change declares a `TABLE` and
-another declares none, as where a branch that holds the table merges one that
-does not, the table ahead of the change cannot be read on that side. The scan
+and where no commit ahead of the last change declares one, as at the commit
+that first wrote it. Where the history of one parent of the last change
+declares a `TABLE` and that of another declares none, as where a branch that
+holds the table merges one that never did, the table ahead of the change cannot
+be read on that side. The scan
 then compares nothing, passes, and writes one line to standard error that
 names the head, the last change and each parent that declares none. Where
 each parent of the last change declares a `TABLE`, it refuses, exit 2, with a

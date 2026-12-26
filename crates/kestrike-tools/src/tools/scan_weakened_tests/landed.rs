@@ -4,12 +4,15 @@
 //! table that the rollout cases compare with `TABLE`.
 //!
 //! LANDED-PARENT: at a head whose file declares `TABLE`, `LANDED` equals the `TABLE` at a parent of the
-//! last change. The walk starts at the head and steps from a commit to the commit's first parent whose
-//! `TABLE` equals the commit's `TABLE`, so a merge that carries one parent's table forward continues the
-//! walk at that parent. The last change is the first commit of the walk whose `TABLE` differs from the
-//! `TABLE` of every parent. Where one parent of the last change declares a `TABLE` and another declares
-//! none, [`held`] skips the `LANDED` comparison and returns a notice naming that parent. [`held`] reads
-//! the head's history alone, so every caller gets the same verdict for the same head.
+//! last change. The walk starts at the head and reads Git's simplified history of the file. From a commit it
+//! steps to a parent whose `TABLE` equals the commit's `TABLE`: at a merge whose file equals a parent's file
+//! that is the first such parent, and elsewhere the first parent with an equal `TABLE`. The last change is the
+//! first commit of the walk whose `TABLE` differs from the `TABLE` of every parent. The `TABLE` of a parent
+//! that declares none is that of the nearest older commit that declares one ([`nearest`]), so a table that one
+//! commit removes and a later one restores is compared with the table it was. Where one parent of the last
+//! change has a `TABLE` in this sense and another has none, [`held`] skips the `LANDED` comparison and returns
+//! a notice naming that parent. [`held`] reads the head's history alone, so every caller gets the same verdict
+//! for the same head.
 //!
 //! Two tables are equal when both name the same families and give each family the same four bounds as
 //! numbers, in any order of rows.
@@ -278,6 +281,20 @@ fn changes(environ: &Environ, head: &str) -> Result<Vec<(String, Vec<String>)>, 
     Ok(commits.collect())
 }
 
+/// `nearest` returns `commit` with its `TABLE`, or, where `commit` has none, the first commit of
+/// [`changes`] behind it that has one. It returns `None` where no commit there has one.
+fn nearest(environ: &Environ, commit: &str) -> Result<Option<(String, Vec<Row>)>, Failure> {
+    if let Some(rows) = built(environ, commit)? {
+        return Ok(Some((commit.to_owned(), rows)));
+    }
+    for (older, _) in changes(environ, commit)? {
+        if let Some(rows) = built(environ, &older)? {
+            return Ok(Some((older, rows)));
+        }
+    }
+    Ok(None)
+}
+
 fn own_parents(environ: &Environ, commit: &str) -> Result<Vec<String>, Failure> {
     let walked = git_text(environ, &["rev-list", "--parents", "--max-count=1", commit])?;
     let parents = walked.split_whitespace().skip(1).map(str::to_owned);
@@ -294,14 +311,14 @@ fn shown((name, [read_low, read_high, write_low, write_high]): &Row) -> String {
 }
 
 /// `held` checks LANDED-PARENT at `head`, a full commit id. It passes without a comparison where `head`
-/// has no entry at [`SOURCE`], where the file has no `TABLE` declaration, and where every parent of the
-/// last change lacks a `TABLE`. Where some parents of the last change declare a `TABLE` and others lack
-/// one, it passes without a comparison and returns a notice naming each parent without a `TABLE`.
+/// has no entry at [`SOURCE`], where the file has no `TABLE` declaration, and where [`nearest`] finds no
+/// `TABLE` for any parent of the last change. Where it finds one for some parents and none for others, `held`
+/// passes without a comparison and returns a notice naming each parent without one.
 ///
 /// # Errors
 ///
-/// When every parent of the last change has a `TABLE`, `held` requires `LANDED` to match one
-/// parent's `TABLE`. `held` also returns an error for a file that declares `TABLE` without `LANDED`, for a
+/// When [`nearest`] finds a `TABLE` for every parent of the last change, `held` requires `LANDED` to match
+/// one of them. `held` also returns an error for a file that declares `TABLE` without `LANDED`, for a
 /// table that [`table`] refuses at the head or at a commit of the walk, for an entry at [`SOURCE`] that
 /// [`files`] refuses, for a last change that Git walks as parentless in a shallow repository, and for a
 /// failed Git read.
@@ -324,20 +341,23 @@ pub(super) fn held(environ: &Environ, head: &str) -> Result<Option<String>, Fail
     let Some((first, _)) = listed.first() else {
         return Err(refusal(head, "git lists no commit that wrote the file"));
     };
-    let mut at = first.as_str();
+    let mut at = first.clone();
     loop {
         let mut carried = None;
-        for parent in parents.get(at).copied().unwrap_or_default() {
-            if built(environ, parent)?.as_ref() == Some(&table) {
-                carried = Some(parent.as_str());
+        for parent in parents.get(at.as_str()).copied().unwrap_or_default() {
+            if let Some((older, rows)) = nearest(environ, parent)?
+                && rows == table
+            {
+                carried = Some(older);
                 break;
             }
         }
         match carried {
-            Some(parent) => at = parent,
+            Some(older) => at = older,
             None => break,
         }
     }
+    let at = at.as_str();
     let ahead = own_parents(environ, at)?;
     if ahead.is_empty() && shallow(environ)? {
         return Err(refusal(
@@ -352,8 +372,8 @@ pub(super) fn held(environ: &Environ, head: &str) -> Result<Option<String>, Fail
     let mut others = Vec::new();
     let mut unread = Vec::new();
     for parent in &ahead {
-        match built(environ, parent)? {
-            Some(rows) => others.push((parent.as_str(), rows)),
+        match nearest(environ, parent)? {
+            Some(older) => others.push(older),
             None => unread.push(short(parent)),
         }
     }

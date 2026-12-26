@@ -165,6 +165,74 @@ fn a_merge_that_carries_one_parent_s_table_forward_is_no_change() {
     assert_eq!(history.judged(&first), refused(&first, &expected));
 }
 
+/// Two branches reach one table from different tables. A merge that takes the second branch's file whole is
+/// judged on that branch, though the first parent's table is equal; a merge whose file is neither's is judged on
+/// the first parent.
+#[test]
+fn a_merge_of_two_equal_tables_is_judged_on_the_parent_whose_file_it_takes() {
+    let history = History::new("landed-equal");
+    let start = history.commit(None, &[]);
+    let one = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let two = history.commit(Some(&file(RIGHT, OTHER)), &[&start]);
+    let left = history.commit(Some(&file(T1, T0)), &[&one]);
+    let right = history.commit(Some(&file(T1, RIGHT)), &[&two]);
+    for parents in [[&left, &right], [&right, &left]] {
+        let parents = parents.map(String::as_str);
+        for landed in [T0, RIGHT] {
+            let taken = history.commit(Some(&file(T1, landed)), &parents);
+            assert_eq!(history.judged(&taken), Ok(()), "{landed:?}");
+        }
+    }
+    let first = history.commit(Some(&(file(T1, T0) + NOTE)), &[&left, &right]);
+    assert_eq!(history.judged(&first), Ok(()));
+    let second = history.commit(Some(&(file(T1, RIGHT) + NOTE)), &[&left, &right]);
+    let expected = format!(
+        "{CHANGE} {}, the last change of TABLE; the TABLE of {}: LANDED lacks (\"Report\", (5, 6), (7, 8)), \
+         LANDED holds (\"Report\", (5, 6), (7, 10))",
+        short(&left),
+        short(&one)
+    );
+    assert_eq!(history.judged(&second), refused(&second, &expected));
+}
+
+/// One commit takes the declaration out, with its file or alone, and a later one writes it again. A restored
+/// table that differs is held to the table that stood ahead of the removal, and an equal one carries that table
+/// forward, so `LANDED` stays the table ahead of its last change.
+#[test]
+fn a_table_that_a_commit_removes_and_a_later_one_restores_is_held_to_the_table_it_was() {
+    let history = History::new("landed-restored");
+    let start = history.commit(None, &[]);
+    let first = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let second = history.commit(Some(&file(T1, T0)), &[&first]);
+    let undeclared = "const LANDED: &[Row] = &[(\"Link\", (1, 2), (3, 4))];\n";
+    for gone in [None, Some(undeclared)] {
+        let removed = history.commit(gone, &[&second]);
+        let idle = history.commit(gone, &[&removed]);
+        for ahead in [&removed, &idle] {
+            for (table, landed) in [(T2, T1), (T1, T0)] {
+                let restored = history.commit(Some(&file(table, landed)), &[ahead]);
+                assert_eq!(history.judged(&restored), Ok(()), "{table:?}");
+            }
+            let stale = history.commit(Some(&file(T2, T0)), &[ahead]);
+            let expected = format!(
+                "{CHANGE} {}, the last change of TABLE; the TABLE of {}: LANDED lacks (\"Link\", (1, 9), \
+                 (3, 4)), LANDED holds (\"Link\", (1, 2), (3, 4))",
+                short(&stale),
+                short(&second)
+            );
+            assert_eq!(history.judged(&stale), refused(&stale, &expected));
+            let own = history.commit(Some(&file(T1, T1)), &[ahead]);
+            let expected = format!(
+                "{CHANGE} {}, the last change of TABLE; the TABLE of {}: LANDED lacks (\"Link\", (1, 2), \
+                 (3, 4)), LANDED holds (\"Link\", (1, 9), (3, 4))",
+                short(&second),
+                short(&first)
+            );
+            assert_eq!(history.judged(&own), refused(&own, &expected));
+        }
+    }
+}
+
 #[test]
 fn a_merge_that_changes_the_table_against_each_parent_takes_the_table_of_either() {
     let history = History::new("landed-both");
