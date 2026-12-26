@@ -219,10 +219,11 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
     // keeps the pipes open for another 0.2 seconds, delaying EOF.
     if case.join("findings.stop").exists() {
         let caller = std::os::unix::process::parent_id().to_string();
-        std::process::Command::new("sh")
-            .args(["-c", "sleep 0.5; kill -TERM \"$0\"; sleep 0.2", &caller])
-            .spawn()
+        let started = std::process::Command::new("sh")
+            .args(["-c", "(sleep 0.5; kill -TERM \"$0\"; sleep 0.2) &", &caller])
+            .status()
             .expect("the shell starts");
+        assert!(started.success(), "the shell's exit: {started}");
     }
     0
 }
