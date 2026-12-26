@@ -2632,6 +2632,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         hold: bool,
         layout: Layout,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
+        if !loss::causes_written() {
+            return Err(StoreError::Successor(SuccessorRule::State).into());
+        }
         self.start(gate, shard, layout, |this, record| {
             if Target::of(record) != target {
                 return Err(ReconcileError::Stale);
@@ -4441,11 +4444,12 @@ impl PageZero {
     fn of(fence: u64, tenure: &ShardRecord) -> Self {
         let generation = tenure.generation.get();
         let earlier = Session::is_activated(fence) && fence >> 32 < generation;
+        let seal = fence.trailing_zeros() >= 32 && fence >> 32 <= generation;
         if fences(fence, tenure) {
             Self::Fenced
         } else if Some(fence) == seal_over(tenure) {
             Self::Sealed
-        } else if fence == 0 || earlier || fence == generation << 32 {
+        } else if earlier || seal {
             Self::Unfenced
         } else {
             Self::Unjudged

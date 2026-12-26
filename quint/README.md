@@ -7909,9 +7909,10 @@ first acquisition. Where it is lost ahead of its fence of coverage page 0,
 the step reads the shard record and page 0, writes page 0 by its exact
 version with a fence of the next generation and no epoch (the seal), asks
 for the detach of the generation's volume, takes two clean listings, reads
-the shard record again and flips it by its exact version. No code makes
-this step: the model and its cases decide whether the order it needs
-exists.
+the shard record again and flips it by its exact version. The zone loop's
+`Replace` step makes this step through `Reconciler::unfenced_exit`,
+`Reconciler::seal` and `Reconciler::flip_to`, and no build outside the
+crate's tests runs it. The model and its cases hold the order it needs.
 
 Page 0 is another record than the shard record, so the flip's write reads
 no fence that lands on page 0 behind the step's read of it. The seal is the
@@ -7974,7 +7975,7 @@ refuses one wrong order:
 | Statement | Guarantee | The order it refuses | Reached by | Broken by |
 |---|---|---|---|---|
 | `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
-| `ServesOwnVolume` | No owner serves from a volume that is detached or displaced. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
+| `ServesOwnVolume` | No owner serves from a volume that is detached or displaced; an owner on a volume that reads lost is excepted. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
 | `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
 
@@ -8073,10 +8074,13 @@ An attempt that ends at a failed Report runs against a device whose
 Report fails. Generation 3's owner is one `Fresh::run` at the step where
 the model's owner starts serving, and its cover is one INVALIDATE.
 
-After each step the replay compares coverage page 0's fence, the count of
-its entries and its version, counted from the host loss, the shard
-record's generation and attempt counter, and the count of committed flips
-with the model's. The model numbers the replaced generation 2 and the
+After each step of a reconciler, of the detach and of the first owner's
+INVALIDATE, at the end of each owner's acquisition and after each cover it
+commits, the replay compares coverage page 0's fence, the count of its
+entries and its version, counted from the host loss, the shard record's
+generation and attempt counter, and the count of committed flips with the
+model's. It compares neither the entries' identities nor an owner's
+adopted coverage. The model numbers the replaced generation 2 and the
 fixture numbers it 3. The replay holds two schedules and no search: the
 owner's requests inside one `Fresh::run` are compared at its end, the
 loss model's own steps ahead of the host loss are the fixture's, and the

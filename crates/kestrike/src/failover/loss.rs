@@ -581,6 +581,8 @@ impl Receipt {
         replaced == Some(self.request.generation.get())
             && prior.phase.volume().is_some()
             && prior.cause.run().checked_add(1) == Some(run)
+            && !self.released
+            && (self.held || run == 1)
     }
 }
 

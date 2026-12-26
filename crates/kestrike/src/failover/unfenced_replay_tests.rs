@@ -246,7 +246,8 @@ fn replay(case: &str, trace: Value) -> Result<(), String> {
                 "newer" => assert_eq!(host.acquire(hook).unwrap_err(), sealed_refusal()),
                 "device" => {
                     host.card.fail = Some("report");
-                    assert!(host.acquire(hook).is_err());
+                    let refused = host.acquire(hook).unwrap_err();
+                    assert!(matches!(refused.check, Check::Report(_)), "{refused:?}");
                 }
                 other => panic!("the replay has no end {other:?} of an attempt"),
             }

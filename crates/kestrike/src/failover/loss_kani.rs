@@ -677,6 +677,8 @@ mod verification {
                         && matches!(prior.phase, Phase::Created(_))
                         && run > 0
                         && run - 1 == run_of(prior.cause)
+                        && !next.released
+                        && (next.held || run == 1)
                 }
             };
             return if follows {

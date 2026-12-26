@@ -18,14 +18,16 @@ use super::fresh::tests::{
 use super::fresh::{Activated, Check, Device, FENCE_ROUNDS, LocalRecords, Refusals, Refused};
 use super::identity::{Exhid, Key as ReservationKey};
 use super::loss::tests::{Plant, with_plant};
-use super::loss::{Cause, Phase, RECEIPT_CAUSE_VERSION, Receipt, Request, WriterHeld};
+use super::loss::{
+    Cause, Phase, RECEIPT_CAUSE_VERSION, RECEIPT_WRITE_MAX, Receipt, Request, WriterHeld,
+};
 use super::poll::Holder;
 use super::reconcile::{
     Displacement, Fence, Flip, OperatorRelease, PageZero, ReconcileError, Reconciler, Settle,
     StandbyGate,
 };
 use super::record::{Binding, LocalRecord};
-use super::records::{CoveragePage, SuccessorRule, VolumeRecord};
+use super::records::{CoveragePage, ShardRecord, SuccessorRule, VolumeRecord};
 use super::restart::{self, Failed};
 use super::retire::Target;
 use super::sim::{Plane, layout};
@@ -38,7 +40,7 @@ use crate::storage::page_coverage::{
 use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Read, Refusal, Store, StoreError};
 use crate::storage::store_tests::{client, shard};
-use crate::storage::{CacheVersion, Crc32c, Fenced, Session, session_at};
+use crate::storage::{CacheVersion, Crc32c, Fenced, session_at};
 
 const GENERATION: u64 = 3;
 const EARLIER: u64 = (2 << 32) | 2;
@@ -754,11 +756,11 @@ fn the_activation_record_behind_the_report_holds_the_volume_and_the_session_alon
 fn the_exit_starts_only_where_the_receipt_writer_s_limit_reaches_its_format() {
     let unwritten = ReconcileError::Store(StoreError::Successor(SuccessorRule::State));
     let store = completed();
-    let before = receipt_now(&store);
-    for limit in [WriterHeld::set(), WriterHeld::at(RECEIPT_CAUSE_VERSION - 1)] {
+    let before = (receipt_now(&store), versions(&store));
+    for limit in [RECEIPT_WRITE_MAX, RECEIPT_CAUSE_VERSION - 1] {
+        let _held = WriterHeld::at(limit);
         assert_eq!(start(&store), Err(unwritten));
-        assert_eq!(receipt_now(&store), before);
-        drop(limit);
+        assert_eq!((receipt_now(&store), versions(&store)), before);
     }
     let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
     let started = start(&store).unwrap().unwrap();
@@ -817,6 +819,30 @@ fn a_host_refused_at_the_seal_pays_one_bump_an_attempt_and_none_behind_the_detac
     assert_eq!(host.commands().len(), commands + 3 * 2);
     flips(&store, &witness(&store).unwrap());
     served_by_successor(&store);
+}
+
+#[test]
+fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_this_one() {
+    let record = shard_record(0);
+    let own = GENERATION << 32;
+    let table = [
+        (0, PageZero::Unfenced),
+        (EARLIER, PageZero::Unfenced),
+        (own - (1 << 32), PageZero::Unfenced),
+        (own, PageZero::Unfenced),
+        (OWN, PageZero::Fenced),
+        (seal_over(GENERATION), PageZero::Sealed),
+        (own | 1, PageZero::Unjudged),
+        (seal_over(GENERATION) | 2, PageZero::Unjudged),
+        (seal_over(GENERATION + 1), PageZero::Unjudged),
+    ];
+    let served = ShardRecord { cut: 1, ..record };
+    for (fence, reading) in table {
+        assert_eq!(PageZero::read(fence, &record), reading, "{fence:#x}");
+        let kept = reading == PageZero::Fenced;
+        let behind = if kept { reading } else { PageZero::Unjudged };
+        assert_eq!(PageZero::read(fence, &served), behind, "{fence:#x}");
+    }
 }
 
 #[test]

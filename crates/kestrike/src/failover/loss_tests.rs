@@ -1153,9 +1153,20 @@ fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above
         ..first.clone()
     };
     assert_eq!(first_made.succeeds(&first), Ok(()));
-    assert_eq!(after(at + 2, exit(2)).succeeds(&first_made), Ok(()));
-    assert_eq!(after(at + 2, Cause::Loss).succeeds(&first_made), Ok(()));
     let state = Err(SuccessorRule::State);
+    let second = after(at + 2, exit(2));
+    assert_eq!(second.succeeds(&first_made), state);
+    let held = Receipt {
+        held: true,
+        ..second
+    };
+    assert_eq!(held.succeeds(&first_made), Ok(()));
+    let released = Receipt {
+        released: true,
+        ..first.clone()
+    };
+    assert_eq!(released.succeeds(&made), state);
+    assert_eq!(after(at + 2, Cause::Loss).succeeds(&first_made), Ok(()));
     assert_eq!(after(at + 1, exit(2)).succeeds(&made), state);
     assert_eq!(after(at + 2, exit(1)).succeeds(&first_made), state);
     assert_eq!(after(at + 2, exit(3)).succeeds(&first_made), state);

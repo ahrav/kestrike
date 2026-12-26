@@ -221,21 +221,24 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     of that generation. Such a loop creates a volume, attaches it to another host, names it spare, writes the
     next generation at epoch 0 as page 0's fence, detaches the displaced volume and flips. From that page write
     on, every session of the displaced generation is refused at page 0, and the shard has no owner until the
-    flip stands. Three things have to hold for a loop to take the step: its zone configuration carries the
-    operator's release, which the configuration file has no key for; its build writes receipt format 3, and
-    this tree's builds write format 1; and the table policy grants the reconciler a write of coverage page 0,
-    which the deployed policy denies. No build of this tree meets the first two, so no build of this tree
-    writes this cause, and the rows `replacement-held` and `fence-overdue` fire for it in no build.
-  - The same cause with `run:` at 2 or above: the generation that the earlier such replacement made lost its
+    flip stands. Two things have to hold for a loop to start the receipt: its zone configuration carries the
+    operator's release, which the configuration file has no key for; and its build writes receipt format 3,
+    where this tree's builds write format 1. The page write needs a third: the table policy grants the
+    reconciler a write of coverage page 0, which the deployed policy denies. A loop with the first two and
+    without the third stops at the page write with its spare named, page 0 unchanged and no flip. No build
+    outside the tests meets the first two, so none writes this cause, and the rows `replacement-held` and
+    `fence-overdue` fire for it in none.
+  - The same cause with `run` at 2 or above: the generation that the earlier such replacement made lost its
     first owner ahead of its fence as well. The receipt starts with `held: true` and the loop creates nothing
     under it. Before a release, read why two first owners in a row were lost ahead of their fence: each host's
     instance state and status checks over the stretch, and the first acquisition's refusals in each host's last
     reports. The decision is a person's: release only where the two losses have separate, explained causes, by
     [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold); otherwise keep the hold and
     escalate with both hosts' evidence.
-  - The same cause with `run: 1` and `held: true`: another volume of the zone read impaired or lost, or the
-    owner of another shard read lost on the same tick, when the receipt started.
-    [RB-correlated-hold](RB-correlated-hold.md) diagnoses and releases it.
+  - The same cause with `run 1` and `held: true`: another volume of the zone read impaired or lost, on the
+    tick that started the receipt or on a later tick while it was pending, or a host other than `<host>` that
+    owns a shard of the zone read lost on the tick that started it. A second shard of the same lost host
+    holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses and releases it.
 - **Expected invariant:** the read changes nothing.
 - **Timeout:** none.
 - **Deviation:** `no item:` under the key, or a receipt at a generation below the record's: the candidate stands
