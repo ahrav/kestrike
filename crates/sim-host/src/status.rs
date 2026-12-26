@@ -33,9 +33,11 @@ pub struct Verdict {
     pub report: Value,
 }
 
-/// What `status` says of a record that does not stand at `record`: a
-/// `--state` that names no directory, a mistyped path among them, is told
-/// from the state directory of a runner that has written no record.
+/// What `status` says where the open of `record` finds no entry: a
+/// `--state` at which nothing stands, as at a mistyped path, is told from
+/// the state directory of a runner that has written no record. The
+/// command line refuses an empty `--state`, which would name the current
+/// directory and read here as one that does not exist.
 fn absent(state: &Path, record: &Path) -> String {
     match state.is_dir() {
         true => format!("no health record: {} does not exist", record.display()),
@@ -47,9 +49,10 @@ fn absent(state: &Path, record: &Path) -> String {
 }
 
 /// The verdict of the health record in `state` at `now`. Where the record
-/// does not read, the report's `error` names its path: an error of the
-/// operating system carries none, and the record reader's refusals state
-/// what the record is not.
+/// does not read, the report's `error` names its path: the path stands
+/// ahead of an error of the operating system, which carries none, and
+/// ahead of the record reader's refusal, which states what the record is
+/// not; an error that `file::read` makes itself names the path it read.
 pub fn status(state: &Path, now: u64) -> Verdict {
     let record = crate::health::path(state);
     let health = match crate::file::read(&record, crate::health::BOUND) {
