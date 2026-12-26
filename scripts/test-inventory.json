@@ -3069,6 +3069,7 @@
             "host::agent::tests::held_status_builds_only_the_held_restart_s_final_status",
             "host::agent::tests::keys_from_a_host_projection_check_a_peers_probe_tags",
             "host::agent::tests::pair::a_prober_that_holds_a_shard_of_its_own_gives_the_standby_its_second_partition",
+            "host::agent::tests::pair::a_served_shard_whose_status_goes_stale_leaves_the_heartbeat_and_is_nominated",
             "host::agent::tests::pair::a_shard_that_still_loads_beside_a_held_one_is_nominated_with_it",
             "host::agent::tests::pair::a_standby_back_from_a_cut_that_began_ahead_of_the_owner_s_hold_nominates_no_listed_shard",
             "host::agent::tests::pair::a_standby_cut_off_from_a_declared_host_nominates_no_shard_the_host_lists",

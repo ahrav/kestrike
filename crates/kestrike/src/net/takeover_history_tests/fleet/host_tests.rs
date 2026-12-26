@@ -19507,6 +19507,13 @@ fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_are_each_taken
     let both = held(&config, fired, &[(0, 3)]);
     assert_eq!(held_shards(&both), [(1, H0), (2, H0), (3, H0), (4, H3)]);
     assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+    let one = held(&config, fired, &[(0, 1)]);
+    assert_eq!(held_shards(&one), [(1, H0), (4, H3)]);
+    assert_eq!(
+        taken(&one),
+        [(1, H3), (4, H0)],
+        "the shards 2 and 3 that H0 serves keep their owner"
+    );
 }
 
 /// `Config::settle` runs `small` under one reconciler with no fault of its own.

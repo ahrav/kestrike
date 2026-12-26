@@ -42,22 +42,33 @@ fn votes(agent: &Agent, own: u64, reading: Reading) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Host 1 owns shard 2 and stands by for shard 1. Host 11 owns shard 1 and stands by for shard 2. `crossed` returns
-/// each agent's outgoing nomination count over [`WINDOWS`] windows, in host order (1, 11).
-fn crossed(first_holds: bool, second_holds: bool) -> (usize, usize) {
-    let records = [record(1, PEER, Some(OWN)), record(2, OWN, Some(PEER))];
+fn crossed(first_holds: bool, second_holds: bool) -> [Vec<VolumeId>; 2] {
+    let records = [
+        record(1, PEER, Some(OWN)),
+        record(2, OWN, Some(PEER)),
+        record(3, PEER, Some(OWN)),
+        record(4, OWN, Some(PEER)),
+    ];
     let placement = placement();
     let mut agents = [
         agent_of(OWN, boot_of(host(OWN)), 500),
         agent_of(PEER, boot_of(host(PEER)), 500),
     ];
-    let roles = [(OWN, 2, 1, first_holds), (PEER, 1, 2, second_holds)];
+    let roles = [
+        (OWN, [2, 4], [1, 3], first_holds),
+        (PEER, [1, 3], [2, 4], second_holds),
+    ];
     let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
-    let mut sent = [0, 0];
+    let mut sent: [Vec<VolumeId>; 2] = [Vec::new(), Vec::new()];
     for now in (0..=WINDOWS * 10).step_by(10) {
         for (at, &(own, owned, waits, holds)) in roles.iter().enumerate() {
             let phase = if holds { Phase::Held } else { Phase::Serving };
-            let statuses = [status(owned, phase), status(waits, Phase::Standby)];
+            let statuses = [
+                status(owned[0], phase),
+                status(owned[1], Phase::Serving),
+                status(waits[0], Phase::Standby),
+                status(waits[1], Phase::Standby),
+            ];
             let replies = votes(&agents[at], own, DECLARED);
             let beats = std::mem::take(&mut inbound[at]);
             let out = agents[at].turn(
@@ -77,22 +88,29 @@ fn crossed(first_holds: bool, second_holds: bool) -> (usize, usize) {
             let other = roles[1 - at].0;
             let to_other = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(other));
             inbound[1 - at].extend(to_other.map(|(_, bytes)| bytes));
-            sent[at] += nominations(&out.messages);
+            let nominated = (out.messages.iter())
+                .filter(|(_, message)| matches!(message, Inbound::Nominate(_)));
+            sent[at].extend(nominated.map(|(volume, _)| *volume));
         }
     }
-    (sent[0], sent[1])
+    for volumes in &mut sent {
+        volumes.sort_unstable();
+        volumes.dedup();
+    }
+    sent
 }
 
-/// With `DECLARED` probe replies, each standby nominates the other host's shard when that host reports
-/// `Phase::Held`.
 #[test]
 fn two_held_owners_that_stand_by_for_each_other_are_each_nominated() {
-    let (first, second) = crossed(false, true);
-    assert!(first > 0 && second == 0, "host 11 holds: {first} {second}");
-    let (first, second) = crossed(true, false);
-    assert!(first == 0 && second > 0, "host 1 holds: {first} {second}");
-    let (first, second) = crossed(true, true);
-    assert!(first > 0 && second > 0, "both hold: {first} {second}");
+    let held_by = |owner: u64| record(if owner == OWN { 2 } else { 1 }, owner, None).active;
+    let none = Vec::new();
+    assert_eq!(crossed(false, true), [vec![held_by(PEER)], none.clone()]);
+    assert_eq!(crossed(true, false), [none, vec![held_by(OWN)]]);
+    assert_eq!(
+        crossed(true, true),
+        [vec![held_by(PEER)], vec![held_by(OWN)]],
+        "each host's served shard keeps its owner"
+    );
 }
 
 fn restarted(syncs_again: bool) -> (usize, usize) {
@@ -157,6 +175,14 @@ fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
 }
 
 fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize, usize) {
+    publishing(first_holds, (second, u64::MAX), cut)
+}
+
+fn publishing(
+    first_holds: bool,
+    (second, until): (Phase, u64),
+    cut: std::ops::Range<u64>,
+) -> (usize, usize) {
     let records = [record(1, PEER, Some(OWN)), record(2, PEER, Some(OWN))];
     let placement = placement();
     let synced = Synced {
@@ -165,6 +191,7 @@ fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize
     };
     let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
     let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
+    owner.set_stale(30);
     let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
     let mut sent = [0, 0];
     for now in (0..=WINDOWS * 10).step_by(10) {
@@ -198,11 +225,12 @@ fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize
         } else {
             Phase::Serving
         };
+        let statuses = [status(1, first), status(2, second)];
         let beats = std::mem::take(&mut inbound[1]);
         let out = owner.turn(
             now,
             Inputs {
-                statuses: &[status(1, first), status(2, second)],
+                statuses: &statuses[..if now < until { 2 } else { 1 }],
                 heartbeats: &slices(&beats),
                 sync: (now == 0).then_some(synced),
                 clock: clock(now),
@@ -435,4 +463,18 @@ fn a_shard_that_still_loads_beside_a_held_one_is_nominated_with_it() {
             "{unserved:?} names no tenure for the heartbeat to list: {failed} {loading}"
         );
     }
+}
+
+#[test]
+fn a_served_shard_whose_status_goes_stale_leaves_the_heartbeat_and_is_nominated() {
+    let (failed, listed) = publishing(true, (Phase::Serving, u64::MAX), 0..0);
+    assert!(
+        failed > 0 && listed == 0,
+        "a status in every window: {failed} {listed}"
+    );
+    let (failed, stale) = publishing(true, (Phase::Serving, 300), 0..0);
+    assert!(
+        failed > 0 && stale > 0,
+        "no status behind window 30, stale three windows on: {failed} {stale}"
+    );
 }
