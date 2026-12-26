@@ -928,6 +928,9 @@ fn read_keys_then<'w, D: crate::storage::Disk>(
 ) -> Opened {
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
     let warm = owner.warm_committed();
+    if PLANTED.get() == Some(Planted::Unnamed) {
+        drop(crate::host::serve::take_named(owner));
+    }
     let named = match crate::host::serve::named_read(owner) {
         None => Named::Unread,
         Some(read) if read.value().checkpoint.is_some() => Named::Checkpoint,
@@ -1144,8 +1147,14 @@ fn path_of(warm: bool) -> &'static str {
     if warm { "warm" } else { "cold" }
 }
 
+const UNREAD: &str = "PATH: the restart was handed no record read";
+
 fn path_mark(warm: bool, named: Named) -> Option<String> {
-    let named = named == Named::Checkpoint;
+    let named = match named {
+        Named::Unread => return Some(UNREAD.to_owned()),
+        Named::Nothing => false,
+        Named::Checkpoint => true,
+    };
     (warm != named).then(|| {
         format!(
             "PATH: the restart opened {} where the record it read asks a {} open",
@@ -1164,7 +1173,7 @@ fn hits(served: &BTreeMap<u8, Got>) -> usize {
 fn cut_path_mark(named: Named, cut: &ShardRecord) -> Option<String> {
     let left = cut.checkpoint.is_some();
     let named = match named {
-        Named::Unread => return Some("PATH: the restart was handed no record read".to_owned()),
+        Named::Unread => return None,
         Named::Nothing => false,
         Named::Checkpoint => true,
     };
@@ -3847,9 +3856,21 @@ fn control_a_restart_handed_neither_the_warm_source_nor_the_named_read_fails_the
  {
     let unnamed = single_reach_under(Planted::Unnamed, 1, PLAIN);
     let failure = failure_of("plain", &unnamed);
-    let mark = "PATH: the restart was handed no record read";
-    assert!(failure.contains(mark), "{failure}");
-    assert_eq!(unnamed.marked("PATH"), unnamed.rows.len());
+    assert!(failure.contains(UNREAD), "{failure}");
+    assert_eq!(unnamed.marked(UNREAD), unnamed.rows.len());
+}
+
+#[test]
+fn control_a_restart_that_holds_no_record_read_fails_the_path_of_the_warm_sweep_at_every_cut() {
+    let unnamed = under(Planted::Unnamed, PLAIN);
+    let failure = failure_of("warm", &unnamed);
+    assert!(failure.contains(UNREAD), "{failure}");
+    for row in &unnamed.rows {
+        let paths: Vec<&String> = (row.marks.iter())
+            .filter(|mark| mark.starts_with("PATH"))
+            .collect();
+        assert_eq!(paths, [UNREAD], "{row:?}");
+    }
 }
 
 #[test]
@@ -3860,9 +3881,8 @@ fn control_a_restart_handed_no_record_read_fails_the_path_of_the_instance_reach_
     });
     let ahead: Vec<&Row> = unnamed.rows.iter().filter(|row| !row.named).collect();
     assert!(!ahead.is_empty(), "premise");
-    let unread = "PATH: the restart was handed no record read";
     let unmarked = (ahead.iter())
-        .filter(|row| !row.marks.iter().any(|mark| mark == unread))
+        .filter(|row| !row.marks.iter().any(|mark| mark == UNREAD))
         .count();
     assert_eq!(
         unmarked,
