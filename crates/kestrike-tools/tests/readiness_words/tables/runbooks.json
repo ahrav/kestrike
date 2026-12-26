@@ -3747,7 +3747,7 @@
   {"case": "the_committed_readme_joins_the_zone_s_two_volume_listings_and_four_steps_link_the_form",
    "document": "docs/runbooks/failover/RB-volume-unnamed.md",
    "region": [{"row": "Revision"}],
-   "equals": "25"},
+   "equals": "26"},
   {"case": "the_committed_store_reads_give_each_outcome_an_act_and_a_token_s_shard_its_key",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading a store record"}, {"before": "### Reading the clock probe"}],
