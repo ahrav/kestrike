@@ -8,6 +8,7 @@ use crate::failover::report::status::{STEP_ERRORS, StepError};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, StoreError};
 
@@ -396,10 +397,13 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
             host,
             fenced: true,
         };
-        let mut alarms = 0;
+        let correlated = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
         while cell.now_us < bound + 4 * TICK_US {
             let at = cell.now_us;
-            let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let rows = &survey.plan().shards;
+            let row = rows.iter().find(|row| row.shard == shard(1)).unwrap();
+            assert_eq!((row.state, row.blocker), correlated, "{detached} {at}");
             let held = cell.volume(1);
             assert!(held.live(owner).is_some(), "{detached} {at}");
             for ended in [standby, third] {
@@ -413,9 +417,7 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
             if detached {
                 assert_eq!(fence_lines(&outcomes, owner), [], "{at}");
             }
-            alarms += usize::from(at >= bound);
         }
-        assert_eq!(alarms, 4, "{detached}");
         let request = receipt(&cell, 1).unwrap().request;
         let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
         assert!(released.unwrap().value().released, "{detached}");
