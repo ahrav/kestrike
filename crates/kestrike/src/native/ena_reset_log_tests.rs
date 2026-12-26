@@ -190,15 +190,22 @@ impl Write for OneLineAWrite {
 /// line ([`OneLineAWrite`]), so a hand-over whose writes end anywhere but behind a line's feed fails. The
 /// first log holds a line of 1,500 bytes, an empty line and two lines that differ in their last byte alone;
 /// its expected bytes are the log's own. The second log ends without a line feed, and its last line arrives
-/// with one, as the writer's every line does.
+/// with one, as the writer's every line does. The third log holds a line of the writer's bound, 4,096 bytes
+/// with its feed, then a line one byte longer and a short line: the writer has room for all three, takes the
+/// first and the last and refuses the longer one whole, counted once, and no byte of it reaches the stream
+/// or descriptor 2.
 #[test]
 fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it() {
     exact_child::run(ARRIVES, 2 * DEADLINE, || {
         dpdk_lines_leave_standard_error();
         let whole = format!("first\n{}\n\nlast a\nlast b\n", "x".repeat(1500));
-        for (log, arrives, lines_of) in [
-            (whole.as_str(), whole.as_str(), 5),
-            ("one\ntwo", "one\ntwo\n", 2),
+        let at_the_bound = format!("{}\n", "a".repeat(4095));
+        let past = format!("{at_the_bound}{}\nshort\n", "b".repeat(4096));
+        let around = format!("{at_the_bound}short\n");
+        for (log, arrives, taken, refused) in [
+            (whole.as_str(), whole.as_str(), 5, 0),
+            ("one\ntwo", "one\ntwo\n", 2, 0),
+            (past.as_str(), around.as_str(), 2, 1),
         ] {
             let kept = Kept::default();
             let stream = OneLineAWrite(kept.clone());
@@ -212,7 +219,7 @@ fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes
             let mut stray = String::new();
             error.read_to_string(&mut stray).expect("the pipe ends");
             assert_eq!(kept.text(), arrives, "the writer's stream");
-            assert_eq!(ended, tally(lines_of, 0, lines_of, 0));
+            assert_eq!(ended, tally(taken, refused, taken, 0));
             assert_eq!(stray, "", "descriptor 2 took no byte of the log");
         }
     });
