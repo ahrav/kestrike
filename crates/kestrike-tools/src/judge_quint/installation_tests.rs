@@ -8,11 +8,11 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::installation::{check_identity, trees, trees_by};
+use super::installation::{self, check_identity, trees, trees_by};
 use super::models::{JUDGE, with_judge};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
-use crate::install_digest::DigestError;
+use crate::install_digest::{DigestError, install_digest};
 use crate::json::{self, Object, Value};
 use crate::ownership::real_uid;
 use crate::paths::tests::Scratch;
@@ -1125,4 +1125,53 @@ fn an_override_outside_its_decision_is_refused() {
     let retired = [("tar", "8.0.2", None)];
     let bare = manifest.without("overrides");
     assert_eq!(check_overrides(&retired, &bare, &quint), Ok(()));
+}
+
+#[test]
+fn installed_refuses_each_tool_tree_with_a_directory_it_cannot_list() {
+    let scratch = Scratch::new("judge-quint-installed");
+    let at = |name: &str| scratch.0.join(name);
+    let tools = ["java", "node", "apalache", "quint"];
+    let declared = tools.map(|tool| {
+        fs::create_dir(at(tool)).expect("the tree is made");
+        fs::write(at(tool).join("tool"), tool).expect("the tree's file is written");
+        let found = install_digest(&at(tool)).expect("the tree digests");
+        format!(r#""{tool}": {{"install": "{}"}}"#, found.sha256())
+    });
+    fs::create_dir_all(at("verification/quint")).expect("the registry's directory is made");
+    let registry = format!("{{{}}}", declared.join(", "));
+    fs::write(at("verification/quint/expected.json"), registry).expect("the registry is written");
+    let roots = tools.map(at);
+    let checked = || {
+        let [java, node, apalache, quint] = &roots;
+        let trees: [(&str, &Path); 4] = [
+            ("java", java),
+            ("node", node),
+            ("apalache", apalache),
+            ("quint", quint),
+        ];
+        installation::installed(&scratch.0, trees).map_err(|error| error.to_string())
+    };
+    assert_eq!(checked(), Ok(()));
+    for (tool, root) in tools.iter().zip(&roots) {
+        let closed = root.join("closed");
+        fs::create_dir(&closed).expect("the directory is made");
+        fs::write(closed.join("added"), "unread\n").expect("the added file is written");
+        let before = install_digest(&closed).expect("the directory digests");
+        fs::set_permissions(&closed, PermissionsExt::from_mode(0o311)).expect("the mode is set");
+        let hidden = install_digest(&closed).expect("the closed directory digests");
+        let refused = checked();
+        fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).expect("the mode is set");
+        assert_ne!(
+            before, hidden,
+            "{tool}: the digest leaves the added file out"
+        );
+        let refused = refused.expect_err("an unlisted directory");
+        assert!(refused.contains("Permission denied"), "{tool}: {refused}");
+        assert!(
+            refused.contains(&format!("{tool}/closed")),
+            "{tool}: {refused}"
+        );
+        fs::remove_dir_all(&closed).expect("the directory leaves");
+    }
 }

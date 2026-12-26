@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::models::with_judge;
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
-use crate::install_digest::{DigestError, install_digest};
+use crate::install_digest::{DigestError, install_digest, listed_whole};
 use crate::json::{Object, Value};
 use crate::paths::pure_bytes;
 use crate::python::{equal, repr, same, str_of, truthy};
@@ -88,6 +88,7 @@ pub fn installed(top: &Path, tools: [(&str, &Path); 4]) -> Result<(), Error> {
     let registry = read_json(top, Path::new(REGISTRY))?.0;
     for (tool, root) in tools {
         let declared = member(subscript(&registry, tool)?, "install")?;
+        listed_whole(root).map_err(digest_error)?;
         let found = install_digest(root).map_err(digest_error)?;
         if !equal(&Value::String(Text::from(found.sha256())), declared) {
             return Err(tool_failure(format!(

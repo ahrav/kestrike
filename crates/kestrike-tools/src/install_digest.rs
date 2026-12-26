@@ -258,6 +258,20 @@ fn below<'a>(path: &'a Path, root: &Path) -> &'a Path {
         .expect("walk joins each name to the path of its directory, which starts at root")
 }
 
+pub(crate) fn listed_whole(root: &Path) -> Result<(), DigestError> {
+    let mut pending = vec![spelled_root(root).to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let failed = |error| entry(&directory, error);
+        for found in fs::read_dir(&directory).map_err(failed)? {
+            let found = found.map_err(failed)?;
+            if found.file_type().map_err(failed)?.is_dir() {
+                pending.push(found.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `install_digest` sorts the entries [`walk`] lists under `root`, reads each link's target and each
 /// file's hash, and digests the manifest. The empty path names the working directory, as Python's
 /// `Path("")` reads it. A `root` that is no directory gives the digest of the empty

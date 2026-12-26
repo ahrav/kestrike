@@ -4,6 +4,7 @@ use super::identity::{digested, jar_bytes};
 use super::registry::registry;
 use super::run::index;
 use crate::genmc::refusal::{Error, tool_failure};
+use crate::install_digest::listed_whole;
 use crate::json::Value;
 use crate::python::{equal, hexdigest, str_of};
 use crate::text::Text;
@@ -27,5 +28,6 @@ pub fn installed(top: &Path, jdk: &Path, jar: &Path) -> Result<(), Error> {
     let archive = declared("jar", "sha256")?;
     held("jar", jar, &hexdigest(&jar_bytes(jar)?), archive)?;
     let install = declared("java", "install")?;
+    listed_whole(jdk).map_err(|error| tool_failure(error.to_string()))?;
     held("JDK tree", jdk, digested(jdk)?.sha256(), install)
 }

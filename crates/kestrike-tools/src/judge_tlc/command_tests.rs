@@ -312,11 +312,10 @@ fn revised(body: &str, limit: Duration) -> Result<Option<Text>, Error> {
     revision(&top(), &environ, limit)
 }
 
-/// `revision` reads Git's printed revision when Git exits with status 3.
 #[test]
-fn the_revision_is_what_git_prints_stripped_with_newlines_translated() {
+fn the_revision_is_what_a_successful_git_prints_stripped_with_newlines_translated() {
     let limit = Duration::from_secs(GIT_REVISION_SECONDS);
-    let printed = |body: &str| match revised(&format!("{body}\nexit 3"), limit) {
+    let printed = |body: &str| match revised(body, limit) {
         Ok(found) => found.map(|text| text.to_string()),
         Err(error) => panic!("{body}: {error}"),
     };
@@ -324,8 +323,13 @@ fn the_revision_is_what_git_prints_stripped_with_newlines_translated() {
     let spelled = top.to_str().expect("the checkout's path is UTF-8");
     assert_eq!(
         printed(r#"printf ' \t%s \n\n' "$*""#),
-        Some(format!("-C {spelled} rev-parse HEAD"))
+        Some(format!(
+            "-C {spelled} rev-parse --verify --quiet HEAD^{{commit}}"
+        ))
     );
+    for failed in ["printf 'HEAD\\n'; exit 128", "printf abc; exit 1"] {
+        assert_eq!(printed(failed), None, "{failed}");
+    }
     assert_eq!(
         printed(r"printf 'a\rb\r\nc\r\n'"),
         Some("a\nb\nc".to_owned())
@@ -375,15 +379,23 @@ fn judge_without_a_revision_records_what_git_prints() {
     let (_, evidence, _scratch) = judged("printf ' \\n'", &[], limit);
     assert_eq!(revision_in(&evidence), Value::Null);
     let record = evidence.join("commit.txt");
-    fs::write(record, "abc123\n").expect("the lane's record");
-    let scratch = Scratch::new("judge-tlc-unrevised");
-    let environ = git_on_path(&scratch, "printf ' \\n'");
     let at = evidence.to_str().expect("the scratch path is UTF-8");
-    let words = ["judge", "--profile", "pr", "--evidence", at];
-    let ended = ran(&words, &environ, limit);
-    let unnamed = "commit.txt holds \"abc123\\n\", and the receipt's revision is null: ";
-    assert_eq!(ended.code, 2);
-    assert!(ended.err.contains(unnamed), "{}", ended.err);
+    for (kept, body) in [
+        ("abc123", "printf ' \\n'"),
+        ("abc123", "printf 'abc123\\n'; exit 1"),
+        ("HEAD", "printf 'HEAD\\n'; exit 128"),
+    ] {
+        fs::write(&record, format!("{kept}\n")).expect("the lane's record");
+        let scratch = Scratch::new("judge-tlc-unrevised");
+        let environ = git_on_path(&scratch, body);
+        let words = ["judge", "--profile", "pr", "--evidence", at];
+        let ended = ran(&words, &environ, limit);
+        let unnamed =
+            format!("commit.txt holds \"{kept}\\n\", and the receipt's revision is null: ");
+        assert_eq!(ended.code, 2, "{body}");
+        assert!(ended.err.contains(&unnamed), "{body}: {}", ended.err);
+        assert_eq!(revision_in(&evidence), Value::Null, "{body}");
+    }
 }
 
 #[test]

@@ -334,14 +334,12 @@ fn choice(word: &OsStr) -> String {
     )
 }
 
-/// `revision` is the stripped standard output of `git -C <top> rev-parse HEAD`, whatever Git's exit,
-/// or `None` where that output is empty.
 fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Text>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
     let child = git_spawned(environ, |git| {
         git.arg("-C")
             .arg(top)
-            .args(["rev-parse", "HEAD"])
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -371,7 +369,7 @@ fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Tex
         Error::Runtime("git rev-parse wrote standard error that is not UTF-8".to_owned())
     })?;
     let stripped = Text::from(crate::text::newlines(printed)).strip();
-    Ok((!stripped.is_empty()).then_some(stripped))
+    Ok((output.status.success() && !stripped.is_empty()).then_some(stripped))
 }
 
 #[allow(clippy::too_many_arguments)]
