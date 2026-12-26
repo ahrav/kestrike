@@ -1133,20 +1133,26 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    anything runs:
 
    ```sh
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign
-   tar -xf archive.tar                                  # makes ./archive
-   test "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD"
-   REVISION=$(jq -r .record.provenance.revision archive/build)
-   aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json
-   test "$(jq -r .build commit.json)" = "$BUILD"
-   test "$(sha256sum campaign | cut -d' ' -f1)" = "$(jq -r .campaign commit.json)"
-   chmod 0755 campaign
+   [ -n "${BUILD:-}" ] &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign &&
+     tar -xf archive.tar &&                             # makes ./archive
+     [ "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD" ] &&
+     REVISION=$(jq -er .record.provenance.revision archive/build) &&
+     aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json &&
+     [ "$(jq -er .build commit.json)" = "$BUILD" ] &&
+     SUM=$(jq -er .campaign commit.json) &&
+     [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
+     chmod 0755 campaign &&
+     echo "build $BUILD checked: archive and campaign match their records"
    ```
 
-   Stop at the first `test` that fails. The checks find a binary or an
-   archive that differs from the records in the bucket; they do not
-   authenticate the records.
+   The block ends at the first download or check that fails, an empty
+   `BUILD` first, and prints its last line only when every one of them
+   passed. Run `campaign` only after that line. Without it the binary is
+   unchecked, also where an earlier run left its execute bit set. The
+   checks find a binary or an archive that differs from the records in the
+   bucket; they do not authenticate the records.
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
