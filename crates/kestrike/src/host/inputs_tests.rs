@@ -438,7 +438,7 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
                 &nominated,
                 40,
                 crate::failover::arbiter::Clock::Untrusted,
-                false
+                true
             )
             .is_none(),
         "an untrusted clock mints no witness"
