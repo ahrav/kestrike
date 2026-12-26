@@ -110,12 +110,12 @@ pub(crate) fn successor_inputs() -> Inputs {
 }
 
 pub(crate) fn successor() -> Disk {
-    let attached = fresh_tests::volume_record();
+    let holder = *crate::host::recover_tests::inputs().holder();
     Disk {
         volume: successor_volume(),
-        host: crate::host::recover_tests::inputs().holder().host,
-        layout: attached.layout,
-        era: attached.events[0].era,
+        host: holder.host,
+        era: fresh_tests::volume_record().events[0].era,
+        instance: holder.instance,
     }
 }
 

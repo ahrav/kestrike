@@ -960,10 +960,7 @@ fn plan_of(base: &Enrolled, draws: &mut Choices) -> Result<Plan, String> {
         acts.swap(at, pick(&[0, 1, 2, 3, 4][..=at]) as usize);
     }
     Ok(Plan {
-        next: Disk {
-            layout: layout(),
-            ..successor()
-        },
+        next: successor(),
         views: 1 + u64::from(pick(&[0, 1])),
         delay: u64::from(pick(&[0, 1, 2, 3])),
         early,
