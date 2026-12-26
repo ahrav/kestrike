@@ -3737,6 +3737,12 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
     std::os::unix::fs::symlink(&receipt, &link).unwrap();
     let seen = [&receipt, &link].map(|named| {
         fs::write(&receipt, PREVIOUS).unwrap();
+        // An earlier `open` can still hold the receipt's lock when the next iteration starts.
+        let probe = fs::File::open(&receipt).unwrap();
+        super::super::acceptance_tests::until("an earlier open holds the receipt's lock", || {
+            probe.try_lock().is_ok()
+        });
+        drop(probe);
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
