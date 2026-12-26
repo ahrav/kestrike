@@ -1137,3 +1137,99 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
         );
     });
 }
+
+#[test]
+fn outside_writes_that_hold_for_40_seconds() {
+    scene(&PRINCIPALS, |mut scene| {
+        let object = publish(&mut scene);
+        drive(&mut scene, 40);
+        drained(&mut scene);
+        let start = scene.turn;
+        let (stall_from, stall_to) = (start + 10_000, start + 410_000);
+        let (mut put, mut prepared, mut supplied, mut name) = (None, false, false, 100_u8);
+        let (mut get, mut bytes) = (None, Vec::new());
+        let (mut put_after, mut get_after) = (start, start);
+        let (mut puts, mut gets) = (Vec::new(), Vec::new());
+        let body = payload(1000, 9);
+        while scene.turn < stall_to + 100_000 {
+            let now = scene.turn * TURN_US;
+            let stalled = (stall_from..stall_to).contains(&scene.turn);
+            let turn = scene.turn;
+            scene.turn_then(
+                &mut [
+                    (Actor::Client(0), &mut |clients, _, now| {
+                        let _ = clients[0].poll(now);
+                    }),
+                    (Actor::Client(1), &mut |clients, _, now| {
+                        let _ = clients[1].poll(now);
+                    }),
+                ],
+                &mut |control, _| {
+                    for command in control.held() {
+                        if command.operation != Operation::Write {
+                            continue;
+                        }
+                        if stalled && !command.posted {
+                            let _ = control.try_hold(command.token);
+                        } else if turn == stall_to {
+                            control.release(command.token);
+                        }
+                    }
+                },
+            );
+            let at_ms = (scene.turn - start) / 10;
+            if put.is_none() && scene.turn >= put_after {
+                put = scene.clients[0]
+                    .put(key(name), CacheVersion(0), now, 2_000_000)
+                    .ok()
+                    .map(|id| (id, at_ms));
+                (prepared, supplied) = (false, false);
+                name += 1;
+                if put.is_none() {
+                    puts.push((at_ms, 0, None));
+                    put_after = scene.turn + 10_000;
+                }
+            }
+            if let Some((id, began)) = put {
+                if !prepared {
+                    prepared = scene.clients[0]
+                        .prepare(id, 0, body.len() as u32, 60_000)
+                        .is_ok();
+                }
+                if prepared && !supplied {
+                    supplied = scene.clients[0].supply(id, 0, &body).is_ok();
+                }
+                if let Some(outcome) = scene.clients[0].put_outcome(id) {
+                    puts.push((began, at_ms - began, Some(outcome)));
+                    let _ = scene.clients[0].retire(id);
+                    put = None;
+                    put_after = scene.turn + 10_000;
+                }
+            }
+            if get.is_none() && scene.turn >= get_after {
+                get = scene.clients[1]
+                    .get(key(NAME), 0, 1 << 20, now, 2_000_000)
+                    .ok()
+                    .map(|id| (id, at_ms));
+                bytes.clear();
+            }
+            if let Some((id, began)) = get {
+                while let Some(fragment) = scene.clients[1].take(id) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+                if let Some(outcome) = scene.clients[1].outcome(id) {
+                    gets.push((began, outcome == Outcome::Complete && bytes == object));
+                    let _ = scene.clients[1].retire(id);
+                    get = None;
+                    get_after = scene.turn + 10_000;
+                }
+            }
+        }
+        println!("STALL writes held from 1000 ms to 41000 ms");
+        for row in &puts {
+            println!("STALL put at_ms={} took_ms={} outcome={:?}", row.0, row.1, row.2);
+        }
+        let exact = gets.iter().filter(|get| get.1).count();
+        println!("STALL gets={} exact={exact}", gets.len());
+    });
+}
