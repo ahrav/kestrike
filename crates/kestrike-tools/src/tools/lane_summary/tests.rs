@@ -219,19 +219,23 @@ fn a_read_buffer_that_finds_no_room_behind_a_lane_s_heading_ends_the_summary_wit
 #[test]
 fn a_link_loop_at_the_genmc_registry_ends_the_summary_behind_the_lines_it_printed() {
     let name = "genmc: credited for the pr profile";
-    let (credited, stop) = with_row(include_str!("report_recorded.json"), name, |row| {
+    let (path, credited, stop) = with_row(include_str!("report_recorded.json"), name, |row| {
         let path = row.dir.join("verification/genmc/expected.json");
         let credited = ended(row).expect("the recorded row prints its lines");
         fs::remove_file(&path).expect("the registry is removed");
         std::os::unix::fs::symlink("expected.json", &path).expect("the link is made");
-        (credited, ended(row).expect_err("a link loop is refused"))
+        let stop = ended(row).expect_err("a link loop is refused");
+        (path, credited, stop)
     });
     let printed = credited.split("- genmc ").next().expect("a first piece");
     assert!(printed.starts_with("### GenMC pr profile: credited\n"));
     assert_eq!((stop.code, stop.stdout.as_str()), (1, printed));
-    assert!(
-        stop.stderr
-            .ends_with("Too many levels of symbolic links (os error 40)"),
+    assert_eq!(
+        stop.stderr,
+        format!(
+            "{}: Too many levels of symbolic links (os error 40)",
+            path.display()
+        ),
         "{stop:?}"
     );
 }
