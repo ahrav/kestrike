@@ -44,6 +44,18 @@ pub const CASES: &[(&str, fn())] = &[
         run_refuses_a_relative_state_as_a_usage_error,
     ),
     (
+        "a_refused_command_line_prints_its_cause_and_the_help_line_alone",
+        a_refused_command_line_prints_its_cause_and_the_help_line_alone,
+    ),
+    (
+        "help_as_the_only_word_prints_the_usage_on_standard_output",
+        help_as_the_only_word_prints_the_usage_on_standard_output,
+    ),
+    (
+        "help_exits_2_where_standard_output_does_not_take_the_usage",
+        help_exits_2_where_standard_output_does_not_take_the_usage,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -1583,13 +1595,94 @@ fn run_refuses_a_relative_state_as_a_usage_error() {
     let (output, _) = exited(runner);
     assert_eq!(output.status.code(), Some(64), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
-        "{error}"
+    assert_eq!(
+        error,
+        "sim-host: --state state must be an absolute path\n\
+         sim-host --help prints the commands and their options\n"
     );
     assert!(
         !case.dir.join("state").exists(),
         "the refusal precedes the state directory"
+    );
+}
+
+/// The output of `sim-host` started with `words` alone. The cases give it
+/// words that the command line's reader answers by itself; the metadata
+/// address and the empty `PATH` keep a reader that let one through from
+/// the host's own metadata service and `aws`.
+fn answered(words: &[&str]) -> Output {
+    Command::new(SIM_HOST)
+        .args(words)
+        .env(sim_host::instance::METADATA, "127.0.0.1:1")
+        .env("PATH", "")
+        .stdin(Stdio::null())
+        .output()
+        .expect("sim-host starts")
+}
+
+/// A refused command line's two lines are its whole output: the cause
+/// stands one line above the reader's prompt, where the usage's lines
+/// behind it would push it off a terminal.
+fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
+    let refusals: [(&[&str], &str); 5] = [
+        (&[], "no command"),
+        (&["sweep"], "unknown command \"sweep\""),
+        (&["status"], "status needs --state"),
+        (&["status", "--help"], "status takes no \"--help\""),
+        (&["--help", "status"], "unknown command \"--help\""),
+    ];
+    for (words, cause) in refusals {
+        let output = answered(words);
+        assert_eq!(output.status.code(), Some(64), "{words:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{words:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "{words:?}"
+        );
+    }
+}
+
+fn help_as_the_only_word_prints_the_usage_on_standard_output() {
+    for word in ["--help", "-h"] {
+        let output = answered(&[word]);
+        assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
+        assert!(output.stderr.is_empty(), "{word}: {output:?}");
+        let usage = String::from_utf8(output.stdout).expect("the usage is text");
+        assert!(
+            usage.starts_with("usage: sim-host run --state DIR --bucket NAME "),
+            "{word}: {usage}"
+        );
+        for command in ["check", "status", "retire", "publish", "report", "watch"] {
+            assert!(
+                usage.contains(&format!("\n       sim-host {command} --")),
+                "{word} names {command}: {usage}"
+            );
+        }
+        assert!(
+            usage.contains("\n       sim-host --help\n"),
+            "{word}: {usage}"
+        );
+        assert!(usage.ends_with(".\n"), "{word}: the usage ends whole");
+    }
+}
+
+fn help_exits_2_where_standard_output_does_not_take_the_usage() {
+    let unwritten = Command::new(SIM_HOST)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(full())
+        .output()
+        .expect("sim-host starts");
+    let printed = String::from_utf8_lossy(&unwritten.stderr);
+    assert_eq!(
+        unwritten.status.code(),
+        Some(2),
+        "an exit 0 would report the usage printed to a reader that got none: {printed}"
+    );
+    assert!(
+        printed.starts_with("sim-host: standard output: "),
+        "the line names standard output: {printed}"
     );
 }
 

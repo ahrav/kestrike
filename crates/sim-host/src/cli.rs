@@ -1,6 +1,7 @@
 //! The `sim-host` command line: one subcommand and its flags, parsed into
 //! a [`Command`] whose values are already range-checked. A refused command
-//! line exits [`EXIT_USAGE`].
+//! line exits [`EXIT_USAGE`] behind its cause and [`HELP`], and `--help` or
+//! `-h` as the only word asks for [`USAGE`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ usage: sim-host run --state DIR --bucket NAME [HOST OPTIONS] [--disk-reserve BYT
        sim-host report --bucket NAME [--build ID]
        sim-host watch --bucket NAME --state DIR [--interval SECONDS]
            [--cache-reserve BYTES]
+       sim-host --help
 
 HOST OPTIONS:
   --cgroup DIR            the unit's delegated cgroup, an absolute path
@@ -142,7 +144,17 @@ error of retire exits 64.
 
 SIM_HOST_METADATA=HOST:PORT names the instance metadata service; unset, it
 is 169.254.169.254:80. A simulation host leaves it unset.
+
+--help or -h, as the only word, prints this text on standard output and
+exits 0, or 2 where it is not written whole. A refused command line
+prints two lines on standard error, its cause and the line that names
+--help, and exits 64.
 ";
+
+/// The line a refused command line prints behind its cause, in the place
+/// of [`USAGE`]: the cause stays the line above the reader's prompt, and a
+/// unit that restarts a refused command line logs two lines a start.
+pub const HELP: &str = "sim-host --help prints the commands and their options";
 
 pub const EXIT_USAGE: u8 = 64;
 pub const DEFAULT_CONFIRM_SLOTS: u64 = 8;
@@ -218,6 +230,8 @@ pub struct Retire {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// `--help` or `-h` as the only word: the binary prints [`USAGE`].
+    Help,
     Run(Run),
     Check(Check),
     Status {
@@ -245,6 +259,9 @@ enum Kind {
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
+    if rest.is_empty() && matches!(command.as_str(), "--help" | "-h") {
+        return Ok(Command::Help);
+    }
     let (kind, allowed): (Kind, &[&str]) = match command.as_str() {
         "run" => (
             Kind::Run,
@@ -487,6 +504,9 @@ mod tests {
         assert_eq!(run.host.system_cores, DEFAULT_SYSTEM_CORES);
         assert_eq!(run.disk_reserve, 10);
         assert!(parse(&args("status --state /s")).is_ok());
+        for help in ["--help", "-h"] {
+            assert_eq!(parse(&args(help)), Ok(Command::Help), "{help}");
+        }
         let Ok(Command::Check(check)) =
             parse(&args("check --bucket sims --cgroup /g --system-memory 5"))
         else {
@@ -570,6 +590,10 @@ mod tests {
         );
         for refused in [
             "",
+            "help",
+            "-h -h",
+            "--help status",
+            "status --help",
             "sweep --state /s",
             "status --state /s --state /t",
             "status --bucket sims",

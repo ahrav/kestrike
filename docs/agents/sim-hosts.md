@@ -431,6 +431,13 @@ raise it with the unit before you assign a larger `wall`.
 `LimitNOFILE=65536` exceeds the five descriptors the sweep holds per
 worker.
 
+A command line that `sim-host` refuses, the unit's `ExecStart` among
+them, prints two lines on standard error and exits 64: `sim-host: ` with
+the cause, and `sim-host --help prints the commands and their options`.
+The unit restarts such a start every 30 seconds, so its journal holds
+those two lines for each attempt. `sim-host --help`, or `-h`, as the
+only word prints the usage on standard output and exits 0.
+
 At start the runner moves itself into `runner/` under the unit's cgroup,
 enables the `cpu`, `memory` and `pids` controllers for that cgroup's
 children and for the children of `confirm/`, and passes the sibling

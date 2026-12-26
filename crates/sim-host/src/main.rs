@@ -1,7 +1,8 @@
 //! The `sim-host` binary: parses the command line and runs one subcommand.
 //! Its exit code is the subcommand's, or [`cli::EXIT_USAGE`] for a refused
-//! command line.
+//! command line, which prints its cause and [`cli::HELP`].
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use sim_host::cli::{self, Command};
@@ -17,11 +18,24 @@ fn main() -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {
-            eprint!("sim-host: {error}\n{}", cli::USAGE);
+            eprintln!("sim-host: {error}\n{}", cli::HELP);
             return ExitCode::from(cli::EXIT_USAGE);
         }
     };
     ExitCode::from(match command {
+        Command::Help => {
+            let mut out = std::io::stdout().lock();
+            match out
+                .write_all(cli::USAGE.as_bytes())
+                .and_then(|()| out.flush())
+            {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("sim-host: standard output: {error}");
+                    2
+                }
+            }
+        }
         Command::Run(run) => sim_host::runner::run(run),
         Command::Check(check) => match run_check(&check) {
             Ok(code) => code,
