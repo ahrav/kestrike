@@ -28,8 +28,8 @@ use crate::storage::device::connect::{
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
-    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, LinuxPlatform, Named, Native, OpenReport, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -267,7 +267,7 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),

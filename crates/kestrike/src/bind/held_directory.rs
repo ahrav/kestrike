@@ -197,6 +197,11 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    /// `try_clone` returns a second descriptor of the held directory, which keeps the directory open after `self` closes.
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));
@@ -232,6 +237,14 @@ impl HeldDirectory {
         Ok(())
     }
 
+    pub(crate) fn alias(&self, other: &File) -> io::Result<Alias> {
+        alias(&self.0, other)
+    }
+
+    pub(crate) fn alias_of(&self, other: &Self) -> io::Result<Alias> {
+        alias(&self.0, &other.0)
+    }
+
     pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
         let own = self.metadata()?;
         Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
@@ -248,7 +261,7 @@ impl HeldDirectory {
         reopened_regular(name, &self.pinned(name)?, write)
     }
 
-    fn pinned(&self, name: &OsStr) -> io::Result<File> {
+    pub(crate) fn pinned(&self, name: &OsStr) -> io::Result<File> {
         pin(Some(self.0.as_fd()), &component(name)?)
     }
 
@@ -697,18 +710,31 @@ fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<
     }
 }
 
-fn same_place(one: &File, other: &File) -> io::Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alias {
+    Other,
+    Same,
+    Mounts(u64, u64),
+}
+
+pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
     let (first, second) = (one.metadata()?, other.metadata()?);
     if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
-        return Ok(false);
+        return Ok(Alias::Other);
     }
     match (Place::of(one), Place::of(other)) {
-        (Ok(first), Ok(second)) => Ok(first.mount == second.mount),
+        (Ok(first), Ok(second)) if first.mount != second.mount => {
+            Ok(Alias::Mounts(first.mount, second.mount))
+        }
         (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
             Err(error)
         }
-        _ => Ok(true),
+        _ => Ok(Alias::Same),
     }
+}
+
+fn same_place(one: &File, other: &File) -> io::Result<bool> {
+    Ok(alias(one, other)? == Alias::Same)
 }
 
 pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
@@ -738,6 +764,45 @@ pub(crate) fn opened_path(path: &Path, flags: libc::c_int, mode: libc::mode_t) -
     let named = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     opened_at(None, &named, flags, mode)
+}
+
+/// `entry_of` resolves `name` relative to the directory pinned by `above`, even if that directory moves.
+pub(crate) fn entry_of(above: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    opened_at(Some(above.as_fd()), &component(name)?, flags, 0)
+}
+
+pub(crate) fn parent_of(below: &File) -> io::Result<File> {
+    opened_at(
+        Some(below.as_fd()),
+        c"..",
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+    )
+}
+
+/// `link_target` reads the target of the symbolic link `link` pins, through that `O_PATH | O_NOFOLLOW` descriptor.
+///
+/// # Errors
+///
+/// `link_target` propagates `readlinkat` errors and returns `InvalidData` for targets of 4096 bytes or more.
+pub(crate) fn link_target(link: &File) -> io::Result<std::path::PathBuf> {
+    let mut target = vec![0_u8; 4096];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of `link` keeps its descriptor open through
+    // the call, and `target` is writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= target.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    target.truncate(read);
+    Ok(OsString::from_vec(target).into())
 }
 
 fn pin(directory: Option<BorrowedFd<'_>>, name: &CStr) -> io::Result<File> {
