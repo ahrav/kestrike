@@ -298,7 +298,7 @@ status), in either case built from the same process's recovery status for this v
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); every other `unloadable` entry is held.
 - **Timeout:** none.
 - **Deviation:** no report entry exists for the owner: the host is silent. On a shard whose record states single reach
-  no standby takes the shard over: take
+  no standby takes the shard over: take, also where no report can be read,
   [the table for a disk that one host reaches](RB-retirement.md#what-a-person-does-for-a-disk-that-one-host-reaches).
   Read the telemetry route's rows
   (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`. The owner host reports and its report holds
@@ -2652,8 +2652,10 @@ record the entry and escalate to `{escalation_owner}` with it.
 
 ## A single-reach device that is not the recorded one
 
-A step of another runbook that stopped on a shard of single reach and sent it here asks for the stop alone, which stands
-at this section's end: escalate as it says and take neither of the two ways below.
+A step that is for a shard of shared reach and that stopped on one of single reach asks here for the stop alone, which
+stands at this section's end: escalate as it says and take neither of the two ways below. A reader that
+[RB-retirement's table](RB-retirement.md#what-a-person-does-for-a-disk-that-one-host-reaches) sent goes on to the first
+way.
 
 On a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) the record carries a label:
 the format ID of the device's roots, recorded pending ahead of the device's first format and committed behind its
@@ -2788,9 +2790,13 @@ data is gone already.
    disk holds. A stopped instance is none. The row leaves the listing within about an hour. A loop that acts writes the
    receipt's mark while the row stands, and the mark outlasts the row; an instance whose row left with no mark written
    leaves no evidence, and its shard goes to `{escalation_owner}`. The end takes every process and every local disk of the instance
-   with it. Read each shard record of the zone first: where another shard's `binding:` names the instance, or its
+   with it. Read each shard record of the zone first, by the scan of
+   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where another shard's `binding:` names the instance, or its
    owner is the instance's host, or a record cannot be read, end nothing.
-   Escalate to `{escalation_owner}` with those records, since the end would take the other shard's disk as well.
+   Escalate to `{escalation_owner}` with those records, since the end would take the other shard's disk as well. Read
+   `holds.warm_up` and `complete.instances` of the zone's document as well: while the first reads true or the second
+   false the loop writes no mark, and the row of the ended instance can leave the listing first, so end nothing until
+   both read well.
 2. Zero the root area of the new disk ahead of its bind under the recorded volume. The area is the device's first
    32,768 bytes, which hold the root slots of every layout of this build. The next open then ends `blank-device`, and
    the owner's parked entry is the evidence. A zeroing of the recorded disk destroys the only copy of the objects the
