@@ -14,6 +14,8 @@ mod clock;
 mod clock_tests;
 pub(super) mod commands;
 mod commands_tests;
+mod covered;
+mod covered_tests;
 pub(super) mod crash;
 mod crash_tests;
 mod endings;

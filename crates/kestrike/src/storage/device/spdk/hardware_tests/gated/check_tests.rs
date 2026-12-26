@@ -290,7 +290,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     for call in [
-        "commands::check_as(",
+        "super::covered::checked(",
         "&mut clock_us, printed)",
         "check_under(var, caller.0, cell, &mut Printed)",
     ] {

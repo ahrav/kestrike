@@ -3259,6 +3259,20 @@ pub(crate) fn check_as<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
+    check_with(var, (owner, caller), seams, clock, out, None)
+}
+
+pub(crate) fn check_with<C: Call>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+    publisher: Option<Publish<'_>>,
+) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let seen = Seen {
             boot: boot_id(),
@@ -3267,7 +3281,7 @@ pub(crate) fn check_as<C: Call>(
         let held = (owner, &seen);
         match super::holds::checked_ahead(var, &exercise) {
             Ok(None) => super::holds::plain_check(var, seams, |seams| {
-                checked_held(exercise, owner, &seen, seams, clock, out)
+                checked_held_with(exercise, owner, &seen, seams, clock, out, publisher)
             }),
             Ok(Some(instant)) => {
                 super::holds::held_check(var, exercise, held, seams, clock, out, instant)
@@ -3277,8 +3291,9 @@ pub(crate) fn check_as<C: Call>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn checked_held<C: Call>(
-    mut exercise: Exercise,
+    exercise: Exercise,
     owner: u32,
     seen: &Seen,
     seams: (
@@ -3288,13 +3303,28 @@ pub(crate) fn checked_held<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
+    checked_held_with(exercise, owner, seen, seams, clock, out, None)
+}
+
+fn checked_held_with<C: Call>(
+    mut exercise: Exercise,
+    owner: u32,
+    seen: &Seen,
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+    publisher: Option<Publish<'_>>,
+) -> i32 {
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,
         Err(reason) => return usage(&reason),
     };
     exercise.base.state = pinned(&held);
-    let exit = checked(&exercise, seen, seams, clock, out, None);
+    let exit = checked(&exercise, seen, seams, clock, out, publisher);
     drop(held);
     exit
 }

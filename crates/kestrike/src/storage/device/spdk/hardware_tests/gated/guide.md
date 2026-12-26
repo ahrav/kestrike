@@ -134,7 +134,8 @@ the cache's own owner.
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
   the exercise `replacement` on a volume that several hosts can reach, between a `stop` that ended with 0 and
-  the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record.
+  the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record,
+  and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
@@ -1164,6 +1165,11 @@ with nothing printed where the cell's output holds no one `RESULT` line and one 
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
 
+Under the event `replace` in the event arm the case runs one step more, behind a status of 0 of the cell's
+check; [The check of a replace](#the-check-of-a-replace) states it. There the case holds the cell's report
+back and publishes `cell-check.<ordinal>` once, behind the step, with the result it prints. The step can end
+the case with 1 or 2, with no line and no report.
+
 Under `event` with an instant the case judges the reading for the start the cell
 judged, the last start of the state directory, whenever the cell's check ended 0: it replays the record and
 reads the reading's fact then, and that fact changes the printed result only where the cell's `ok` is true.
@@ -1505,6 +1511,49 @@ boot IDs do not read, and a device the probe refuses; each but the last comes ah
 exits 1 for a lifecycle lock that fails for another cause than its holder, an owner lock it cannot take, a
 clock or a listing of the units that fails, a requirement that fails, a step the product refuses, a write of
 its own that fails behind the flip, and a line that does not print, behind which the record stands.
+
+### The check of a replace
+
+The cycle's `check` runs with `KESTRIKE_CELL_EVENT=replace` in the event arm. Under that event and arm the
+cell's check reads `check:4` unless the judged start opened cold at a higher generation than each line of the
+ledger and `cell-generation.<ordinal>` names the two opens. The record's ordinal is that of B's first start:
+where that start left a start record alone, as a start whose bind was refused, and a later start opened B,
+the check reads the record at the first one. The cell's check exits 2 for a record that does not read, for a
+ledger that does not hold the pattern's whole fill or leaves no key invalidated or none live, and where
+`cell-check.<ordinal>` of the judged start stands: a replace is checked once.
+
+Under that event and arm alone the case holds the cell's report back and runs one step behind a cell's check
+that ended with 0. Where the cell's result passed, the step judges the start the cell's check judged:
+
+- it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
+  and ends with exit 1 where the ledger holds none;
+- it sends each such key one fill at the invalidation's version and then one read, under the judged open's
+  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
+  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
+  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
+  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
+  ends it, ends the check with exit 1, and so does another answer.
+
+The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
+lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
+which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
+line.
+
+A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
+step, so a second check of the same start finds a row under the judged open's session in the ledger and
+exits 2 ahead of any request, with no line and no report. Behind a check that published its report, a second
+check exits 2 as well and the first report stands.
+
+The control arm, and a check under another event, send no covered fill: the cell's check publishes its
+report and the case prints the cell's result as it stands.
+
+A pass of the cycle shows one host and two volumes, neither physically removed. The cell reported the loss
+and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
+case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
+missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
+invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
+of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 

@@ -1401,3 +1401,614 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
         (former.active, former.generation)
     );
 }
+
+/// The identity record takes the spare last. A write that fails behind the flip, of the host-local record, of
+/// the generation record or of the identity record ahead of its rename, leaves the identity of the volume
+/// ahead. The start's admission then refuses the spare's device. So does the act of a start under the event
+/// `replace`, which reads a device of another serial than the identity record's as a change of its own: it
+/// exits 2 and writes nothing. A second run of the change, with the planted entry gone, is refused for the
+/// state the cut left.
+#[test]
+fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
+ {
+    use super::super::cell::binding::{shard_held, superseded};
+    use super::super::cell::exercise::tenure_record;
+    use super::super::cell::measure::{Unclaimed, admitted_by};
+    use super::super::cell::replace::{Store, succeeded_by};
+    let rows = [
+        (
+            "authority.tmp",
+            "the host-local record",
+            "the device's kind states no volume ahead of its bind",
+            "the shard record names",
+        ),
+        (
+            "cell-generation.2.tmp",
+            "cell-generation.2",
+            "an entry stands at the staging name of cell-generation.2",
+            "is not that of",
+        ),
+        (
+            "cell-identity.tmp",
+            "cell-identity: ",
+            "cell-generation.2 stands, and a state directory takes one generation change",
+            "cell-generation.2 stands: a cycle takes one change",
+        ),
+    ];
+    for (staging, why, started, again) in rows {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        cell.lodge("tenure", 1, tenure_record(&cell.base, 1));
+        let former = identity(&cell.base, &serial(&cell.ahead_volume()), NODES.0);
+        let state = cell.base.state.clone();
+        let cut = |volumes, units| {
+            std::fs::write(state.join(staging), b"").unwrap();
+            faithful(volumes, units)
+        };
+        let refused = act_with(&mut cell, cut).unwrap_err();
+        assert!(
+            refused.contains(why) && refused.contains("the cycle is cut"),
+            "{staging}: {refused}"
+        );
+        assert_eq!(
+            shard_record(&cell.setup).active.as_str(),
+            SPARE,
+            "{staging}: the cut stands behind the flip"
+        );
+        let held_identity = state::read(&cell.base.state, IDENTITY).unwrap().unwrap();
+        assert_eq!(held_identity, former, "{staging}");
+        let line = identity(&cell.base, &serial(SPARE), NODES.1);
+        let admitted = admitted_by(&cell.base.state, &line, Step::Bind, || {
+            panic!("a standing identity record takes no claim")
+        });
+        let refused =
+            matches!(&admitted, Err(Unclaimed::Refused(why)) if why.contains("or device"));
+        assert!(refused, "{staging}: {admitted:?}");
+
+        let before = held(&cell);
+        let store = Store {
+            held: &shard_held,
+            superseded: &superseded,
+        };
+        let ended = std::cell::Cell::new(None);
+        let probed = Ok(spare_device(&cell));
+        let given = (&cell.base, Event::Replace);
+        let unstarted = succeeded_by(
+            probed,
+            given,
+            (None, None),
+            &cell.setup.lock,
+            &ended,
+            &store,
+        );
+        let (exit, told) = ended.take().expect("the start's act ends the start");
+        assert!(unstarted.is_err() && exit == 2, "{staging}: {told}");
+        assert!(told.contains(started), "{staging}: {told}");
+        assert_eq!(held(&cell), before, "{staging}: the start's act wrote");
+
+        std::fs::remove_file(cell.base.state.join(staging)).unwrap();
+        let second = act(&mut cell).unwrap_err();
+        assert!(second.contains(again), "{staging}: {second}");
+        assert_eq!(
+            state::read(&cell.base.state, IDENTITY).unwrap(),
+            Some(former),
+            "{staging}"
+        );
+    }
+}
+
+/// An entry at the staging name of a record the change writes, and a refusal record that a gated open retained,
+/// each refuse the change ahead of the store's steps, with every record as it stood.
+#[test]
+fn a_staging_entry_of_a_record_the_change_writes_refuses_it_ahead_of_the_store_s_steps() {
+    let refusal = format!("{}{}", crate::bind::REFUSAL_PREFIX, "0".repeat(64));
+    for staging in [
+        "authority.tmp",
+        "cell-identity.tmp",
+        "cell-generation.2.tmp",
+        refusal.as_str(),
+    ] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        std::fs::write(cell.base.state.join(staging), b"").unwrap();
+        let before = held(&cell);
+        let refused = act(&mut cell).unwrap_err();
+        assert!(refused.contains(staging), "{staging}: {refused}");
+        assert_eq!(held(&cell), before, "{staging}");
+    }
+}
+
+/// A retirement marker that names the soak store refuses the change ahead of the store's client, and the marker
+/// and every record stand as they stood.
+#[test]
+fn a_soak_store_its_retirement_marker_names_refuses_the_change_with_nothing_written() {
+    use std::os::unix::fs::MetadataExt;
+    let mut cell = Cell::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let store = std::fs::metadata(cell.base.state.join(crate::soak::STORE_DIR)).unwrap();
+    let born = store
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH);
+    let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
+    state::publish(&cell.base.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let before = held(&cell);
+    let refused = act(&mut cell).unwrap_err();
+    assert_eq!(refused, super::super::cell::owner::MARKED);
+    assert_eq!(held(&cell), before);
+}
+
+/// The change reads the spare's root area and the node of the volume ahead before its first write. A byte other
+/// than zero, a short or failed read and a volume ahead that stands at no node each refuse it with every record
+/// as it stood.
+#[test]
+fn the_change_requires_a_blank_root_area_on_the_spare_and_a_node_of_the_volume_ahead() {
+    let mut used = vec![0; ROOT_BYTES];
+    used[ROOT_BYTES - 1] = 1;
+    let rows = [
+        (
+            Seen {
+                root: Ok(used),
+                ..Seen::default()
+            },
+            "a byte other than zero at 32767",
+        ),
+        (
+            Seen {
+                root: Ok(vec![0; ROOT_BYTES - 1]),
+                ..Seen::default()
+            },
+            "read 32767 of 32768 bytes",
+        ),
+        (
+            Seen {
+                root: Err("TimedOut".to_owned()),
+                ..Seen::default()
+            },
+            "the spare's root area: TimedOut",
+        ),
+        (
+            Seen {
+                node: Err("NotFound".to_owned()),
+                ..Seen::default()
+            },
+            "stands at no block node: NotFound",
+        ),
+    ];
+    for (seen, why) in rows {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let (device, local, before) = (spare_device(&cell), cell.local(SPARE), held(&cell));
+        let refused = act_seen(&mut cell, (&device, &local), &seen, faithful).unwrap_err();
+        assert!(refused.contains(why), "{why}: {refused}");
+        assert_eq!(held(&cell), before, "{why}");
+    }
+}
+
+/// The change judges and writes the directory its owner lock holds, whatever path the base's state names. The
+/// base's state names a directory beside it that holds a custody mark of this boot and a mappings record, each
+/// of which refuses a change that reads it. The change runs whole, its records stand in the lock's directory,
+/// and the named directory holds its two entries alone. Under the lock of a directory with no start, a base
+/// that names a directory with a clean stop is refused, and both directories stand as they stood.
+#[test]
+fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base_names() {
+    let mut cell = Cell::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let aside = cell.base.state.with_extension("aside");
+    std::fs::create_dir(&aside).unwrap();
+    let mark = super::super::cell::measure::UNSTOPPED;
+    state::publish(&aside, mark, cell.host.1.as_bytes()).unwrap();
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&aside.join("mappings")).unwrap();
+    let named = Base {
+        state: aside.clone(),
+        ..cell.base.clone()
+    };
+    let (device, local) = (spare_device(&cell), cell.local(SPARE));
+    let given = Given {
+        base: &named,
+        host: (&cell.host.0, &cell.host.1),
+        device: &device,
+        local: &local,
+        node: &|_| Ok(NODES.0.to_owned()),
+        root: &|| Ok(vec![0; ROOT_BYTES]),
+    };
+    let value = acted(&mut cell.setup.lock, &given, faithful).unwrap();
+    assert_eq!(value, record(&cell.setup, "cell-generation.2"));
+    assert_eq!(shard_record(&cell.setup).active.as_str(), SPARE);
+    let mut left: Vec<_> = (std::fs::read_dir(&aside).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, [mark, "mappings"]);
+    std::fs::remove_dir_all(&aside).unwrap();
+
+    let stopped = Cell::new();
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&stopped, (&mut ahead, &mut Doubled::new()));
+    let mut unstarted = Cell::new();
+    let (device, local) = (spare_device(&stopped), stopped.local(SPARE));
+    let given = Given {
+        base: &stopped.base,
+        host: (&stopped.host.0, &stopped.host.1),
+        device: &device,
+        local: &local,
+        node: &|_| Ok(NODES.0.to_owned()),
+        root: &|| Ok(vec![0; ROOT_BYTES]),
+    };
+    let before = (held(&stopped), held(&unstarted));
+    let refused = acted(&mut unstarted.setup.lock, &given, faithful).unwrap_err();
+    assert_eq!(refused, "no start of the cycle stands");
+    assert_eq!((held(&stopped), held(&unstarted)), before);
+}
+
+/// The provider's stand-in lists the one volume it answers creates with, under the layout of the create, and no
+/// other volume.
+#[test]
+fn the_provider_s_stand_in_lists_its_own_volume_alone() {
+    let (own, other) = (
+        VolumeId::new(SPARE).unwrap(),
+        VolumeId::new("vol-0a").unwrap(),
+    );
+    let layout = Layout {
+        units: 312,
+        slots: 3,
+        slot_units: 5,
+        entries: 129,
+    };
+    let mut spare = Spare::new(own, 77);
+    assert_eq!(spare.create("token", layout), Ok(own));
+    let listed = ListedLayout {
+        units: 77,
+        layout: Some(layout),
+    };
+    assert_eq!(spare.read_volume(own), Ok(listed));
+    assert_eq!(spare.read_volume(other), Err(Unlisted));
+}
+
+/// The command's listings read the clock behind each settle wait: over a clock that only the wait advances, the
+/// request reading and the two listings stand one settle apart, and an unread clock refuses.
+#[test]
+fn the_command_s_listings_stand_one_settle_apart_behind_the_request_reading() {
+    let now = std::cell::Cell::new(10);
+    let waits = std::cell::Cell::new(0);
+    let wait = |us| {
+        now.set(now.get() + us);
+        waits.set(waits.get() + 1);
+    };
+    let fenced = super::replace::timed(&|| Some(now.get()), &wait).unwrap();
+    let expected = Fenced {
+        requested_us: 10,
+        listings: [listed(10 + SETTLE_US), listed(10 + 2 * SETTLE_US)],
+        settle_us: SETTLE_US,
+    };
+    assert_eq!((fenced, waits.get()), (expected, 2));
+    let unread = super::replace::timed(&|| None, &|_| {});
+    assert_eq!(unread, Err("the boot clock".to_owned()));
+}
+
+struct Listing(Result<Vec<super::super::cell::units::Live>, String>);
+
+impl super::super::cell::units::Units for Listing {
+    fn active(
+        &mut self,
+        prefix: &str,
+        _: u64,
+    ) -> Result<Vec<super::super::cell::units::Live>, String> {
+        assert_eq!(prefix, "made-run-1-4-", "the cycle's own units");
+        self.0.clone()
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("replace stops no unit")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        unreachable!("replace reads no unit's environment")
+    }
+}
+
+/// The command's exits ahead of its act, where the case runs in the host's PID namespace. It exits 2 for an
+/// event other than `replace`, a missing word of the spare, an unread host identity, a held lifecycle lock, an
+/// active unit of the cycle, a full state directory and a device the probe refuses. It exits 1 for a failed
+/// listing of the units, a held owner lock, a custody mark of this boot, a standing mappings record and a state
+/// directory with no start; the owner lock, the mark and the mappings record refuse ahead of the probe. Each row
+/// leaves the state directory's entries as they stood and prints no line.
+#[test]
+fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_cell_not_at_rest() {
+    use super::super::cell::binding::{Host, OwnerLock};
+    use super::super::cell::commands::{lifecycle, own_euid};
+    use super::super::cell::inputs::Reader;
+    use super::super::cell::units::Live;
+    use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
+    use super::commands_tests::custody::Cycle;
+    use super::replace::{Reads, replaced_by};
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    let _live = crate::bind::fixture::Live::enter();
+    let mut cycle = Cycle::new();
+    std::fs::remove_file(cycle.state.join("mappings")).unwrap();
+    let sample = crate::bind::mappings_tests::sample(None);
+    let words = [
+        (INSTANCE, sample.instance.as_str()),
+        (VOLUME, SPARE),
+        (ATTACHMENT, "attach-2"),
+        ("EVENT", "replace"),
+    ];
+    for (name, word) in words {
+        cycle.vars.insert(Reader::name(name), word.to_owned());
+    }
+    let locks = ["bind.lock", "cell-lifecycle.lock"];
+    let entries = |cycle: &Cycle| {
+        let mut names: Vec<_> = (std::fs::read_dir(&cycle.state).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| !locks.iter().any(|lock| name.as_os_str() == *lock))
+            .collect();
+        names.sort();
+        names
+    };
+    let probed = std::cell::Cell::new(0);
+    let identity = Some((sample.instance.clone(), sample.boot.clone()));
+    let run = |cycle: &Cycle, live: Result<Vec<Live>, String>, read: bool, known: bool| {
+        let (before, asked) = (entries(cycle), probed.get());
+        let probe = |_: &Base, _: &OwnerLock| {
+            probed.set(probed.get() + 1);
+            match read {
+                true => Ok(Device {
+                    serial: serial(SPARE),
+                    namespace: NODES.1.to_owned(),
+                    size: 2 << 30,
+                    step: Step::Bind,
+                    bound: None,
+                    resolved: None,
+                    boot: sample.boot.clone(),
+                }),
+                false => Err("the serial is unreadable".to_owned()),
+            }
+        };
+        let reads = Reads {
+            identity: identity.clone().filter(|_| known),
+            probe: &probe,
+            node: &|_| Ok(NODES.0.to_owned()),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            clock: &|| Some(1),
+            wait: &|_| {},
+        };
+        let mut out = Vec::new();
+        let caller = (own_euid(), (0, &host));
+        let exit = replaced_by(&cycle.var(), caller, |_| Listing(live), &reads, &mut out);
+        assert_eq!(entries(cycle), before, "the state directory's entries");
+        assert!(out.is_empty(), "no line");
+        (exit, probed.get() - asked)
+    };
+    let idle = || Ok(Vec::new());
+
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (2, 1),
+        "the probe refuses the device"
+    );
+    assert_eq!(run(&cycle, idle(), true, true), (1, 1), "no start stands");
+    assert_eq!(
+        run(&cycle, idle(), true, false),
+        (2, 0),
+        "the host's identity is unread"
+    );
+    let active = Live {
+        unit: "made-run-1-4-1".to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    assert_eq!(
+        run(&cycle, Ok(vec![active]), true, true),
+        (2, 0),
+        "a unit is active"
+    );
+    let unlisted = Err("the listing failed".to_owned());
+    assert_eq!(
+        run(&cycle, unlisted, true, true),
+        (1, 0),
+        "the units do not list"
+    );
+    let held = lifecycle(&cycle.state).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), true, true),
+        (2, 0),
+        "the lifecycle lock is held"
+    );
+    drop(held);
+    let held = OwnerLock::acquire(&cycle.state).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "the owner lock is held"
+    );
+    drop(held);
+    let mark = super::super::cell::measure::UNSTOPPED;
+    state::publish(&cycle.state, mark, sample.boot.as_bytes()).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "a custody mark of this boot"
+    );
+    std::fs::remove_file(cycle.state.join(mark)).unwrap();
+    sample.write(&cycle.state.join("mappings")).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "a mappings record stands"
+    );
+    std::fs::remove_file(cycle.state.join("mappings")).unwrap();
+    for (name, word) in [("EVENT", Some("return")), ("EVENT", None), (VOLUME, None)] {
+        let kept = cycle.vars.clone();
+        match word {
+            Some(word) => cycle.vars.insert(Reader::name(name), word.to_owned()),
+            None => cycle.vars.remove(&Reader::name(name)),
+        };
+        assert_eq!(run(&cycle, idle(), true, true), (2, 0), "{name}: {word:?}");
+        cycle.vars = kept;
+    }
+    let room = super::super::cell::exercise::SCAN_ENTRIES - super::replace::RESERVE;
+    for filler in entries(&cycle).len()..room {
+        std::fs::write(cycle.state.join(format!("filler-{filler}")), b"").unwrap();
+    }
+    assert_eq!(run(&cycle, idle(), true, true), (1, 1), "the reserve fits");
+    std::fs::write(cycle.state.join("filler-past"), b"").unwrap();
+    assert_eq!(
+        run(&cycle, idle(), true, true),
+        (2, 0),
+        "the reserve passes the bound"
+    );
+}
+
+struct Watched<'w> {
+    state: &'w std::path::Path,
+    text: Vec<u8>,
+    free: Vec<bool>,
+    broken: bool,
+}
+
+impl std::io::Write for Watched<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use super::super::cell::binding::OwnerLock;
+        let cycle = super::super::cell::commands::lifecycle(self.state);
+        let owner = OwnerLock::acquire(self.state);
+        self.free.push(cycle.is_ok() && owner.is_ok());
+        if self.broken {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The whole command over a cell whose first gated start stopped cleanly, where the case runs in the host's PID
+/// namespace. It exits 0 behind one `GENERATION` line that is the lodged record, written with both locks free,
+/// and the host-local record binds the spare under the pair a gated open demands. A writer that fails gives
+/// exit 1 with the record standing.
+#[test]
+fn replace_runs_to_exit_0_with_its_generation_line_and_exit_1_where_the_line_does_not_print() {
+    use super::super::cell::binding::{Host, OwnerLock};
+    use super::super::cell::commands::own_euid;
+    use super::super::cell::inputs::Reader;
+    use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
+    use super::replace::{Reads, replaced_by};
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    for broken in [false, true] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let aside = cell.base.state.with_extension("aside");
+        std::fs::create_dir(&aside).unwrap();
+        let elsewhere = crate::bind::OwnerLock::acquire(&aside).unwrap();
+        drop(std::mem::replace(&mut cell.setup.lock, elsewhere));
+        let state = cell.base.state.to_str().unwrap().to_owned();
+        let bytes = shape().bytes.to_string();
+        let words = [
+            ("RUN", RUN),
+            ("CYCLE", "1"),
+            ("DEVICE", "/dev/nvme2n1"),
+            ("BYTES", bytes.as_str()),
+            ("STATE", state.as_str()),
+            ("LIMIT_S", "160"),
+            ("WC_MANIFEST", "/etc/kestrike/wc.json"),
+            ("EVENT", "replace"),
+            (INSTANCE, cell.host.0.as_str()),
+            (VOLUME, SPARE),
+            (ATTACHMENT, "attach-2"),
+        ];
+        let var = |name: &str| {
+            let word = words.iter().find(|(short, _)| Reader::name(short) == name);
+            word.map(|(_, word)| std::ffi::OsString::from(word))
+        };
+        let device = spare_device(&cell);
+        let now = std::cell::Cell::new(10);
+        let reads = Reads {
+            identity: Some(cell.host.clone()),
+            probe: &|_: &Base, _: &OwnerLock| Ok(device.clone()),
+            node: &|_| Ok(NODES.0.to_owned()),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            clock: &|| Some(now.get()),
+            wait: &|us| now.set(now.get() + us),
+        };
+        let mut out = Watched {
+            state: &cell.base.state,
+            text: Vec::new(),
+            free: Vec::new(),
+            broken,
+        };
+        let idle = |_: &Base| Sleeping;
+        let exit = replaced_by(&var, (own_euid(), (0, &host)), idle, &reads, &mut out);
+        let lodged = state::read(&cell.base.state, "cell-generation.2").unwrap();
+        let lodged = lodged.expect("the record stands");
+        assert_eq!(out.free, [true], "one write, with both locks free");
+        match broken {
+            true => assert_eq!((exit, out.text.is_empty()), (1, true)),
+            false => {
+                assert_eq!(exit, 0);
+                let text = String::from_utf8(out.text).unwrap();
+                assert_eq!(text, format!("\nGENERATION {lodged}"));
+                let value: Value = serde_json::from_str(lodged.trim_end()).unwrap();
+                assert_eq!(
+                    value["settle"],
+                    serde_json::json!({"requested_us": 10, "settle_us": SETTLE_US})
+                );
+            }
+        }
+        let lock = crate::bind::OwnerLock::acquire(&cell.base.state).unwrap();
+        let laid = LocalSource::local(&lock).unwrap();
+        assert_eq!(laid.pair(), super::commands::demanded());
+        assert_eq!(
+            (
+                laid.binding().volume.as_str(),
+                laid.binding().attachment.as_str()
+            ),
+            (SPARE, "attach-2")
+        );
+        drop(lock);
+        std::fs::remove_dir_all(&aside).unwrap();
+    }
+}
+
+struct Sleeping;
+
+impl super::super::cell::units::Units for Sleeping {
+    fn active(
+        &mut self,
+        prefix: &str,
+        _: u64,
+    ) -> Result<Vec<super::super::cell::units::Live>, String> {
+        assert_eq!(prefix, "simulated-1-", "the cycle's own units");
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("replace stops no unit")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        unreachable!("replace reads no unit's environment")
+    }
+}

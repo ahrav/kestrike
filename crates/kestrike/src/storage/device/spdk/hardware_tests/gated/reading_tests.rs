@@ -2465,9 +2465,11 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     );
     let last = body("\npub(crate) fn last_open(");
     assert_eq!(last.matches("last_start(dir)").count(), 1, "{last}");
-    let held = body("\npub(crate) fn checked_held<");
+    let held = body("\nfn checked_held_with<");
     let admitted = "state_held(&exercise.base.state, owner)";
     assert_eq!(held.matches(admitted).count(), 1, "{held}");
+    let plain = body("\npub(crate) fn checked_held<");
+    assert_eq!(plain.matches("checked_held_with(").count(), 1, "{plain}");
 }
 
 /// The bounds of a record's replay, and its empty edge. A record replays for a reader up to 64 starts on and

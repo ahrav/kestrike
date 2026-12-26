@@ -2183,7 +2183,9 @@ impl Serving<'_, '_> {
                 at_us,
                 host_time: (gated.timed)(),
             });
+            let refused_as = self.wire.take_refused_as();
             if let Some(server) = self.server.as_mut() {
+                server.stating(refused_as);
                 server.ended(outcome, verified, stamp);
             }
             if let Some(record) = self.endings.as_mut()

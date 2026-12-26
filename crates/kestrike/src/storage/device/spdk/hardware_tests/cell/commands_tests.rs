@@ -21026,10 +21026,16 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
         "the substitute's report stays"
     );
     let source = include_str!("commands.rs");
-    let body = &source[source.find("\npub(crate) fn check_as<").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
+    let body = |open: &str| {
+        let from = &source[source.find(open).unwrap_or_else(|| panic!("{open}"))..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let plain = body("\npub(crate) fn check_as<");
+    assert_eq!(plain.matches("check_with(").count(), 1, "{plain}");
+    assert_eq!(plain.matches("checked").count(), 0, "{plain}");
+    let body = body("\npub(crate) fn check_with<");
     assert_eq!(
-        body.matches("checked_held(exercise, owner, ").count(),
+        body.matches("checked_held_with(exercise, owner, ").count(),
         1,
         "{body}"
     );
