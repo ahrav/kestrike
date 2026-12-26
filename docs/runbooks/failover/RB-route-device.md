@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -136,14 +136,16 @@ shard, and every shard of the host moves once its heartbeats stop.
   reconciler keeps no volume from the run before it and counts the `error` observations from its own first
   complete listing: it counts none lost until its `loss_ticks`-th complete listing in a row, the second by
   default, which counts the volume lost again. A restart resets the loop's observations and leaves the alarm's
-  firing as it stands: the row fires again only where the evaluator accepts one of those statuses that counts
-  none lost beside `complete.store` true ahead of one that counts the volume lost. So one volume that stays
+  firing as it stands: the row fires again at a status whose count is above the last one that the evaluator read, so
+  where it accepts one of those statuses that counts none lost beside `complete.store` true ahead of one that counts
+  the volume lost. So one volume that stays
   lost can page once for each start of the service. A run that starts while
   `complete.volumes` reads false counts none lost until its `loss_ticks`-th complete listing in a row. A count
   of 0 early in a run is the run's own, and no evidence that the volume returned. A volume that left state `error` counts by that listing's judgement at once. The row reads the
   zone's count and fires where the count starts and again at each status whose count is above the last one read
   (`again` 0 of the row), so a loss that begins while another volume counts as lost raises a page of its own. A
-  loss that begins on the status on which another volume stops counting leaves the count level and raises none, and a
+  loss that begins while another volume stops counting, on one status or across statuses that the row's guard skips,
+  leaves the count level and raises none, and a
   monitor that starts while losses stand pages once for all of them. The count can dip and return while the same
   volumes stay lost, and the return pages again: where a complete listing omits a lost volume or shows
   it in another state than `error` for a time, since the loop then starts the volume's error run anew. The plan reads a retirement request and a receipt's state first,

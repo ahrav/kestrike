@@ -4,7 +4,8 @@ use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
 use crate::failover::report::alarm_tests::controls::slot;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
-use crate::failover::report::{Phase, VolumeEntry};
+use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
+use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
@@ -206,6 +207,23 @@ enum Unread {
 }
 
 impl Unread {
+    const ALL: [Self; 7] = [
+        Self::Reports,
+        Self::Silence,
+        Self::OwnerReport,
+        Self::RefusedReport,
+        Self::Record,
+        Self::Census,
+        Self::Directory,
+    ];
+
+    fn read(self) -> usize {
+        match self {
+            Self::Silence => FRESH_TICKS,
+            _ => 0,
+        }
+    }
+
     fn round(self, cell: &mut Cell) -> ZonePart {
         self.ticked(cell).part
     }
@@ -246,15 +264,7 @@ impl Unread {
 
 #[test]
 fn an_unread_stretch_adds_one_fresh_window_at_most_and_keeps_what_the_clock_counted() {
-    for unread in [
-        Unread::Reports,
-        Unread::Silence,
-        Unread::OwnerReport,
-        Unread::RefusedReport,
-        Unread::Record,
-        Unread::Census,
-        Unread::Directory,
-    ] {
+    for unread in Unread::ALL {
         let mut cell = served_cell(1);
         let ahead = 50;
         let mut parts = rounds(&mut cell, &[1], ahead);
@@ -262,7 +272,7 @@ fn an_unread_stretch_adds_one_fresh_window_at_most_and_keeps_what_the_clock_coun
         assert_eq!(fired_on_parts(UNSERVED, &parts), 0, "{unread:?}");
         let back = parts.len();
         parts.extend(rounds(&mut cell, &[1], BOUND_TICKS));
-        let counted = ahead - 1 + if unread == Unread::Silence { 3 } else { 0 };
+        let counted = ahead - 1 + unread.read();
         fires_first_at(UNSERVED, &parts, back + BOUND_TICKS - counted - FRESH_TICKS);
         assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "{unread:?}");
     }
@@ -274,12 +284,15 @@ fn an_unread_stretch_past_the_bound_keeps_the_alarm_and_pages_no_second_time() {
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS + 5);
     let counts = |parts: &[ZonePart]| events(parts.last().unwrap(), Alarmed::Unserved);
     assert_eq!(counts(&parts), [5, 1]);
-    for unread in [Unread::Record, Unread::OwnerReport, Unread::Directory] {
-        parts.extend((0..60).map(|_| unread.round(&mut cell)));
-        assert_eq!(counts(&parts), [5, 1], "{unread:?}: no judged tick");
+    let mut judged = 5;
+    for unread in Unread::ALL {
+        parts.extend((0..SERVED_TICKS + 10).map(|_| unread.round(&mut cell)));
+        judged += unread.read() as u32;
+        assert_eq!(counts(&parts), [judged, 1], "{unread:?}");
+        parts.extend(rounds(&mut cell, &[1], 1));
+        judged += 1;
     }
-    parts.extend(rounds(&mut cell, &[1], 10));
-    assert_eq!(counts(&parts), [15, 1]);
+    assert_eq!(counts(&parts), [judged, 1]);
     assert_eq!(fired_on_parts(UNSERVED, &parts), 1);
 }
 
@@ -636,6 +649,22 @@ fn an_entry_in_phase_serving_that_names_no_serving_state_counts_as_unserved() {
         entry.serving = None;
     });
     fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+}
+
+#[test]
+fn an_entry_in_state_serving_that_a_refusal_or_a_hold_denies_counts_as_unserved() {
+    let denied: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.refusal = Some(Refusal::ReportTimeout),
+        |entry| entry.hold = Some(Hold::Held),
+    ];
+    for deny in denied {
+        let parts = sealed_with(|entry| {
+            deny(entry);
+            let read = (entry.serving, entry.withheld);
+            assert_eq!(read, (Some(State::Serving), false));
+        });
+        fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+    }
 }
 
 #[test]
