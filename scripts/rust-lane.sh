@@ -527,7 +527,7 @@ LINKED_SET=
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
-  quint) ;;
+  quint | qemu) ;;
   rc11)
     EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
     [ -z "$OWN_SUMMARY" ] || EARLIER+=(summary.md)
@@ -1820,8 +1820,8 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size bound reference inputs refused earlier apart=0 at
-  local what=("the guest inputs file" "the artifact reference") provisioned
+  local code=0 record install executable overlay initrd envelope size bound reference inputs refused earlier apart=0
+  local provisioned input kept=
   earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
@@ -1832,19 +1832,22 @@ qemu() {
   QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") || QEMU_REFERENCE=
   inputs=${QEMU_REFERENCE:+$QEMU_REFERENCE/guest-inputs.env}
   guest_inputs "$inputs"
-  # The lane checks existing `provisioned` files against `earlier` until `provisioned-apart` returns a nonzero
-  # status. On exit 1 the lane fails before the removal, and the provisioned file stays in place. On every other
-  # nonzero status the lane removes the files in `earlier` and then fails. When all `provisioned-apart` checks
-  # succeed or are skipped and `guest_inputs` refuses the inputs file, the lane fails after the removal.
-  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT")
-  for at in 0 1; do
-    [ "$apart" -eq 0 ] && [ -f "${provisioned[at]}" ] || continue
-    refused=$(bash scripts/tool.sh lane-read provisioned-apart "${what[at]}" "${provisioned[at]}" "${earlier[@]}") \
-      || apart=$?
-    [ "$apart" -ne 1 ] || fail "$refused"
-  done
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") || GUEST_QEMU=
+  # `provisioned-apart` judges the five provisioned paths against EVIDENCE before the lane unlinks any file there.
+  # The lane keeps `failure.txt` where that name is a symbolic link or the file of a provisioned path.
+  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT" "$GUEST_KERNEL" "$GUEST_INITRD" "$GUEST_QEMU")
+  refused=$(bash scripts/tool.sh lane-read provisioned-apart "$EVIDENCE" "${provisioned[0]}" "${provisioned[1]}" "${provisioned[2]}" "${provisioned[3]}" "${provisioned[4]}") \
+    || apart=$?
+  if [ "$apart" -ne 0 ]; then
+    [ "$apart" -eq 1 ] || refused="lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
+    for input in "${provisioned[@]}"; do
+      [ ! "$input" -ef "$EVIDENCE/failure.txt" ] || kept=$input
+    done
+    [ -n "$kept" ] || [ -L "$EVIDENCE/failure.txt" ] || fail "$refused"
+    echo "::error::$refused"
+    exit 1
+  fi
   rm -f -- "${earlier[@]}"
-  [ "$apart" -eq 0 ] || fail "lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
   [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   reference=$QEMU_REFERENCE/artifact-reference.json
@@ -1897,8 +1900,7 @@ qemu() {
   rm -rf "$QEMU_REFERENCE"
   trap - EXIT
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
-    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  [ -n "$GUEST_QEMU" ] || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
   RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))

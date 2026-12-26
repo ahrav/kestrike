@@ -1735,17 +1735,30 @@ when the step's test selection or the nightly pin changes.
   `inputs.path` names the lane's copy of the inputs file, and `pins.txt`
   names the provisioned file. The evidence directory holds no copy of
   either, and a refusal names the provisioned path. The lane removes
-  thirteen files of an earlier attempt
-  from the evidence directory at its start, `envelope.txt` among them. An
-  inputs file or a reference at one of those files, by its name or through
-  a symbolic link on the way to its target, ends the lane ahead of that
-  removal (the word `provisioned-apart` of the tool `lane-read`), and the
-  file stays in place; the script's own start has by then removed
-  `report.json` and `failure.txt`, so a file at either name reads as
-  missing. Where a start of `provisioned-apart` ends with another status
-  than 0 or 1, the lane removes the thirteen files and then fails with a
-  sentence that names the status. A start of `artifact-rows` that ends so
-  fails the lane with such a sentence, in place of a refusal's. Its member
+  thirteen files of an earlier attempt from the evidence directory at its
+  start, `envelope.txt` among them, and the script's own start removes
+  none of them for this lane. Ahead of that removal the word
+  `provisioned-apart` of the tool `lane-read` judges the five provisioned
+  paths: the inputs file, the reference, the guest's kernel, its initrd
+  and its emulator, a bare emulator name as `PATH` resolves it. A path
+  whose lookup reads a name in the evidence directory ends the lane there:
+  a file of that directory or of a directory below it, a symbolic link in
+  it on the way to a file outside it, and a path through a bind mount of
+  it, which the word knows by the directory's device and inode. The lane
+  then removes none of the thirteen files. It writes the refusal to
+  `failure.txt` in place of an earlier attempt's; where `failure.txt` is
+  a symbolic link or the file of a provisioned path, the lane leaves that
+  entry and prints the refusal alone. A start of `provisioned-apart` that
+  ends with another status than 0 or 1 judged no path, and the lane ends
+  the same way with a sentence that names the status. The receipt of such
+  a start reads a tool failure from `failure.txt`, also beside the
+  `report.json` of an earlier attempt, which the lane leaves in place. The
+  word judges the names of a lookup: an input that has a second name in
+  the evidence directory by a hard link, and an input under a bind mount
+  of a directory below the evidence directory, pass it. A start of
+  `artifact-rows` that ends with another status than 0 or 1
+  fails the lane with a sentence that names the status, in place of a
+  refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file

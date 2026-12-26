@@ -29,7 +29,7 @@ usage: lane-read loom-modules | miri-controls
        lane-read unheld FILE | unheld-kept FILE SHA256
        lane-read killed NAME FILE
        lane-read artifact-rows ARTIFACT ROWS SHA256
-       lane-read provisioned-apart WHAT FILE ENTRY...
+       lane-read provisioned-apart EVIDENCE INPUTS ARTIFACT KERNEL INITRD QEMU
        lane-read measured-rows ROWS SHA256";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
@@ -78,8 +78,8 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("unheld-kept", [file, digest]) => kept(file, digest),
         ("killed", [name, file]) => Ok(killed(name, file)),
         ("artifact-rows", [artifact, rows, measured]) => artifact_rows(artifact, rows, measured),
-        ("provisioned-apart", [what, file, entries @ ..]) if !entries.is_empty() => {
-            provisioned_apart(what, file, entries)
+        ("provisioned-apart", [evidence, inputs, artifact, kernel, initrd, qemu]) => {
+            provisioned_apart(evidence, [inputs, artifact, kernel, initrd, qemu])
         }
         ("measured-rows", [rows, measured]) => measured_rows(rows, measured),
         _ => Err(Stop::exit(2, USAGE)),
