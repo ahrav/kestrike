@@ -1040,7 +1040,9 @@ fn unserved(
     if let Err(refused) = serving.bounds.admitted() {
         return Some(Exit::Fault(format!("suffix {refused:?}")));
     }
-    let (config, headroom) = serving.capture?;
+    let Some((config, headroom)) = serving.capture else {
+        return CaptureRefusal::of_arena(arena).map(uncaptured);
+    };
     match CapturePolicy::new(config, 0, &mut engine) {
         Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
         Err(refused) => Some(uncaptured(refused)),
@@ -1615,7 +1617,7 @@ where
                 fallback: None,
                 unpublished: None,
                 held: Err(endpoint.transport),
-                store: Kept::Client(client),
+                store: Kept::Client(Box::new(client)),
                 parks_on: None,
                 parks_named: None,
                 parking: None,
@@ -1734,7 +1736,7 @@ where
                     fallback: None,
                     unpublished,
                     held,
-                    store: Kept::Client(client),
+                    store: Kept::Client(Box::new(client)),
                     parks_on,
                     parks_named,
                     parking,
@@ -1794,7 +1796,7 @@ where
                     fallback: Some(settled.fallback),
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
-                    store: Kept::Client(client),
+                    store: Kept::Client(Box::new(client)),
                     parks_on: retiring.then_some(starting),
                     parks_named: None,
                     parking: Some(Parking::Restart),
@@ -1815,7 +1817,11 @@ where
         // The caller's error leaves the boundary as its kind alone, so the error drops inside it: a payload
         // whose drop unwinds ends the tenure as a start that unwound does.
         let started = contain(|| lane(&mut unstarted).map_err(|error| error.kind()));
-        let mut left = || unstarted.take().map_or(Kept::Lost, Kept::Client);
+        let mut left = || {
+            unstarted
+                .take()
+                .map_or(Kept::Lost, |client| Kept::Client(Box::new(client)))
+        };
         let built = match started {
             Err(_) => Err((unwound, left())),
             Ok(Err(kind)) => Err((Exit::Fault(format!("lane {kind:?}")), left())),
@@ -1990,7 +1996,7 @@ where
         Err(transport) => Stopped::Nothing(transport),
     };
     let mut client = match store {
-        Kept::Client(client) => Some(client),
+        Kept::Client(client) => Some(*client),
         Kept::Duties(duties) => {
             #[cfg(test)]
             at(Point::LaneEnds);
@@ -2045,7 +2051,7 @@ fn unvetted<V>(vet: &mut Option<V>) -> Option<Exit> {
 
 /// Where the store client stands when an incarnation's work ends.
 enum Kept<'l, S, L, P: Platform> {
-    Client(Client<S, L>),
+    Client(Box<Client<S, L>>),
     /// The tenure's duties hold the lane, whose end returns the client.
     Duties(Box<Duties<'l, S, L, P>>),
     /// A started lane no duties were built over, whose end returns the client.
@@ -2088,7 +2094,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
             fallback: None,
             unpublished: None,
             held,
-            store: Kept::Client(client),
+            store: Kept::Client(Box::new(client)),
             parks_on: None,
             parks_named: None,
             parking: None,

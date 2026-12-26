@@ -358,6 +358,11 @@ const EBS_DEVICE: &str = "kind=ebs serial=vol0123456789abcdef0";
 
 const NVME_DEVICE: &str = "kind=nvme serial=AWS1F2E3D4C5B6A79801";
 
+const HDD_DEVICE: &str = "kind=hdd serial=AWS1F2E3D4C5B6A79802";
+
+const HDD_MODEL: &str =
+    "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd02 sector_size=512 capacity=68719476736";
+
 fn accepted_ebs(bdf: &str) -> String {
     [
         &format!("{INSTANCE} address={bdf} {EBS_DEVICE} nsid=1"),
@@ -375,27 +380,23 @@ fn accepted_ebs(bdf: &str) -> String {
     .join("\n")
 }
 
-fn refused_nvme(provenance: &str, bdf: &str) -> String {
+fn refused_hdd(provenance: &str, bdf: &str) -> String {
     let reach = format!(
         "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
     );
     let slots = [
-        "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+        "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+        "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
         &reach,
         "SupplyRefusal::NoMechanism reading=nothing-at-attach",
     ];
     [
-        &format!("{provenance} address={bdf} {NVME_DEVICE} nsid=1"),
-        "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736",
+        &format!("{provenance} address={bdf} {HDD_DEVICE} nsid=1"),
+        HDD_MODEL,
         PAIR,
         &slot_lines(slots),
         "verdict=refused",
-        &device_line(
-            NVME_DEVICE,
-            "refused",
-            "supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach",
-        ),
+        &device_line(HDD_DEVICE, "refused", &slot_reasons(slots, &[0, 1, 3])),
         "",
     ]
     .join("\n")
@@ -468,21 +469,12 @@ fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then
 }
 
 #[test]
-fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
+fn each_hdd_step_prints_each_supply_verdict_and_refuses() {
     child(
-        "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse",
+        "each_hdd_step_prints_each_supply_verdict_and_refuses",
         || {
             let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\"";
             let cases = [
-                (
-                    1,
-                    "kind=nvme serial=AWS1F2E3D4C5B6A79801",
-                    format!("{instance_model} pci=1d0f:cd01 sector_size=512"),
-                    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-                    "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
-                    "extended_host_id=false reservations=false",
-                    &[3][..],
-                ),
                 (
                     2,
                     "kind=hdd serial=AWS1F2E3D4C5B6A79802",
@@ -556,7 +548,6 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
     child(
         "an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops",
         || {
-            let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
             let (out, ran, _) = printing(1, Live::Recorded, "0000:5c:1b.4");
             let reach = format!(
                 "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
@@ -582,8 +573,17 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
                 "the device line holds each slot line's text behind its name, the reach facts included"
             );
             assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(
+                ran.host_id,
+                Some([0; 16]),
+                "the step connects with no host identifier"
+            );
             assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
+            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(ran.maps, 0, "the registration is never mapped");
+            assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
+            assert_eq!(ran.log, TORN);
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert_eq!(exit_status(ran.outcome), (0, None));
         },
@@ -659,7 +659,7 @@ fn each_print_runs_under_no_deadline_beside_the_two_workers_reserved_for_the_sto
             drop(worker);
             let cases = [
                 (0, Live::Recorded, "0000:5c:16.0", Judged::Accepted),
-                (1, Live::Recorded, "0000:5c:16.1", Judged::Refused),
+                (2, Live::Recorded, "0000:5c:16.1", Judged::Refused),
                 (
                     0,
                     Live::Serial("vol0fedcba9876543210"),
@@ -894,7 +894,7 @@ fn a_sigterm_during_a_refused_attach_s_rollback_prints_nothing_and_ends_with_sta
         || {
             let cases = [
                 (0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1a.5"),
-                (1, Live::Recorded, "0000:5c:1e.2"),
+                (2, Live::Recorded, "0000:5c:1e.2"),
             ];
             for (row, live, bdf) in cases {
                 let _serving = crate::net::serving::Serving::try_installed().unwrap();
@@ -924,7 +924,7 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
     child(
         "a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status",
         || {
-            for (row, bdf, status) in [(0, "0000:5c:1a.7", 0), (1, "0000:5c:1b.6", 1)] {
+            for (row, bdf, status) in [(0, "0000:5c:1a.7", 0), (2, "0000:5c:1b.6", 1)] {
                 let _serving = crate::net::serving::Serving::try_installed().unwrap();
                 let mut out = Raising(Vec::new());
                 let ran = run(row, Live::Recorded, bdf, &mut out);
@@ -935,7 +935,7 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
                 let text = String::from_utf8(out.0).unwrap();
                 let whole = match row {
                     0 => accepted_ebs(bdf),
-                    _ => refused_nvme(INSTANCE, bdf),
+                    _ => refused_hdd(INSTANCE, bdf),
                 };
                 assert_eq!(text, whole, "row {row}: the sink took the record once");
                 assert_eq!(ran.printed, Ok(()), "row {row}");
@@ -1195,19 +1195,9 @@ fn a_shared_namespace_refuses_the_nvme_step_and_the_device_line_names_each_refus
             let shared = "SupplyRefusal::SharedNamespace extended_host_id=false reservations=false share_fits=true shared_namespace=true";
             let durable = "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false";
             let sealed = "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block";
-            let cases = [
-                (
-                    false,
-                    "SupplyRefusal::NoMechanism reading=nothing-at-attach",
-                    &[2, 3][..],
-                ),
-                (
-                    true,
-                    "Mechanism::LabelAtOpen reading=label-at-open state=instance limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
-                    &[2][..],
-                ),
-            ];
-            for (assumed, loss, refusing) in cases {
+            let loss = "Mechanism::LabelAtOpen reading=label-at-open state=instance limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open";
+            let refusing = &[2][..];
+            for assumed in [false, true] {
                 let _assumed =
                     assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Nvme));
                 let bdf = format!("0000:5c:1e.{}", u8::from(assumed));
@@ -1379,8 +1369,8 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                 [(4, false, "refused", 1), (5, true, "accepted", 0)]
             {
                 let _assumed =
-                    assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Nvme));
-                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:18.{function}"));
+                    assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Hdd));
+                let setup = recorded_attach(2, Live::Recorded, &format!("0000:5c:18.{function}"));
                 let path = setup.state.join("mappings");
                 let mut file = setup.lock.mappings().unwrap();
                 let fixture =
@@ -1410,7 +1400,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                 let line = out.lines().last().unwrap_or_default();
                 assert!(
                     line.starts_with(&format!(
-                        "device {NVME_DEVICE} volume={CHECKED} verdict={verdict} "
+                        "device {HDD_DEVICE} volume={CHECKED} verdict={verdict} "
                     )),
                     "{verdict}: {out}"
                 );
@@ -1793,7 +1783,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
                 attached.calls
             );
             assert_eq!(exit_status(attached.outcome), line);
-            let unsupplied = run(1, Live::Recorded, "0000:5c:1d.2", &mut Closed);
+            let unsupplied = run(2, Live::Recorded, "0000:5c:1d.2", &mut Closed);
             assert_eq!(unsupplied.printed, refusal);
             assert_eq!(
                 (unsupplied.judged, unsupplied.armed),
@@ -1876,7 +1866,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
             let rolled_back = Arc::new(AtomicBool::new(false));
             let detached = Arc::clone(&rolled_back);
             let stepping = std::thread::spawn(move || {
-                let setup = recorded_attach(1, Live::DetachRefused, BDF);
+                let setup = recorded_attach(2, Live::DetachRefused, BDF);
                 on_detach(Box::new(move || detached.store(true, Ordering::SeqCst)));
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
@@ -2328,7 +2318,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
         "a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards",
         || {
             for (function, rewritten) in ["instance", "boot"].into_iter().enumerate() {
-                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:17.{function}"));
+                let setup = recorded_attach(2, Live::Recorded, &format!("0000:5c:17.{function}"));
                 let Recorded {
                     instance,
                     boot,
@@ -2357,7 +2347,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                 let checked = format!("instance={instance} boot={boot}");
                 assert_eq!(
                     out,
-                    refused_nvme(&checked, &nvme.bdf),
+                    refused_hdd(&checked, &nvme.bdf),
                     "{rewritten}: the sink took the record once"
                 );
                 assert_eq!(exit_status(ended.outcome), (1, None), "{rewritten}");
@@ -4044,7 +4034,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             );
             assert_eq!(exit_status(attached.outcome), line);
             let (mut out, _unsupplied_release, _) = blocking(BOUND, limit);
-            let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
+            let unsupplied = run(2, Live::Recorded, "0000:5c:1b.2", &mut out);
             assert_eq!(unsupplied.printed, undelivered(LATE));
             assert_eq!(
                 (unsupplied.judged, unsupplied.armed),
@@ -4347,7 +4337,9 @@ fn a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_th
                 crate::exact_child::on_standard_error(file.as_fd(), || {
                     cap_file_size();
                     let sibling = scratch.join("sibling");
-                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| Ok(Vec::new()));
+                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| {
+                        Err("the case opens no receipt".to_owned())
+                    });
                     let me = std::fs::read_link("/proc/thread-self").unwrap();
                     let me = me.file_name().expect("the thread-self link names its task");
                     let blocked = blocks(me, libc::SIGXFSZ);
