@@ -2,7 +2,7 @@
 //! Quint. Each reads the judge's `report.json` and prints a credited heading with the judged
 //! cases only where no failure stands and the report says `credited`.
 
-use super::report::{Summary, at, line, read_text, red};
+use super::report::{Summary, at, line, red};
 use super::values::{Number, holds, item, members_of, shown, sorted_items, sum};
 use crate::json::Value;
 use crate::python::{self, equal, truthy, type_name};
@@ -110,7 +110,10 @@ fn genmc(summary: &Summary<'_>, result: &Value, out: &mut String) -> Result<(), 
         line(out, &text!("- ", name, ": ", verdict, place, counted))?;
     }
     let registry = summary.host.top.join("verification/genmc/expected.json");
-    let declared = parse(&read_text(&registry)?, "verification/genmc/expected.json")?;
+    let declared = parse(
+        &summary.source(&registry)?,
+        "verification/genmc/expected.json",
+    )?;
     let options = join(" ", members(&declared, &["options"])?, "the options")?;
     line(
         out,
