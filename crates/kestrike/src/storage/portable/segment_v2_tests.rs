@@ -1932,6 +1932,7 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
     for (stall_ns, stall_closing, check_ns, slow) in [
         (OVER, false, 0, "a stall ahead of the body read"),
         (OVER, true, 0, "a stall ahead of the closing header read"),
+        (0, false, OVER, "each of its two checks"),
         (
             0,
             false,
