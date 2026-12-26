@@ -244,19 +244,24 @@ fn variables(state: &Value) -> Result<serde_json::Map<String, Value>, String> {
     Ok(members.iter().filter_map(unprefixed).collect())
 }
 
-/// A set of the model, which ITF records as the one member `#set`, a list with no repeat.
+/// The list that ITF records as the one member `tag` of an object.
+fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    let mut members = BTreeMap::<String, Vec<T>>::deserialize(itf)?;
+    let list = members.remove(tag).filter(|_| members.is_empty());
+    list.ok_or_else(|| D::Error::custom(format!("not {tag} alone")))
+}
+
+/// A set of the model, which ITF records as a `#set` with no repeat.
 fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
 where
     T: Deserialize<'de> + Ord,
     D: Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Itf<T> {
-        #[serde(rename = "#set")]
-        members: Vec<T>,
-    }
-    let Itf { members } = Itf::deserialize(itf)?;
+    let members = tagged(itf, "#set")?;
     let count = members.len();
     let set = BTreeSet::from_iter(members);
     if set.len() < count {
@@ -265,15 +270,9 @@ where
     Ok(set)
 }
 
-/// The model's `content`, which ITF records as the one member `#map`, a list of pairs with each slot once.
+/// The model's `content`, which ITF records as a `#map` of pairs with each slot once.
 fn content<'de, D: Deserializer<'de>>(itf: D) -> Result<BTreeMap<i64, i64>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Itf {
-        #[serde(rename = "#map")]
-        pairs: Vec<(i64, i64)>,
-    }
-    let Itf { pairs } = Itf::deserialize(itf)?;
+    let pairs: Vec<(i64, i64)> = tagged(itf, "#map")?;
     let count = pairs.len();
     let content = BTreeMap::from_iter(pairs);
     if content.len() < count {
@@ -1046,11 +1045,11 @@ fn a_state_of_another_shape_is_refused_under_its_index() {
         (1, "pending: invalid type: null", |state| {
             variable(state, "pending")["#set"][0] = Value::Null;
         }),
-        (0, "invalid type: integer `0`", |state| {
+        (0, "invalid type: sequence", |state| {
             *variable(state, "possible") = json!([0]);
         }),
-        (0, "unknown field `more`", |state| {
-            variable(state, "possible")["more"] = json!(0);
+        (0, "not #set alone", |state| {
+            variable(state, "possible")["more"] = json!([]);
         }),
         (1, "a set repeats a member", |state| {
             *variable(state, "possible") = json!({ "#set": [0, 1, 1] });
