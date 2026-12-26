@@ -3458,3 +3458,61 @@ fn a_text_moved_into_its_sealed_copy_holds_one_piece_beyond_its_own_bytes() {
         "a copy that held bytes"
     );
 }
+
+#[test]
+fn a_tool_s_capture_is_read_back_with_a_clock_reading_ahead_of_each_read() {
+    use super::tools::read_back;
+    let mut stage = memory_file(anonymous).unwrap();
+    stage.write_all(b"MEASURE one\n").unwrap();
+    let named = ("measure-judge", 64);
+    let mut readings = 0_u64;
+    let mut counting = || {
+        readings += 1;
+        Some(readings)
+    };
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut counting, u64::MAX));
+    assert_eq!(text.as_deref(), Ok("MEASURE one\n"));
+    assert!(
+        readings >= 2,
+        "{readings} readings for the bytes and the end"
+    );
+
+    let late = Err("measure-judge: its read reached the limit".to_owned());
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || Some(7), 7)),
+        late,
+        "at the limit"
+    );
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || None, u64::MAX)),
+        late,
+        "an unread clock"
+    );
+    let mut ticks = 0_u64;
+    let mut second = || {
+        ticks += 1;
+        Some(ticks)
+    };
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut second, 2)),
+        late,
+        "behind the first read"
+    );
+
+    stage.rewind().unwrap();
+    let over = read_back(&stage, ("measure-judge", 4), (&mut clock(), u64::MAX));
+    assert!(
+        over.is_err_and(|why| why.starts_with("measure-judge: ")),
+        "past its budget"
+    );
+    stage.set_len(0).unwrap();
+    stage.rewind().unwrap();
+    stage.write_all(&[0xff, b'\n']).unwrap();
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut clock(), u64::MAX));
+    assert_eq!(text, Err("measure-judge: not UTF-8".to_owned()));
+}

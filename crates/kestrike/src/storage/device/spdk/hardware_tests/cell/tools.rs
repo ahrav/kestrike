@@ -752,19 +752,33 @@ pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
     (name, budget): (&str, u64),
-    clock: Clock<'_>,
+    (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
-    let (code, stage) = captured((inputs, tools), words, (name, budget), clock)?;
+    let run: Clock<'_> = (&mut *clock, limit_us);
+    let (code, stage) = captured((inputs, tools), words, (name, budget), run)?;
+    read_back(&stage, (name, budget), (clock, limit_us)).map(|text| (code, text))
+}
+
+pub(crate) fn read_back(
+    stage: &File,
+    (name, budget): (&str, u64),
+    clock: Clock<'_>,
+) -> Result<String, String> {
+    let mut timely = Timely {
+        from: stage.take(budget.saturating_add(1)),
+        clock,
+        late: false,
+    };
     let mut bytes = Vec::new();
-    (&stage)
-        .take(budget.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let read = timely.read_to_end(&mut bytes);
+    if timely.late {
+        return Err(format!("{name}: its read reached the limit"));
+    }
+    read.map_err(|error| format!("{name}: {:?}", error.kind()))?;
     if bytes.len() as u64 > budget {
         return Err(over(name, budget));
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
-    Ok((code, text))
+    String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))
 }
 
 /// `cloexec_above_stderr` marks each descriptor above stderr that is open at the call close-on-exec. The threads of this process share its descriptor table and see the mark.
