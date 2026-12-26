@@ -679,7 +679,6 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 /// page.
 #[test]
 fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
-    use crate::failover::records::{Record, SuccessorRule};
     let reread = |rule| Check::Lineage(Lineage::Reread(StoreError::Successor(rule)));
     let confirmed = |check| Check::Lineage(Lineage::Confirm(Box::new(check)));
     let checks: [Check; REPLACED.len()] = [
