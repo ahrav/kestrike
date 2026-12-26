@@ -23,6 +23,10 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
 //!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
+//! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
+//!   changed membership waits until a record view submitted after the start's first read of the log completes. A
+//!   view that reads a later tenure ends this tenure before the start stages a unit. A due publication and a
+//!   roll's request start their passes at once.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -97,10 +101,9 @@ pub(super) struct Capture {
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
-    /// `CeilingNeedsChange` sets `idled` when it defers a start; a Publish acknowledgment clears `idled`.
-    idled: bool,
-    /// When present, `looked` counts the views already submitted at the first call of `viewed_behind_look` that
-    /// found `idled` set since `looked` was last empty.
+    /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
+    /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
+    /// completed. Each Publish acknowledgment also clears `looked`.
     looked: Option<u64>,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
@@ -315,7 +318,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             landed: false,
             publish_due: false,
             serving_due: false,
-            idled: false,
             looked: None,
             spare: Cut::new(),
             kept: Vec::new(),
@@ -469,9 +471,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
                 Ok(true) => {
-                    let capture = self.counts();
-                    capture.policy.unchanged(nanos(now));
-                    capture.idled = true;
+                    self.counts().policy.unchanged(nanos(now));
                     return Pass::Idle;
                 }
                 Err(CaptureError::Unavailable) => return Pass::Idle,
@@ -562,15 +562,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// `viewed_behind_look` returns `true` when `idled` is clear. With `idled` set, it stores the count of
-    /// submitted views in an empty `looked`, returns `true` once a view submitted after that count has completed,
-    /// and clears `looked` before returning `true` (`IdleStartBehindView`).
+    /// `viewed_behind_look` stores the count of submitted views in an empty `looked`, returns `true` once a view
+    /// submitted after that count has completed, and clears `looked` before returning `true` (`StartBehindView`).
     fn viewed_behind_look(&mut self) -> bool {
         let (submitted, outstanding) = (self.views, u64::from(self.viewing.is_some()));
         let capture = self.counts();
-        if !capture.idled {
-            return true;
-        }
         let behind = submitted - outstanding > *capture.looked.get_or_insert(submitted);
         if behind {
             capture.looked = None;
@@ -944,8 +940,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
-                let capture = self.counts();
-                (capture.idled, capture.looked) = (false, None);
+                self.counts().looked = None;
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;

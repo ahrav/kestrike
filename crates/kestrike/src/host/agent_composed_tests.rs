@@ -1473,13 +1473,12 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
             // newest status A's agent turned over counted an ended command of a pass.
             let mut pass = None;
             let mut counted = false;
-            let mut changed = 0;
             let (mut beating, mut watching) = (false, false);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |a: &mut TestOwner<'_>, now| {
+                    super::duties::capture_tests::owe_each_slot(&mut duties);
                     let exit = duties.turn(a, now);
-                    super::duties::capture_tests::change_behind(&duties, a, &mut changed);
                     let report = a.volume_report();
                     let payload = report.reads_done
                         + report.reads_failed

@@ -2383,7 +2383,8 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
 
 /// A removal behind the tenure's first Publish starts a second pass at the next time ceiling. When the second
 /// Publish times out before commit, the first checkpoint's cut still precedes the removal's log record, so the
-/// following ceiling starts a third pass with the membership unchanged, and that pass publishes.
+/// following ceiling starts a third pass with the membership unchanged, and that pass publishes. Each of the three
+/// passes starts after a view submitted after its due turn completes.
 #[test]
 fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -2393,6 +2394,7 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
         let mut duties = step_duties_on(&stage, store, policy, STEP_US);
         let (storage, shared) = (stage.storage, stage.store.clone());
         let (mut starts, mut running, mut changed) = (Vec::new(), false, false);
+        let (mut due_views, mut behind) = (None, Vec::new());
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -2401,15 +2403,22 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
                 }
             },
             |owner, now| {
+                let resting = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                let due = resting && duties.capture_due(now) == Some(true);
                 let exit = duties.turn(owner, now);
                 if duties.open != Open::Opened {
                     return exit;
                 }
                 tick_fills(storage, now);
+                if due && due_views.is_none() {
+                    due_views = Some(duties.views);
+                }
+                let viewed = duties.views - u64::from(duties.viewing.is_some());
                 let capture = duties.capture.as_ref().unwrap();
                 let idle = matches!(capture.pass, Pass::Idle);
                 if !idle && !running {
                     starts.push(now);
+                    behind.push((due_views.take(), viewed));
                 }
                 running = !idle;
                 if capture.published == 1 && idle && !changed {
@@ -2438,6 +2447,17 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
         assert!(
             (ceiling..=ceiling + VIEW_US).contains(&starts[2]),
             "the third pass starts one ceiling behind the second's start: {starts:?}"
+        );
+        let early: Vec<(usize, u64, u64)> = (behind.iter().enumerate())
+            .filter_map(|(pass, (looked, viewed))| {
+                let looked = looked.expect("a due turn ahead of each start");
+                (*viewed <= looked).then_some((pass, looked, *viewed))
+            })
+            .collect();
+        assert!(
+            early.is_empty(),
+            "a view submitted behind each pass's due turn completed ahead of its start; each pass that started \
+             earlier, with the views submitted at its due turn and those completed at its start: {early:?}"
         );
         assert!(
             cut_covers_the_log(&shared, storage),

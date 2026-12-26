@@ -1280,23 +1280,23 @@ pub(crate) fn single_reach_replacements(
 
 fn four_seeds_pass(kind: Kind) {
     let lines =
-        single_reach_replacements(kind, 1..=4).unwrap_or_else(|failure| panic!("{failure}"));
+        single_reach_replacements(kind, 5..=8).unwrap_or_else(|failure| panic!("{failure}"));
     let reached = [
         [
             "ended Deposed behind a view;",
             "ahead of the successor's enrollment ended OtherDevice;",
         ],
         [
-            "ended Deposed behind a refused page write;",
-            "ahead of the successor's enrollment ended OtherDevice;",
-        ],
-        [
-            "ended Deposed behind a renewal read;",
-            "ahead of the successor's enrollment ended OtherDevice;",
+            "ended Deposed behind a view;",
+            "behind the successor's tenure ended OtherDevice;",
         ],
         [
             "ended Deposed behind a refused page write;",
             "behind the successor's tenure ended OtherDevice;",
+        ],
+        [
+            "ended Deposed behind a renewal read;",
+            "ahead of the successor's enrollment ended OtherDevice;",
         ],
     ];
     for (line, reached) in lines.iter().zip(reached) {
@@ -1309,8 +1309,8 @@ fn four_seeds_pass(kind: Kind) {
         }
     }
     let summary = lines.last().expect("a summary line");
-    assert!(summary.contains("old owners answered 1 GETs"), "{summary}");
-    assert!(summary.contains("successors refused 14 fills"), "{summary}");
+    assert!(summary.contains("old owners answered 4 GETs"), "{summary}");
+    assert!(summary.contains("successors refused 23 fills"), "{summary}");
 }
 
 #[test]
@@ -1328,7 +1328,7 @@ fn marks_under(plant: Planted, mark: &str) -> Vec<String> {
 }
 
 fn marks_on(kind: Kind, plant: Planted, mark: &str) -> Vec<String> {
-    marks_at(kind, 3, plant, mark)
+    marks_at(kind, 9, plant, mark)
 }
 
 fn marks_at(kind: Kind, seed: u64, plant: Planted, mark: &str) -> Vec<String> {
@@ -1384,7 +1384,7 @@ fn control_an_old_owner_of_attached_reach_that_names_every_record_answers_a_get_
 }
 
 fn told(plant: Planted) -> Result<String, String> {
-    let run = || crate::host::serve::tests::inline(|| replacement(INSTANCE, 3));
+    let run = || crate::host::serve::tests::inline(|| replacement(INSTANCE, 9));
     planted(plant, run).map(|replaced| format!("{} {:?}", replaced.line, replaced.marks))
 }
 

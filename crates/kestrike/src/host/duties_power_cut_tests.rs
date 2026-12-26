@@ -309,11 +309,11 @@ const GROWN: Shape = Shape {
     replace: true,
     least: 64,
     flush_ns: Some(8_000_000),
-    window: Some((58, 8)),
+    window: Some((60, 8)),
     ..PLAIN
 };
 
-const GROWN_SEED: u64 = 4;
+const GROWN_SEED: u64 = 6;
 
 const GROWN_DRAWS: u64 = 8;
 
@@ -666,6 +666,7 @@ fn tenure(
                     covers_acked
                         .borrow_mut()
                         .extend(covered_by(duties.acknowledged()));
+                    queued.set(owner.held_invalidations());
                     let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                     let record = stored_record(&store);
                     let session = owner.tenure().get();
@@ -686,6 +687,10 @@ fn tenure(
                     }
                     let mutating =
                         mutations < shape.least || published_at.is_none_or(|at| mutations < at + 3);
+                    // A FILL on a covered key can return Superseded and stall the tenure.
+                    let covered = |n: &u8| covers.borrow().contains(n);
+                    let spent = shape.cover && held.is_empty() && keys.iter().all(covered);
+                    let mutating = mutating && !spent;
                     if mutating {
                         let (n, payload, fill) = target.get_or_insert_with(|| {
                             let n = keys[choices.next(keys.len() as u64) as usize];
@@ -3401,11 +3406,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 33 short of the ledger and 34 over a durable floor;",
-        " 48 that changed payload bytes under a waiting two-unit write;",
-        " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 7 cuts, 3 over a ledger; identity 4f46fd46f2b02354",
+        " 43 short of the ledger and 27 over a durable floor;",
+        " 40 that changed payload bytes under a waiting two-unit write;",
+        " 62 behind an acknowledged cover;",
+        " 90 ahead of the first named checkpoint and 52 behind it over a served object;",
+        " chain 8 cuts, 4 over a ledger; identity 03ddb957b2b26eb8",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3420,11 +3425,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 18 short of the ledger and 28 over a durable floor;",
-        " 12 that changed payload bytes under a waiting two-unit write;",
-        " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 7 cuts, 3 over a ledger; identity 9e9b844f5261ba47",
+        " 22 short of the ledger and 23 over a durable floor;",
+        " 9 that changed payload bytes under a waiting two-unit write;",
+        " 38 behind an acknowledged cover;",
+        " 56 ahead of the first named checkpoint and 43 behind it over a served object;",
+        " chain 8 cuts, 4 over a ledger; identity 1400051dc3665942",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
