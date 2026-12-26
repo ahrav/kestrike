@@ -6979,22 +6979,24 @@ a disk-backed `target/`. The run builds for the host target. The result line
 names the host's architecture and checks neither the CPU features nor the
 build target.
 
-On 2026-12-25, on an r8gb.8xlarge host (32 vCPUs, Graviton4) with no other
-run beside it but one lint pass of about 90 seconds on up to three CPUs during
-the baseline's test pass, one run of `--shard 0/16` over the range from
-`7c218666b8b9` to `05235c6d71c8` took 56 minutes for 6 mutants of one file,
-`failover/zone_loop/actuate.rs`: a 306-second baseline build and a 697-second
-test pass, then 79 to 156 seconds of rebuild and 247 to 314 seconds of tests
+On 2026-12-26, on an r8gb.8xlarge host (32 vCPUs, Graviton4) with nothing
+beside the run, one run of `--shard 0/16` over the range from `7c218666b8b9`
+to `05235c6d71c8` took 57 minutes for 6 mutants of one file,
+`failover/zone_loop/actuate.rs`: a 303-second baseline build and a 687-second
+test pass, then 76 to 149 seconds of rebuild and 246 to 320 seconds of tests
 per mutant. All six were caught in `failover_unit`, behind the passes of the
-library's target (122 seconds) and of `cell_unit` (117 seconds). A missed
-mutant runs the whole pass, of which `net_unit` took 375 seconds. The tool
-derived a test timeout of 3,485 seconds from the baseline, five times its
-test pass, so a mutant that hangs costs 58 minutes.
+library's target (122 seconds) and of `cell_unit` (123 seconds). A missed
+mutant runs the whole pass, of which `net_unit` took 360 seconds. The tool
+derived a test timeout of 3,435 seconds from the baseline, five times its
+test pass, so a mutant that hangs costs 57 minutes. The same run on the day
+before, with one lint pass of about 90 seconds on up to three CPUs beside its
+baseline's test pass, read 56 minutes, 306 and 697 seconds, each within 2
+percent.
 Rebuild time depends on the file a mutant changes. As a planning figure from
-that run, a caught mutant takes 5 to 8 minutes and a missed one 13 to 15, so
+these runs, a caught mutant takes 5 to 8 minutes and a missed one 13 to 14, so
 the default limit of 40 mutants takes 4 to 10 hours behind the baseline's 17
 minutes, plus the cost of each timeout. The build directory held 37 GB on
-disk after the run; plan for 40 GB. These figures grow with the crate's unit
+disk after each run; plan for 40 GB. These figures grow with the crate's unit
 tests: the run of 2026-11-20 on a 16-vCPU host of the same family read an
 11-second test pass and 7 GB. A first run with `--tests=ARGS` on the changed
 module's cases is a triage run, and the run a pull request cites is the
