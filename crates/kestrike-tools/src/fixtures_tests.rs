@@ -15,7 +15,6 @@ use crate::fixtures::{
     Model, Style, Trace, arguments, case, generate, generate_closing, keep, read_trace, replace,
 };
 use crate::json::{Value, parse};
-use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::tools;
 
@@ -185,8 +184,7 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
     script(
         &quint,
         &format!(
-            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> {}\nprintf '%s' '{raw}' > \"$out\"\n",
-            shell_word(&calls)
+            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> \"${{0%/*}}/calls\"\nprintf '%s' '{raw}' > \"$out\"\n"
         ),
     );
     let output = scratch.0.join("directed");

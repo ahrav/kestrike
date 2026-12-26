@@ -41,10 +41,10 @@ fn test_of(argv: &[OsString]) -> String {
 
 fn passing(log: &Path, test: &str) -> String {
     format!(
-        "echo '{test}' >> '{}'; echo '   Compiling kestrike v0.1.0 (copy)'; echo 'running 1 test'; \
+        "echo '{test}' >> {}; echo '   Compiling kestrike v0.1.0 (copy)'; echo 'running 1 test'; \
          echo 'test {test} ... ok'; echo; \
          echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out'",
-        log.display()
+        shell_word(log)
     )
 }
 
