@@ -36,7 +36,7 @@ fn own_kib() -> u64 {
     peak_kib(libc::RUSAGE_SELF)
 }
 
-fn no_file_size() {
+fn file_size_limit(soft: libc::rlim_t) {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -44,7 +44,7 @@ fn no_file_size() {
     // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills before `setrlimit` reads it.
     unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit), 0);
-        limit.rlim_cur = 0;
+        limit.rlim_cur = soft;
         assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
     }
 }
@@ -164,7 +164,7 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) },
                 libc::SIG_ERR
             );
-            no_file_size();
+            file_size_limit(0);
         }
         return;
     }
@@ -313,20 +313,22 @@ fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone()
         }
     });
     assert_eq!(DELIVERED.load(Ordering::Relaxed), 1, "another sender's");
-    no_file_size();
-    shielded(|| {
-        // SAFETY: `SIGXFSZ` is a valid signal number, and `raised.as_ptr()` points to a
-        // NUL-terminated path.
-        unsafe {
-            assert_eq!(libc::raise(libc::SIGXFSZ), 0);
-            sent(raised.as_ptr(), b"7\n")
-        }
-    });
-    assert_eq!(
-        DELIVERED.load(Ordering::Relaxed),
-        2,
-        "beside a refused line"
-    );
+    for (soft, runs) in [(1 << 63, 2), (0, 3)] {
+        file_size_limit(soft);
+        shielded(|| {
+            // SAFETY: `SIGXFSZ` is a valid signal number, and `raised.as_ptr()` points to a
+            // NUL-terminated path.
+            unsafe {
+                assert_eq!(libc::raise(libc::SIGXFSZ), 0);
+                sent(raised.as_ptr(), b"7\n")
+            }
+        });
+        assert_eq!(
+            DELIVERED.load(Ordering::Relaxed),
+            runs,
+            "beside a refused line at a limit of {soft}"
+        );
+    }
     shielded(|| {
         let file = fs::OpenOptions::new()
             .write(true)
@@ -334,7 +336,7 @@ fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone()
         let wrote = file.expect("the file opens").write(b"7\n");
         matches!(wrote, Err(error) if error.raw_os_error() == Some(libc::EFBIG))
     });
-    assert_eq!(DELIVERED.load(Ordering::Relaxed), 2, "the write's own");
+    assert_eq!(DELIVERED.load(Ordering::Relaxed), 3, "the write's own");
     let mask = masked(libc::SIG_BLOCK, None);
     assert_eq!(mask & (reserved | LIMIT), reserved, "{mask:#x}");
 }
