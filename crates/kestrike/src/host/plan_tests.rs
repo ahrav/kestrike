@@ -1952,19 +1952,20 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
-/// A capture pass of an owner started from the plan writes its stage and reads it back a capture run a command: the
-/// plan's one maintenance buffer of 16 KiB carries four units of 4 KiB, where the attach's shape holds the
-/// checkpoint run of the measurement cell's clean stop to one unit. The tenure is fresh: its first pass, one time
-/// ceiling behind its start, names an empty checkpoint and opens the suffix; one client then PUTs 410 objects of
-/// 1 KiB, one behind another, each with an hour to live, so none expires under the second pass; the second pass,
-/// one ceiling behind the first, checkpoints them. 410 entries take ten units of 41 rows behind the stage's count
-/// unit, eleven units, which is two runs of four and one of three. The case reads the commands the simulated
-/// device accepted between the hundredth round ahead of the second ceiling, with the PUTs long ended, and the round
-/// the store's record names the second checkpoint: three writes and three reads. A pass of one unit a command
-/// takes eleven of each.
-#[test]
-fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_command() {
+/// The device commands of the capture pass that checkpoints 410 objects in a tenure of an owner started from the
+/// lab plan, as the reads and the writes the simulated device accepted, with the units of the checkpoint the pass
+/// names. The tenure is fresh: its first pass, one time ceiling behind its start, names an empty checkpoint and
+/// opens the suffix; one client then PUTs 410 objects of 1 KiB, one behind another, each with an hour to live, so
+/// none expires under the second pass; the second pass, one ceiling behind the first, checkpoints them. The
+/// commands are counted between the hundredth round ahead of the second ceiling, with the PUTs long ended, and the
+/// round the store's record names the second checkpoint.
+///
+/// With `overwritten`, the round that finds the pass's first read-back accepted, and not yet run, overwrites on the
+/// device the first bytes of the second unit that the pass's first write carried, so that read-back returns a unit
+/// unequal to its stage.
+fn pass_commands(overwritten: bool) -> ((usize, usize), Option<u32>) {
     use crate::storage::Operation;
+    use crate::storage::device::sim::Captured;
     const MEMBERS: u64 = 410;
     let key = |n: u64| {
         let mut key = [0_u8; 32];
@@ -1982,6 +1983,7 @@ fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_co
     let (mut upload, mut published): (Upload, u64) = (None, 0);
     let (mut rounds, mut opened) = (0_u64, None);
     let (mut before, mut named) = (None, None);
+    let mut overwrite = overwritten;
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         let Some(empty) = opened else {
@@ -2030,8 +2032,23 @@ fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_co
         );
         if rounds == 2 * CEILING_ROUNDS - 100 {
             before = Some(accepted);
+            round.control.clear_capture();
         }
         if rounds > 2 * CEILING_ROUNDS - 100 {
+            if overwrite && before.is_some_and(|(reads, _)| accepted.0 > reads) {
+                let capture = round.control.capture();
+                let written = capture.events.iter().find_map(|event| match event {
+                    Captured::Submitted {
+                        operation: Operation::Write,
+                        device,
+                        ..
+                    } => Some(device.start()),
+                    _ => None,
+                });
+                let second = written.expect("the pass's first write") as usize + IO_UNIT;
+                round.control.write_device(second, &[0xA5; 64]);
+                overwrite = false;
+            }
             let now = volume.shard().checkpoint;
             if now != empty {
                 named = Some((accepted, now));
@@ -2046,7 +2063,27 @@ fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_co
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(exit, Exit::Stopped);
+    assert!(!overwrite, "the overwrite met a read-back");
     let (before, (after, checkpoint)) = (before.unwrap(), named.unwrap());
-    assert_eq!(checkpoint.map(|named| named.units), Some(11));
-    assert_eq!((after.0 - before.0, after.1 - before.1), (3, 3));
+    (
+        (after.0 - before.0, after.1 - before.1),
+        checkpoint.map(|named| named.units),
+    )
+}
+
+/// A capture pass of an owner started from the plan writes its stage and reads it back a capture run a command: the
+/// plan's one maintenance buffer of 16 KiB carries four units of 4 KiB, where the attach's shape holds the
+/// checkpoint run of the measurement cell's clean stop to one unit. 410 entries take ten units of 41 rows behind
+/// the stage's count unit, eleven units, which is two runs of four and one of three: three writes and three
+/// read-backs. A pass of one unit a command takes eleven of each.
+///
+/// A run with a unit that read back unequal is written again whole and read back again: with the second unit of
+/// the first run overwritten on the device under its read-back, the pass takes one write and one read-back more
+/// and names the same eleven units. A pass that judged a run by its first unit goes on to a Publish that refuses
+/// the unverified stage, and one that read the run again without writing it never reads it equal: each names no
+/// checkpoint in the thousand rounds behind the ceiling, where the case stops it.
+#[test]
+fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_command() {
+    assert_eq!(pass_commands(false), ((3, 3), Some(11)));
+    assert_eq!(pass_commands(true), ((4, 4), Some(11)));
 }
