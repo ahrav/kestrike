@@ -2322,22 +2322,49 @@ fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
     );
 }
 
-#[test]
-fn guidance_references_resolve() {
-    let root = root();
-    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = guidance(&root)
-        .into_iter()
+fn broken(root: &Path, docs: Vec<PathBuf>) -> Vec<(PathBuf, Result<Vec<Text>, String>)> {
+    docs.into_iter()
         .map(|doc| {
-            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
+            let missing = std::panic::catch_unwind(|| unresolved(&doc, root));
             let missing = missing.map_err(|_| "the check panicked".to_owned());
             let shown = doc
-                .strip_prefix(&root)
-                .expect("a guide stands under the root");
+                .strip_prefix(root)
+                .expect("a document stands under the root");
             (shown.to_path_buf(), missing)
         })
         .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn guidance_references_resolve() {
+    let root = root();
+    let broken = broken(&root, guidance(&root));
     assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn runbook_references_resolve_but_for_the_readmes_placeholders() {
+    let root = root();
+    let entries = listed(&root.join("docs/runbooks/failover")).expect("the runbooks are listed");
+    let pages: Vec<PathBuf> = entries
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .collect();
+    let placeholders = [
+        "destination",
+        "destination",
+        "RB-name.md#anchor",
+        "crates/.../restart.rs",
+    ];
+    assert_eq!(
+        broken(&root, pages),
+        [(
+            PathBuf::from("docs/runbooks/failover/README.md"),
+            Ok(placeholders.map(Text::from).to_vec())
+        )]
+    );
 }
 
 #[test]

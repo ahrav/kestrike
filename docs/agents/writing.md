@@ -39,8 +39,9 @@ Read the [review policy](../../REVIEW.md) before a code review.
 `.github/workflows/agent-checks.yml` rejects comment-lint override markers
 and runs, in its workspace suite, the hook's Rust cases and the
 review-workflow contract cases, which also check that every link,
-anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
-`docs/agents/` resolves in a clean clone.
+anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`,
+`docs/agents/` and the pages of `docs/runbooks/failover/` resolves in a clean
+clone.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:
