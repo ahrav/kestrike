@@ -7494,6 +7494,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         first_damage: None,
         installed: 0,
         omitted: 0,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

@@ -7625,3 +7625,117 @@ fn a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_ent
     );
     assert!(gate.unreleased().any(|kept| kept.id == restart.id));
 }
+
+#[test]
+fn an_ended_member_latches_no_load_damage_for_a_restart_or_a_transfer_and_an_omitted_one_beside_it_does()
+ {
+    type Row = (&'static str, u64, u64, Option<u32>, bool);
+    let rows: [Row; 6] = [
+        ("one ended member", 3, 0, Some(1), false),
+        ("most members ended and one live", 1, 0, Some(40), false),
+        (
+            "the largest known count of ended members",
+            1,
+            0,
+            Some(u32::MAX - 1),
+            false,
+        ),
+        (
+            "ended members beside one omitted entry",
+            3,
+            1,
+            Some(2),
+            true,
+        ),
+        (
+            "an account of unknown expiry with a positive omitted count",
+            3,
+            1,
+            None,
+            true,
+        ),
+        (
+            "an account of unknown expiry that omitted nothing",
+            3,
+            0,
+            None,
+            false,
+        ),
+    ];
+    for transfer in [false, true] {
+        for (name, installed, omitted, expired, halts) in rows {
+            let what = format!("{name}, transfer {transfer}");
+            let mut world = if transfer { World::new() } else { solo() };
+            let mut gate = gate();
+            let command = match transfer {
+                true => handoff(&world, 1, 7),
+                false => start(A, release(1, NEW)),
+            };
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(20);
+            world.complete(&action);
+            world.entry(1).retention = Some(Retention {
+                installed,
+                omitted,
+                expired,
+                ..kept().unwrap()
+            });
+            let graded = grade(&action, &world.observation(), &bounds());
+            let ticked = tick(&mut gate, &mut world, Vec::new());
+            match halts {
+                true => {
+                    assert_eq!(graded, Grade::Unhealthy(Reason::LoadDamage), "{what}");
+                    let halted = (State::Halted, Some(Reason::LoadDamage));
+                    assert_eq!((ticked.state, ticked.reason), halted, "{what}");
+                }
+                false => {
+                    assert_eq!(graded, Grade::Healthy { full: true }, "{what}");
+                    assert_eq!(gate.halt(), None, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slot_whose_members_have_all_ended_halts_for_want_of_progress_and_not_as_load_damage() {
+    for transfer in [false, true] {
+        let mut world = if transfer { World::new() } else { solo() };
+        let mut gate = gate();
+        let command = match transfer {
+            true => handoff(&world, 1, 7),
+            false => start(A, release(1, NEW)),
+        };
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        let entry = world.entry(1);
+        entry.served = Some(0);
+        entry.retention = Some(Retention {
+            installed: 0,
+            expired: Some(4),
+            ..kept().unwrap()
+        });
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "transfer {transfer}"
+        );
+        let mut reads = Vec::new();
+        for _ in 0..4 {
+            world.later(10_000);
+            let outcome = tick(&mut gate, &mut world, Vec::new());
+            reads.push((outcome.state, outcome.reason));
+        }
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        assert_eq!(
+            reads.last(),
+            Some(&halted),
+            "transfer {transfer}: {reads:?}"
+        );
+        assert!(
+            reads.iter().all(|read| read.1 != Some(Reason::LoadDamage)),
+            "transfer {transfer}: {reads:?}"
+        );
+    }
+}

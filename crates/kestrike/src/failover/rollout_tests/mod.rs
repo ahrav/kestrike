@@ -537,6 +537,7 @@ pub(crate) fn damaged() -> Option<Retention> {
         first_damage: Some(crate::failover::report::Damage::Chunk),
         installed: 1,
         omitted: 0,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

@@ -224,6 +224,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             first_damage: Some(Damage::Chunk),
             installed: 37,
             omitted: 2,
+            expired: Some(1),
             held_units: 40,
             failed_units: 1,
             unread_units: 0,
@@ -614,6 +615,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|k| {
         json!({
             "first_damage": k.first_damage.map(kebab), "installed": k.installed, "omitted": k.omitted,
+            "expired": k.expired,
             "held_units": k.held_units, "failed_units": k.failed_units, "unread_units": k.unread_units,
             "disputed_units": k.disputed_units, "disputed_blocks": k.disputed_blocks,
             "suffix_damage": k.suffix_damage, "suffix_tails": k.suffix_tails,
@@ -1027,7 +1029,7 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let width = match encoding {
         "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" => Some(1),
         "u16" | "known_u16" => Some(2),
-        "u32" | "magic" => Some(4),
+        "u32" | "known_u32" | "magic" => Some(4),
         "u64" => Some(8),
         "flagged_u32" => Some(5),
         "flagged_u64" => Some(9),
@@ -1145,8 +1147,8 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
             }
             return;
         }
-        "known_u16" => match be(bytes) {
-            unknown if unknown == u64::from(u16::MAX) => Value::Null,
+        "known_u16" | "known_u32" => match be(bytes) {
+            unknown if unknown == (1 << (8 * bytes.len())) - 1 => Value::Null,
             count => json!(count),
         },
         "u16" | "u32" | "u64" => json!(be(bytes)),
@@ -2390,6 +2392,7 @@ mod field_by_field {
                     first_damage: optional(&mut rest, DAMAGES)?,
                     installed: rest.u64()?,
                     omitted: rest.u64()?,
+                    expired: None,
                     held_units: rest.u64()?,
                     failed_units: rest.u32()?,
                     unread_units: rest.u32()?,
@@ -2443,6 +2446,7 @@ mod field_by_field {
         let (read_defects, served) = (take_u64(r)?, take_u64(r)?);
         let absent_pairs = take_u64(r)?;
         let disputed = [r.take()?, r.take()?].map(u16::from_be_bytes);
+        let expired = r.u32()?;
         let retention = match retention {
             Some(kept) => {
                 let [disputed_units, disputed_blocks] =
@@ -2450,10 +2454,11 @@ mod field_by_field {
                 Some(Retention {
                     disputed_units,
                     disputed_blocks,
+                    expired: (expired != u32::MAX).then_some(expired),
                     ..kept
                 })
             }
-            None if disputed == [0, 0] => None,
+            None if disputed == [0, 0] && expired == 0 => None,
             None => return Err(ReportError::Flag),
         };
         Ok(VolumeEntry {
@@ -3932,6 +3937,7 @@ fn largest(at: usize) -> VolumeEntry {
             first_damage: Some(Damage::Content),
             installed: u64::MAX,
             omitted: u64::MAX,
+            expired: Some(EXPIRED_MOST),
             held_units: u64::MAX,
             failed_units: u32::MAX,
             unread_units: u32::MAX,
@@ -5750,6 +5756,7 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
         first_damage: None,
         installed: 0,
         omitted: 0,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -5889,6 +5896,7 @@ pub(crate) fn undamaged(omitted: u64) -> Retention {
         first_damage: None,
         installed: 0,
         omitted,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -6203,40 +6211,65 @@ fn a_sealed_schema_8_report_refuses_by_schema() {
 }
 
 #[test]
-fn an_account_s_two_disputed_counts_stand_in_the_entry_s_last_four_bytes_and_65_535_reads_unknown()
-{
-    let entry = |units, blocks| VolumeEntry {
+fn an_account_s_disputed_and_expired_counts_stand_in_the_entry_s_last_eight_bytes_and_the_largest_value_reads_unknown()
+ {
+    let entry = |units, blocks, expired| VolumeEntry {
         retention: Some(Retention {
             first_damage: Some(Damage::Unread),
             unread_units: 70_000,
             suffix_unread: 70_000,
             disputed_units: units,
             disputed_blocks: blocks,
+            expired,
             ..undamaged(0)
         }),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     let rows = [
-        (Some(0), Some(0), [0, 0, 0, 0]),
-        (Some(2), Some(0x0103), [0, 2, 1, 3]),
-        (Some(65_534), None, [0xFF, 0xFE, 0xFF, 0xFF]),
-        (None, Some(7), [0xFF, 0xFF, 0, 7]),
+        (Some(0), Some(0), Some(0), [0, 0, 0, 0, 0, 0, 0, 0]),
+        (
+            Some(2),
+            Some(0x0103),
+            Some(0x0405_0607),
+            [0, 2, 1, 3, 4, 5, 6, 7],
+        ),
+        (
+            Some(65_534),
+            None,
+            None,
+            [0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+        ),
+        (
+            None,
+            Some(7),
+            Some(4_294_967_294),
+            [0xFF, 0xFF, 0, 7, 0xFF, 0xFF, 0xFF, 0xFE],
+        ),
     ];
-    for (units, blocks, last) in rows {
-        let bytes = entry(units, blocks).encode().unwrap();
-        assert_eq!(bytes[ENTRY_LEN - 4..], last, "{units:?} {blocks:?}");
-        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry(units, blocks)));
+    for (units, blocks, expired, last) in rows {
+        let entry = entry(units, blocks, expired);
+        let bytes = entry.encode().unwrap();
+        assert_eq!(
+            bytes[ENTRY_LEN - 8..],
+            last,
+            "{units:?} {blocks:?} {expired:?}"
+        );
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry));
     }
-    let over = entry(Some(u16::MAX), Some(u16::MAX)).encode().unwrap();
-    assert_eq!(over[ENTRY_LEN - 4..], [0xFF, 0xFE, 0xFF, 0xFE]);
+    let over = entry(Some(u16::MAX), Some(u16::MAX), Some(u32::MAX));
+    let bytes = over.encode().unwrap();
     assert_eq!(
-        VolumeEntry::decode(&over),
-        Ok(entry(Some(65_534), Some(65_534)))
+        bytes[ENTRY_LEN - 8..],
+        [0xFF, 0xFE, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFE]
+    );
+    assert_eq!(
+        VolumeEntry::decode(&bytes),
+        Ok(entry(Some(65_534), Some(65_534), Some(4_294_967_294)))
     );
     let plain = bare("vol-0a", RecordedRole::Owner);
     let bytes = plain.encode().unwrap();
-    assert_eq!(bytes[ENTRY_LEN - 4..], [0; 4]);
-    for at in ENTRY_LEN - 4..ENTRY_LEN {
+    assert_eq!(bytes[ENTRY_LEN - 8..], [0; 8]);
+    for at in ENTRY_LEN - 8..ENTRY_LEN {
         let mut edited = bytes;
         edited[at] = 1;
         assert_eq!(
@@ -6252,11 +6285,20 @@ fn answer_bases() -> Vec<VolumeEntry> {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
     let run = crate::host::link::tests::run(7);
     let restart = crate::host::agent::tests::held_final(&read, run).entry;
+    let distinct = distinct();
+    let checked = Recovery {
+        check: Some(CHECKS[0]),
+        ..distinct.recovery
+    };
     let mut bases = vec![
         serving,
         standby_unavailable().1[0],
         replacement_restarting().1[0],
-        distinct(),
+        distinct,
+        VolumeEntry {
+            recovery: checked,
+            ..distinct
+        },
         largest(0),
         restart.expect("the held restart's entry"),
         held_unloadable(&serving),
@@ -6287,6 +6329,20 @@ fn answers() -> (String, [usize; 3]) {
             }
         }
     }
+    let (state, entries) = owner_serving();
+    let sealed = sealed(5, &state, &entries);
+    let body = &sealed[..sealed.len() - TAG_LEN];
+    for at in 0..HEADER_LEN + HOST_LEN {
+        for bit in 0..8 {
+            let mut edited = body.to_vec();
+            edited[at] ^= 1 << bit;
+            let answer = match decode_body(&edited) {
+                Ok(report) => view(&report).to_string(),
+                Err(refusal) => format!("{refusal:?}"),
+            };
+            hash.update(format!("host {at} {bit} {answer}\n"));
+        }
+    }
     let sum = hash.finalize();
     let digest = sum.iter().map(|byte| format!("{byte:02x}"));
     (digest.collect(), counts)
@@ -6295,7 +6351,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     9,
     10,
-    "7ad1c23123fa95efbe989cde11ff6ea3015d5fc253986d4340b81ae53e68cb7c",
+    "ee2ecb1413bfccaf9243f6219c839a7256bc581a4eae5935085dcf6947006e63",
 );
 
 #[test]

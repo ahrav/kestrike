@@ -246,6 +246,7 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
         first_damage: None,
         installed: 12,
         omitted: 0,
+        expired: Some(0),
         held_units: 48,
         failed_units: 0,
         unread_units: 0,

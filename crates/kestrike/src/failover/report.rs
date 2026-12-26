@@ -176,8 +176,9 @@ const AUTHORITY_LEN: usize =
 /// saturated windows, the attach gauge, four flagged store outcome counts, the two coverage gauges, the
 /// invalidation gauge, the flagged read-defect, served and absent-pair counts and the two 2-byte disputed counts.
 const RECOVERY_LEN: usize =
-    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9 + 4;
+    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9 + 8;
 const DISPUTED_MOST: u16 = u16::MAX - 1;
+const EXPIRED_MOST: u32 = u32::MAX - 1;
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
@@ -203,7 +204,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 522 && HOST_LEN == 246 && MAX_LEN == 67_142);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 526 && HOST_LEN == 246 && MAX_LEN == 67_654);
 const _: () =
     assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
@@ -810,6 +811,8 @@ pub struct Retention {
     /// Entries installed at the commit, and entries the conversion omitted.
     pub installed: u64,
     pub omitted: u64,
+    /// Entries the conversion skipped as finally expired; `None` is an unknown count.
+    pub expired: Option<u32>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
     /// Slot units that failed a check, and slot units the device could not read.
@@ -1784,6 +1787,8 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
         let known = count.map_or(u16::MAX, |count| count.min(DISPUTED_MOST));
         w.put(known.to_be_bytes());
     }
+    let expired = e.retention.map_or(Some(0), |kept| kept.expired);
+    w.u32(expired.map_or(u32::MAX, |count| count.min(EXPIRED_MOST)));
     debug_assert!(w.at == ENTRY_LEN, "the fields cover the entry");
 }
 
@@ -2340,12 +2345,14 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.served = f.count()?;
     out.absent_pairs = f.count()?;
     let disputed = [f.bytes(), f.bytes()].map(u16::from_be_bytes);
+    let expired = f.u32();
     match out.retention.as_mut() {
         Some(kept) => {
             [kept.disputed_units, kept.disputed_blocks] =
                 disputed.map(|count| (count != u16::MAX).then_some(count));
+            kept.expired = (expired != u32::MAX).then_some(expired);
         }
-        None => flag(disputed == [0, 0])?,
+        None => flag(disputed == [0, 0] && expired == 0)?,
     }
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
@@ -2375,6 +2382,7 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
         first_damage,
         installed,
         omitted,
+        expired: None,
         held_units,
         failed_units,
         unread_units,
