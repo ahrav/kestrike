@@ -14,15 +14,29 @@ use super::tenure::{Adapter, tenure};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::Pair;
+use crate::failover::fresh::tests::own;
 use crate::host::Exit;
-use crate::soak::{FAULT, Fault};
+use crate::soak::{FAULT, Fault, STORE_DIR};
 use crate::storage::device::sim::SimDisk;
-use crate::storage::gate_fixture::{Control, Reserving, registry, reserving_as};
+use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, ReservationLimits};
 
 /// The simulated rig's driver behind a double that adds reservation commands, which the simulated device has none of.
-struct Doubled(Control);
+struct Doubled {
+    control: Control,
+    pair: Pair,
+    /// Whether the double takes its rig for the records' volume. The simulated medium has none of its own.
+    bound: bool,
+}
+
+fn doubled() -> Doubled {
+    Doubled {
+        control: registry(),
+        pair: own(),
+        bound: true,
+    }
+}
 
 /// The limits that the double advertises, in microseconds of the turn clock. The timeouts are half the authority's
 /// window: the double's device ends a command at the owner's next turn, so a deadline passes only while a loaded host
@@ -43,27 +57,45 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
     }
 
     fn pair(&self) -> Pair {
-        crate::failover::fresh::tests::own()
+        self.pair
     }
 
     fn unproven(&self, rig: &Sim<'a>) -> bool {
         rig.contained > 0
     }
 
-    /// The simulated rig's medium has no volume of its own to hold to the records.
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
-        Ok(())
+        let refused = || "another volume than the records bind".to_owned();
+        self.bound.then_some(()).ok_or_else(refused)
     }
 
     fn wrap(&self, disk: Capped<SimDisk>) -> Capped<Reserving> {
         let bytes = disk.geometry().capacity;
-        let doubled = reserving_as(disk.into_inner(), &self.0, self.pair(), 1);
+        let doubled = reserving_as(disk.into_inner(), &self.control, self.pair, 1);
         capped(doubled.with_limits(limits()), bytes)
     }
 
     fn unwrap(&self, disk: Capped<Reserving>) -> Capped<SimDisk> {
         let bytes = disk.geometry().capacity;
         capped(disk.into_inner().into_disk(), bytes)
+    }
+}
+
+/// The bound of a case whose tenure does not end as the case expects, behind its first serving turn.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
+fn shape() -> Shape {
+    Shape {
+        bytes: 64 << 20,
+        keys: 24,
+        classes: vec![Class {
+            metadata: 48,
+            body: 241_011,
+        }],
+        concurrency: 8,
+        record: Some(Record::parse(RECORD.as_bytes()).unwrap()),
+        cpus: None,
     }
 }
 
@@ -77,19 +109,8 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 /// Publish writes the shard record through that client, which the lane alone holds.
 #[test]
 fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the_owner_s_thread() {
-    const WAIT: Duration = Duration::from_secs(30);
     let setup = owner_setup();
-    let shape = Shape {
-        bytes: 64 << 20,
-        keys: 24,
-        classes: vec![Class {
-            metadata: 48,
-            body: 241_011,
-        }],
-        concurrency: 8,
-        record: Some(Record::parse(RECORD.as_bytes()).unwrap()),
-        cpus: None,
-    };
+    let shape = shape();
     let plan = Plan::new(&shape, 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &shape);
@@ -97,7 +118,7 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     let (mut named, mut captures, mut serving) = (Vec::new(), None, None);
     let ended = tenure(
         &mut rig,
-        &Doubled(registry()),
+        &doubled(),
         (&plan, owner_records(&setup)),
         &stop,
         |turn| {
@@ -137,4 +158,75 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
         "the owner's thread ran a write of the serving tenure's store client"
     );
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+}
+
+/// A layout of three checkpoint slots, the least count, takes three passes, since each pass writes a slot of its own and
+/// none is freed. The fourth start finds no slot and is the tenure's one refused start. The tenure ends there as a
+/// fault, behind its driver's stop, where nobody asked it to stop.
+#[test]
+fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, 24, 3).unwrap();
+    assert_eq!(plan.layout.slots, 3);
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    let stop = AtomicBool::new(false);
+    let (mut refused, mut serving) = (None, None);
+    let ended = tenure(
+        &mut rig,
+        &doubled(),
+        (&plan, owner_records(&setup)),
+        &stop,
+        |turn| {
+            refused = turn.captures.refused;
+            if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
+                stop.store(true, Ordering::Release);
+            }
+        },
+    );
+    let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
+    assert_eq!((ended, refused), (Ok(spent), Some(1)));
+    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+}
+
+/// What each check of the tenure refuses is refused ahead of the first write and of the driver: another pair in the
+/// adapter, a rig of another volume, a plan of 64 MiB over a cap of 32 MiB, and an earlier driver left with the rig,
+/// whose cut alone reads unproven. None of them makes a store. A store that stands refuses the tenure too, also one that
+/// holds its watermark log alone, as the open of its client leaves it.
+#[test]
+fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    let stop = AtomicBool::new(true);
+    let mut refused = |doubled: Doubled, (cap, contained): (u64, u32), named: &str| {
+        (rig.cap, rig.contained) = (Some(cap), contained);
+        let records = owner_records(&setup);
+        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, |_| {});
+        let cut = ended.expect_err(named);
+        assert!(cut.what.starts_with(named), "{cut:?}");
+        assert_eq!(cut.unproven, contained > 0, "{cut:?}");
+        let left = (rig.stops, rig.contained, rig.attached());
+        assert_eq!(left, (0, contained, false), "{cut:?}");
+    };
+    let (store, whole) = (setup.lock.state_dir().join(STORE_DIR), (64 << 20, 0));
+    let paired = Doubled {
+        pair: foreign(),
+        ..doubled()
+    };
+    let unbound = Doubled {
+        bound: false,
+        ..doubled()
+    };
+    refused(paired, whole, "the local record: ");
+    refused(unbound, whole, "another volume");
+    refused(doubled(), (32 << 20, 0), "bytes: ");
+    refused(doubled(), (64 << 20, 1), "the rig holds an earlier driver");
+    assert!(!store.exists(), "a refused tenure made a store");
+    drop(crate::soak::gated_client(&setup.lock).unwrap());
+    assert!(store.exists());
+    refused(doubled(), whole, "store: ");
 }

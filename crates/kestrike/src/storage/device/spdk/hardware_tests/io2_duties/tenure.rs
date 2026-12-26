@@ -12,11 +12,11 @@
 //!   timed on this tenure carries that wait, which a shipped build does not have.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
-//!   adapter's pair in the host-local record, a cap that takes the plan, and a state directory whose store no
-//!   retirement marker names.
-//! - SEED-ONCE: the tenure creates the shard and the volume record, and refuses a store that holds either ahead of its
-//!   first write. Every tenure therefore starts fresh and opens cold. The caller hands it a store that no other client
-//!   holds.
+//!   adapter's pair in the host-local record, a cap that takes the plan, and a state directory with no store in it.
+//! - SEED-ONCE: the tenure makes the store's directory, its watermark log, its shard and its volume record. A state
+//!   directory that holds a store refuses it, whatever that store holds, so every tenure starts fresh and opens cold.
+//!   The file store's own locks keep other clients out. A process that takes neither of them can put a log into the new
+//!   directory between the open's look and its first write, and the open replaces it.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
@@ -31,6 +31,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::num::NonZeroU16;
 use std::sync::atomic::AtomicBool;
 
@@ -60,11 +61,12 @@ use crate::host::serve::{Attachment, Custody, Endpoint, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, PacketPool, owner_tests};
+use crate::soak::STORE_DIR;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
     ServingClock, SpdkAttachError, contain,
@@ -213,8 +215,8 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
-/// Checks of the calling thread, of `rig` and of `local`, ahead of the tenure's first write and of its driver. The last
-/// one removes a retirement marker that names no store, as each draw of the soak's store does.
+/// Checks of the calling thread, of `rig` and of `local`, ahead of the tenure's first write and of its driver. The
+/// read of the retirement marker removes one that names no store, as each draw of the soak's store does.
 ///
 /// # Errors
 ///
@@ -245,9 +247,16 @@ where
             "bytes: the plan's {bytes} pass the rig's cap of {cap}"
         )));
     }
-    match condemned_at_draw(&local.lock.directory().anchored())? {
-        true => Err(Cut::new(MARKED)),
-        false => Ok(()),
+    let state = local.lock.directory().anchored();
+    if condemned_at_draw(&state)? {
+        return Err(Cut::new(MARKED));
+    }
+    let store = std::fs::symlink_metadata(state.join(STORE_DIR)).map(drop);
+    match store.map_err(|error| error.kind()) {
+        Err(ErrorKind::NotFound) => Ok(()),
+        stands => Err(Cut::new(format!(
+            "store: the state directory's {STORE_DIR} reads {stands:?}"
+        ))),
     }
 }
 
@@ -257,30 +266,14 @@ fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Re
     Err(Cut::unproven(what))
 }
 
-/// Creates the shard and the volume record of a tenure's start, and returns the reach the shard record states. A store
-/// that holds either is refused with no write to it. The tenure acknowledges no invalidation, so it writes no coverage
-/// entry, and one page suffices for any population: each page more is one more fence write at the open. The page's cap
-/// takes the intervals of one key.
-///
-/// # Errors
-///
-/// The cut names the record that stands or the store's refusal. A refused create leaves what the ones ahead of it
-/// wrote: the page, then the shard.
+/// Creates the shard and the volume record of a tenure's start, and returns the reach the shard record states. The
+/// tenure acknowledges no invalidation, so it writes no coverage entry, and one page suffices for any population:
+/// each page more is one more fence write at the open. The page's cap takes the intervals of one key.
 fn seed<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     layout: Layout,
 ) -> Result<Reached, Cut> {
-    let (at_shard, at_volume) = (Key::Shard(shard), Key::Volume(holder.volume));
-    let stand = [
-        client.read::<ShardRecord>(at_shard).map(drop),
-        client.read::<VolumeRecord>(at_volume).map(drop),
-    ];
-    if stand != [Err(StoreError::Absent); 2] {
-        return Err(Cut::new(format!(
-            "store: no fresh one, its shard and volume read {stand:?}"
-        )));
-    }
     let page_cap = u32::try_from(page_len(INTERVALS)).expect("a page of a few entries");
     let record = ShardRecord {
         shard,
@@ -323,7 +316,7 @@ fn seed<S: Store, L: WatermarkLog>(
     let reached = Reached::of(&record, Execution::new([0; EXECUTION]));
     client
         .create_shard(record)
-        .and_then(|_| client.create(at_volume, volume))
+        .and_then(|_| client.create(Key::Volume(holder.volume), volume))
         .map(|_| reached)
         .map_err(|error| Cut::new(format!("store: {error:?}")))
 }
@@ -331,9 +324,9 @@ fn seed<S: Store, L: WatermarkLog>(
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
 /// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], and a
 /// bound of the plan's layout that the duties stand at ends it as one too, so a tenure that ran its passes to its stop
-/// is one that returns [`Exit::Stopped`]. The store is the soak's file store under the state directory that `local`'s
-/// lock holds, whose client the lane thread can own. No client reaches the owner: the tenure drops the peer's end of
-/// its link.
+/// is one that returns [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state
+/// directory that `local`'s lock holds, and the lane thread can own its client. No client reaches the owner: the tenure
+/// drops the peer's end of its link.
 ///
 /// Each serving turn calls `watch` behind the duties' turn, on this thread. `watch` does bounded work and never waits,
 /// as [`serve`](crate::host::serve) asks of its hook: the owner takes no turn and reads no stop meanwhile.
@@ -342,8 +335,8 @@ fn seed<S: Store, L: WatermarkLog>(
 ///
 /// The cut names the refused step. The tenure makes no second try and no cold fallback, and a refused recovery or
 /// bring-up ends it with the cause in the cut. The cut reads unproven where the driver's stop failed, or where what the
-/// step held stays with the rig: an outstanding command table, or the volume or the owner of a refused bring-up. The
-/// seed is not rolled back, so a tenure that fails behind it leaves its records, and another try takes a fresh store.
+/// step held stays with the rig: an outstanding command table, or the volume or the owner of a refused bring-up. A
+/// tenure that fails behind the store's open leaves that store, and another try takes a state directory with none.
 pub(super) fn tenure<'a, R, W>(
     rig: &mut R,
     adapter: &W,
