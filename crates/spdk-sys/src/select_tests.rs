@@ -4645,6 +4645,32 @@ fn a_signal_of_the_shell_that_runs_record_ends_record_before_the_script_exits() 
     }
 }
 
+/// `script` gives the word a terminal, and `stty tostop` makes that terminal stop a background job at its
+/// first write.
+#[test]
+fn record_ends_on_a_terminal_that_stops_a_background_job_at_its_first_write() {
+    let tree = Tree::new("record-tostop");
+    let root = &tree.0;
+    let (stub, _) = recording(root, "TTOU");
+    let word = r#"stty tostop && exec env --default-signal=TTOU bash "$STUB_SCRIPT" record "$STUB_PREFIX""#;
+    let mut under = bash(&stub);
+    under.args(["-c", r#"exec timeout 60 script -qec "$0" /dev/null"#, word]);
+    under.env("STUB_SCRIPT", script());
+    under.env("STUB_PREFIX", root.join("prefix"));
+    let recorded = under.stdin(std::process::Stdio::null()).output().unwrap();
+    let shown = String::from_utf8_lossy(&recorded.stdout);
+    if split_at_a_blank(root, &shown) {
+        return;
+    }
+    assert!(
+        shown.contains(", not this install's `Target: "),
+        "record wrote no refusal of the record's target line to the terminal: {shown}"
+    );
+    assert_eq!(recorded.status.code(), Some(1), "{shown}");
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
 /// `BASH_ENV` sets it as a shell-local variable.
 #[test]

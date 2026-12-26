@@ -4919,7 +4919,8 @@ the removal ends whole under the signals of a closing terminal.
 `install.sh record PREFIX` runs `record` as a background job of the same form, under the same
 traps. On HUP, INT or TERM the script stops that job's group as `build` stops its own, prints
 `install.sh: the signal NAME stops record` and exits with 129, 130 or 143, so `record` writes
-nothing behind the script's exit.
+nothing behind the script's exit. The word's shell ignores TTOU ahead of the job's start, so the
+job's writes pass on a terminal under `stty tostop`.
 
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
 PREFIX leads. The script makes a relative `TMPDIR`, `RUSTUP_HOME` and

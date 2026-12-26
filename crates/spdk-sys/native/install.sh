@@ -406,6 +406,9 @@ record_job() {
   local status=0
   group= stopped= starting= tree=
   stop_traps record
+  # `record` inherits the ignored TTOU, so its writes pass on a terminal under `stty tostop`, which stops a
+  # background job at a write.
+  trap "" TTOU
   earlier=${!-} starting=1
   set -m
   record "$1" &
