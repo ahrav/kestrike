@@ -908,7 +908,7 @@
   {"case": "a_committed_handoff_holds_a_moved_referral_until_the_gate_reads_held_with_moved",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "61"},
+   "equals": "62"},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],

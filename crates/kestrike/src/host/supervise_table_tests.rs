@@ -58,6 +58,7 @@ pub(super) enum Plant {
     /// Steps under the working terms whatever terms its policy holds.
     WorkingTerms,
     DropsTakeover,
+    HidesHold,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -147,6 +148,18 @@ impl Subject {
                 if label != Some(Ended::Takeover) {
                     (self.core.carry, self.core.ended) = (Carry::Unknown, label);
                 }
+                output
+            }
+            (
+                Some(Plant::HidesHold),
+                _,
+                Event::End {
+                    label: Some(Ended::Held),
+                    ..
+                },
+            ) if own && self.core.carry == Carry::Takeover => {
+                let output = self.core.step(event);
+                self.core.ended = Some(Ended::Takeover);
                 output
             }
             (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
@@ -848,7 +861,7 @@ fn carried(label: Option<Ended>) -> Carry {
 
 fn carry_rows() -> Vec<Row> {
     let (taken, changed) = (Some(Ended::Takeover), Some(Ended::RoleChanged));
-    let held = Some(Ended::Held);
+    let (held, fault) = (Some(Ended::Held), Some(Ended::Fault));
     let ran =
         |served, ended, carry, waited| carrying(core(running(served), 7, 0, ended), carry, waited);
     let backed = |streak, ended, carry, waited| {
@@ -875,7 +888,19 @@ fn carry_rows() -> Vec<Row> {
         row(
             "an end of another kind under a kept takeover hands the label on",
             rule,
+            (ran(false, taken, Carry::Takeover, false), ends(fault)),
+            (backed(1, taken, Carry::Takeover, false), wake(U)),
+        ),
+        row(
+            "a held end under a kept takeover carries its own label and leaves the takeover kept",
+            rule,
             (ran(false, taken, Carry::Takeover, false), ends(held)),
+            (backed(1, held, Carry::Takeover, false), wake(U)),
+        ),
+        row(
+            "an end of another kind behind a held end under a kept takeover hands the takeover on again",
+            rule,
+            (ran(false, held, Carry::Takeover, false), ends(fault)),
             (backed(1, taken, Carry::Takeover, false), wake(U)),
         ),
         row(
@@ -919,6 +944,12 @@ fn carry_rows() -> Vec<Row> {
             (CELL, Arm::Start),
             (backed(1, taken, Carry::Takeover, true), tick(U)),
             (begun(taken, Carry::Takeover), started(U, taken, true)),
+        ),
+        row(
+            "a start behind a held end under a kept takeover carries held and tells the run it is unsettled",
+            (CELL, Arm::Start),
+            (backed(1, held, Carry::Takeover, true), tick(U)),
+            (begun(held, Carry::Takeover), started(U, held, true)),
         ),
         row(
             "a start behind a takeover of unknown outcome tells the run it is unsettled",
@@ -1560,12 +1591,12 @@ fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
 
 #[test]
 fn control_a_core_that_drops_a_kept_takeover_fails_the_label_rule() {
-    let held = Some(Ended::Held);
+    let fault = Some(Ended::Fault);
     let script = [
         tick(3 * S),
         end(3 * S, 5 * S, Some(Ended::Takeover), None),
         tick(6 * S),
-        end(6 * S, 8 * S, held, None),
+        end(6 * S, 8 * S, fault, None),
         tick(10 * S),
     ];
     assert_eq!(
@@ -1578,4 +1609,36 @@ fn control_a_core_that_drops_a_kept_takeover_fails_the_label_rule() {
     let taken = Some(Ended::Takeover);
     assert_eq!(answers[2], Ok(started(6 * S, taken, true)));
     assert_eq!(answers[4], Ok(started(10 * S, taken, true)));
+}
+
+#[test]
+fn a_held_end_under_a_kept_takeover_labels_the_start_behind_it_and_the_takeover_labels_the_next() {
+    let (taken, held, fault) = (Some(Ended::Takeover), Some(Ended::Held), Some(Ended::Fault));
+    let opening = [
+        tick(3 * S),
+        end(3 * S, 5 * S, taken, None),
+        tick(6 * S),
+        end(6 * S, 8 * S, held, None),
+        tick(10 * S),
+    ];
+    for serves in [false, true] {
+        let mut run = Run::new(None, None);
+        let answers: Vec<_> = opening.iter().map(|event| run.step(*event)).collect();
+        assert_eq!(answers[2], Ok(started(6 * S, taken, true)));
+        assert_eq!(answers[4], Ok(started(10 * S, held, true)));
+        if serves {
+            assert_eq!(run.step(serving(10 * S)), Ok(None));
+        }
+        // Streak 3 backs off 4 s; an end behind `Phase::Serving` backs off 1 s.
+        let (at_us, next) = match serves {
+            false => (16 * S, started(16 * S, taken, true)),
+            true => (13 * S, started(13 * S, fault, false)),
+        };
+        assert_eq!(run.step(end(10 * S, 12 * S, fault, None)), Ok(wake(at_us)));
+        assert_eq!(run.step(tick(at_us)), Ok(next), "serves {serves}");
+    }
+    assert_eq!(
+        judged(Some(Plant::HidesHold), None, &opening),
+        Err(rules::LABEL)
+    );
 }

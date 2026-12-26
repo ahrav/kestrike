@@ -116,9 +116,10 @@ impl Model {
                     None if !self.sent && self.stood && !served => self.unknown = true,
                     _ => {}
                 }
-                self.ended = match self.sent {
-                    true => Some(Ended::Takeover),
-                    false => label,
+                self.ended = match label {
+                    Some(Ended::Held) => label,
+                    _ if self.sent => Some(Ended::Takeover),
+                    _ => label,
                 };
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {

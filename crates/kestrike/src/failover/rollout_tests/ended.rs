@@ -182,6 +182,30 @@ fn a_completed_lineage_recovery_counts_for_a_transfer_beside_role_changed_alone_
     }
 }
 
+#[test]
+fn a_held_report_between_two_takeover_reports_releases_nothing_and_the_takeover_halt_stands() {
+    let halted = Some(Reason::Takeover);
+    let labels = [Ended::Takeover, Ended::Held, Ended::Takeover];
+    let (seen, missed) = ([(halted, 1); 3], [(None, 1), (halted, 1)]);
+    for (first, expected) in [(0, &seen[..]), (1, &missed[..])] {
+        let (mut world, mut gate, action) = admitted();
+        let mut left = world.entries[&shard(1)];
+        left.role = None;
+        left.serving = Some(Serving::Withdrawn);
+        left.withdrawal = Some(Withdrawal::Planned);
+        left.exit = exit(action.id, ExitStatus::Exited);
+        left.recovery = Recovery::UNAVAILABLE;
+        leave(&mut world, left);
+        world.later(20);
+        for (label, expected) in labels[first..].iter().zip(expected) {
+            serve(&mut world, action.shard.2, Some(*label));
+            let read = read(&mut gate, &mut world);
+            assert_eq!(read, *expected, "from {first}: {label:?}");
+            world.later(1);
+        }
+    }
+}
+
 fn displaced(by_owner: bool, late: bool) -> (World, Gate, Action) {
     let (mut world, mut gate, action) = admitted();
     let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));

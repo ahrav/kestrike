@@ -117,7 +117,7 @@ mod verification {
         // The last child whose end the core took, whether its end came again while the next child ran, and
         // whether a start followed such an end, which the next child's own end stands between.
         let (mut ended, mut repeated, mut outlived) = (None, false, false);
-        let (mut kept, mut settled) = (false, false);
+        let (mut kept, mut held, mut settled) = (false, false, false);
         // Whether an exit answered the end that names the child a stop request was forwarded to.
         let mut stopped = false;
         for _ in 0..EVENTS {
@@ -175,6 +175,7 @@ mod verification {
                     behind |= published;
                     outlived |= repeated;
                     kept |= label == Some(Ended::Takeover) && core.carry() == Carry::Takeover;
+                    held |= label == Some(Ended::Held) && core.carry() == Carry::Takeover;
                     settled |= !unsettled;
                 }
                 Some(Output::Publish { .. }) => tries += 1,
@@ -210,6 +211,7 @@ mod verification {
         // A restart from a core that was built behind a last incarnation.
         kani::cover!(last.is_some() && starts == 2);
         kani::cover!(kept && starts == 3);
+        kani::cover!(held && core.ended() == Some(Ended::Takeover));
         kani::cover!(settled);
     }
 

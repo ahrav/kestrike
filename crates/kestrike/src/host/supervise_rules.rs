@@ -141,9 +141,9 @@ impl Judge {
                     None if !self.sent && self.stood && !self.served => self.unknown = true,
                     Some(_) | None => {}
                 }
-                self.label = match self.sent {
-                    true => Some(Ended::Takeover),
-                    false => label,
+                self.label = match (self.sent, label) {
+                    (true, Some(Ended::Held)) | (false, _) => label,
+                    (true, _) => Some(Ended::Takeover),
                 };
                 self.running = false;
                 self.ended_us = Some(now_us.max(self.started_us));

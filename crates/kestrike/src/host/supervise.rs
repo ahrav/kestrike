@@ -694,9 +694,9 @@ impl Core {
             (None, Carry::Settled) if self.waited && !served => Carry::Unknown,
             (_, carry) => carry,
         };
-        self.ended = match self.carry {
-            Carry::Takeover => Some(Ended::Takeover),
-            Carry::Settled | Carry::Unknown => label,
+        self.ended = match (self.carry, label) {
+            (Carry::Takeover, Some(Ended::Held)) | (Carry::Settled | Carry::Unknown, _) => label,
+            (Carry::Takeover, _) => Some(Ended::Takeover),
         };
         let until_us = now_us
             .max(started_us)
