@@ -1886,12 +1886,19 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
 
 /// The next `accept` on the listener bound to `path` fails with `ENOTSOCK` because its descriptor now refers to `/dev/null`.
 pub(super) fn unlistened(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
     let sockets = std::fs::read("/proc/net/unix").unwrap();
-    let sockets = String::from_utf8_lossy(&sockets);
-    let inode = (sockets.lines())
-        .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .find(|row| row.get(3) == Some(&"00010000") && row.get(7).map(Path::new) == Some(path))
-        .map(|row| format!("socket:[{}]", row[6]))
+    let inode = (sockets.split(|byte| *byte == b'\n'))
+        .map(|line| {
+            (line.split(u8::is_ascii_whitespace))
+                .filter(|field| !field.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .find(|row| {
+            row.get(3).copied() == Some(b"00010000".as_slice())
+                && row.get(7).copied() == Some(path.as_os_str().as_bytes())
+        })
+        .map(|row| format!("socket:[{}]", String::from_utf8_lossy(row[6])))
         .unwrap();
     let fd = (std::fs::read_dir("/proc/self/fd").unwrap())
         .filter_map(|entry| entry.ok())
@@ -1905,21 +1912,31 @@ pub(super) fn unlistened(path: &Path) {
 
 #[test]
 fn turn_returns_every_listener_error_but_an_empty_queue() {
-    use std::os::linux::net::SocketAddrExt;
     let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let mut held = Held(None, Vec::new());
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
     assert_eq!(turned, Ok(()), "an empty queue");
-    // `unlistened` reads `/proc/net/unix`, which lists the `0xff` byte of `beside` in the same table as the
-    // server's listener.
-    let mut beside = format!("kestrike-cell-{}-", std::process::id()).into_bytes();
-    beside.push(0xff);
-    let beside = std::os::unix::net::SocketAddr::from_abstract_name(&beside).unwrap();
-    let _beside = UnixListener::bind_addr(&beside).unwrap();
     unlistened(&scratch.path().join(SOCKET));
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
     assert_eq!(turned, Err(Some(libc::ENOTSOCK)));
+}
+
+#[test]
+fn unlistened_finds_a_listener_bound_at_a_path_outside_utf_8() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = state_scratch();
+    let path = scratch
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"\xff.sock"));
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    unlistened(&path);
+    let accepted = listener.accept().map(drop);
+    assert_eq!(
+        accepted.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTSOCK))
+    );
 }
 
 #[test]
