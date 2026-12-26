@@ -112,6 +112,7 @@ pub struct LibtestRoot {
     root: Root,
     directory: PathBuf,
     source: PathBuf,
+    krate: String,
     target: String,
     listed: String,
 }
@@ -134,7 +135,9 @@ impl LibtestRoot {
     }
 
     pub fn lane(&self) -> LaneRoot<'_> {
-        LaneRoot::new(&self.root.text, &self.directory, &self.source).with_siblings(&self.root)
+        LaneRoot::new(&self.root.text, &self.directory, &self.source)
+            .with_siblings(&self.root)
+            .of_package(&self.krate)
     }
 
     /// `listings` returns the target's `--list` and `--list --ignored` output, respectively.
@@ -244,6 +247,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         root: text,
         directory,
         source,
+        krate: krate.to_owned(),
         target: target.to_owned(),
         listed,
     })

@@ -13,7 +13,9 @@ use std::collections::HashMap;
 
 use super::records::{canonical, evidence_problem};
 use super::vocabulary::GATE_PROVENANCE;
-use crate::hit_gate::{self, Arm, Counts, Lane, ObligationIds, Position, Refusal, parse, schedule};
+use crate::hit_gate::{
+    self, Arm, Counts, Lane, ObligationIds, Position, Refusal, parse_unique, schedule,
+};
 use crate::json::{Object, Value};
 use crate::python;
 use crate::text::{Piece, Text, text};
@@ -146,13 +148,13 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 ///
 /// [`evidence_problem`] reads the referenced file once under the name `hit-gate campaign`. A
 /// problem of that read, and an absent reference, give an `inconclusive` result with that one
-/// reason and no bound run. The judgment takes the campaign [`parse`] reads from those bytes and
+/// reason and no bound run. The judgment takes the campaign [`parse_unique`] reads from those bytes and
 /// the reference's `sha256`, which [`evidence_problem`] found equal to their SHA-256. The result
 /// holds the receipt's `verdict`, empty `reasons`, `receipt_sha256` of the whole receipt by
 /// [`canonical`], `gate` with each name of [`GATE_PROVENANCE`] (null where the receipt lacks it)
 /// and each cell's `verdict` and `reasons`, and the receipt's `handoff` where it holds one. Where
 /// the binding finds reasons, [`demote`] appends them and sets `verdict`.
-/// [`parse`] refuses a campaign file nested past [`crate::json::MAX_DEPTH`] levels or holding an
+/// [`parse_unique`] refuses a campaign file nested past [`crate::json::MAX_DEPTH`] levels or holding an
 /// integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
 /// Read problems report the campaign path using [`Text::repr`], which preserves code points
@@ -178,7 +180,7 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// # Errors
 ///
 /// `hit_gate` propagates the read's faults, including a failure to close the campaign file, and
-/// any refusal or fault from [`parse`] or the judgment. It refuses a decided cell with no runs or
+/// any refusal or fault from [`parse_unique`] or the judgment. It refuses a decided cell with no runs or
 /// one whose run count differs from its schedule, and an interface role named `toolchain` or
 /// `dependencies`. `hit_gate` propagates a fault
 /// where the receipt, the manifest or `hosts` lacks a member the binding reads, and where a member
@@ -215,7 +217,7 @@ pub fn hit_gate(
 }
 
 /// `hit_gate_by` is [`hit_gate()`] with the gate's judgment as its last argument: it calls `judge`
-/// once after the evidence read succeeds, [`parse`] returns a campaign, and the reference supplies
+/// once after the evidence read succeeds, [`parse_unique`] returns a campaign, and the reference supplies
 /// `sha256` text. It passes the campaign to `judge` and binds the receipt `judge` returns.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hit_gate_by(
@@ -242,7 +244,7 @@ pub(super) fn hit_gate_by(
         Ok(data) => data,
         Err(problem) => return Ok(inconclusive(problem)),
     };
-    let campaign = parse(&data, &what)?;
+    let campaign = parse_unique(&data, &what)?;
     drop(data);
     let sha256 = match reference {
         Value::Object(named) => named.get("sha256"),

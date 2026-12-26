@@ -130,8 +130,8 @@ pub trait LocalRecords {
     /// Durably records that `record`'s binding and key incarnation are excluded from fresh persistence and from the
     /// restart local-record read. `record` is the one
     /// `persist` returned. When the exclusion cannot be recorded, the implementation removes the local record so that
-    /// restart refuses at its local-record step; `retain_refusal` returns the recording error, or `DurableWrite` with
-    /// the local record in place when that removal also fails.
+    /// restart refuses at its local-record step; `retain_refusal` returns the recording error, or `DurableWrite`
+    /// when that removal also fails.
     fn retain_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 

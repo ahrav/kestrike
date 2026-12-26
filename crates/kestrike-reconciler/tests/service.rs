@@ -1488,7 +1488,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(6));
+            assert_eq!(document["format"], json!(7));
             assert_eq!(
                 document["owed"],
                 json!(0),
