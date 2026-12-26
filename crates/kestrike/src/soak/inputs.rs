@@ -174,7 +174,7 @@ impl InForce {
             (NO_IOMMU, Taken::Switch(no_iommu)),
         ];
         inputs.extend(Input::ALL.into_iter().filter_map(|input| {
-            let value = bound(input.name())?.parse().ok()?;
+            let value = crate::bind::canonical_number(bound(input.name())?.as_bytes())?;
             Some((input.name(), Taken::Number(Given { value, given: true })))
         }));
         Self {

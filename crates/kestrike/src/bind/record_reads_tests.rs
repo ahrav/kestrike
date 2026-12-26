@@ -372,13 +372,13 @@ fn a_value_with_a_blank_or_a_control_character_prints_quoted() {
     let text = fs::read_to_string(&record).expect("the record is read");
     let odd = text.replace(
         &format!("instance={INSTANCE}\n"),
-        "instance=i-01 boot=x\r\u{1b}[2K\n",
+        "instance=i-01 boot x\r\u{1b}[2K\n",
     );
     assert_ne!(odd, text, "premise: the record holds the instance line");
     fs::write(&record, odd).expect("the record is written");
     let read = lines(&fixture, &whole, unread);
     assert!(
-        read[0].starts_with("record: instance=\"i-01 boot=x\\r\\u{1b}[2K\" boot="),
+        read[0].starts_with("record: instance=\"i-01 boot x\\r\\u{1b}[2K\" boot="),
         "{read:?}"
     );
     assert_eq!(

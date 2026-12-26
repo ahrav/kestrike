@@ -147,9 +147,8 @@ fn environment(name: &'static str) -> Result<String, OperatorInputError> {
 }
 
 pub(super) fn number(read: Read<'_>, input: Input) -> Result<u64, OperatorInputError> {
-    read(input.name())?
-        .parse::<u64>()
-        .map_err(|_| OperatorInputError::Invalid(input))
+    crate::bind::canonical_number(read(input.name())?.as_bytes())
+        .ok_or(OperatorInputError::Invalid(input))
 }
 
 pub(super) fn count(read: Read<'_>, input: Input) -> Result<u32, OperatorInputError> {

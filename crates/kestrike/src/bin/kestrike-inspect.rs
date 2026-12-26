@@ -159,10 +159,8 @@ mod clock_probe {
     }
 
     /// The decimal count `value` holds for the word `name`.
-    fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
-        value
-            .to_str()
-            .and_then(|text| text.parse().ok())
+    fn count<T: FromStr + ToString>(name: &str, value: &OsStr) -> Result<T, String> {
+        kestrike::bind::canonical_number(value.as_encoded_bytes())
             .ok_or_else(|| format!("{name} needs a decimal count"))
     }
 
@@ -976,19 +974,19 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
         };
         let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
+            "--image" => match image.replace(PathBuf::from(&value)) {
+                None => Ok(()),
+                Some(_) => Err(usage("--image is given twice")),
+            },
             "--range" => text().and_then(|text| {
-                match text
-                    .split_once(':')
-                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-                {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
+                match text.split_once(':').and_then(|(start, end)| {
+                    let offset = |text: &str| kestrike::bind::canonical_number(text.as_bytes());
+                    Some((offset(start)?, offset(end)?))
+                }) {
+                    Some(bounds) => match range.replace(bounds) {
+                        None => Ok(()),
+                        Some(_) => Err(usage("--range is given twice")),
+                    },
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
@@ -1987,6 +1985,54 @@ mod clock_probe_tests {
             (&["--no-wait-bound", "0"][..], "unknown argument 0"),
         ] {
             assert_eq!(parsed(more).err().as_deref(), Some(sentence), "{more:?}");
+        }
+    }
+
+    #[test]
+    fn each_count_takes_the_one_decimal_spelling_of_its_number() {
+        let parsed = |name: &str, value: &str| {
+            let mut settings = [
+                ("--scale", "utc-smeared"),
+                ("--read-attempts", "4"),
+                ("--bracket-limit-ns", "5"),
+                ("--max-uncertainty-ns", "6"),
+                ("--wait-ms", "7"),
+            ];
+            let given = settings.iter_mut().find(|(word, _)| *word == name);
+            given.expect("a word of the settings").1 = value;
+            let args = settings.iter().flat_map(|(word, value)| [*word, *value]);
+            words(args.map(OsString::from)).map(|words| match name {
+                "--read-attempts" => u64::from(words.read_attempts),
+                "--bracket-limit-ns" => words.bracket_limit_ns,
+                "--max-uncertainty-ns" => words.max_uncertainty_ns,
+                _ => words.wait_ms.expect("a bound"),
+            })
+        };
+        const U32: (&str, &str) = ("4294967295", "4294967296");
+        const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+        for (name, (greatest, above)) in [
+            ("--read-attempts", U32),
+            ("--bracket-limit-ns", U64),
+            ("--max-uncertainty-ns", U64),
+            ("--wait-ms", U64),
+        ] {
+            let refusal = format!("{name} needs a decimal count");
+            for value in ["+3", "003", "00", above] {
+                assert_eq!(parsed(name, value), Err(refusal.clone()), "{name} {value}");
+            }
+            assert_eq!(
+                parsed(name, greatest),
+                Ok(greatest.parse().unwrap()),
+                "{name}"
+            );
+            // `count` accepts "0"; `--max-uncertainty-ns` requires a positive width.
+            let zero = match name {
+                "--max-uncertainty-ns" => {
+                    Err("--max-uncertainty-ns needs a width above zero".to_owned())
+                }
+                _ => Ok(0),
+            };
+            assert_eq!(parsed(name, "0"), zero, "{name} 0");
         }
     }
 

@@ -45,6 +45,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::behind_open::Opened;
+use super::canonical_number;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
@@ -124,14 +125,6 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
         io::ErrorKind::InvalidInput,
         format!("the record name {name:?} ends in {suffix:?}, {reserved}"),
     ))
-}
-
-/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
-/// accepts the spelling.
-pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
-    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
-    (spelled && number.to_string().as_bytes() == digits).then_some(number)
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
@@ -909,6 +902,10 @@ fn parse<T: std::str::FromStr>(field: Field<'_>) -> Result<T, MappingsError> {
     given(field)?
         .parse()
         .map_err(|_| MappingsError::Format(field.0))
+}
+
+fn number<T: std::str::FromStr + ToString>(field: Field<'_>) -> Result<T, MappingsError> {
+    canonical_number(given(field)?.as_bytes()).ok_or(MappingsError::Format(field.0))
 }
 
 /// The field's value when `valid` accepts it; `Format` naming the field
@@ -1915,7 +1912,7 @@ impl Mappings {
                 .iter()
                 .position(|field| *field == key)
                 .ok_or(MappingsError::Format("key"))?;
-            if values[index].replace(value).is_some() {
+            if value.contains('=') || values[index].replace(value).is_some() {
                 return Err(MappingsError::Format(keys[index]));
             }
         }
@@ -1936,9 +1933,9 @@ impl Mappings {
             Some(NvmeBinding {
                 volume: owned(volume)?,
                 bdf: checked(bdf, canonical_bdf)?,
-                nsid: parse(nsid)?,
-                sector_size: parse(sector_size)?,
-                capacity: parse(capacity)?,
+                nsid: number(nsid)?,
+                sector_size: number(sector_size)?,
+                capacity: number(capacity)?,
                 original_driver: checked(original_driver, driver_name)?,
                 original_override: optional(original_override)?,
                 kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
@@ -1986,7 +1983,7 @@ impl Mappings {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;
-            let mtu = parse::<NonZeroU32>(mtu)?;
+            let mtu = number::<NonZeroU32>(mtu)?;
             let up = match given(up)? {
                 "1" => true,
                 "0" => false,
@@ -2006,8 +2003,8 @@ impl Mappings {
                         .ok_or(MappingsError::Format(ipv4.0))?,
                     subnet: owned(subnet)?,
                     cidr,
-                    device_number: parse(device_number)?,
-                    network_card: parse(network_card)?,
+                    device_number: number(device_number)?,
+                    network_card: number(network_card)?,
                     netdev: owned(netdev)?,
                     bdf: checked(bdf, canonical_bdf)?,
                 },
