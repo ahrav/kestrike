@@ -1002,6 +1002,8 @@ pub struct Serving {
     pub capture: Option<(CaptureConfig, EngineBudget)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`). A roll starts only under a capture policy, so
     /// without `capture` this cap ends no tenure.
+    ///
+    /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
     pub roll: Option<(Deadline, u64)>,
     /// The key planned requests are sealed under and the cap of each requested exit (`Duties::requesting`). A
     /// request drains only under a capture policy: without `capture` an accepted request resumes before any

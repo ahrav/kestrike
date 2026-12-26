@@ -4,6 +4,17 @@
 //! Invariants:
 //!
 //! - ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`
+//!   with a roll cap and `roll_due` set, once `now >= roll.start_at`. [`Duties::roll_starts`] tests these conditions
+//!   and the following ones over the shard record of the latest view:
+//!   - the view read the volume record, and the shard record names the tenure;
+//!   - the record names a standby or has `Instance` or `Attached` reach (`standby_met`, W5);
+//!   - the record leaves room in `E` and `g` for the restart's bump, and in `E` for one attempt behind it;
+//!   - the record shows the tenure's own suffix, or BOUND-CUT ROLL or CLOSED-LOG ROLL holds;
+//!   - the duties' read names the record's checkpoint and cut, and `settling` is `None`;
+//!   - when `record.standby` is `None`, `open_from` holds a start time, `now` has reached the deadline
+//!     `open_from + least_us` capped at `u64::MAX`, and the duties hold a composition ([`Duties::composing`]).
+//!
+//!   Until the roll starts, the tenure keeps serving hits and its log refuses mutations at its bound.
 //! - BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the
 //!   record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff
 //!   due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy
@@ -211,6 +222,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// start, and one whose step fails before the withdrawal, reopens admission in the same tenure and starts again
     /// one view period later. A roll starts only for duties built through [`Duties::capturing`]. A later call sets the
     /// cap of the next roll and keeps the tenure's ledger, its request intake and any running exit.
+    ///
+    /// When `record.standby` is `None`, a roll requires `open_from` to contain a start time and `now` to reach the
+    /// microsecond deadline `open_from + least_us`, capped at `u64::MAX`.
     ///
     /// The duties hold a mutation-stopping Publish outcome while a published fill's first PUT RESULT waits in the
     /// reply rings, and a clock reading at or past the exit's deadline resumes the tenure in place
@@ -582,10 +596,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
-    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, the named standby, the volume
-    /// record read, the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time
-    /// `now >= roll.start_at`, the room in `E` and `g`, the open at `Opened`, the idle pass, the authority's state,
-    /// and the record's suffixes.
+    /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, W5 of the planned machine
+    /// (`named`), the open's age (`aged`), the composition of the next start (`composed`), the volume record read,
+    /// the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time `now >= roll.start_at`,
+    /// the room in `E` and `g`, the attempt left behind the roll (`spared`), the open at `Opened`, the idle pass,
+    /// the authority's serving state, and the record's suffixes. A record that names a standby passes `aged` and
+    /// `composed`.
     pub(super) fn roll_starts<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         roll: &Roll,

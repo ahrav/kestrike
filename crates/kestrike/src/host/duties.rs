@@ -88,8 +88,9 @@
 //! steps go out while it runs. After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
-//! [`Duties::roll_due`]. Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure
-//! once a record read names a standby and the duties' read names that record's checkpoint and cut: stop fills,
+//! [`Duties::roll_due`]. At the bound, duties built through both [`Duties::capturing`] and [`Duties::rolling`] roll
+//! the tenure when a record read passes `standby_met` and the duties' read names that record's checkpoint and cut:
+//! stop fills,
 //! publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
 //! `Cause::Planned` and end with [`Rerun::Planned`]. Either placement condition suppresses the roll's Publish for the

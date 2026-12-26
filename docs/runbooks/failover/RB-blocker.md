@@ -1092,7 +1092,8 @@ its snapshot's void-after instant, a snapshot that a reader opened now refuses, 
 it can read untrusted for its life. An incarnation whose serving inputs hold a request intake and no
 composition ends ahead of its first store request (`Exit::Fault`
 `next start: a request intake with no composition`, `unserved`, module `host::incarnation`); duties that hold a
-roll cap and no composition roll at the tenure's bound with no check.
+roll cap and no composition roll at the tenure's bound with no check over a record that names a standby, and
+start no roll over a record that names none.
 
 The wait that the check takes as the next start's own is that start's own only where the start behind the
 composer opens its reader through `SegmentV2::open_waiting`, with the same segment path, marker path, scale,
