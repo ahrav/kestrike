@@ -761,6 +761,32 @@ fn a_holder_silent_for_two_intervals_loses_the_turn_and_takes_it_back_with_fewer
     assert_eq!(returned, (192..=200).collect::<Vec<u64>>());
 }
 
+/// A holder that refreshed the turn in a later interval than an asking owner's clock reads keeps it. The holder
+/// charges a block at tick 321, in the interval that opens at tick 320. A queued owner with more blocks left that
+/// offers a block at tick 319, a reading of the interval before, waits and is refused, since the pool's word stands
+/// ahead of that tick. At tick 447, the last of the interval behind the holder's, it still waits and is lent the
+/// block, the word standing far behind the clock; at tick 448, two intervals behind the holder's refresh, it takes
+/// the turn and its bucket holds the next block. A stale reading that took the distance between the two interval
+/// counts in one direction alone would hand the owner the turn at tick 319, where the holder's count reads as a
+/// distance of the stamp's whole range less one.
+#[test]
+fn a_holder_refreshed_in_a_later_interval_than_an_owner_s_clock_reads_keeps_the_turn() {
+    let pool: &'static HostPool = Box::leak(Box::new(HostPool::new()));
+    let mut owners = [(1u8, 10u64), (2, 500)].map(|(seat, blocks)| {
+        let mut share = IoShare::of(eighth(), RESERVE).unwrap();
+        share.join(pool);
+        share.queue(seat.try_into().unwrap(), blocks * RESERVE);
+        share
+    });
+    let [holder, asking] = &mut owners;
+    assert!(holder.admit(321, RESERVE, IoClass::Bulk) && holder.holds_turn());
+    assert!(!asking.admit(319, RESERVE, IoClass::Bulk));
+    assert!(asking.admit(447, RESERVE, IoClass::Bulk));
+    assert_eq!((asking.holds_turn(), asking.loans()), (false, RESERVE));
+    assert!(asking.admit(448, RESERVE, IoClass::Bulk));
+    assert_eq!((asking.holds_turn(), asking.loans()), (true, RESERVE));
+}
+
 /// Four owners queued in one pool, under random charges and tick steps whose demand is far above the host share and
 /// with a new load queued at random steps, stay within the bound HOST-POOL states: at every step the charges all
 /// owners made in the last interval, held or lent, sum to at most the host share plus the owners' capacities plus

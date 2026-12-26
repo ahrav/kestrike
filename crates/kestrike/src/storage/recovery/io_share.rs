@@ -73,31 +73,33 @@
 //! reached `u64::MAX` stays there and lends nothing more. Loans go to whichever owner asks first; the pool divides
 //! nothing between two borrowers outside its turn.
 //!
-//! HOST-TURN: a pool's second word is a turn, which the owners that load at one time take one after another, the
-//! one with the fewest bytes left first. That is the shortest-remaining-time rule of single-machine scheduling, which
+//! HOST-TURN: a pool's second word is a turn, which the owners that load at one time take one after another, the one
+//! with the fewest bytes left first. That is the shortest-remaining-time rule of single-machine scheduling, which
 //! gives the jobs on hand the least mean time to completion (Schrage, *A Proof of the Optimality of the Shortest
 //! Remaining Processing Time Discipline*, Operations Research 16(3), 1968). An owner queues with a seat, a number
-//! from 1 to 255 that no other owner of the pool holds, and the bytes of its load. A queued owner takes the turn at
-//! a bulk charge it offers while the word is zero, names a holder with more blocks left than the owner has, or names
-//! a holder that refreshed the word in neither the current interval nor the one before it; a holder refreshes the
-//! word at each bulk charge it makes. The holder's bulk charges are those of an owner outside the queue: its
-//! bucket's, and behind them a loan. A queued owner that waits charges no bucket. Its bulk charge is lent only
-//! where the pool's word stands at least the owner's largest bulk charge behind the clock, which a holder under
-//! demand at the host's rate never leaves and a holder that its device or its polls keep below that rate does. So
-//! the waiting owners' parts stand idle in the pool for the holder, which loads at the host's rate where an owner
-//! on its own part loads at `1 / owners` of it. What the holder leaves goes to whichever waiting owner asks first
-//! once the word stands that far behind, which is at most half the host's rate, since each such loan puts the word
-//! ahead of the clock again. Each bulk charge a queued owner makes comes off its bytes left, and a refund puts them
-//! back; at zero the owner leaves the queue and frees the turn it holds. Every charge the queue admits is one
-//! HOST-POOL admits for an owner outside the queue, so the host's bound stands whatever the turn's word reads, and
-//! a seat that two owners share costs the order and no byte of the bound. Suffix blocks and the charges of owners
-//! outside the queue are as HOST-POOL states them, a loan to an owner outside the queue included. With `n` owners
-//! that queue at one tick, each for `w` bytes under demand above the host's rate, the owners end their loads about
-//! when the host's rate has drained `w`, `2w`, up to `n * w` bytes, where on its own part, and in a pool without a
-//! turn, every owner ends about when that rate has drained `n * w`. The queue's last owner ends later than on its
-//! own part by the bulk charges the waiting owners' empty buckets would hold at the first tick, at the host's rate.
-//! Among loads of several lengths queued at one tick, the loads no longer than an owner's own sum to at most `n`
-//! times its own, so but for those charges an owner ends no later than on its own part.
+//! from 1 to 255 that no other owner of the pool holds, and the bytes of its load. A queued owner takes the turn at a
+//! bulk charge it offers while the word is zero, names a holder with more blocks left than the owner has, or names a
+//! holder that refreshed the word in neither the interval the owner's clock reads nor the one before it; a holder
+//! refreshes the word at each bulk charge it makes, and one whose refresh stands in a later interval than an asking
+//! owner's reading keeps the turn, since the owners of a pool read one clock each at its own poll. The holder's bulk
+//! charges are those of an owner outside the queue: its bucket's, and behind them a loan. A queued owner that waits
+//! charges no bucket. Its bulk charge is lent only where the pool's word stands at least the owner's largest bulk
+//! charge behind the clock, which a holder under demand at the host's rate never leaves and a holder that its device
+//! or its polls keep below that rate does. So the waiting owners' parts stand idle in the pool for the holder, which
+//! loads at the host's rate where an owner on its own part loads at `1 / owners` of it. What the holder leaves goes
+//! to whichever waiting owner asks first once the word stands that far behind, which is at most half the host's rate,
+//! since each such loan puts the word ahead of the clock again. Each bulk charge a queued owner makes comes off its
+//! bytes left, and a refund puts them back; at zero the owner leaves the queue and frees the turn it holds. Every
+//! charge the queue admits is one HOST-POOL admits for an owner outside the queue, so the host's bound stands
+//! whatever the turn's word reads, and a seat that two owners share costs the order and no byte of the bound. Suffix
+//! blocks and the charges of owners outside the queue are as HOST-POOL states them, a loan to an owner outside the
+//! queue included. With `n` owners that queue at one tick, each for `w` bytes under demand above the host's rate, the
+//! owners end their loads about when the host's rate has drained `w`, `2w`, up to `n * w` bytes, where on its own
+//! part, and in a pool without a turn, every owner ends about when that rate has drained `n * w`. The queue's last
+//! owner ends later than on its own part by the bulk charges the waiting owners' empty buckets would hold at the
+//! first tick, at the host's rate. Among loads of several lengths queued at one tick, the loads no longer than an
+//! owner's own sum to at most `n` times its own, so but for those charges an owner ends no later than on its own
+//! part.
 //!
 //! One `IoShare` exists per owner: its volume's attach builds it and moves it into the volume, and `IoShare` is a
 //! move-only type, so that volume holds the owner's single budget.
@@ -140,9 +142,12 @@ impl HostPool {
         blocks << (TURN_SEAT + TURN_STAMP) | stamp << TURN_SEAT | u64::from(seat)
     }
 
-    /// Whether the holder that wrote `word` refreshed it in neither whole interval `stamp` nor the one before it.
+    /// Whether the holder that wrote `word` refreshed it two whole intervals or more before whole interval `stamp`,
+    /// by less than half the stamp's range: in neither that interval nor the one before it. A word refreshed in a
+    /// later interval than `stamp`, which an owner's earlier reading of the clock meets, is fresh.
     fn turn_stale(word: u64, stamp: u64) -> bool {
-        (stamp.wrapping_sub(word >> TURN_SEAT) & ((1 << TURN_STAMP) - 1)) >= 2
+        let behind = stamp.wrapping_sub(word >> TURN_SEAT) & ((1 << TURN_STAMP) - 1);
+        (2..1 << (TURN_STAMP - 1)).contains(&behind)
     }
 
     /// Lends a charge of `span` word ticks at `now` to an owner that waits for the turn, and returns whether it did:
