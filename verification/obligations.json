@@ -311,7 +311,7 @@
       "job": "workspace",
       "tests": [
         "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer"
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
       ],
       "controls": [
         {
@@ -1170,7 +1170,7 @@
       "job": "workspace",
       "tests": [
         "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer"
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
       ],
       "controls": [
         {
