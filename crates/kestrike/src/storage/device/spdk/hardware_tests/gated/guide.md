@@ -1328,9 +1328,20 @@ runs the cache's single-reach sequences: it sends no reservation command, holds 
 enrollment, and opens its serving window by an acknowledged read of the shard record, which each view
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
 supply rows S1 and S2. The owner opens the disk with the cell's shape: 4 read commands, no read-ahead,
-16,384-byte buffers, a table depth of 8 and one metadata command. Its connector starts the rig's own
-driver, so the cache's own single-reach connect and admission, which take the host key and a signed
-assignment, run on no device in this exercise.
+16,384-byte buffers, a table depth of 8 and one metadata command.
+
+**The connect.** The owner's connector starts the rig's own driver, with the rig's cap and the writes
+record around it, so the cache's own single-reach connect and admission run on no device in this
+exercise. `admit_fresh` and `connect_single_fresh` take the host key and a signed assignment, which a
+cell lacks. `connect_single_restart` takes the local record, the shard record's reach and the mapped
+entry, which a cell has: the rig's driver stands in its place by this harness's choice. A start behind a
+kill therefore skips three things that the cache's restart attach does: the match of the local record
+with the mappings, the comparison of the entry inside the connect, and the authority that the attach
+installs on the driver.
+
+Two switches that only a test build sets stand under these cases. Supply row S4 is assumed for the kind
+(`assume_label`), so a shipped build attaches neither kind. `admit_single_reach_creates` opens the create
+of a single-reach shard record, which a shipped client refuses.
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
