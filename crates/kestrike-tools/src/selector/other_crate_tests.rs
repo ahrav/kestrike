@@ -591,6 +591,9 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "rust_lane_native::negative_control_a_digest_of_the_raw_bytes_is_refused_at_the_second_prefix",
     "rust_lane_native::two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record",
     "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",
+    "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
+    "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
+    "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
