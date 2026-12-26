@@ -82,17 +82,14 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in eleven files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express in ten files: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
-nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, the head form's answer in two
-cases of rule 5 (`cell/rules_tests.rs`), and the case of
-`cell/inputs_tests.rs` that holds `verification/measurement/targets/workload-ebs-full.json` to the input check,
-with the tape it makes: the case includes the file as it compiles, and the start tree receives no file of that
-directory.
+nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in two
+cases of rule 5 (`cell/rules_tests.rs`).
 The first item of the binding cases is the five block-device methods of the case
 kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
 start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
@@ -129,8 +126,7 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
 `cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, two in
 `cell/rules_tests.rs`, five in
-`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs`, `cell/merge_tests.rs` and
-`cell/inputs_tests.rs`, and none in any other
+`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
 `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in

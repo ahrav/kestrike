@@ -12,7 +12,7 @@ use crate::environ::Environ;
 use crate::git::{is_object_id, push_environ};
 use crate::text::{Text, words};
 
-use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
+use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
     destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
@@ -374,7 +374,7 @@ impl Plan {
 
     /// `guard` returns the chaos record guard's failures in order: each guarded tip's refused entries, then
     /// the refused records of the pushed commits, then each record read that holds what may be an AWS
-    /// account number, is not JSON or cannot be read.
+    /// account number, is not JSON or cannot be read, and each new record that holds a value of the host.
     ///
     /// # Errors
     ///
@@ -389,10 +389,10 @@ impl Plan {
             failures.extend(found);
             records.extend(held);
         }
-        let (found, held) = pushed_records(reads, &self.pushed)?;
-        failures.extend(found);
-        records.extend(held);
-        failures.extend(read_accounts(reads, &records)?);
+        let pushed = pushed_records(reads, &self.pushed)?;
+        failures.extend(pushed.failures);
+        records.extend(pushed.records);
+        failures.extend(read_records(reads, &records, &pushed.new)?);
         Ok(failures)
     }
 }

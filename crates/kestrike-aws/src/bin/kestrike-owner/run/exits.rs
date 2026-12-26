@@ -1,0 +1,190 @@
+//! The one table of the statuses `run` ends with, and the words of its command line.
+//!
+//! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
+//! starter reads and the text an operator reads cannot differ. An incarnation's exit maps to an end by its
+//! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
+//! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
+//! status, and the usage text says so in one line behind the table's.
+//!
+//! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
+//! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
+//! `main.rs`), and the table's words for 1 do not describe that end.
+
+use kestrike::failover::report::Ended as Label;
+use kestrike::host::Exit;
+
+/// How a `run` ended. An end's discriminant is its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum End {
+    /// The incarnation ended stopped, as a stop request ends a tenure or a park. A stop request inside a
+    /// bring-up ends that bring-up held ([`End::Held`]).
+    Stopped = 0,
+    /// The start ended short behind an accepted command line, configuration and key file, with no device left
+    /// in reach of memory and ahead of every open: ahead of its plan where the thread's permitted CPUs or its
+    /// own CPU do not read or it is permitted no second CPU; at its storage or its output streams; at its
+    /// thread's bind, its stop guard or the owner lock; at the mark's lay, a listed host whose boot id does
+    /// not read among them; at the mappings, the assignment, the store's client or the incarnation's inputs;
+    /// or at a bring-up that was refused with nothing in reach.
+    Failed = 1,
+    /// The command line, the configuration, the key file or a value the start is planned from is refused.
+    Refused = 2,
+    /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
+    Rerun = 3,
+    /// The sequence holds at the shard record's last known tenure, or the bring-up ended short of serving,
+    /// as on a stop request: a bring-up that ends short of `Live` with no flip and no foreign format ends
+    /// held, and the library withdraws a bring-up's storage on a stop request, which ends it so.
+    Held = 4,
+    /// A later tenure of the shard exists.
+    Deposed = 5,
+    /// The incarnation ended, or left its park, on a fault: a park that a failed turn clock's own stop ended
+    /// is left on the clock's fault.
+    Fault = 6,
+    /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
+    /// ran.
+    Waits = 7,
+    /// A line of the run was not written whole: the last line on standard error names the two handoffs'
+    /// tallies, and the line ahead of it the end.
+    Unwritten = 8,
+    /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
+    /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
+    /// that stood in no store call): the cycle ended, and the next start follows a reset.
+    Cycle = 9,
+    /// The admission of the boot's mark refused the start, with no memory of the dataplane taken and no
+    /// device touched: a mark of the running boot stands; a mark stands and the host's boot id was not read;
+    /// a mark of another boot stands and the host's boot id is malformed; the mark does not read or holds no
+    /// boot's id; or a mark of another boot was not removed. The run's line is the admission's refusal: it
+    /// says which refusal it is, and names the reboot where one is asked. The plan's storage, the engine's
+    /// memory, stands initialized ahead of the admission.
+    Marked = 10,
+}
+
+/// Each end with its status and the words the usage text gives it, in status order.
+pub(crate) const ENDS: [(End, u8, &str); 11] = [
+    (
+        End::Stopped,
+        End::Stopped.status(),
+        "the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside \
+         a bring-up ends it held, with status 4",
+    ),
+    (
+        End::Failed,
+        End::Failed.status(),
+        "the start ended short behind an accepted configuration and key file, with no device left in reach \
+         of memory: the run's line says where",
+    ),
+    (
+        End::Refused,
+        End::Refused.status(),
+        "the command line, the configuration, the key file or a value the start is planned from is refused",
+    ),
+    (
+        End::Rerun,
+        End::Rerun.status(),
+        "the incarnation ended, or left its park, for a cause the next one resolves from the records",
+    ),
+    (
+        End::Held,
+        End::Held.status(),
+        "the sequence holds at the shard record's last known tenure, or the bring-up ended short of \
+         serving, as on a stop request",
+    ),
+    (
+        End::Deposed,
+        End::Deposed.status(),
+        "a later tenure of the shard exists",
+    ),
+    (
+        End::Fault,
+        End::Fault.status(),
+        "the incarnation ended, or left its park, on a fault",
+    ),
+    (
+        End::Waits,
+        End::Waits.status(),
+        "the records name this host standby or in no role; this build runs no standby's wait, and no \
+         recovery ran",
+    ),
+    (
+        End::Unwritten,
+        End::Unwritten.status(),
+        "a line of the run was not written whole; the last line on standard error names the tallies of \
+         the two streams, and the line ahead of it the end",
+    ),
+    (
+        End::Cycle,
+        End::Cycle.status(),
+        "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
+         behind any panic the process contained; the next start follows a reset",
+    ),
+    (
+        End::Marked,
+        End::Marked.status(),
+        "the mark of the boot in the state directory refused the start, with no memory of the dataplane \
+         taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark \
+         cannot be read, told stale or removed; the run's line says which refusal it is, and names the \
+         reboot where one is asked",
+    ),
+];
+
+/// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
+/// start and behind an end by a signal, and the eight labels.
+pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
+    ("none", None),
+    ("stopped", Some(Label::Stopped)),
+    ("rerun", Some(Label::Rerun)),
+    ("held", Some(Label::Held)),
+    ("deposed", Some(Label::Deposed)),
+    ("retire", Some(Label::Retire)),
+    ("refused", Some(Label::Refused)),
+    ("retired", Some(Label::Retired)),
+    ("fault", Some(Label::Fault)),
+];
+
+impl End {
+    /// The end's status.
+    pub(crate) const fn status(self) -> u8 {
+        self as u8
+    }
+
+    /// The end of an incarnation whose one exit is `exit` and whose park, where one ran, ended `left`. An
+    /// exit that parks ends by its park's end. Where no park ran behind it, the incarnation lost its store
+    /// client: by its label that is a rerun, and the run's reading of its cycle ends such a run with the
+    /// cycle's status (`tenure::Cycle`). The stop behind such an exit was proven, since a `run` whose stop
+    /// stays unproven does not end.
+    pub(crate) fn of(exit: &Exit, left: Option<&Exit>) -> Self {
+        match (exit, left) {
+            (parked, Some(left)) if parked.parks() => Self::of(left, None),
+            (Exit::Stopped, _) => Self::Stopped,
+            (Exit::Held { .. }, _) => Self::Held,
+            (Exit::Deposed, _) => Self::Deposed,
+            (Exit::Fault(_), _) => Self::Fault,
+            (Exit::Rerun(_) | Exit::Retire(_) | Exit::Refused(_) | Exit::Retired, _) => Self::Rerun,
+        }
+    }
+}
+
+/// The word of [`LABELS`] that names `label`.
+pub(crate) fn word(label: Option<Label>) -> &'static str {
+    let listed = LABELS.iter().find(|(_, named)| *named == label);
+    listed.map_or("none", |(word, _)| word)
+}
+
+/// The usage text: the one command line, its words and each status of [`ENDS`].
+pub(crate) fn usage() -> String {
+    let labels: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
+    let mut usage = format!(
+        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n  \
+         N      the incarnation the starter assigns this run, a whole number above zero\n  \
+         LABEL  the label of the volume's last end: {}\nexit status:",
+        labels.join(", ")
+    );
+    for (_, status, words) in ENDS {
+        usage.push_str(&format!("\n  {status}  {words}"));
+    }
+    usage.push_str(
+        "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
+         custody and waits to be contained",
+    );
+    usage
+}

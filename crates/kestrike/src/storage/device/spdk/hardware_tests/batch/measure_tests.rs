@@ -388,7 +388,6 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
         cycle: 4,
         bytes: batch.shape.bytes,
         depth: batch.shape.values().table_depth,
-        budget: batch.shape.attach_budget(),
         unstopped: true,
         io: None,
         started: Vec::new(),

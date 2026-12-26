@@ -8,11 +8,11 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::EXPECTED;
 use super::identity::identity;
 use super::judgment::Failure;
 use super::judgment::{member_path, read_json};
 use super::report::{Derived, derive};
+use super::{RC11, SET_NAMES, Set};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, member};
@@ -29,21 +29,24 @@ const STREAM_FAILED: u8 = 120;
 const WORDS: [&str; 4] = ["options", "identity", "judge", "derive"];
 
 const HELP: &str = concat!(
-    "usage: judge-rc11 [-h] [--herd7 HERD7] [--libdir LIBDIR]\n",
-    "                  [--evidence EVIDENCE] [--revision REVISION]\n",
+    "usage: judge-rc11 [-h] [--set {rc11,aarch64}] [--herd7 HERD7]\n",
+    "                  [--libdir LIBDIR] [--evidence EVIDENCE]\n",
+    "                  [--revision REVISION]\n",
     "                  {options,identity,judge,derive}\n\n",
-    "Pin the herd7 RC11 installation and judge litmus outcomes.\n\n",
+    "Pin the herd7 installation and judge the litmus outcomes of one declared set.\n\n",
     "positional arguments:\n",
     "  {options,identity,judge,derive}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
+    "  --set {rc11,aarch64}  the set whose declaration, litmus files and\n",
+    "                        evidence the command reads (default: rc11)\n",
     "  --herd7 HERD7\n",
     "  --libdir LIBDIR\n",
     "  --evidence EVIDENCE\n",
     "  --revision REVISION\n",
 );
 
-const OPTIONS: [Opt; 6] = [
+const OPTIONS: [Opt; 7] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -51,6 +54,13 @@ const OPTIONS: [Opt; 6] = [
     Opt {
         names: &["command"],
         kind: Kind::Positional,
+    },
+    Opt {
+        names: &["--set"],
+        kind: Kind::Choice {
+            required: false,
+            choices: &SET_NAMES,
+        },
     },
     value(&["--herd7"]),
     value(&["--libdir"]),
@@ -109,8 +119,12 @@ pub(crate) fn command(
         }
     };
     let given = |name| values.get(name).unwrap_or_default();
+    let set = match values.get("--set") {
+        None => &RC11,
+        Some(name) => Set::named(name.as_bytes()).expect("parse refuses a set outside SET_NAMES"),
+    };
     match values.get("command").unwrap_or_default().as_bytes() {
-        b"options" => match options(top) {
+        b"options" => match options(top, set) {
             Ok(text) => printed(out, err, &text),
             Err(error @ (Error::Refusal(_) | Error::Key(_))) => refused(err, 2, &error.to_string()),
             Err(error) => refused(err, 1, &error.to_string()),
@@ -118,6 +132,7 @@ pub(crate) fn command(
         b"identity" => {
             match identity(
                 top,
+                set,
                 given("--herd7"),
                 given("--libdir"),
                 given("--evidence"),
@@ -132,6 +147,7 @@ pub(crate) fn command(
         }
         b"judge" => judge(
             top,
+            set,
             given("--evidence"),
             given("--revision"),
             environ,
@@ -140,6 +156,7 @@ pub(crate) fn command(
         ),
         b"derive" => derived(
             top,
+            set,
             given("--evidence"),
             given("--revision"),
             environ,
@@ -237,8 +254,8 @@ fn stored(spelled: Option<&OsStr>) -> Value {
 
 /// `options` gives each member of the declaration's `options` on a line, as Python's iteration gives
 /// the members: a string's characters, and an object's keys.
-fn options(top: &Path) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&mut super::reads::Reads::new(), &top.join(EXPECTED))?;
+fn options(top: &Path, set: &Set) -> Result<Vec<u8>, Error> {
+    let expected = read_json(&mut super::reads::Reads::new(), &top.join(set.expected))?;
     let options = member(&expected, "options")?;
     let listed = iterated(options)
         .ok_or_else(|| Error::Type("the declared options are no list".to_owned()))?;
@@ -268,6 +285,7 @@ fn options(top: &Path) -> Result<Vec<u8>, Error> {
 /// with sorted keys.
 fn judge(
     top: &Path,
+    set: &Set,
     evidence: &OsStr,
     revision: &OsStr,
     environ: &Environ,
@@ -288,7 +306,7 @@ fn judge(
         reason,
         report,
         mut receipt,
-    } = match derive(top, &directory, revision.as_ref(), true, environ) {
+    } = match derive(top, set, &directory, revision.as_ref(), true, environ) {
         Ok(derived) => derived,
         Err(failure @ Failure::Crash(_)) => return refused(err, 1, &failure.to_string()),
         Err(failure) => return refused(err, 2, &failure.to_string()),
@@ -332,6 +350,7 @@ fn pure_directory(evidence: &OsStr) -> PathBuf {
 
 fn derived(
     top: &Path,
+    set: &Set,
     evidence: &OsStr,
     revision: &OsStr,
     environ: &Environ,
@@ -341,6 +360,7 @@ fn derived(
     let revision = Text::from_os(revision);
     match derive(
         top,
+        set,
         &pure_directory(evidence),
         Some(&revision),
         false,

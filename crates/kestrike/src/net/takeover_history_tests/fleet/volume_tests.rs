@@ -213,6 +213,12 @@ fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nominatio
         })
         .collect();
     assert_eq!(stale, rounds, "each period is a `Stale` refusal");
+    // Each witness addressed in the run is the nomination one period was given, in send order: the fleet ran a
+    // refused period on each addressed witness and on no other.
+    let consumed: Vec<_> = (periods.iter())
+        .filter_map(|period| period.consumed.map(|consumed| consumed.nomination))
+        .collect();
+    assert_eq!(consumed, report.hosts.addressed_witnesses);
     let versions = history(&report, S3);
     let last = versions.last().unwrap();
     let named = report.hosts.addressed_witnesses.iter();
@@ -560,7 +566,7 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
             .next()
     };
     let ended = fenced(
-        &|step| matches!(step, Step::End { shard, host } if (shard.get(), host.get()) == (S3, H3)),
+        &|step| matches!(step, Step::End { shard, host, .. } if (shard.get(), host.get()) == (S3, H3)),
     );
     let detached = fenced(
         &|step| matches!(step, Step::Detach { shard, host } if (shard.get(), host.get()) == (S3, H3)),
@@ -809,14 +815,14 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
         .iter()
         .find(|(round, gauge)| *round >= recovered && *gauge == free);
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
+    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (held..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
-        "the status names DeviceFailureHold in one run from the successor's hold into the report period in which it \
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (mark..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
+        "the status names DeviceFailureHold in one run from the fence's mark into the report period in which it \
          recovers: the takeover fence ends H3's attach at H0's nomination, and H0's takeover commits and holds behind \
          the fence's mark: {runs:?} after H3's hold at {first} and H0's at {held}, recovered {recovered}, freed {freed}"
     );
-    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     assert!(
         first < mark && mark < held,
         "the fence's mark of H3 at {mark} stands between H3's hold at {first} and H0's at {held}"
@@ -1649,6 +1655,25 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let rule = "a replacement receipt's create made a second volume";
     let second = altered(&correlated, |r| r.volumes.made = 2);
     assert_eq!(second.rule(), Some(rule));
+    let doubled = altered(&correlated, |r| {
+        let first = r.volumes.provided[0].clone();
+        r.volumes.provided.push(first);
+    });
+    assert_eq!(doubled.rule(), Some(rule));
+    let retried = |r: &mut Report, made: usize| {
+        let at = r.volumes.lost[0] as usize - 1;
+        let receipt = r.evidence.receipts[at].as_mut().unwrap();
+        receipt.attempt = 2;
+        let volume = receipt.phase.volume().unwrap();
+        r.volumes.provided.push((receipt.token(), volume));
+        r.volumes.made = made;
+        r.evidence.replaced = vec![(1, made)];
+    };
+    let third = altered(&correlated, |r| retried(r, 3));
+    assert_eq!(third.rule(), Some(rule));
+    assert_eq!(altered(&correlated, |r| retried(r, 2)), Verdict::Pass);
+    let twice = altered(&correlated, |r| r.evidence.replaced = vec![(1, 2)]);
+    assert_eq!(twice, missing(hosts::FLIPS));
     let rule = "a create reached the provider before the operator released the correlated hold";
     let early = altered(&correlated, |r| r.volumes.calls_at_release = Some(1));
     assert_eq!(early.rule(), Some(rule));
@@ -2764,8 +2789,8 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .map(|row| (row.round, row.verdict))
         .collect();
     assert_eq!(records, [(across.round, refused)]);
-    // One flip moved s3, to the spare on the host the step recorded, and the displaced volume's stored record reads
-    // retired with that host's attach entry, which the step's write left there.
+    // The operator flips s3 to the spare. The step commits the standby's attach entry on the displaced volume before
+    // the operator retires that volume.
     assert_eq!(flips(&report, S3), 1);
     let versions = history(&report, S3);
     let (first, last) = (versions[0], versions[versions.len() - 1]);
@@ -2779,7 +2804,7 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .filter_map(|(_, versions)| versions.last())
         .map(|(_, held)| (held.state, held.live(across.host).is_some()))
         .collect::<Vec<_>>();
-    assert_eq!(displaced, [(VolumeState::Retired, true)]);
+    assert_eq!(displaced, [(VolumeState::Retired, false)]);
 }
 
 /// Controls of the standby-across-flip outcome, each over the passing report of root 1 with one field altered: a
@@ -2814,4 +2839,21 @@ fn a_witness_on_the_displaced_volume_fails_the_standby_across_flip_by_its_rule()
     let mut none = report.clone();
     none.recon.across = None;
     assert_eq!(hosts::expected(&none), Verdict::Unrun(hosts::SPARE_SERVED));
+}
+
+/// The standing stall history leaves the fleet's rerun arm off: the report of its script played with the switch
+/// set off by hand equals the standing history's, but for the mark a played script leaves on its alarm log
+/// (`AlarmLog::scripted`). A seeded fleet whose switch stood on would read another report on the standing side
+/// of the comparison, and a played script that differed from the scenario's on the other.
+#[test]
+fn the_standing_stall_history_reads_the_report_of_its_script_with_the_rerun_arm_off() {
+    let config = Config::stall(1);
+    let standing = passing(&config);
+    let script = Scenario::Stall.episodes(false);
+    let off = super::host_tests::played_rerunning(&config, script, None);
+    let mut off = off.expect("a run inside the limits");
+    assert!(off.alarm_log.scripted && !standing.alarm_log.scripted);
+    off.alarm_log.scripted = false;
+    assert_eq!(off, standing);
+    assert_eq!(off.digest(), standing.digest());
 }
