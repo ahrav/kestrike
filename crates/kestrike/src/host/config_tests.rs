@@ -573,9 +573,9 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
 /// does the widest value of the type for the endpoint, the ports, the principals and the three sizing values,
 /// which the loader holds to their type alone. The four periods load at the widest values `Periods::new` takes
-/// together, each stated here apart from the constants that constructor reads. One microsecond more of any of
-/// them, and the top of 64 bits, is that constructor's refusal: a read into a narrower width would refuse the
-/// second as a value outside its type.
+/// together, each stated here apart from the constants that constructor reads. One microsecond above each of
+/// them, and 4,294,967,296 above it, is that constructor's refusal: a read into 32 bits would refuse the second
+/// as a value outside its type, or cut it to the value that loads.
 #[test]
 fn each_number_is_read_into_the_whole_width_of_its_type() {
     const ABOVE_32_BITS: u64 = 1 << 32;
@@ -650,11 +650,11 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
     };
     assert_eq!(parse(&text), Ok(expected));
     for (key, widest, refusal) in WIDEST {
-        for above in [widest + 1, u64::MAX] {
-            let above = edited(&text, key, Some(&above.to_string()));
+        for above in [widest + 1, widest + ABOVE_32_BITS] {
+            let raised = edited(&text, key, Some(&above.to_string()));
             let refused =
-                matches!(parse(&above), Err(ConfigError::Periods(_, named)) if named == refusal);
-            assert!(refused, "{key} above {widest}");
+                matches!(parse(&raised), Err(ConfigError::Periods(_, named)) if named == refusal);
+            assert!(refused, "{key} at {above}");
         }
     }
 }
@@ -994,8 +994,8 @@ fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
     let text = with("state", state.to_str().unwrap());
     let named = scratch.file("owner.conf", text.as_bytes(), 0o600);
     // The case keeps one descriptor across the thread it spawns, of another file than the one the thread
-    // loads: a reader that went through the thread-group leader's table would find that file, or none, at
-    // the number of the descriptor the thread holds.
+    // loads: a reader that went through the thread-group leader's table would find another file, or none,
+    // at the number of the descriptor the thread holds.
     let kept = fs::File::open(scratch.file("kept", b"", 0o600)).unwrap();
     let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
     let held = identity(kept.metadata().unwrap());
