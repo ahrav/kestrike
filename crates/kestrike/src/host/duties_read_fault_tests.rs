@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
-use super::{Duties, Linked};
+use super::{Duties, Linked, Open};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
 use crate::host::incarnation::settle;
@@ -226,6 +226,8 @@ enum Gets {
     Plain,
     Settled,
     Cut(Option<u8>),
+    Refill(u8),
+    Owed(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -266,6 +268,7 @@ struct Ran {
     last: Option<u8>,
     early: Vec<(u8, Got)>,
     cut: Option<(bool, Option<bool>)>,
+    refill: Option<(Result<(), String>, bool)>,
 }
 
 struct ShortEnd {
@@ -485,9 +488,10 @@ fn live<'w>(
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
-    let waits = Cell::new(plan.gets == Gets::Settled);
+    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
+    let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
@@ -511,7 +515,7 @@ fn live<'w>(
                     }
                     asked = None;
                 }
-            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_)) {
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(_)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
@@ -540,8 +544,50 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
-            if plan.gets == Gets::Settled {
+            if matches!(plan.gets, Gets::Settled | Gets::Owed(_)) {
                 waits.set(owner.replacing());
+            }
+            if let Gets::Owed(turns) = plan.gets
+                && owner.replacing()
+            {
+                owed += 1;
+                ended.set(owed > turns);
+            }
+            let live = owner.readiness() == crate::storage::Readiness::Live;
+            if let Gets::Refill(n) = plan.gets
+                && !ended.get()
+                && live
+                && duties.open == Open::Opened
+            {
+                let key = object_key(n);
+                match refill {
+                    None => {
+                        let reserved = match refilling {
+                            Some(_) => Ok(()),
+                            None => crate::storage::owner_fixture::reserve(storage, &key, 4, 40)
+                                .map(|fill| refilling = Some((fill, 0))),
+                        };
+                        let filled = match reserved {
+                            Ok(()) => fill(owner, storage, &mut refilling, (n, &body(n, u64::MAX)))
+                                .map(|published| {
+                                    published.map_err(|refusal| format!("{refusal:?}"))
+                                }),
+                            Err(refusal) => Some(Err(format!("{refusal:?}"))),
+                        };
+                        ended.set(filled.as_ref().is_some_and(Result::is_err));
+                        refill = filled.map(|filled| (filled, false));
+                    }
+                    Some((Ok(()), false)) => {
+                        let mut budget = WorkBudget::new(1 << 20);
+                        let removal = owner.invalidate(&key, 4, &mut budget);
+                        let removed = removal.is_ok_and(|removal| removal.removed.is_some());
+                        ended.set(!removed);
+                        refill = Some((Ok(()), removed));
+                    }
+                    Some(_) => {
+                        ended.set(matches!(log, Ok((head, durable, true)) if head == durable))
+                    }
+                }
             }
             if let Gets::Cut(invalidated) = plan.gets
                 && cut.get().is_none()
@@ -605,6 +651,7 @@ fn live<'w>(
         last: mutations.last,
         early,
         cut: cut.get(),
+        refill,
     }
 }
 

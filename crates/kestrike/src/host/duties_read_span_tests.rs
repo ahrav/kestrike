@@ -555,3 +555,110 @@ fn a_tenure_stopped_before_its_replacement_leaves_the_slot_named_and_an_acknowle
         "the unit reads well: every row of the slot loads but the invalidated key's"
     );
 }
+
+#[test]
+fn no_start_serves_a_lost_key_s_row_behind_a_fill_of_the_key_and_no_fill_is_taken_while_the_replacement_is_owed()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let unit = base.slot[1];
+    let key = *(damaged_at_rest(&base, unit).lost.last()).expect("a lost key");
+    let refilling = Plan {
+        keys: WIDE,
+        gets: Gets::Refill(key),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let first = world.incarnate(Identity::owner(), refilling, unreadable(unit));
+    let ran = first.ran();
+    let (filled, removed) = (ran.refill.clone()).expect("the tenure reached Live");
+    assert_eq!(
+        (ran.publications, first.after.checkpoint),
+        (0, first.before.checkpoint),
+        "premise: the tenure stops with its replacement unpublished, and the record names the slot it loaded"
+    );
+    let mut ledger = base.world.held.clone();
+    if filled.is_ok() {
+        assert!(removed, "premise: the tenure removed the fill it published");
+        ledger.remove(&key);
+    }
+    let next = world.incarnate(Identity::owner(), READ, None);
+    assert_eq!(
+        tally(next.ran(), &ledger, &base.ever),
+        whole(&ledger),
+        "the unit reads well at the next start: no row returns that a published fill of its key superseded"
+    );
+    assert_eq!(
+        (filled, removed),
+        (Err("Bootstrapping".to_owned()), false),
+        "no fill is taken while the replacement is unacknowledged"
+    );
+}
+
+#[test]
+fn a_capture_start_refused_for_want_of_a_slot_while_the_replacement_is_owed_ends_the_tenure_with_a_rerun()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let held = base.world.held.clone();
+    let unit = base.slot[1];
+    let cost = damaged_at_rest(&base, unit);
+    let slots = u64::from(layout().slots);
+    let unit_writes = Defect {
+        unit: FIRST_SLOT_UNIT,
+        span: layout().units - region() - FIRST_SLOT_UNIT,
+        reads: false,
+        writes: true,
+        times: u64::MAX,
+    };
+    let owed = Plan {
+        keys: WIDE,
+        gets: Gets::Owed(12_000),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let faults = (unreadable(unit), Some(unit_writes));
+    let first = world.incarnate_over(Identity::owner(), owed, faults);
+    let ran = first.ran();
+    let captures = ran.entries.last().expect("a report entry").captures;
+    assert_eq!(
+        (captures.abandoned, ran.publications),
+        (Some(slots - 1), 0),
+        "premise: each pass ends abandoned behind a failed unit write until no slot is free: {captures:?}"
+    );
+    assert!(
+        captures.refused >= Some(1),
+        "premise: a start is refused for want of a slot: {captures:?}"
+    );
+    assert_eq!(
+        ran.exit,
+        Exit::Rerun(crate::host::Rerun::Withdrawn),
+        "the tenure ends with a rerun: no start of it can replace the slot"
+    );
+    assert_eq!(first.after.checkpoint, first.before.checkpoint);
+    let next = world.incarnate(Identity::owner(), SETTLED, unreadable(unit));
+    let again = next.ran();
+    let named = |record: &ShardRecord| record.checkpoint.map(|named| named.slot);
+    assert!(
+        again.publications >= 1 && named(&next.after) != named(&next.before),
+        "the next tenure starts with every other slot free and publishes its replacement: {:?}",
+        next.after.checkpoint
+    );
+    assert_eq!(
+        tally(again, &held, &base.ever),
+        cost,
+        "behind the replacement the next tenure serves what the damaged unit leaves"
+    );
+    let spent = [first.after.attempts, next.after.attempts].map(|at| at - first.before.attempts);
+    assert_eq!(spent, [1, 2], "each start spends one attempt of the record");
+    for (ran, what) in [
+        (ran, "the tenure that ends with a rerun"),
+        (again, "the next"),
+    ] {
+        let fired = firing(&ran.entries);
+        assert!(
+            fired.contains(&("retention-damage", 1)),
+            "{what}: {fired:?}"
+        );
+    }
+}
