@@ -2,7 +2,8 @@
 //! `closed.rs`, `driver.rs` and `steady.rs` are loaded by `#[path]` as they stand, the way a program
 //! outside this crate compiles the driver's own files, beside the siblings they name. The sibling
 //! `content` is the crate's own behind a record of each key it generates, so a case counts the
-//! generations of a fill's content: one for a fill, at its first offer, however many turns the
+//! generations of a fill's content: one for a fill, at its first offer and behind the offer of an
+//! older call that waits, however many turns the
 //! fill waits for its admission and whatever hits the driver compares meanwhile. The generator of a
 //! case can take time on the clock the driver reads, so a case holds a fill's stamps to the clock
 //! at its call, behind the generation of its content, and a request that comes due while a
@@ -18,10 +19,12 @@ use super::{client, samples, span_tests, tape};
 
 /// What the driver of this thread did with content, in its order: each content it generated,
 /// by its key and the capacity of the buffer the driver handed the generator for it, the key of
-/// each PUT of a new key it offered, and that key again where the client admitted the PUT.
+/// each GET it offered, the key of each PUT of a new key it offered, and that key again where
+/// the client admitted the PUT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Generated(u64, usize),
+    Get(u64),
     Put(u64),
     Admitted(u64),
 }
@@ -118,6 +121,10 @@ struct Shut {
     /// A turn that takes the clock into this span lasts until the span's end, so every request
     /// that comes due meanwhile is offered in one pass behind it.
     long_us: Range<u64>,
+    /// Where this holds a reading, the first GET offered once the clock reads it or later is
+    /// answered `busy`, so that GET waits a turn beside the calls behind it. `late` is its key.
+    late_us: Option<u64>,
+    late: Option<u64>,
     /// The misses handed over, and the most of them in one turn.
     misses: usize,
     together: usize,
@@ -133,6 +140,14 @@ struct Shut {
 
 impl Client for Shut {
     fn get(&mut self, token: u64, key: u64) -> Admission {
+        TRACE.with_borrow_mut(|trace| trace.push(Event::Get(key)));
+        if self
+            .late_us
+            .is_some_and(|late_us| self.inner.now_us() >= late_us)
+        {
+            (self.late_us, self.late) = (None, Some(key));
+            return Admission::Busy;
+        }
         self.inner.get(token, key)
     }
 
@@ -238,8 +253,10 @@ fn a_fill_that_waits_for_admission_generates_its_content_once() {
 fn each_fill_generates_its_content_at_its_own_first_offer() {
     // One turn lasts from a tenth of a second to 1.2 seconds, so the misses of the requests that
     // came due meanwhile reach the driver in one turn, and the client admits each fill at once.
+    // The client answers the first GET behind that turn `busy`.
     let (client, trace) = runs(Shut {
         long_us: 100_000..1_200_000,
+        late_us: Some(1_200_000),
         ..Shut::default()
     });
     assert!(client.together >= 2, "{} misses in a turn", client.together);
@@ -259,6 +276,15 @@ fn each_fill_generates_its_content_at_its_own_first_offer() {
             );
         }
     }
+    // The GET the client answered `busy` is older than each miss of the long turn and waits
+    // beside their fills. The pass behind the turn that hands the misses over offers it first
+    // and generates the first fill's content behind that offer, directly ahead of the fill's
+    // PUT: a call that waits is offered ahead of the generation of a younger fill's content.
+    let late = client.late.expect("the client answered a GET busy");
+    let (at, _) = handed(&trace, POPULATION);
+    let around = &trace[at - 1..at + 2];
+    let offered = (Event::Get(late), Event::Put(POPULATION));
+    assert_eq!((around[0], around[2]), offered, "{around:?}");
 }
 
 #[test]
