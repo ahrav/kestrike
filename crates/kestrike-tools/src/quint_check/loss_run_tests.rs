@@ -491,6 +491,26 @@ fn loss_replay_compares_the_child_status_of_a_started_row_and_of_an_unstarted_ro
 }
 
 #[test]
+fn a_line_on_the_runner_s_standard_error_is_captured_and_refused() {
+    if !isolated("a_line_on_the_runner_s_standard_error_is_captured_and_refused") {
+        return;
+    }
+    let loud = changed(DOCUMENT, |doc, _| {
+        let quint = text(doc.get("quint").unwrap());
+        let quint = format!("{quint}echo 'a line' >> /proc/$PPID/fd/2\n");
+        doc.insert("quint", Value::String(quint.into()));
+    });
+    let mut stderr = String::new();
+    let refused = replay(&loud, |_, start| {
+        let (end, found) = start();
+        stderr.clone_from(&found.stderr);
+        Some((end, found))
+    });
+    assert_eq!(stderr, "a line\n");
+    assert_eq!(refused, Err("loss-typecheck: stderr differs".into()));
+}
+
+#[test]
 fn loss_replay_detects_a_missing_native_output() {
     if !isolated("loss_replay_detects_a_missing_native_output") {
         return;
