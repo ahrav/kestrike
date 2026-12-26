@@ -3035,6 +3035,114 @@ fn a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open() 
     });
 }
 
+/// LOAD-BEFORE-CHAIN while the open stands `Opened`: a cold tenure publishes its checkpoint and opens its log, and
+/// a suffix step's certification commits with its reply lost, so the duties hold no read and no Publish is
+/// unsettled. The record the next View shows keeps the tenure, the cut and the tenure's suffix, and names a
+/// checkpoint the tenure never published, in another slot. The open stops there: the duties take no such record for
+/// their read, and no shard write follows over it.
+#[test]
+fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&unanswered.armed);
+        let mut duties = capturing_on(&stage, unanswered, MemLog::default());
+        // Each job runs at the end of the turn that submitted it, so the turn sees a step before its store calls.
+        duties.lane.inline_mut().defer();
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let mut filling: Filling<'_> = None;
+        let (mut cold, mut filled, mut planted) = (None, None, None);
+        let (mut refused, mut held) = (None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                let exit = duties.turn(owner, now);
+                if log_open(storage) && filled.is_none() {
+                    filled = fill_step(owner, storage, &mut filling, 9);
+                }
+                if refused.is_none()
+                    && let Some(refusal) = duties.step_refusal
+                {
+                    refused = Some(refusal);
+                    held = Some((
+                        duties.read.is_some(),
+                        duties.unsettled.is_some(),
+                        duties.open,
+                    ));
+                }
+                // A submitted step whose log holds a durable end above its certified one certifies first.
+                let certifies = storage
+                    .with_suffix(|log| log.durable() > log.recorded().certified)
+                    .unwrap_or(false);
+                let arms = planted.is_none() && duties.stepping && certifies;
+                armed.set(arms);
+                let before = shard_record(&store);
+                while duties.lane.inline_mut().release_deferred() {}
+                if arms {
+                    assert!(
+                        !armed.get(),
+                        "premise: the step's first shard write took the arm"
+                    );
+                    let own = before.checkpoint.expect("premise: the tenure published");
+                    assert_eq!(duties.wrote, [own], "premise: the tenure's own checkpoint");
+                    let session = owner.tenure().get();
+                    let certified = |record: &ShardRecord| {
+                        let chain = record.ancestry.as_slice().to_vec();
+                        assert!(chain.iter().all(|suffix| suffix.session == session));
+                        chain.last().map(|suffix| suffix.certified)
+                    };
+                    assert!(
+                        certified(&shard_record(&store)) > certified(&before),
+                        "premise: the certification committed"
+                    );
+                    let staged = pass_slot(&duties);
+                    let unwritten = (0..layout().slots)
+                        .find(|&slot| slot != own.slot && Some(slot) != staged)
+                        .expect("premise: a slot the tenure wrote no checkpoint to");
+                    replaced_record(&store, |record| {
+                        record.checkpoint = Some(NamedCheckpoint {
+                            slot: unwritten,
+                            session,
+                            capture: u32::MAX,
+                            units: 1,
+                        });
+                    });
+                    planted = Some((now, commits()));
+                }
+                ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        assert_eq!(
+            filled,
+            Some(Ok(())),
+            "premise: a FILL entered the tenure's suffix"
+        );
+        let (_, planted) = planted.expect("premise: a step's certification was due");
+        assert_eq!(
+            (refused, held),
+            (
+                Some(WriteRefused::Store(StoreError::Unknown)),
+                Some((false, false, Open::Opened))
+            ),
+            "premise: the step ended on the lost reply, with no read held and no Publish unsettled"
+        );
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View that names a checkpoint the tenure never published stops the open, and no shard write follows"
+        );
+    });
+}
+
 /// Another writer's change of the shard record after the open, here a spare designation, reaches the duties through
 /// a view; the pass's Publish conditions on that newer read and commits, keeping the designation. The helpers hold
 /// the encode's terminal until a view after the designation landed.
