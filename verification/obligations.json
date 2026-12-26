@@ -16033,7 +16033,7 @@
       "job": "workspace",
       "tests": [
         "net::driver_tests::an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline",
-        "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index",
+        "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_is_refused_at_its_reservation_as_contended",
         "host::duties::tests::a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends"
       ],
       "controls": [],

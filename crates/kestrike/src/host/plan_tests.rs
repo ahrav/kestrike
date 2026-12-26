@@ -1567,8 +1567,8 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// The restart from the same plan carries a warm source into its bring-up and serves each of the eight keys
 /// with the bytes of its last version. Its own log stays closed behind the full region until it publishes a
 /// checkpoint, which the plan's capture policy starts for the publication the suffix asks: a pass over eight
-/// members under the plan's headroom. Behind that checkpoint the tenure takes a PUT, inside a thousand rounds
-/// of its GETs.
+/// members under the plan's headroom. Until then a PUT ends as failed at its reservation, as contended. Behind
+/// that checkpoint the tenure takes a PUT, inside a thousand rounds of its GETs.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
     const KEYS: u64 = 8;
@@ -1652,8 +1652,8 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
             return;
         }
-        // Behind the GETs the first key is PUT at its next version, again behind each refusal for object
-        // pressure, for a thousand rounds.
+        // Behind the GETs the first key is PUT at its next version, again behind each refusal, for a thousand
+        // rounds. While the tenure's log stays closed a PUT is refused at its reservation, as contended.
         rounds += 1;
         if taken || rounds == 1_000 {
             round.stop.store(true, Ordering::Relaxed);
@@ -1663,7 +1663,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         let bytes = object(0, 129);
         match put(client, &mut upload, (object_key(1), 129), &bytes, round.now).0 {
             Some(UploadOutcome::Published) => taken = true,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) | None => {}
+            Some(UploadOutcome::Failed(Status::Contended)) | None => {}
             Some(other) => panic!("the restart's PUT ended {other:?}"),
         }
     };

@@ -374,7 +374,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 /// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
 /// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
 /// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
-/// another key ends `Failed` under `ObjectPressure`. Then the lane runs and the open ends: a second PUT publishes,
+/// another key ends `Failed` under `Contended` at its reservation, with no payload write submitted. Then the lane
+/// runs and the open ends: a second PUT publishes,
 /// and the same INVALIDATE, sent a third time behind that PUT's end, is acknowledged. Nothing but the open stands
 /// between the two PUTs: the removal follows the second.
 #[test]
@@ -391,6 +392,8 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let (mut duties, _) = inline_duties(&stage);
         let storage = stage.storage;
         let (running, opened) = (Cell::new(false), Cell::new(false));
+        // The payload write commands the volume had submitted at the first turn of the held open and at its last.
+        let mut held_writes: Option<(u64, u64)> = None;
         // The client's side, in rounds since its session read active: its GET, its INVALIDATEs and its PUTs.
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
@@ -475,9 +478,12 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             |owner, now| {
                 set_clock(storage, &[Some(nanos(now))]);
                 let exit = duties.turn(owner, now);
+                let writes = owner.volume_report().writes_submitted;
                 if running.get() {
                     duties.lane.inline_mut().release();
                 } else {
+                    let first = held_writes.map_or(writes, |(first, _)| first);
+                    held_writes = Some((first, writes));
                     let log = storage.with_suffix(|log| (log.required(), log.is_open()));
                     let waiting = (duties.open, duties.lane.inline_mut().held());
                     assert_eq!(
@@ -525,8 +531,12 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         );
         let [refused, published] = outcomes;
         assert!(
-            matches!(refused, Some((since, UploadOutcome::Failed(Status::ObjectPressure))) if since < HELD),
-            "the PUT of the held open is refused as a full index: {refused:?}"
+            matches!(refused, Some((since, UploadOutcome::Failed(Status::Contended))) if since < HELD),
+            "the PUT of the held open is refused at its reservation, as contended: {refused:?}"
+        );
+        assert!(
+            matches!(held_writes, Some((first, last)) if first == last),
+            "the refused PUT's fill submits no payload write while the open is held: {held_writes:?}"
         );
         assert!(
             matches!(published, Some((_, UploadOutcome::Published))),
