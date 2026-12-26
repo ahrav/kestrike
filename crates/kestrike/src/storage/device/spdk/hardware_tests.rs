@@ -1666,6 +1666,9 @@ fn the_spdk_driver_stops_with_a_write_outstanding() {
 #[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_once_at_the_most() {
     let (lock, env) = bound();
+    // `assume_label` gives S4 of a single-reach disk its mechanism, and the attach takes such a disk.
+    let volume = lock.mappings().unwrap().nvme.unwrap();
+    let _label = super::super::assume_label(volume.kind);
     eprintln!("pins: {}", pins());
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
