@@ -1211,16 +1211,22 @@ pub(crate) enum LastRead<C> {
 ///
 /// Two forms that no writer of the tree leaves at this read still pass it. No journal writer and no checkpoint
 /// publisher of the sequence's tenure runs ahead of this read, so the standby and the spare are the only fields
-/// a writer of the tree changes there; the rule is the one for a serving tenure's later writes and admits more.
-/// A changed checkpoint passes where its `(session, capture)` is later than `committed`'s and its session is an
-/// activated one of the record's generation at or below the current session: one of an earlier session than the
-/// sequence's own is among them, which no publisher names, since a publisher names its own tenure's session. The
-/// hold leaves such a record to the checks behind it: the pages the record counts are fenced under the
-/// sequence's session, and the warm load checks each unit it reads by identity and checksum. And a suffix that
-/// ends inside the bound passes whatever its length: a writer of the tree bounds a suffix to the volume's delta
-/// region when it reserves it, this read does not, and the warm load fails closed on a suffix recorded longer
-/// than that region (`storage::recovery::delta_replay::region_end`). A restart's step 1 admits both forms as
-/// well.
+/// a writer of the tree changes there: the designation names a standby, the reconciler names a spare
+/// (`Reconciler::add_spare`) and a retirement drops one. The rule is the one for a serving tenure's later writes
+/// and admits more. A changed checkpoint passes where its `(session, capture)` is later than `committed`'s and
+/// its session is an activated one of the record's generation at or below the current session: the sequence's
+/// own, whose publisher runs only behind this read, or an earlier one, which no publisher names, since a
+/// publisher names its own tenure's session. The hold leaves such a record to the checks behind it: the pages
+/// the record counts are fenced under the sequence's session, and the warm load checks each unit it reads by
+/// identity and checksum. And the certified end of a suffix that `committed` holds may stand higher, as a
+/// serving tenure's certification raises it (`storage::checkpoint::certify`); a load then counts a hole below
+/// that end as damage. A restart's step 1 admits both forms as well.
+///
+/// A suffix recorded longer than the volume's delta region is no third form. The rule admits an appended
+/// suffix, and a longer end on a suffix `committed` holds, only for the current session, which is the
+/// sequence's own and which the check behind the rule refuses. So such a suffix passes only where `committed`
+/// holds it with that start and that end, as the sequence's first read admitted it, and the warm load fails
+/// closed on it (`storage::recovery::delta_replay::region_end`).
 ///
 /// # Errors
 ///

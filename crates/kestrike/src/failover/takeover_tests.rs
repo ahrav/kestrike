@@ -4849,9 +4849,10 @@ fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1(
 /// behind its compare-and-swap leaves the takeover complete at the own tenure behind the same commands, with both
 /// coverage pages fenced under its session and the record of its last read as the returned read's. Two fields
 /// change there by a writer of the tree: the reconciler's designation names a standby (`Reconciler::designate`),
-/// in row 0, and a retirement drops the spare (`Client::retire`), in row 1. A comparison of the whole record with
-/// the one the compare-and-swap committed, which cleared the standby and kept the spare, would refuse both; one
-/// that set the standby alone aside would refuse the dropped spare, which the successor rule does not read.
+/// in row 0, and the spare, which the reconciler names (`Reconciler::add_spare`) and a retirement drops
+/// (`Client::retire`), as in row 1. A comparison of the whole record with the one the compare-and-swap
+/// committed, which cleared the standby and kept the spare, would refuse both; one that set the standby alone
+/// aside would refuse the dropped spare, which the successor rule does not read.
 #[test]
 fn control_a_standby_named_behind_the_compare_and_swap_leaves_the_takeover_complete() {
     let designated: restart_tests::Replace = |record| ShardRecord {

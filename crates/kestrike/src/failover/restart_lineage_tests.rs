@@ -805,10 +805,11 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
 /// Control of the hold on the last read: a record that a writer of the tree leaves at the bumped tenure behind
 /// the arm's bump leaves the arm complete at the bumped tenure behind the same commands, with both coverage pages
 /// fenced under its session and the record of its last read as the returned read's. Two fields change there by a
-/// writer of the tree: the reconciler's designation names a standby (`Reconciler::designate`), in row 0, and a
-/// retirement drops the spare (`Client::retire`), in row 1. A comparison of the whole record with the one the
-/// bump committed, which names no standby and keeps the spare, would refuse both; one that set the standby alone
-/// aside would refuse the dropped spare, which the successor rule does not read.
+/// writer of the tree: the reconciler's designation names a standby (`Reconciler::designate`), in row 0, and the
+/// spare, which the reconciler names (`Reconciler::add_spare`) and a retirement drops (`Client::retire`), as in
+/// row 1. A comparison of the whole record with the one the bump committed, which names no standby and keeps the
+/// spare, would refuse both; one that set the standby alone aside would refuse the dropped spare, which the
+/// successor rule does not read.
 #[test]
 fn control_a_standby_named_behind_the_bump_leaves_the_lineage_restart_complete() {
     let designated: Replace = |record| ShardRecord {
