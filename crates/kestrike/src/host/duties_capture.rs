@@ -453,8 +453,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.planned_pass(None, Published::Refused);
             return Pass::Idle;
         }
-        // A planned exit under way and an accepted restart each hold the elective starts.
-        if (self.roll_active() || self.restart_accepted()) && !planned {
+        if !planned
+            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now))
+        {
             return Pass::Idle;
         }
         let (planned_restart, fill_stopped) = (planned, planned);
@@ -544,6 +545,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    pub(super) fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<u64> {
+        let session = owner.tenure().get();
+        (self.read.as_ref().map(Read::value))
+            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
+            .map(|record| record.cut)
+    }
+
     /// `checkpoint_current` returns `Ok(true)` when the duties' read names a checkpoint of the owner's tenure and
     /// the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`).
     ///
@@ -557,14 +568,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
     ) -> Result<bool, CaptureError> {
-        let session = owner.tenure().get();
-        let own = (self.read.as_ref().map(Read::value))
-            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
-        match own {
-            Some(record) => {
-                let cut = record.cut;
-                (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))
-            }
+        match self.own_cut(owner) {
+            Some(cut) => (owner.storage()).with_suffix_counted(|log| log.empty_from(cut)),
             None => Ok(false),
         }
     }

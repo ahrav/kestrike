@@ -926,6 +926,8 @@ struct Round<'r, 'm> {
     /// The entries the bring-up's warm load installed at its commit, read ahead of the tenure's first poll; none
     /// for a cold start.
     installed: u64,
+    /// The rounds from one tick of the simulated device to the next. A tenure starts with a tick each round.
+    device: &'r Cell<u64>,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1155,6 +1157,7 @@ fn tenure(
         duties
     });
     let stop = AtomicBool::new(false);
+    let device = Cell::new(1_u64);
     let served = inline(|| {
         serve(
             &gate,
@@ -1171,6 +1174,7 @@ fn tenure(
                     control: &control,
                     stop: &stop,
                     installed,
+                    device: &device,
                 });
                 for net in &nets {
                     net.borrow_mut().advance(turn.get());
@@ -1178,7 +1182,9 @@ fn tenure(
                 for client in &mut clients {
                     client.poll(now);
                 }
-                control.tick(64);
+                if turn.get().is_multiple_of(device.get().max(1)) {
+                    control.tick(64);
+                }
                 now
             },
             |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
@@ -1214,7 +1220,11 @@ fn put<'m>(
         }
         Some((id, prepared, supplied)) => {
             if let Some(outcome) = client.put_outcome(id) {
-                assert!(client.retire(id), "an ended upload retires");
+                let abandoned = outcome == UploadOutcome::Unknown && client.abandon(id);
+                assert!(
+                    client.retire(id),
+                    "an ended upload retires; abandoned {abandoned}"
+                );
                 *upload = None;
                 return (Some(outcome), false);
             } else if !prepared {
@@ -1696,6 +1706,9 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         .collect();
     assert_eq!((record.cut, starts), (1027, vec![1027]));
 }
+
+#[path = "plan_roll_tests.rs"]
+mod roll;
 
 /// A plan of fewer keys starts warm over a volume that a plan of the equal layout and more keys filled. Twelve
 /// keys of 16 KiB objects take two entries a key and eight keys of 300 KiB objects, which span two extents, take
