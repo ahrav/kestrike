@@ -764,6 +764,38 @@ fn a_connector_of_another_kind_than_the_record_s_reach_is_refused_ahead_of_every
 }
 
 #[test]
+fn an_unnamed_role_under_a_single_reach_record_faults_with_the_reach_ahead_of_every_write() {
+    use Connector::{Admitting, Bare};
+    let (one, other) = (instance(), attached());
+    let rows = [
+        (
+            named(one, false),
+            Handed::Single(one),
+            Admitting,
+            "the record's own parts",
+        ),
+        (
+            named(other, false),
+            Handed::Single(other),
+            Admitting,
+            "the other reach, its own parts",
+        ),
+        (
+            named(one, false),
+            Handed::Reserving,
+            Bare,
+            "a shared device",
+        ),
+    ];
+    for (world, handed, connector, arm) in rows {
+        let check = SingleReachCheck::Reach(shard_now(&world.0).reach);
+        assert_ne!(check, SingleReachCheck::Reach(Reach::Shared), "{arm}");
+        let leaves = (check, Refused::Leaves);
+        refused_with_nothing_written(world, (handed, connector), leaves, arm);
+    }
+}
+
+#[test]
 fn a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing_written() {
     let handed = (Handed::SingleUnsupplied(instance()), Connector::Admitting);
     let unsupplied = (SingleReachCheck::Unsupplied, Refused::Parks);
