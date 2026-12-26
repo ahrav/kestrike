@@ -579,7 +579,13 @@ fn each_monitor_clause_fails_its_own_commit() {
 
     let flip = flipped(&named).expect("the named record flips to its spare");
     let request = |target: Target, volume| {
-        Retirement::new(volume, Role::Active, target, Trigger::VolumeState)
+        Retirement::new(
+            named.shard,
+            volume,
+            Role::Active,
+            target,
+            Trigger::VolumeState,
+        )
     };
     let served = Target::of(&named);
     let flips = |request| judge(&commit(Kind::Flip, named, named, flip, request));

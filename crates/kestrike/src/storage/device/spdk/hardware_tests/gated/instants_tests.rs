@@ -91,6 +91,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         *reads.borrow(),
         [
             "KESTRIKE_CELL_INSTANT",
+            "KESTRIKE_CELL_POINT",
             "KESTRIKE_CELL_STREAM_ROUNDS",
             "KESTRIKE_CELL_STREAM_PACE_MS"
         ]
@@ -110,7 +111,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 3);
+    assert_eq!(Given::names().len(), 4);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
@@ -832,6 +833,8 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    let point = Instant::Point(super::instant::Instant::SegmentWrite);
+    assert_eq!(armed(1, point), [false; 3], "a point arms no watch");
     // The owner's record pairs its word with its ask: the word of an answer beside a number above 0, and a held
     // instant's word beside none.
     let read = |record: &Record| {
@@ -2330,6 +2333,48 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
     }
 }
 
+#[test]
+fn a_second_watch_on_a_thread_is_refused_and_the_standing_watch_stays() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch_of = |mark: &Rc<()>| {
+        let mark = Rc::clone(mark);
+        let park = Box::new(move || drop(Rc::clone(&mark)));
+        Watch::of(&dir, &base, (1, 2), None, park).unwrap()
+    };
+    let (standing, second) = (Rc::new(()), Rc::new(()));
+    let _watching = watching(watch_of(&standing));
+    let other = watch_of(&second);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(other)));
+    assert!(refused.is_err(), "a second watch on the thread is refused");
+    assert_eq!(
+        (Rc::strong_count(&standing), Rc::strong_count(&second)),
+        (2, 1),
+        "the standing watch holds its park hook and the refused watch is dropped"
+    );
+}
+
+#[test]
+fn a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::",
+        "a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free",
+    );
+    crate::exact_child::run(case, Duration::from_secs(60), || {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let plain = || Watch::of(&dir, &base, (1, 2), None, Box::new(|| {})).unwrap();
+        let standing = watching(plain());
+        let park = Box::new(move || {
+            let _ = &standing;
+        });
+        let owning = Watch::of(&dir, &base, (1, 2), None, park).unwrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(owning)));
+        assert!(refused.is_err(), "a second watch on the thread is refused");
+        let _third = watching(plain());
+    });
+}
+
 /// An answer states the counts of the storage's locks as they read at its turn: the pool gate's failed tries and
 /// the sum of the shard gates', read from the storage with no lock, so the answer is written while the case holds
 /// the pool gate, and the capture mutex's lost tries of both ends as the turn hands them from the owner's report,
@@ -2399,4 +2444,61 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         (Some(1), stated),
         "the answer to the case's ask and its counts: {record:?}"
     );
+}
+
+#[test]
+fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
+    let names = [
+        "segment-write",
+        "segment-landed",
+        "header-write",
+        "header-landed",
+        "suffix-write",
+        "suffix-landed",
+        "checkpoint-write",
+        "checkpoint-landed",
+        "invalidation-write",
+        "invalidation-landed",
+    ];
+    let listed = names.join(", ");
+    for name in names {
+        let read = given(&[("POINT", name)]).unwrap();
+        let instant = read.instant.expect(name);
+        let point = instant.point().expect(name);
+        assert_eq!(
+            (point.name(), instant.word(), instant.held()),
+            (name, name, true)
+        );
+        assert_eq!(point.keeps(), name.ends_with("-write"), "{name}");
+        let passed = [("KESTRIKE_CELL_POINT".to_owned(), name.to_owned())];
+        assert_eq!(read.passed(), passed, "{name}");
+        let word = serde_json::to_string(&instant).unwrap();
+        assert_eq!(word, format!("\"{name}\""));
+        assert_eq!(serde_json::from_str::<Instant>(&word).ok(), Some(instant));
+        assert_eq!(
+            Instant::parse(name),
+            None,
+            "{name}: no word of the instant's variable"
+        );
+        let beside = given(&[("INSTANT", "streaming"), ("POINT", name)]).unwrap_err();
+        assert!(
+            beside.starts_with("KESTRIKE_CELL_POINT: it admits no word beside"),
+            "{beside}"
+        );
+    }
+    assert_eq!(given(&[("POINT", "")]), Ok(Given::default()));
+    let others = [
+        "root-slot-write",
+        "root-slot-landed",
+        "activation-write",
+        "streaming",
+        "payload-write-outstanding",
+        "Segment-write",
+        "segment",
+    ];
+    for word in others {
+        let refused = given(&[("POINT", word)]).unwrap_err();
+        let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
+        assert_eq!(refused, admits, "{word:?}");
+    }
 }

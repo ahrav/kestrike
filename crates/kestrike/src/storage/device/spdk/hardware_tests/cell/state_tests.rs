@@ -1085,7 +1085,15 @@ fn only_the_binding_file_s_item_written_names_a_record_writer_of_the_cell() {
 }
 
 fn outside_the_start_form(path: &str) -> bool {
-    matches!(path, "binding.rs" | "owner_tests/reach.rs") || path.starts_with("binding/")
+    matches!(
+        path,
+        "binding.rs"
+            | "commands_tests/replaced.rs"
+            | "holds_tests/gone.rs"
+            | "owner_tests/reach.rs"
+            | "replace_tests/act.rs"
+            | "returned_tests/act.rs"
+    ) || path.starts_with("binding/")
 }
 
 #[test]

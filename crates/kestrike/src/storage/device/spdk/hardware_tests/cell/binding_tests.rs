@@ -700,12 +700,17 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
+        ("commands_tests/replaced.rs".to_owned(), 1),
+        ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
+        ("holds_tests/gone.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
+        ("replace_tests/act.rs".to_owned(), 1),
+        ("returned_tests/act.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
@@ -743,7 +748,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
-/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose last preceding `let` initializer contains `child_env(`. Local references may include a leading `&` and a trailing `.as_slice()`.
+/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose `let` initializer contains `child_env(`. The local's `let` is the last one ahead of the call whose block is still open at the call. Local references may include a leading `&` and a trailing `.as_slice()`.
 fn direct_child_starts(code: &str) -> Vec<String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let name = concat!("ExactChild", "::spawn");
@@ -771,12 +776,21 @@ fn direct_child_starts(code: &str) -> Vec<String> {
             let local = local.strip_suffix(".as_slice()").unwrap_or(local);
             let named = !local.is_empty() && local.chars().all(|c| c.is_alphanumeric() || c == '_');
             let binding = format!("let{local}=");
-            let last = code[..at].rfind(&binding).filter(|_| named);
-            last.is_some_and(|last| {
+            let mut ahead = code[..at].rfind(&binding).filter(|_| named);
+            while let Some(last) = ahead {
                 let value = &code[last + binding.len()..at];
-                let value = value.split(';').next().unwrap_or(value);
-                value.contains("child_env(")
-            })
+                let mut depth = 0_i32;
+                let open = value.chars().all(|c| {
+                    depth += i32::from(c == '{') - i32::from(c == '}');
+                    depth >= 0
+                });
+                if open {
+                    let value = value.split(';').next().unwrap_or(value);
+                    return value.contains("child_env(");
+                }
+                ahead = code[..last].rfind(&binding);
+            }
+            false
         };
         let env = arguments.iter().rev().find(|argument| !argument.is_empty());
         let called = behind.starts_with('(') && end.is_some();
@@ -793,7 +807,7 @@ fn direct_child_starts(code: &str) -> Vec<String> {
 
 #[test]
 fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
-    let rows: [(&str, &[&str]); 13] = [
+    let rows: [(&str, &[&str]); 16] = [
         ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
         ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
         (
@@ -836,6 +850,18 @@ fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_chi
         (
             "ExactChild::spawn(a, &[]); ExactChild::spawn(b, c)",
             &["ExactChild::spawn(b,c)"],
+        ),
+        (
+            "fn a() { let env = child_env(&given); } fn b() { ExactChild::spawn(id, &env) }",
+            &["ExactChild::spawn(id,&env)"],
+        ),
+        (
+            "{ let env = child_env(&given); } ExactChild::spawn(id, &env)",
+            &["ExactChild::spawn(id,&env)"],
+        ),
+        (
+            "let env = child_env(&given); { let env = other; } ExactChild::spawn(id, &env)",
+            &[],
         ),
     ];
     for (code, direct) in rows {
@@ -1077,7 +1103,7 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
-/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns an `Unsettled`. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
 #[test]
 fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
     let carrier = concat!("laid", "_out");
@@ -1089,7 +1115,7 @@ fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_
     for sample in [
         format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
         format!("let capture = storage.pool().{}().ok()?;", tries[0]),
-        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+        format!("let capture = pool.{}()?.settle();", tries[1]),
     ] {
         assert!(names(&sample), "{sample}");
     }
@@ -1552,7 +1578,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 64] = [
+const REPLACEMENTS: [(&str, &str, &str); 65] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1932,12 +1958,36 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    mappings_serial(state, exercised)\n",
             "}\n",
+            "\n",
+            "pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {\n",
+            "    let mut volume = None;\n",
+            "    let read = mappings_serial(state, |mappings| {\n",
+            "        let serial = exercised(mappings)?;\n",
+            "        let nvme = volume_alone(mappings)?;\n",
+            "        let reach = bind::identity_reach(nvme.kind, nvme.pci);\n",
+            "        let attached = reach == crate::failover::records::Reach::Attached;\n",
+            "        volume = attached.then(|| nvme.volume.clone());\n",
+            "        Ok(serial)\n",
+            "    })?;\n",
+            "    read.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(volume)\n",
+            "}\n",
         ),
         concat!(
             "\n",
             "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    recorded_serial(state)\n",
+            "}\n",
+            "\n",
+            "/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.\n",
+            "pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {\n",
+            "    recorded_serial(state)?.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(None)\n",
             "}\n",
         ),
     ),
@@ -2464,6 +2514,15 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
         concat!(
             "        let mut other = self.0.clone();\n",
             "        other.nvme.as_mut()?.kind = DeviceKind::Nvme;\n",
+            "        Some(Self(other))\n",
+        ),
+        "        None\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let mut other = self.0.clone();\n",
+            "        other.nvme.as_mut()?.kind = DeviceKind::Hdd;\n",
             "        Some(Self(other))\n",
         ),
         "        None\n",
@@ -3193,15 +3252,21 @@ fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command 
     let own = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut safe = std::ffi::OsString::from("safe.directory=");
     safe.push(own);
+    let transports = if words.first() == Some(&"clone") {
+        "file"
+    } else {
+        ""
+    };
     git.arg("-c")
         .arg(safe)
-        .arg("-C")
+        .args(["-c", "core.useReplaceRefs=false", "-C"])
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", transports)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
     git
@@ -3311,6 +3376,182 @@ fn the_overlay_case_passes_over_a_shallow_clone_that_lacks_the_start_commit_and_
     assert!(!shown.status.success());
 }
 
+/// `start_held` returns `Ok(true)` where `root` is the top level of a repository that holds the
+/// commit `start`, and `Ok(false)` where [`start_read`] returns false for a shallow clone.
+fn start_held(root: &std::path::Path, start: &str) -> Result<bool, String> {
+    let shown = root.display();
+    let top = git_in(root, &["rev-parse", "--show-toplevel"]);
+    if !top.status.success() {
+        let said = git_said(&top);
+        return Err(format!("{shown}: git reads no top level: {said}"));
+    }
+    let named = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    let named = PathBuf::from(std::ffi::OsString::from_vec(named.to_vec()));
+    let same = match (std::fs::canonicalize(&named), std::fs::canonicalize(root)) {
+        (Ok(named), Ok(root)) => named == root,
+        _ => false,
+    };
+    if !same {
+        return Err(format!(
+            "{shown} is not the top level of its repository, which is {}",
+            named.display()
+        ));
+    }
+    if !start_read(root, start) {
+        return Ok(false);
+    }
+    let held = git_in(root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    if held.status.success() {
+        return Ok(true);
+    }
+    let said = git_said(&held);
+    Err(format!(
+        "the whole clone at {shown} holds no commit {start}: {said}"
+    ))
+}
+
+fn told(root: &std::path::Path, words: &[&str]) -> String {
+    let told = git_in(root, words);
+    assert!(told.status.success(), "{words:?}: {}", git_said(&told));
+    String::from_utf8(told.stdout)
+        .expect("git answers in UTF-8")
+        .trim_end()
+        .to_owned()
+}
+
+#[test]
+fn the_start_commit_is_asked_of_the_root_s_own_repository_and_a_whole_clone_holds_it() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    let first = told(&source, &["rev-parse", "HEAD~1"]);
+    let second = told(&source, &["rev-parse", "HEAD"]);
+    let tree = told(&source, &["rev-parse", &format!("{second}^{{tree}}")]);
+    assert_eq!(start_held(&source, &first), Ok(true));
+    assert_eq!(start_held(&source, &second), Ok(true));
+    for (absent, why) in [
+        (tree.as_str(), "a tree"),
+        (&"0123456789".repeat(4), "no object"),
+    ] {
+        assert!(start_read(&source, absent), "{why}");
+        let refused = start_held(&source, absent).expect_err(why);
+        assert!(refused.contains("holds no commit"), "{why}: {refused}");
+    }
+    let nested = source.join("nested");
+    std::fs::create_dir(&nested).expect("the nested directory");
+    assert!(start_read(&nested, &first));
+    let refused = start_held(&nested, &first).expect_err("a directory below the top level");
+    assert!(refused.contains("is not the top level"), "{refused}");
+    cloned_at_depth_one(&source, &clone);
+    assert_eq!(start_held(&clone, &second), Ok(true));
+    assert_eq!(start_held(&clone, &first), Ok(false));
+}
+
+#[test]
+fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    repository(&source, &[]);
+    let committed = |text: &str, message: &str| {
+        std::fs::write(source.join("file"), text).expect("the file");
+        told(&source, &["add", "file"]);
+        let identity = [
+            "-c",
+            "user.name=cell",
+            "-c",
+            "user.email=cell@example.invalid",
+        ];
+        let commit = ["commit", "--quiet", "-m", message];
+        told(&source, &[&identity[..], &commit[..]].concat());
+        told(&source, &["rev-parse", "HEAD"])
+    };
+    let first = committed("held by the source\n", "the commit that holds the file");
+    let blob = told(&source, &["rev-parse", &format!("{first}:file")]);
+    let second = committed(
+        "held by the second commit\n",
+        "the commit that replaces the first",
+    );
+    told(&source, &["config", "uploadpack.allowFilter", "true"]);
+    told(
+        &source,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let url = format!("file://{}", source.display());
+    let partial = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    told(scratch.path(), &[&partial[..], &[&url, "clone"]].concat());
+    let clone = scratch.path().join("clone");
+    let missing = git_in(&clone, &["cat-file", "-e", &blob]);
+    assert!(
+        !missing.status.success(),
+        "the read fetched the blob from the clone's promisor remote"
+    );
+    let mut older = git_command(&clone, &["cat-file", "-e", &blob]);
+    older.env_remove("GIT_NO_LAZY_FETCH");
+    let missing = output_quiet(&mut older).expect("git starts");
+    assert!(
+        !missing.status.success(),
+        "a read with no GIT_NO_LAZY_FETCH fetched the blob over the file transport"
+    );
+    let mut fetching = git_command(&clone, &["cat-file", "-e", &blob]);
+    fetching
+        .env_remove("GIT_NO_LAZY_FETCH")
+        .env("GIT_ALLOW_PROTOCOL", "file");
+    let fetched = output_quiet(&mut fetching).expect("git starts");
+    assert!(
+        fetched.status.success(),
+        "a read with neither fetch guard fetches the blob: {}",
+        git_said(&fetched)
+    );
+    assert!(git_in(&source, &["cat-file", "-e", &blob]).status.success());
+    let parent = |commit: &str| told(&source, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let (own, other) = (parent(&first), parent(&second));
+    assert_ne!(own, other, "the two commits hold one tree");
+    told(&source, &["replace", &first, &second]);
+    told(&source, &["config", "core.useReplaceRefs", "true"]);
+    assert_eq!(parent(&first), own, "the read followed the replacement");
+    let replaced = format!("{first}^{{tree}}");
+    let words = ["-c", "core.useReplaceRefs=true", "rev-parse", &replaced];
+    let mut unguarded = git_command(&source, &words);
+    unguarded.env_remove("GIT_NO_REPLACE_OBJECTS");
+    let unguarded = output_quiet(&mut unguarded).expect("git starts");
+    assert!(unguarded.status.success(), "{}", git_said(&unguarded));
+    assert_eq!(
+        String::from_utf8_lossy(&unguarded.stdout).trim_end(),
+        other,
+        "a read with neither guard follows the replacement"
+    );
+    let command = git_command(&source, &["status"]);
+    let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    let mut safe = std::ffi::OsString::from("safe.directory=");
+    safe.push(std::fs::canonicalize(&source).unwrap());
+    assert_eq!(
+        words,
+        [
+            os("-c"),
+            safe.as_os_str(),
+            os("-c"),
+            os("core.useReplaceRefs=false"),
+            os("-C"),
+            source.as_os_str(),
+            os("status"),
+        ]
+    );
+    let set = |command: &std::process::Command, name: &str| {
+        let set = command.get_envs().find(|(key, _)| *key == os(name));
+        set.and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+    };
+    for name in ["GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS"] {
+        assert_eq!(set(&command, name).as_deref(), Some(os("1")), "{name}");
+    }
+    assert_eq!(set(&command, "GIT_ALLOW_PROTOCOL").as_deref(), Some(os("")));
+    let cloning = git_command(&source, &["clone", "--quiet", &url, "again"]);
+    assert_eq!(
+        set(&cloning, "GIT_ALLOW_PROTOCOL").as_deref(),
+        Some(os("file"))
+    );
+}
+
 const SCRUBBED: &str = "storage::device::spdk::hardware_tests::cell::binding_tests::the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another";
 
 #[test]
@@ -3391,9 +3632,13 @@ fn recipe_start() -> &'static str {
 fn start_files() -> Option<impl Fn(&str) -> String> {
     let start = recipe_start();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if !start_read(&root, start) {
-        eprintln!("the shallow clone holds no start commit {start}");
-        return None;
+    match start_held(&root, start) {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("the shallow clone holds no start commit {start}");
+            return None;
+        }
+        Err(refused) => panic!("{refused}"),
     }
     Some(move |path: &str| {
         let shown = git_in(
@@ -12013,10 +12258,61 @@ const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
 const LENT_TO: &str = "a handoff on another mount";
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
-/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and starts its child with no `LENT` in its environment.
+const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `unexecutable` retries with `MFD_CLOEXEC` alone on `EINVAL` for compatibility with kernels that reject `MFD_NOEXEC_SEAL`.
+fn unexecutable(
+    mut create: impl FnMut(libc::c_uint) -> io::Result<std::fs::File>,
+) -> io::Result<std::fs::File> {
+    match create(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(libc::MFD_CLOEXEC),
+        created => created,
+    }
+}
+
+/// `namespaced` returns `Err` with a skip reason if `probe` exits with status 1 or fails to start with `NotFound` or `PermissionDenied`.
+///
+/// # Panics
+///
+/// `namespaced` panics if `probe` is still running at `limit`, ends with any other unsuccessful status, or fails to start with any other error.
+fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> Result<(), String> {
+    use super::units::Ran;
+    use std::os::unix::fs::FileExt;
+    let erred = unexecutable(super::tools::anonymous).unwrap();
+    probe.stderr(erred.try_clone().unwrap());
+    let said = || {
+        let mut bytes = [0u8; 4096];
+        match erred.read_at(&mut bytes, 0) {
+            Ok(read) => String::from_utf8_lossy(&bytes[..read]).trim().to_owned(),
+            Err(error) => format!("its error stream is unread: {:?}", error.kind()),
+        }
+    };
+    let absent = |why: &str| {
+        [": NotFound", ": PermissionDenied"]
+            .iter()
+            .any(|kind| why.ends_with(kind))
+    };
+    match super::units_tests::ran_within("the unshare probe", probe, false, limit) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, _)) if status.code() == Some(1) => {
+            Err(format!("unshare refuses its namespaces: {}", said()))
+        }
+        Ok((status, _)) => panic!("the unshare probe: {status}: {}", said()),
+        Err(Ran::Unstarted(why)) if absent(&why) => Err(format!("unshare does not start: {why}")),
+        Err(ran) => panic!("{}", String::from(ran)),
+    }
+}
+
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started.
+/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and adds no `LENT` to its child's environment.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
@@ -12030,13 +12326,8 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
-    match output_quiet(&mut probe) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let said = String::from_utf8_lossy(&output.stderr);
-            return skipped(&format!("unshare refuses its namespaces: {}", said.trim()));
-        }
-        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
+    if let Err(premise) = namespaced(probe, PROBE) {
+        return skipped(&premise);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
@@ -12055,6 +12346,141 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
             skipped(premise.unwrap_or_else(|| panic!("{id} in a namespace child: {outcome:?}")));
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
+    }
+}
+
+#[test]
+fn the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry",
+    );
+    let unentered = || -> Result<(), String> { panic!("the body runs in a child of the case") };
+    let misnamed = std::thread::Builder::new().name("another-case".to_owned());
+    let ended = std::thread::scope(|scope| {
+        let call = || in_namespaces(NAME, "a misnamed caller", unentered);
+        misnamed.spawn_scoped(scope, call).unwrap().join()
+    });
+    let refused = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let refused = refused.err().flatten().unwrap_or_default();
+    let another = "the test on this thread declares another ID";
+    assert!(refused.contains(another), "the helper's end: {refused:?}");
+}
+
+#[test]
+fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_program_alone() {
+    use std::process::Command;
+    use std::time::Duration;
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_program_alone",
+    );
+    const ROOTLESS: &str = "KESTRIKE_CELL_CASE_PROBE_ROOTLESS";
+    const ABSENT: &str = "/kestrike-cell-case/absent";
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let ended = |probe: Command, limit: Duration| {
+        let limited = std::panic::AssertUnwindSafe(|| namespaced(probe, limit));
+        let ended = std::panic::catch_unwind(limited);
+        ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text))
+    };
+    let shell = |script: &str| {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", script]);
+        shell
+    };
+    let mut stalled = Command::new("sleep");
+    stalled.arg("30");
+    let unfinished = Err(Some(
+        "the unshare probe: unfinished at the limit".to_owned(),
+    ));
+    let limit = Duration::from_secs(1);
+    let started = std::rc::Rc::new(std::cell::Cell::new(None));
+    let hooked = started.clone();
+    let hook = move || hooked.set(Some(std::time::Instant::now()));
+    super::units::SPAWN_GUARDED.set(Some(Box::new(hook)));
+    let limited = ended(stalled, limit);
+    let ran = started.get().map(|started| started.elapsed());
+    assert_eq!(limited, unfinished, "a probe that outlasts its limit");
+    assert!(
+        ran.is_some_and(|ran| ran < Duration::from_secs(10)),
+        "the limited probe's time behind its start hook, with a sleeper of 30 s: {ran:?}"
+    );
+    let signalled = ended(shell("kill -9 $$"), PROBE);
+    let killed = Err(Some("the unshare probe: signal: 9 (SIGKILL): ".to_owned()));
+    assert_eq!(signalled, killed, "a probe that a signal ends");
+    let other = ended(shell("echo unknown >&2; exit 2"), PROBE);
+    let second = Err(Some(
+        "the unshare probe: exit status: 2: unknown".to_owned(),
+    ));
+    assert_eq!(other, second, "a probe that exits 2");
+    let refusing = shell("echo no namespace >&2; exit 1");
+    let refused = Err("unshare refuses its namespaces: no namespace".to_owned());
+    assert_eq!(namespaced(refusing, PROBE), refused, "a probe that exits 1");
+    let absent = Command::new("/kestrike-cell-case/absent/unshare");
+    let unstarted = Err("unshare does not start: the unshare probe: NotFound".to_owned());
+    assert_eq!(namespaced(absent, PROBE), unstarted, "an absent program");
+    let admitted = namespaced(Command::new("true"), PROBE);
+    assert_eq!(admitted, Ok(()), "a probe that exits 0");
+    if std::env::var_os(ROOTLESS).is_some() {
+        let temporary = std::env::var_os("TMPDIR").map(PathBuf::from);
+        let found = temporary.as_deref().map(std::fs::symlink_metadata);
+        let found = found.map(|found| found.map(drop).map_err(|error| error.kind()));
+        assert_eq!(
+            (std::env::var_os("HOME"), temporary, found),
+            (
+                None,
+                Some(PathBuf::from(ABSENT)),
+                Some(Err(io::ErrorKind::NotFound))
+            ),
+            "premise: the marked process has no home, and its temporary directory's path names no entry"
+        );
+        return;
+    }
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut rootless = super::tools_tests::launcher(NAME, &said);
+    rootless.env(ROOTLESS, "1").env_remove("HOME");
+    rootless.env("TMPDIR", ABSENT);
+    let limit = super::tools_tests::CHILD_WAIT;
+    let ran = super::units_tests::ran_within(NAME, rootless, true, limit);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(
+        passed,
+        "the probe's rows with no temporary directory and no home: {status:?}\n{printed}\n{said}"
+    );
+}
+
+#[test]
+fn the_probe_s_error_stream_is_requested_once_more_without_the_seal_flag_behind_einval_alone() {
+    const SEALED: libc::c_uint = libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL;
+    type Row = (
+        Option<i32>,
+        &'static [libc::c_uint],
+        Result<(), Option<i32>>,
+    );
+    let rows: [Row; 3] = [
+        (None, &[SEALED], Ok(())),
+        (Some(libc::EINVAL), &[SEALED, libc::MFD_CLOEXEC], Ok(())),
+        (Some(libc::EACCES), &[SEALED], Err(Some(libc::EACCES))),
+    ];
+    for (refused, asked, made) in rows {
+        let mut calls = Vec::new();
+        let create = |flags: libc::c_uint| {
+            calls.push(flags);
+            match refused.filter(|_| calls.len() == 1) {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => std::fs::File::open("/dev/null"),
+            }
+        };
+        let found = unexecutable(create).map(drop);
+        let found = found.map_err(|error| error.raw_os_error());
+        assert_eq!(
+            (found, calls.as_slice()),
+            (made, asked),
+            "a first request refused with {refused:?}"
+        );
     }
 }
 

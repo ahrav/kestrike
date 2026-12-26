@@ -743,11 +743,30 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
         Command::Check {
             config,
             candidate,
-            prior,
-        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+            words,
+        } => return ExitCode::from(check(&config, &candidate, &words)),
+        Command::Install {
+            config,
+            candidate,
+            sha256,
+            lock,
+            directory,
+            words,
+        } => {
+            let order = Order {
+                config: &config,
+                candidate: &candidate,
+                sha256: &sha256,
+                lock: &lock,
+                directory: &directory,
+                words: &words,
+            };
+            return ExitCode::from(install(&order));
+        }
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
         Ok(service) => service,

@@ -725,6 +725,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
     use crate::failover::records::ERA;
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{instance_of, successor_record};
     let (_, local) = world.host(host);
     let local = local.0.expect("the returning host's local record");
@@ -738,7 +739,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
+    let witness = reconciler.detachable(Zone(1), &tenure, volume_id, host, &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -1833,13 +1834,14 @@ fn released(
 ) -> bool {
     use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
     use crate::failover::records::EventKind;
+    use crate::failover::standbys::Zone;
     let volume_id = restart_tests::volume_id();
     let tenure = record_now(world);
     let bound = volume_now(world)
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
+    let witness = match reconciler.detachable(Zone(1), &tenure, volume_id, replaced, &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -2355,8 +2357,7 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let ends = serving.owner.certified().unwrap_or_default();
-    let suffix = serving.open_certifying(&world.records, &ends);
+    let suffix = serving.open_suffix(&world.records);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;

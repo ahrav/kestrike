@@ -134,6 +134,9 @@ struct Entry<'a> {
 /// unreached, it refuses a dependency string that names no entry, one that names several, and one
 /// of more than three words or with a third word outside parentheses. Of a reached entry it
 /// refuses a missing checksum, except at the start entry.
+/// When a dependency string with no source matches several entries of one version, [`named`]
+/// selects the one entry with no source. A string's source matches a `git+` entry by the
+/// entry's source up to its last `#`.
 fn closure(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let (header, entries) = entries(bytes)?;
     for entry in &entries {
