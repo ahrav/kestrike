@@ -15,15 +15,7 @@ const EBS: AttachShape = AttachShape {
     write_join: 0,
 };
 
-const NVME: AttachShape = AttachShape {
-    read_ops: 8,
-    read_commands: 16,
-    read_ahead: 1,
-    buffer_bytes: 131_072,
-    table_depth: 24,
-    metadata_commands: 1,
-    write_join: 0,
-};
+const NVME: AttachShape = below(131_072);
 
 const fn below(buffer_bytes: u32) -> AttachShape {
     AttachShape {
@@ -92,6 +84,20 @@ fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_th
                 "{kind:?} at {granted}"
             );
         }
+    }
+}
+
+#[test]
+fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_ebs_shape_on_every_kind() {
+    let chunk = 262_144;
+    let refusal = ShapeRefusal::HeaderFit {
+        granted: 131_072,
+        chunk,
+    };
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
+        let at = |granted| AttachShape::granted(&device(Some(kind), granted), chunk);
+        assert_eq!(at(131_072), Err(refusal), "{kind:?}");
+        assert_eq!(at(262_144), Ok(EBS), "{kind:?}");
     }
 }
 
