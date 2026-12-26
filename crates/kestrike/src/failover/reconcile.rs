@@ -3338,27 +3338,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         retired: &Retired,
         others: usize,
     ) -> Result<Read<Receipt>, ReconcileError> {
-        self.next_attempt(shard, observed, retired, others, false)
-    }
-
-    pub(crate) fn end_exit(
-        &mut self,
-        _gate: &StandbyGate,
-        shard: Shard,
-        observed: &Receipt,
-        retired: &Retired,
-    ) -> Result<Read<Receipt>, ReconcileError> {
-        self.next_attempt(shard, observed, retired, 0, true)
-    }
-
-    fn next_attempt(
-        &mut self,
-        shard: Shard,
-        observed: &Receipt,
-        retired: &Retired,
-        others: usize,
-        ended: bool,
-    ) -> Result<Read<Receipt>, ReconcileError> {
         let created = Phase::Created(retired.volume);
         if retired.shard != shard || observed.held || observed.phase != created {
             return Err(ReconcileError::Stale);
@@ -3389,6 +3368,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let next = next_attempt(current, others)?;
+        let ended = current.cause != Cause::Loss && {
+            let fence = page_fence(&mut self.client, shard)?;
+            PageZero::read(fence, record.value()) == PageZero::Fenced
+        };
         let next = match ended {
             true => Receipt {
                 held: false,

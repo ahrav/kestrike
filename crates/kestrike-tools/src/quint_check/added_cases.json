@@ -46,7 +46,9 @@
 {"family": "loss", "name": "loss-unfenced-safety-sealed", "after": "loss-unfenced-safety-served", "outcome": "ok rootSafety", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-safety-exited", "after": "loss-unfenced-safety-sealed", "outcome": "ok rootSafety", "shard": 1},
 {"family": "loss", "name": "loss-unfenced-safety-dueling", "after": "loss-unfenced-safety-exited", "outcome": "ok rootSafety", "shard": 1},
-{"family": "loss", "name": "loss-unfenced-reach-witnessNewShardWaits", "after": "loss-unfenced-safety-dueling", "outcome": "violation unreached", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-safety-spared", "after": "loss-unfenced-safety-dueling", "outcome": "ok rootSafety", "shard": 1},
+{"family": "loss", "name": "loss-unfenced-safety-lossy", "after": "loss-unfenced-safety-spared", "outcome": "ok rootSafety", "shard": 1},
+{"family": "loss", "name": "loss-unfenced-reach-witnessNewShardWaits", "after": "loss-unfenced-safety-lossy", "outcome": "violation unreached", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-reach-witnessLivingRetained", "after": "loss-unfenced-reach-witnessNewShardWaits", "outcome": "violation unreached", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-reach-witnessSealed", "after": "loss-unfenced-reach-witnessLivingRetained", "outcome": "violation unreached", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-reach-witnessFenceBehindSeal", "after": "loss-unfenced-reach-witnessSealed", "outcome": "violation unreached", "shard": 0},
@@ -60,7 +62,9 @@
 {"family": "loss", "name": "loss-unfenced-reach-witnessBumpBehindFlip", "after": "loss-unfenced-reach-witnessFlipBehindBump", "outcome": "violation unreached", "shard": 1},
 {"family": "loss", "name": "loss-unfenced-reach-witnessReturnBehindDetach", "after": "loss-unfenced-reach-witnessBumpBehindFlip", "outcome": "violation unreached", "shard": 1},
 {"family": "loss", "name": "loss-unfenced-reach-witnessSuccessorServes", "after": "loss-unfenced-reach-witnessReturnBehindDetach", "outcome": "violation unreached", "shard": 1},
-{"family": "loss", "name": "loss-unfenced-run-whole", "after": "loss-unfenced-reach-witnessSuccessorServes", "outcome": "ok runSafety", "shard": 1},
+{"family": "loss", "name": "loss-unfenced-reach-witnessSealedRespared", "after": "loss-unfenced-reach-witnessSuccessorServes", "outcome": "violation unreached", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-reach-witnessOwnerReturnsUnderMove", "after": "loss-unfenced-reach-witnessSealedRespared", "outcome": "violation unreached", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-run-whole", "after": "loss-unfenced-reach-witnessOwnerReturnsUnderMove", "outcome": "ok runSafety", "shard": 1},
 {"family": "loss", "name": "loss-unfenced-run-whole-reached", "after": "loss-unfenced-run-whole", "outcome": "violation runWitness", "shard": 1},
 {"family": "loss", "name": "loss-unfenced-run-refused-flip-retried", "after": "loss-unfenced-run-whole-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-run-refused-flip-retried-reached", "after": "loss-unfenced-run-refused-flip-retried", "outcome": "violation runWitness", "shard": 0},
@@ -72,6 +76,9 @@
 {"family": "loss", "name": "loss-unfenced-mutant-step-admits-first-generation", "after": "loss-unfenced-mutant-step-ignores-fence", "outcome": "violation HostLossCreatesNothing", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-mutant-step-ignores-living-owner", "after": "loss-unfenced-mutant-step-admits-first-generation", "outcome": "violation exitNeedsLoss", "shard": 0},
 {"family": "loss", "name": "loss-unfenced-mutant-flip-ignores-version", "after": "loss-unfenced-mutant-step-ignores-living-owner", "outcome": "violation exitReplacesRead", "shard": 1},
-{"family": "loss", "name": "loss-unfenced-mutant-step-skips-seal-replaces-fenced", "after": "loss-unfenced-mutant-flip-ignores-version", "outcome": "violation exitNeedsUnfenced", "shard": 1}
+{"family": "loss", "name": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume", "after": "loss-unfenced-mutant-flip-ignores-version", "outcome": "violation detachBehindSeal", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-mutant-withdrawal-keeps-page-version", "after": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume", "outcome": "violation sealBehindBarrier", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-mutant-seal-ignores-move", "after": "loss-unfenced-mutant-withdrawal-keeps-page-version", "outcome": "violation sealReadsNoMove", "shard": 0},
+{"family": "loss", "name": "loss-unfenced-mutant-step-skips-seal-replaces-fenced", "after": "loss-unfenced-mutant-seal-ignores-move", "outcome": "violation exitNeedsUnfenced", "shard": 1}
 ]
 }
