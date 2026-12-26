@@ -829,23 +829,15 @@ fn a_fill_whose_point_is_not_the_last_start_s_names_the_point_s_variable() {
             Some("KESTRIKE_CELL_POINT"),
         ),
         (None, given(segment), Some("KESTRIKE_CELL_POINT")),
-        (
-            Some(payload.clone()),
-            given(segment),
-            Some("KESTRIKE_CELL_POINT"),
-        ),
-        (
-            Some(given(segment)),
-            payload.clone(),
-            Some("KESTRIKE_CELL_POINT"),
-        ),
-        (Some(payload.clone()), suffix, Some("KESTRIKE_CELL_INSTANT")),
+        (Some(payload), given(segment), Some("KESTRIKE_CELL_POINT")),
+        (Some(given(segment)), payload, Some("KESTRIKE_CELL_POINT")),
+        (Some(payload), suffix, Some("KESTRIKE_CELL_INSTANT")),
         (Some(given(segment)), given(segment), None),
-        (Some(payload.clone()), payload, None),
+        (Some(payload), payload, None),
     ];
     for (started, filled, named) in rows {
         let cycle = Cycle::new();
-        cycle.started(1, &started.clone().unwrap_or_default());
+        cycle.started(1, &started.unwrap_or_default());
         let armed = Armed::read(cycle.dir(), cycle.base(), 1).unwrap();
         assert_eq!(armed.is_some(), started.is_some(), "{started:?}");
         let refused = super::super::crash::armed_as(&filled, armed.as_ref()).err();
