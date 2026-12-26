@@ -4023,8 +4023,8 @@ head says its citation resolves: a quotation of `docs/DECISIONS.md` or of the ot
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
 store with replacement objects and lazy fetches off. `pinned` reads commits of the project's
 history: it lists the tree of each commit a record names, holds the listing to the form and the
-order Git writes, and has Git look each cited path up as well, so a path at which the two name
-different objects has no verdict. `moved` reads every quotation in the working tree
+order Git writes, and has Git look each cited path up as well, so a path at which the look-up
+fails or names another object has no verdict. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
 path is a fault of both readings, the cell word `not stated` aside, which is counted as a cell.
 `bash scripts/tool.sh record-places -h` states the

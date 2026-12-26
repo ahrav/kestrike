@@ -41,7 +41,8 @@ or of the other record is read in the working tree, the tree that holds the citi
 Each other quotation is read in the tree of the commit the record names, from Git's object
 store, with replacement objects and lazy fetches off. The tool takes a cited file's object
 from the commit's listing (`git ls-tree`) and has Git look the same path up
-(`git rev-parse COMMIT:PATH`): a path at which the two name different objects has no verdict.
+(`git rev-parse COMMIT:PATH`): a path at which the look-up fails or names another object has
+no verdict.
 `pinned` reads commits of the project's history, whose trees Git wrote. It lists the tree of
 each commit a record names, also where no row cites a path of it, holds the listing to the
 form and the order Git writes and each cited file to Git's own look-up of its path, and it
@@ -101,7 +102,8 @@ reading has no verdict: a record that is no UTF-8 text file of the tree, under `
 record that names no commit, a second one or a span that is no full commit id, a top level
 that Git does not name as the top level of its repository, a commit that
 Git's object store lacks, a commit whose tree names a path twice or out of Git's order, holds
-a file and a directory of one name or holds an entry whose own name has a `/`, a cited file
+a file and a directory of one name or holds an entry whose own name has a `/` with no
+directory of the tree at the path ahead of the name's last part, a cited file
 at whose path Git's look-up finds another object than the listing gives, or none, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
 read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD
