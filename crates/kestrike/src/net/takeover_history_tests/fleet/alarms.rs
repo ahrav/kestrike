@@ -538,6 +538,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         PlannedHandoff => &["producer-missing", "shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-silent",
@@ -648,6 +649,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
         HandoffEnded => &[
             "fence-overdue",
+            "moved-unserved",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",
@@ -708,6 +710,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",
+            "moved-unserved",
             "owner-attach-ended",
             "shard-silent",
             "wave-halted",
