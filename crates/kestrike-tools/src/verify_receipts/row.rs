@@ -66,6 +66,7 @@ use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_tlc::Tlc;
 use super::row_workspace::{STARTUP_FILES, Workspace};
+use super::saved::open_evidence;
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -852,6 +853,7 @@ fn live(
         Ok(judged)
     };
     if let Some(evidence) = stored {
+        open_evidence(evidence, false)?;
         let record = arm.bound(run.commit, evidence)?;
         return judged_from(evidence, record, false);
     }

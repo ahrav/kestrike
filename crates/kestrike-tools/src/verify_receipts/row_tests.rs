@@ -776,6 +776,17 @@ fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read()
         unjudged,
         "a tool failure keeps its reason"
     );
+    fs::write(&record, "89abcdef0123456789abcdef0123456789abcdef\n").expect("another record");
+    let beside = Scratch::new("row-record-linked");
+    let link = beside.0.join("linked");
+    std::os::unix::fs::symlink(evidence, &link).expect("the evidence is a link");
+    let refused = live(&run, &Between(standing), Some(&link), &[], false).err();
+    let refused = refused.expect("a linked evidence directory is refused");
+    let refused = refused.reason().to_string();
+    assert!(
+        refused.contains("row-record-linked") && !refused.contains("89abcdef"),
+        "the refusal names the link and quotes nothing behind it: {refused}"
+    );
 }
 #[test]
 fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome_asks_for_it() {
