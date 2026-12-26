@@ -479,7 +479,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, an entry whose kind reads unknown
   among them, and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
-  the target does not decode: the wave ends here the same way. Where a listed build's declared format set cannot
+  the target does not decode: the wave ends here the same way. A build of this revision declares writes of `0x8005` in every build, so each entry of one counts as a possible writer by its declared range, and while a host reports such a build the gate's own comparison refuses a target whose declared read range leaves `0x8005` out. Where a listed build's declared format set cannot
   be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
   on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
   format 4, shard record formats up to 7 and the sealed root version, which no build of either list could stop:

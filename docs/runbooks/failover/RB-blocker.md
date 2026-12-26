@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1313,11 +1313,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   bring-up ends the process as `Exit::Fault` with no `entries.ended`, and the entry is escalated as the `Foreign`
   item above states.
 - The sealed items below state what the bootstrap does on a device the driver admitted. On a device of kind `nvme`
-  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: outside that build and the
-  crate's `measure` build these kinds have no S4 mechanism, so the build attaches neither (`attaches_kind`), the single-reach
-  fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`),
-  and each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver); the
-  `measure` build, whose `kinds-*` subcommands select such a kind through `assume_label`, runs no host sequence. The host forms no device acceptance record on that path, and no root read,
+  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: outside that build no attach authority is admitted for a single-reach kind (`serves_kind`), whether or not the device table accepts the kind, as it accepts `nvme` in every build, so the single-reach fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`), each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver), and the host gate refuses a driver of such a kind ahead of the volume's attach (`AttachShape::admit_serving`); the `measure` build, whose `kinds-*` subcommands select such a kind through `assume_label`, runs no host sequence. The host forms no device acceptance record on that path, and no root read,
   RESET or format runs. No host path publishes a report entry for the fencer's refusal: the constructor returns
   `SingleReachCheck::Unsupplied` to its caller before any sequence runs, and no build outside tests constructs
   that fencer. The report holds no `driver` entry for it, and no step of this runbook waits for one. Under the test build's assumed supplies the attach connects and forms
@@ -1670,16 +1666,10 @@ While the remedy is open, the operator does not:
 - roll the zone back by any step other than those of [RB-rollback](RB-rollback.md). Its step 1 compares the
   `recovery block` family, which differs in both directions between a build of root version `0x8003` and this one,
   so a rollback to such a build ends at that step (the rule "Honor a format refusal" of
-  [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares
-  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone, and the crate's `measure` build
-  declares writes of both (the read and write ranges of
+  [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares reads and writes of the root versions `0x8004` and `0x8005` in every build (the read and write ranges of
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
   as sealed blocks, and outside the crate's test build and its `measure` build no attach of an `nvme` or `hdd` device reaches a root read.
-  A mapped kind this build attaches no device of refuses where the build of the single-reach fencer reaches its
-  check of that kind (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches that reach their check of the mapped kind
-  refuse it there as `AdmissionError::Binding`, ahead
-  of the device lock, and every other attach of the driver that reaches the device acceptance record with such a
-  kind ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
+  A mapped single-reach kind that no serving sequence of this build takes refuses where the build of the single-reach fencer reaches its check of that kind (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches that reach their check of the mapped kind refuse it there as `AdmissionError::Binding`, ahead of the device lock, every other attach of the driver under an authority refuses it as `AdmissionError::Unattached`, ahead of its connect, and an attach under no authority that reaches the device acceptance record with a kind the table does not accept ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
   production attach of this build reaches that encoder, or the decoder of
   sealed roots its read range declares. [RB-rollback](RB-rollback.md) states what its step 1 compares for this
   family and where it ends a rollback (What the code does, and steps 1 and 2). For the `recovery block` family
@@ -1691,7 +1681,7 @@ While the remedy is open, the operator does not:
   attached a device of the zone. A rollback that passes to this build restarts no host that owns a shard of
   `Instance` or `Attached` reach among the shards the gate's observation holds ([RB-wave](RB-wave.md) step 1's deviation; [RB-rollback](RB-rollback.md#what-the-code-does) states the rest, a shard the directory omits among it): that host keeps running the other
   build with its `nvme` or `hdd` device attached, and a host that comes to run this build with such a device
-  refuses it as above, retained and unwritten by this build, until a build that attaches its kind runs. A volume
+  refuses it as above, retained and unwritten by this build, until a build that serves its kind runs. A volume
   that a newer build formatted ends this build's bootstrap `ForeignFormat` as an earlier build's does, and the
   zone loop reads a retirement request in that entry only on a shard of `Shared` reach whose tenure stands
   (`requests_retirement` in `failover/zone_loop/plan.rs`). The report carries the label and neither the slot nor
@@ -2528,8 +2518,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   process under the approvals of [step T2](#step-t2-stop-the-stalled-owner-process); its next start runs the
   single-reach restart. A `coverage` park that a single-reach sequence took in its record step, before any
   device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
-  (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped kind this build
-  attaches no device of refuses where the fencer is built, before any sequence runs, and no composition
+  (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped single-reach kind that no serving sequence of this build takes refuses where the fencer is built, before any sequence runs, and no composition
   publishes an entry for it at this head.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the

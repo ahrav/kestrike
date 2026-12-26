@@ -537,7 +537,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            if !local && end == ConnectEnd::Unsupplied {
+            if kind != DeviceKind::Hdd && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -546,10 +546,14 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
             };
             let setup = recorded_attach(row, live, &bdf);
-            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let _assumed = match (local, end) {
+                (true, ConnectEnd::Attached) => Some(assume_supplies(kind)),
+                (true, ConnectEnd::Identity) => Some(super::super::acceptance::assume_label(kind)),
+                _ => None,
+            };
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let mut registration = registration_tests::ready(&env, &arena);
-            let result = if local {
+            let result = if local && end != ConnectEnd::Unsupplied {
                 attach(&setup, &setup.lock, &mut registration)
             } else {
                 SpdkDisk::<Scripted>::attach_without_authority(
@@ -592,7 +596,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 11, "every case reached its connect");
+    assert_eq!(connects, 10, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1656,6 +1660,8 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let recorded = setup.lock.mappings().unwrap().nvme.map(|nvme| nvme.kind);
         assert_eq!(recorded, Some(kind), "row {row}");
+        let _selected =
+            (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
         SCRIPT.with_borrow_mut(|script| {
             if rollback {
                 script.namespace_data = None;
@@ -1849,6 +1855,13 @@ fn remapped_restart(
     };
     let setup = recorded_attach(3, Live::Recorded, bdf);
     let _assumed = assume_supplies(DeviceKind::Hdd);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        crate::failover::records::Reach::Attached,
+        "premise: the mappings record a device of another reach than the record's"
+    );
+    assert_ne!(instance(), crate::failover::records::Reach::Attached);
     let record = crate::failover::single_reach::tests::single(
         crate::failover::restart::tests::shard_record(3),
         instance(),
@@ -1875,19 +1888,22 @@ fn remapped_restart(
                 held,
                 limits(),
             ),
-            false => SpdkDisk::<Scripted>::attach_restart(
-                host,
-                lock,
-                &mut registration,
-                CONFIG,
-                held.0,
-                limits(),
-            )
-            .map(|disk| {
-                let own = disk.own();
-                (disk, own, super::connect::Compared::assumed())
-            })
-            .map_err(crate::storage::device::connect::ConnectError::Attach),
+            false => {
+                let _mapped = assume_supplies(DeviceKind::Hdd);
+                SpdkDisk::<Scripted>::attach_restart(
+                    host,
+                    lock,
+                    &mut registration,
+                    CONFIG,
+                    held.0,
+                    limits(),
+                )
+                .map(|disk| {
+                    let own = disk.own();
+                    (disk, own, super::connect::Compared::assumed())
+                })
+                .map_err(crate::storage::device::connect::ConnectError::Attach)
+            }
         }
     };
     let built = crate::bind::NvmeBinding {
@@ -2545,6 +2561,147 @@ fn a_restart_over_a_mapping_rewritten_to_a_kind_the_build_does_not_attach_refuse
         Some(crate::failover::single_reach::SingleReachCheck::Unsupplied),
         "the next start builds its fencer from the rewritten mapping and parks"
     );
+}
+
+#[test]
+fn a_single_reach_restart_refuses_the_accepted_nvme_mapping_outside_its_selection_before_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:14.7";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        (
+            mapped.kind,
+            crate::bind::identity_reach(mapped.kind, mapped.pci),
+            crate::storage::device::attaches_kind(mapped.kind, mapped.pci)
+        ),
+        (DeviceKind::Nvme, Reach::Instance, true),
+        "premise: the table accepts the mapped nvme row with no selection"
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let held = super::connect_tests::held_device_lock(&setup, bdf);
+    let mut attach = || {
+        let before = calls().len();
+        let restart = SpdkDisk::<Scripted>::attach_single_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            (
+                crate::failover::assignment_tests::record(),
+                Reach::Instance,
+                &mapped,
+            ),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "no native call"
+        );
+        restart
+    };
+    assert_eq!(
+        attach(),
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        "a restart that admits each pair the table attaches goes on to the device lock"
+    );
+    let selected = assume_supplies(DeviceKind::Nvme);
+    assert_eq!(
+        attach(),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "under the kind's selection the same attach reaches the device lock the test holds"
+    );
+    drop(selected);
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+#[test]
+fn the_single_reach_fresh_admission_and_attach_refuse_the_accepted_nvme_mapping_outside_its_selection()
+ {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:14.6";
+    SCRIPT.take();
+    let setup = owner_setup();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let nvme = mappings.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci, nvme.bdf) = (DeviceKind::Nvme, (0x1d0f, 0xcd01), bdf.into());
+    nvme.serial = "AWS1F2E3D4C5B6A7980".into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    assert!(
+        crate::storage::device::attaches_kind(DeviceKind::Nvme, (0x1d0f, 0xcd01)),
+        "premise: the table accepts the mapped nvme row with no selection"
+    );
+    let admit = || {
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Instance,
+        )
+    };
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    assert_eq!(
+        admit().map(drop),
+        Err(binding.clone()),
+        "an admission that admits each pair the table attaches passes, and the fresh sequence bumps behind it"
+    );
+    let selected = assume_supplies(DeviceKind::Nvme);
+    let mapped = admit()
+        .expect("premise: under the kind's selection the admission passes")
+        .entry()
+        .clone();
+    drop(selected);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let held = super::connect_tests::held_device_lock(&setup, bdf);
+    let mut attach = || {
+        let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
+        let before = calls().len();
+        let fresh = SpdkDisk::<Scripted>::attach_single_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            CONFIG,
+            (
+                crate::bind::AttachAuthority::of(record, mapped.clone()),
+                Reach::Instance,
+            ),
+            limits(),
+        )
+        .map(drop);
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "no native call"
+        );
+        fresh
+    };
+    assert_eq!(
+        attach(),
+        Err(binding),
+        "a fresh attach that admits each pair the table attaches goes on to the device lock"
+    );
+    let selected = assume_supplies(DeviceKind::Nvme);
+    assert_eq!(
+        attach(),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "under the kind's selection the same attach reaches the device lock the test holds"
+    );
+    drop(selected);
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 }
 
 #[test]

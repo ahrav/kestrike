@@ -50,6 +50,8 @@ pub enum ShapeMember {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeRefusal {
+    /// The driver's attach facts report `DeviceKind::Nvme` or `DeviceKind::Hdd`.
+    Kind(DeviceKind),
     /// The attach's inputs give `held` for `member`; the shape holds `shape`.
     Departs {
         member: ShapeMember,
@@ -215,6 +217,23 @@ impl AttachShape {
         let shape = Self::granted(disk, storage.record.chunk_len())?;
         shape.admit(storage, arena, disk, depth)?;
         Ok(shape)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
+    /// or `DeviceKind::Hdd`, before shape validation. When attach facts report `DeviceKind::Ebs` or are absent,
+    /// it returns the refusals of [`admit_granted`](Self::admit_granted).
+    pub fn admit_serving<P: Platform, D: Disk>(
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Result<Self, ShapeRefusal> {
+        match disk.attach_facts().map(|facts| facts.kind) {
+            Some(DeviceKind::Ebs) | None => Self::admit_granted(storage, arena, disk, depth),
+            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Err(ShapeRefusal::Kind(kind)),
+        }
     }
 }
 
