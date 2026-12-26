@@ -3,6 +3,139 @@
   "system": "kestrike",
   "targets": [
     {
+      "id": "activation-record-checksum",
+      "title": "The activation record's checksum and own-record test",
+      "paths": [
+        "crates/kestrike/src/storage/volume/activation.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::activation_record_checksum",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one 4 KiB activation unit: every value of the header's fields, and a tail of zeros but for one byte of any value at any offset from the header's end to the unit's last byte; for the own-record test, a written unit of the step's own volume and tenure and a read-back that differs from it in at most that one byte; the unwind bound is the harness's, sized for 4,096 bytes",
+      "hypotheses": [
+        "activation-checksum-fold-differs-from-unit-crc",
+        "activation-read-back-comparison-differs-from-decode"
+      ],
+      "rationale": "both hypotheses are about offsets and a folded checksum inside single calls of activation.rs; a code backend checks the shipped fold against the whole-unit checksum for the units inside the bounds; the rule for every unit is a proof, listed under uncovered"
+    },
+    {
+      "id": "admission-local-record",
+      "title": "The host ID of an attachment's local record",
+      "paths": [
+        "crates/kestrike/src/failover/admission.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::admission_local_record",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one run of the fresh admission path, the attempt check and then kept_or_drawn: every attempt count, every reading of the existing record (absent, valid for the binding and key, valid for another, failing its decode) and every draw; no loop, so the harness sets no unwind bound",
+      "hypotheses": [
+        "undecodable-local-record-draws-second-host-id"
+      ],
+      "rationale": "whether a landed record keeps its host ID is decided by two branches of admission.rs on one call's inputs; the stale E reading and the failed decode of the hypothesis are inputs of that call"
+    },
+    {
+      "id": "capture-cut-accounting",
+      "title": "Bytes and counts of a capture cut",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/checkpoint.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::capture_cut_accounting",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one Cut under one budget of any byte size; one walk turn of 41 pushes (UNIT_ENTRIES) whose members each own the same extent count, any count from 1 to 256, started with the chunk in use at any fill; then up to 2 save calls of side lists of at most 2 entries, with or without a recycle between them; unwind covers 41 pushes and the copy of one member's words",
+      "hypotheses": [
+        "walk-turn-reserve-counts-one-chunk",
+        "refused-push-keeps-grown-chunk-list",
+        "second-save-replaces-counted-side-list"
+      ],
+      "rationale": "the three hypotheses are byte and row counts kept by push, save and turn_reserve on one Cut from one thread; a code backend runs the shipped accounting and returns the sizes that break it"
+    },
+    {
+      "id": "capture-pass-admission",
+      "title": "Admission and abandonment of a capture pass",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/capture.rs",
+        "crates/kestrike/src/storage/recovery/capture_policy.rs",
+        "crates/kestrike/src/storage/recovery/suffix.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::capture_pass_admission",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one Capture under a policy that CapturePolicy::new accepts: n_max and q_cap from 1 to 4, extent_words from its floor to 16; one pass over at most 4 members of 1 to 3 extents each, with the suffix log closed and not required or open; up to 4 removals of snapshot members ahead of the cursor; unwind 5",
+      "hypotheses": [
+        "side-list-word-cap-abandons-sized-pass",
+        "closed-log-membership-outgrows-checkpoint-slot"
+      ],
+      "rationale": "both hypotheses are comparisons of one object's counts on one thread: the word cap against the entry cap at a removal, and the member count alone at start; a code backend checks them under every accepted config inside the bounds"
+    },
+    {
+      "id": "checkpoint-encode-rules",
+      "title": "What the checkpoint encode accepts and unit 0 admits",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/checkpoint.rs",
+        "crates/kestrike/src/storage/recovery/load_guard.rs",
+        "crates/kestrike/src/storage/checkpoint.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::checkpoint_encode_rules",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one encode of 1 to 3 capture entries into a slot of 2 to 4 units of 41 rows a data unit: each entry owns 1 to EXTENT_LIMIT + 1 extents and any tail below 65,536, and the rows of the set run from below the slot's room to above it; the compact unit 0 rule for every row count up to 164 and every named unit count from 1 to 5; the unwind bound is the harness's, sized for 4 units of 4 KiB",
+      "hypotheses": [
+        "compact-unit-zero-rule-refuses-dense-slot",
+        "encode-skips-entries-past-slot-room",
+        "encode-accepts-entry-the-load-guard-refuses"
+      ],
+      "rationale": "each hypothesis is a bound inside one call: the room test of the encode, the entry shape it accepts beside the load guard's, and the unit count range of unit 0; a code backend checks the shipped comparisons and returns the entry set"
+    },
+    {
+      "id": "checkpoint-slot-regroup",
+      "title": "Regrouping a slot with failed units",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/checkpoint.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::checkpoint_slot_regroup",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one decode of one slot of 2 to 5 units, in form 0 and in the compact form, read in windows of 1 or 2 units: at most 4 entries of 1 to 6 rows each; any one or two data units fail their check or their read, and one intact unit may carry a nonzero reserved byte or name the other form; the unwind bound is the harness's, sized for 5 units of 4 KiB",
+      "hypotheses": [
+        "form-0-cut-entry-at-tail-escapes-count-check",
+        "failed-unit-form-tally-loads-slot-cold",
+        "cold-load-found-count-exceeds-shards",
+        "regroup-across-windows-marks-break-foreign"
+      ],
+      "rationale": "the hypotheses are about the verdict one decode gives one slot's bytes: the row counts finish compares, the form tally, the found count and the break rule across a window boundary; a code backend runs the shipped regroup on small slots and returns the bytes; the rule for a slot of any length is a proof, listed under uncovered"
+    },
+    {
       "id": "d-closed-release-model",
       "title": "The suffix model with a close of admission",
       "paths": [
@@ -45,9 +178,359 @@
         "d-stale-payload-attempt-lands-on-reused-unit"
       ],
       "rationale": "The suffix model leaves the stale payload attempt to the preservation model's barrier, and a join composes the two at one interleaving abstraction."
+    },
+    {
+      "id": "delta-replay-fates",
+      "title": "Entry fates of a suffix replay",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/delta_replay.rs",
+        "crates/kestrike/src/storage/recovery/delta.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::delta_replay_fates",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one replay with no hole over one or two tenure levels: at most 4 whole records of INSERT, REMOVE and REPLACE over at most 2 keys, 2 slots and 3 payload units, each entry with one extent, identities free to repeat; the unwind bound is the harness's, sized for 4 records",
+      "hypotheses": [
+        "reinsert-after-remove-of-identity-is-excluded",
+        "withheld-peer-rule-ignores-superseded-later-entry"
+      ],
+      "rationale": "the replay is one function of the records it is given, and both hypotheses name the fate it assigns for a record list of three or four records; a code backend runs the shipped fate rules on every such list; the rule for a history of any length is a proof, listed under uncovered"
+    },
+    {
+      "id": "fallback-decide",
+      "title": "The drop or hold decision for a refused warm load",
+      "paths": [
+        "crates/kestrike/src/host/fallback.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::fallback_decide",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one call of host::fallback::decide on any Account: every value of each of its eight fields, outcome, cause, unread_units, unread_blocks, authority, identity, covered and cold_root; the one loop decide holds is the scan of its seven condition rows, a fixed count, and the harness states the unwind value that covers it",
+      "hypotheses": [],
+      "rationale": "decide is one function of one Account value on one thread: seven comparisons of the fields in a fixed order, which a code backend checks on the shipped lines for every input"
+    },
+    {
+      "id": "owner-poll-verdicts",
+      "title": "The owner poll's verdict on one set of reads",
+      "paths": [
+        "crates/kestrike/src/failover/poll.rs",
+        "crates/kestrike/src/failover/evidence.rs",
+        "crates/kestrike/src/failover/records.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::owner_poll_verdicts",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one call of the owner's poll over one set of reads: a Report of at most 4 registrants or a count above N_reg, N_reg from 1 to 4, a volume record of at most 3 recorded pairs and 2 entries of other hosts (attach, ended or gone), a listing of at most 3 records, at most 2 bound peers, and a shard record at any (g, owner, E) beside the owner's target or none; unwind 5",
+      "hypotheses": [
+        "excess-report-count-retires-healthy-volume",
+        "gone-entry-admits-bound-peer-listing",
+        "older-shard-record-read-deposes-owner"
+      ],
+      "rationale": "each hypothesis names the verdict one poll returns for one set of reads: the refusal kept for an over-bound count, the peers a listing admits, the comparison with the target; these are branches of one call, which a code backend checks on the shipped lines"
+    },
+    {
+      "id": "serving-machine-steps",
+      "title": "Event sequences on one serving-authority machine",
+      "paths": [
+        "crates/kestrike/src/failover/serving.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::serving_machine_steps",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one Machine on the Report basis or the record basis, built by Machine::gated under any Bounds that Bounds::new accepts and taken across the fencing boundary; up to 4 events stepped from Recovering or Serving, each of any variant, any cause and any u64 time; the harness's one loop is the 4 steps: unwind 5",
+      "hypotheses": [
+        "expire-stamp-before-window-start-closes-window",
+        "expire-stamp-ahead-of-clock-blocks-renewal",
+        "planned-step-after-status-withdrawal-keeps-flip-open",
+        "allocation-readiness-before-serving-is-dropped",
+        "newer-fence-withdrawal-skips-session-comparison"
+      ],
+      "rationale": "each hypothesis is a short sequence of step calls on one machine from one thread, decided by the window arithmetic and the transition rows of serving.rs; a code backend runs those rows as shipped and returns the events and times"
+    },
+    {
+      "id": "serving-token-and-retry",
+      "title": "Tokens across owner instances and the retry gate",
+      "paths": [
+        "crates/kestrike/src/failover/serving.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::serving_token_and_retry",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "two Machines built by Machine::gated from one Session and one pair; one operation of any kind issued under the first machine's token and offered to the second at any u64 time; one call of Machine::retry_at for every u16 status value; no loop, so the harness sets no unwind bound",
+      "hypotheses": [
+        "two-machines-issue-equal-lineage-tokens",
+        "retry-gate-reads-status-word-as-bare-code"
+      ],
+      "rationale": "both hypotheses are comparisons inside single calls (the token fields an admission compares, the status the retry gate compares), reached by whole calls on two objects from one thread"
+    },
+    {
+      "id": "slot-decode-chunk-estimate",
+      "title": "The chunk state estimate of a slot decode",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/checkpoint.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::slot_decode_chunk_estimate",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one evaluation of the window count the chunk state estimate charges and of the window count a slot touches: every unit count from 1 to 4,096, every slot length from that count to 4,096 and every read window of 1 to 64 units; no loop, so the harness sets no unwind bound",
+      "hypotheses": [
+        "chunk-state-estimate-misses-one-window"
+      ],
+      "rationale": "the hypothesis compares two ceiling divisions of one function, an arithmetic bound that a code backend checks on the shipped expression for every count inside the bounds"
+    },
+    {
+      "id": "suffix-log-extension-signal",
+      "title": "The extension signal of the suffix log",
+      "paths": [
+        "crates/kestrike/src/storage/recovery/suffix.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::suffix_log_extension_signal",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one SuffixLog opened under limits its constructor accepts, with a reservation step and a margin of 1 to 8 blocks and a head anywhere below the reserved end; one record of any admitted width, 1 to EXTENT_LIMIT extents, appended once from any fill of the open block; the unwind bound is the harness's, sized for the widest record",
+      "hypotheses": [
+        "wide-record-refused-without-extension-signal"
+      ],
+      "rationale": "the hypothesis compares two expressions over the head, the margin and the reserved end in one object; a code backend searches the widths and positions for a refusal with no signal"
+    },
+    {
+      "id": "withhold-first-failure-mark",
+      "title": "The first-failure mark of the availability withhold",
+      "paths": [
+        "crates/kestrike/src/failover/withhold.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::withhold_first_failure_mark",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one Withhold value; up to 4 calls in any order among a failed read, a refresh and a peer's successful read, each with any u64 send time; unwind 5",
+      "hypotheses": [
+        "withhold-refresh-moves-mark-to-latest-failure"
+      ],
+      "rationale": "the mark is arithmetic over the send times of calls on one object, and the readers give a counterexample of four calls; a code backend checks the shipped comparisons for every order and time"
     }
   ],
   "hypotheses": [
+    {
+      "id": "activation-checksum-fold-differs-from-unit-crc",
+      "text": "A read-back returns a unit whose tail holds a nonzero byte, `decode` folds its checksum from the tail's first dirty chunk with zero-run carries in place of the whole unit, and for a dirty offset where that composition differs from the whole-unit crc32c a torn unit is judged `Invalid` and the step refuses at once with no retry, or a checksum-valid unit is judged torn and read again.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 90,
+          "quote": "if checksum(crc, record, dirty) != u32::from_le_bytes(field(record, CRC_AT)) {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 125,
+          "quote": ".map_or(RECORD_LEN, |index| CHUNK * (index + 1))"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 143,
+          "quote": "let zeros = crc.zero_run((dirty - CRC_AT) as u64);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 153,
+          "quote": "crc.combine(header, &rest, crc.checksum(&record[dirty..]))"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "activation-read-back-comparison-differs-from-decode",
+      "text": "The activation step writes its record, and a read-back returns bytes that differ from the written unit yet decode to the step's own volume and tenure, or bytes that pass the byte comparison through a tail byte that clear does not fold yet that decode refuses, so the step either refuses its own activation as Foreign with no retry or activates on a unit that Activation::decode rejects.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 241,
+          "quote": "Some(bytes) if self.holds_own(bytes) => {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 249,
+          "quote": "Ok(found) => Action::Refused(Fault::Foreign(found)),"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 263,
+          "quote": ".is_ok_and(|record| record[..TAIL_AT] == self.written && clear(record))"
+        },
+        {
+          "path": "crates/kestrike/src/storage/volume/activation.rs",
+          "line": 137,
+          "quote": "zero(&record[TAIL_AT..BLOCK]) && any.iter().fold(0, |all, word| all | word) == 0"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "allocation-readiness-before-serving-is-dropped",
+      "text": "The recovery owner delivers Readiness::AllocationReady while the machine is still Recovering and ReadReady afterwards, readiness() answers the first as Stayed(Miss) and records nothing, the machine enters Serving with the fill latch clear, and every Fill is refused FillsNotAdmitted until the allocation readiness is delivered a second time.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 725,
+          "quote": "(S::PreBoundary | S::Recovering, _) => Outcome::Stayed(Reason::Miss),"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 715,
+          "quote": "(S::Serving, AllocationReady { token }) => {"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "chunk-state-estimate-misses-one-window",
+      "text": "A slot whose named units do not start on a read-window boundary is read in ceil((units - 1) / per) + 1 windows, each stitched window hands every destination's guard up to two chunks with their pending places and drop masks, and chunk_bytes charged that state for ceil(units / per) windows only, so the guards hold chunk state for one window more than SlotDecode::bytes counted and the decode's peak can pass the estimate its reader checked against the budget.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 1695,
+          "quote": "let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 1682,
+          "quote": "(per, u128::from(units.saturating_sub(1)).div_ceil(per) + 1)"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2452,
+          "quote": "A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1` windows"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "closed-log-membership-outgrows-checkpoint-slot",
+      "text": "A tenure with no checkpoint admits fills of several extents each while its suffix log is not open, so `past_entry_cap` answers false and the membership's extent rows pass the layout's entry cap while the member count stays at or below `n_max`, an unrecorded fill releases the first pass and sets `raced`, each later pass is admitted by `Capture::start` on the member count alone and holds the log required, every fill and removal refuses while it walks, and its snapshot fits no checkpoint slot, so the held pass cannot publish, the log never opens and the refusals repeat with each pass.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture.rs",
+          "line": 338,
+          "quote": "if entries > n_max {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture.rs",
+          "line": 369,
+          "quote": "self.suffix.hold(self.raced);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 305,
+          "quote": "cap counts rows at a checkpoint's placement and entries, at most one per row, at a warm load; no checkpoint slot holds a set past it"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 309,
+          "quote": "False while admission is not open, when `record` refuses every change."
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 317,
+          "quote": "self.open.is_some() && replayed > self.entry_cap"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "cold-load-found-count-exceeds-shards",
+      "text": "The early windows of a compact slot stitch within the charged rows and queue their entries, a later window takes the row tally past the charge, `join` clears the entries of that window and of every later one while `found` still counts them, so the cold load that `finish` returns holds only the early windows' entries in `shards` and reports a `slot_found` its shards do not hold.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2659,
+          "quote": "self.found += (facts.stitched.entries.len() + facts.entries.entries.len()) as u64;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2661,
+          "quote": "facts.clear(empty);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 1894,
+          "quote": "(self.stitched, self.entries) = (Entries::default(), empty.clone());"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "compact-unit-zero-rule-refuses-dense-slot",
+      "text": "A writer encodes a checkpoint in the compact form with more than 41 rows per data unit on average, so unit 0 names fewer than `units(rows)` units, every unit passes its identity and crc checks, and the decode's unit 0 check then requires `rows <= (named - 1) * 41`, which only `named == units(rows)` meets and which at least 46 rows in every data unit before the last can meet for at most nine data units, so the intact slot loads cold with the stale-write refusal.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2785,
+          "quote": "rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 1655,
+          "quote": "let rows = units.saturating_sub(1) as u64 * UNIT_ENTRIES;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2852,
+          "quote": "if filled < form.rows(write).0 && unit + 1 < named {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3011,
+          "quote": "let past_room = compact && low > self.context.charged_rows;"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
     {
       "id": "d-closed-release-then-claim-then-crash",
       "text": "A removal is recorded and its block is not yet persisted. Admission closes. Service returns the slot's extent. A reservation commits on that extent and its fill writes it. The owner crashes. The next tenure's load restores the removed entry onto bytes of the later fill.",
@@ -77,12 +560,12 @@
       "evidence": [
         {
           "path": "quint/README.md",
-          "line": 2956,
+          "line": 3511,
           "quote": "the model has no quarantine for a stale payload attempt"
         },
         {
           "path": "quint/README.md",
-          "line": 2273,
+          "line": 2651,
           "quote": "Without `END`, a live older attempt can revert a reused payload"
         },
         {
@@ -93,9 +576,667 @@
       ],
       "confidence": "medium",
       "state": "open"
+    },
+    {
+      "id": "encode-accepts-entry-the-load-guard-refuses",
+      "text": "A capture entry that owns more than EXTENT_LIMIT and at most u16::MAX extents, or whose tail is a whole unit or more, reaches the encode, which refuses only an entry with no extent or more than u16::MAX, the slot is published, and at recovery that entry's opening row fails the per-entry shape rule, so the verdict is Bounds and every entry of the slot loads cold.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 395,
+          "quote": "if self.invalid.is_none() && (extents == 0 || extents > usize::from(u16::MAX)) {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2875,
+          "quote": "tally.shape |= !entry_in_bounds(usize::from(row.count), row.tail);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 1606,
+          "quote": "(tally.shape, LoadRefusal::Bounds, saved),"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+          "line": 266,
+          "quote": "extents > 0 && extents <= EXTENT_LIMIT as usize && usize::from(tail) < IO_UNIT"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "encode-skips-entries-past-slot-room",
+      "text": "encode_counted is called for an entry set whose rows pass the room of the slot_units it is given, it skips each entry that does not fit and returns Ok with unit 0 counting only the rows it wrote and no sign of the skipped entries, and a stage built from that result publishes a slot that names part of its cut, so a recovery from it lacks the skipped entries without a refusal or an eviction.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 668,
+          "quote": "let room = u64::from(data_units) * UNIT_ENTRIES;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 706,
+          "quote": "if extents > room - rows { return Ok(()); }"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 740,
+          "quote": "first[start..start + 8].copy_from_slice(&rows.to_le_bytes());"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "excess-report-count-retires-healthy-volume",
+      "text": "An owner runs under an N_reg below MAX_REGISTRANTS with the reservation limits equal to it, late Registers of ended attaches raise the device's registrant count above N_reg beside the recorded pairs, the parser refuses the Report as Excess before it reads an entry, NotSole::unparsed keeps Excess because the poll read a volume record, and the owner's poll returns Retire for a healthy volume whose extra registrants the record would class as ended.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/evidence.rs",
+          "line": 229,
+          "quote": "Self::Excess if recorded.is_none() && !bounds.covers_recorded_pairs() => {"
+        },
+        {
+          "path": "crates/kestrike/src/failover/evidence.rs",
+          "line": 232,
+          "quote": "refusal => refusal,"
+        },
+        {
+          "path": "crates/kestrike/src/failover/evidence.rs",
+          "line": 219,
+          "quote": "The parser refuses a count above the reservation limits, which attach holds equal to"
+        },
+        {
+          "path": "crates/kestrike/src/failover/poll.rs",
+          "line": 275,
+          "quote": "Err(refusal) => (Err(refusal.unparsed(recorded(), bounds)), false),"
+        }
+      ],
+      "confidence": "medium",
+      "state": "open"
+    },
+    {
+      "id": "expire-stamp-ahead-of-clock-blocks-renewal",
+      "text": "A clock fault or a caller's sample yields `Event::Expire` whose stamp lies far ahead of the serving clock, `expire` records the stamp as `expired_at` by a maximum that never decreases and leaves `window_end` at its smaller old value, the window runs out, and `renew_after_close` then refuses every own-holder Report and naming read submitted at or before the stamp as `BeforeExpiry`, so the machine stays `Serving` and admits nothing until the clock passes the stamp, with no withdrawal and no flip request.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 623,
+          "quote": "self.expired_at = Some(self.expired_at.map_or(now, |at| at.max(now)));"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 644,
+          "quote": "if self.expired_at.is_some_and(|closed| at <= closed) {"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "expire-stamp-before-window-start-closes-window",
+      "text": "A naming shard-record read sent at time t2 renews a record-basis window to start at t2, a failed read sent at an earlier time t1 with a store error other than Unavailable is then stepped as Event::Expire with now equal to t1, and expire lowers the window end to t1 below the window start with no check against the start, so the machine refuses every admission until another read renews it although the later-sent read named the tenure.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 624,
+          "quote": "self.window_end = self.window_end.map(|end| end.min(now));"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 656,
+          "quote": "if !self.renews_on_reads() || self.window_start.is_some_and(|start| sent_at <= start) {"
+        },
+        {
+          "path": "crates/kestrike/src/host/renewal.rs",
+          "line": 252,
+          "quote": "Err(_) => Event::Expire { now: sent_at },"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "failed-unit-form-tally-loads-slot-cold",
+      "text": "A data unit passes its identity and crc checks, names form 1 in a slot whose other units are form 0, and then fails a content check (a nonzero reserved byte or a malformed row), so its form is tallied before the check fails and `finish` finds two forms: the whole slot loads cold with the stale-write refusal instead of the failed unit losing only the entries with a row on it.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2808,
+          "quote": "// A unit with nonzero reserved bytes still contributes to the form tally."
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2809,
+          "quote": "tally.form(form, unit);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3013,
+          "quote": "short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "form-0-cut-entry-at-tail-escapes-count-check",
+      "text": "A form-0 slot's intact data unit ends on the opening row of an entry whose extent count needs more rows than the undecoded units after it, or unit 0's row count, leave room for, every later unit fails its check or its read so no decoded row follows the cut, and finish, which judges a cut entry only against a later row or under the compact form's row bounds, reports no inconsistency and returns the slot's other whole entries under an Ok verdict although its intact units contradict each other.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3131,
+          "quote": "if let Some(open) = self.open.take() { self.cut = Some(open); }"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3002,
+          "quote": "false => tail_rows.is_some_and(|filled| {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 2991,
+          "quote": "When `cut` is present, the remaining entry rows beyond the trailing hidden units' minimum raise `low`."
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3005,
+          "quote": "true => !(low..=high).contains(&counted),"
+        }
+      ],
+      "confidence": "medium",
+      "state": "open"
+    },
+    {
+      "id": "gone-entry-admits-bound-peer-listing",
+      "text": "A standby's attach entry ends and turns gone, the owner's caller still binds that host as a peer (a binding kept from an earlier volume record), and the host's instance attaches the volume again with no new attach event; `listing` admits a bound peer whenever `has_attach_event` holds, which a gone entry satisfies, so the listing passes and the poll continues over an attachment outside the desired state.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/poll.rs",
+          "line": 189,
+          "quote": "&& volume.is_none_or(|record| record.has_attach_event(peer.host))"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "newer-fence-withdrawal-skips-session-comparison",
+      "text": "A coverage page read returns a fence at or below the own session, or a damaged value above it that no tenure wrote, the caller steps Withdraw(Cause::NewerFence) with it, withdraw() latches superseded without comparing the fence with the machine's own session, and the tenure is withdrawn with its flip closed for good although no later tenure exists.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 676,
+          "quote": "self.superseded |= cause.shows_successor();"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 204,
+          "quote": "Self::NewerFence { fence, .. } => Session::is_activated(fence),"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "older-shard-record-read-deposes-owner",
+      "text": "The store answers the owner's shard-record read with an older value that holds a lower E or generation than the owner's target, names() compares the value with the target for equality alone, and the poll returns Deposed, so a live owner stops every I/O to its volume and requests nothing.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/poll.rs",
+          "line": 431,
+          "quote": "Check::Owner(target, ..) => Target::of(shard) == target && active(),"
+        },
+        {
+          "path": "crates/kestrike/src/failover/poll.rs",
+          "line": 354,
+          "quote": "Some(shard) => !names(kind, holder, shard),"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "planned-step-after-status-withdrawal-keeps-flip-open",
+      "text": "A deposing command status or an unverified registrant withdraws a Serving machine with no flip request, the owner then steps Withdraw(Cause::Planned) for a transfer to the named standby and the machine stays as it is with flip_open still true, and a later retirement trigger emits RequestFlip for the own (g, owner, E) while the planned transfer means to keep the volume for the next tenure.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 688,
+          "quote": "S::Withdrawn if self.flip_open() && cause.requests_flip() => {"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 695,
+          "quote": "S::Withdrawn => Outcome::Stayed(Reason::Withdrawn),"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 482,
+          "quote": "self.cause == Some(Cause::Planned)"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "refused-push-keeps-grown-chunk-list",
+      "text": "A `push` needs a new chunk while the chunk list is at its capacity, `grow` first grows the list with `try_reserve(1)` and then finds that the budget cannot hold the cut with the new chunk, so the push is refused after the list grew: the cut's `bytes()` is larger after the refused push than before it, by bytes no budget check admitted.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 552,
+          "quote": ".try_reserve(1)"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 558,
+          "quote": "scratch.charge(bytes).map_err(|_| EncodeRefusal::Memory)?;"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "regroup-across-windows-marks-break-foreign",
+      "text": "A valid form-0 checkpoint loses one or more data units to a failed check or read, an entry is cut at the last row before the gap, the first row after the gap lands in a later window than the cut, the owner's regroup judges that row against the cut entry and the count of hidden units it carried across the window boundary, and a miscount of the hidden units or of the cut entry's remaining rows marks the break foreign, so every entry of the intact units is evicted with the stale-write refusal.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3226,
+          "quote": "self.foreign |= held || hidden == 0 || !fits;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3223,
+          "quote": "let fits = continues || (!names_cut && rest.saturating_add(index) <= run);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 3261,
+          "quote": "(self.cut, self.hidden) = (later.cut, later.hidden);"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "reinsert-after-remove-of-identity-is-excluded",
+      "text": "One replayed history holds INSERT X, then REMOVE X, then a later INSERT of the same identity X (or a REPLACE whose old identity equals the identity of its new entry, which `Record::decode` accepts), the replay puts X in `excluded` and `keys` gives every entry of that identity the fate `EXCLUDED` whatever the record order, so the last insert is missing from the replayed entries, is named in neither `dropped` nor `withheld`, and the report still reads installable.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+          "line": 639,
+          "quote": "load.excluded.extend(removed);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+          "line": 732,
+          "quote": "fate[member] = named.binary_search(&identity).map_or(later, |_| EXCLUDED);"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta.rs",
+          "line": 237,
+          "quote": "let (old, cause) = removal(bytes.get(..REMOVE_LEN)?)?;"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "retry-gate-reads-status-word-as-bare-code",
+      "text": "A caller passes `Machine::retry_at` the status word of an NVMe completion, in which the status code sits in bits 8:1 beside the phase and do-not-retry bits, for a command that ended with a reservation conflict; `retry` compares the whole `u16` with the bare codes `0x83` and `0x1b`, the comparison fails, and the gate admits the retry of an operation whose status deposed the tenure.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 909,
+          "quote": "if status == RESERVATION_CONFLICT || status == PREEMPT_ABORTED {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/device/status.rs",
+          "line": 14,
+          "quote": "Bits 31:16 of NVMe completion dword 3: phase (bit 0), status code (bits 8:1)"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "second-save-replaces-counted-side-list",
+      "text": "A walk saves its side list into a cut that already holds one, as a second save call or a save into a cut reused without recycle, save adds the new list's rows to the counted rows and replaces the stored list, so counted.rows exceeds the rows members() yields, the stage's check of counted.rows against its reservation still passes, and the encode writes a checkpoint that lacks the first list's entries with no refusal.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 569,
+          "quote": "pub fn save(&mut self, saved: Vec<CaptureEntry>) {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 571,
+          "quote": "self.counted.add(entry.allocation, entry.extents.len());"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 573,
+          "quote": "self.members += saved.len(); self.saved = saved;"
+        },
+        {
+          "path": "crates/kestrike/src/storage/checkpoint.rs",
+          "line": 496,
+          "quote": "counted.rows, reservation.rows,"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "side-list-word-cap-abandons-sized-pass",
+      "text": "A pass starts under a config that `CapturePolicy::new` accepted with `extent_words` equal to `min(q_cap, n_max)`, removals then save snapshot members of several extents each ahead of the cursor, the saved extent words pass `cap.words` while the saved entry count is still below `q_cap - reserve` (or `q_cap >= n_max` rules the boost out), and `Capture::removed` abandons the pass that the policy's sizing counted as safe, so each pass under that removal mix ends abandoned and no new checkpoint is published.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture_policy.rs",
+          "line": 42,
+          "quote": "Side-list capacity in extent words; at least `min(q_cap, n_max)`, one word per entry."
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture_policy.rs",
+          "line": 101,
+          "quote": "if c.extent_words < c.q_cap.min(c.n_max) {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture_policy.rs",
+          "line": 163,
+          "quote": "&& self.config.q_cap < self.config.n_max"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/capture.rs",
+          "line": 414,
+          "quote": "if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {"
+        }
+      ],
+      "confidence": "medium",
+      "state": "open"
+    },
+    {
+      "id": "two-machines-issue-equal-lineage-tokens",
+      "text": "One process runs two incarnations of an attachment's authority in turn, a Report, a reply or a command terminal issued under the first incarnation's token arrives after the second machine holds its token, both tokens carry lineage 1 and the same pair, and the second machine takes the stale item as its own: reported_token passes, the Reply lineage check passes and terminal() answers TerminalApplied.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 848,
+          "quote": "lineage: 1,"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 810,
+          "quote": ".filter(|token| token.lineage == report.lineage)"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 889,
+          "quote": "Operation::Reply { lineage } if lineage != submitted.lineage => Err(Denial::StaleLineage {"
+        },
+        {
+          "path": "crates/kestrike/src/failover/serving.rs",
+          "line": 584,
+          "quote": "if self.token.is_some_and(|token| token.lineage == lineage) =>"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "undecodable-local-record-draws-second-host-id",
+      "text": "The fresh path persists a record with host ID H1 and its pair is enrolled or registered, the sector later fails decoding, and a rerun that reads a stale `E = 0` passes the attempt check; `kept_or_drawn` treats the undecodable record as absent and draws H2, the caller overwrites the sector, and every later start presents `(H2, key)` while the volume record and the device hold `(H1, key)`.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/admission.rs",
+          "line": 118,
+          "quote": "if attempt > 0 {"
+        },
+        {
+          "path": "crates/kestrike/src/failover/admission.rs",
+          "line": 141,
+          "quote": "if let Some(Ok(record)) = existing"
+        },
+        {
+          "path": "crates/kestrike/src/failover/admission.rs",
+          "line": 146,
+          "quote": "LocalRecord::fresh(binding, key, draw).ok_or(AdmissionError::Entropy)"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "walk-turn-reserve-counts-one-chunk",
+      "text": "A walk turn visits 41 slots whose members each own a few hundred extents, so the turn's members take more words than one chunk, turn_reserve reported one chunk (or none while a kept chunk follows), the caller therefore leaves the tenure's kept unit buffers charged, the reservation of the turn's second chunk fails the budget inside push, and the capture pass ends abandoned although the budget holds the copy once the kept buffers yield their bytes.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 594,
+          "quote": "The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's members together take fewer than a chunk: none while a kept chunk follows the chunk in use, and otherwise one chunk and the chunk list's growth for it."
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+          "line": 464,
+          "quote": "The words of one [`Cut`] chunk: 64 KiB, which holds the 451 words of one walk turn's one-extent members many times over."
+        },
+        {
+          "path": "crates/kestrike/src/host/duties_capture.rs",
+          "line": 990,
+          "quote": "let room = (cut.bytes().saturating_add(cut.turn_reserve())).saturating_add(kept);"
+        },
+        {
+          "path": "crates/kestrike/src/host/duties_capture.rs",
+          "line": 1012,
+          "quote": "copied = copied && cut.push(entry, &budget).is_ok();"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "wide-record-refused-without-extension-signal",
+      "text": "The reserved end stands fewer blocks past the head than a wide record needs (a reservation step or margin below the blocks a REPLACE of `EXTENT_LIMIT` extents takes from a part-filled open block), the record is refused `Reserved`, and `needs_extension`, which compares the head plus the margin with the reserved end and not the refused record's last block, stays false or the step yields the same end again: no extension is requested, every retry of that record is refused while narrower records are still admitted, and `handoff_due` and `publication_due` read the head the same way behind an `Exhausted` or `Capacity` refusal.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 528,
+          "quote": "if last >= self.reserved {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 482,
+          "quote": "&& self.head.saturating_add(margin) >= self.reserved"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+          "line": 463,
+          "quote": ".is_some_and(|(_, j)| self.head.saturating_add(margin) >= self.exhausted(j))"
+        },
+        {
+          "path": "crates/kestrike/src/storage/checkpoint.rs",
+          "line": 1229,
+          "quote": "let end = log.head().saturating_add(bounds.step).min(log.capacity());"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "withheld-peer-rule-ignores-superseded-later-entry",
+      "text": "A replayed level holds entry E and a later entry F that share a unit or a slot, F is superseded by a later entry of its key or by a later level, and `resolve` still marks E withheld because only E's own fate is tested, so the report names a withheld entry and the warm install refuses a load in which the stated rule keeps E.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+          "line": 780,
+          "quote": "A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer,"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+          "line": 787,
+          "quote": "if fate[earlier] != 2 {"
+        },
+        {
+          "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+          "line": 788,
+          "quote": "(fate[earlier], fate[later]) = (1, fate[later].max(1));"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
+    },
+    {
+      "id": "withhold-refresh-moves-mark-to-latest-failure",
+      "text": "Shard-record reads sent at t1, t2 and t3 fail in that order, a refresh from a read sent at r with t1 <= r < t2 is observed after them, and Withhold::refresh moves the first-failure mark to t3 although the earliest failed read after that refresh was sent at t2, so a peer read more than M after t2 and at most M after t3 withholds nothing and the tenure answers GET hits that the rule withholds.",
+      "evidence": [
+        {
+          "path": "crates/kestrike/src/failover/withhold.rs",
+          "line": 46,
+          "quote": "if self.failed_at.is_some_and(|failed| at >= failed) {"
+        },
+        {
+          "path": "crates/kestrike/src/failover/withhold.rs",
+          "line": 47,
+          "quote": "self.failed_at = Some(latest);"
+        }
+      ],
+      "confidence": "low",
+      "state": "open"
     }
   ],
   "properties": [
+    {
+      "id": "activation-fold-equals-the-whole-unit-crc",
+      "target": "activation-record-checksum",
+      "name": "the folded checksum equals the crc32c of the whole unit",
+      "text": "For every 4 KiB unit inside the target's bounds, the checksum decode compares with the stored crc equals the crc32c of the whole unit with its crc field read as zero.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/volume/activation.rs",
+        "line": 7,
+        "quote": "so it equals the crc32c of the whole unit with the crc field read as zero."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "activation-own-comparison-agrees-with-decode",
+      "target": "activation-record-checksum",
+      "name": "the byte comparison holds exactly when decode returns the step's own activation",
+      "text": "For every read-back inside the target's bounds, the byte comparison with the written unit holds exactly when Activation::decode returns the step's own activation.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/volume/activation.rs",
+        "line": 8,
+        "quote": "A read-back holding the header and crc the step wrote, then a zero tail, is the one record [`Activation::decode`] accepts as the step's own activation"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "admission-landed-record-keeps-its-host-id",
+      "target": "admission-local-record",
+      "name": "a landed local record keeps its host ID",
+      "text": "Every later run and restart of an attachment uses the host ID that its landed local record holds.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/failover/identity.rs",
+        "line": 9,
+        "quote": "The fresh path draws it unless a valid local record of the same binding and key incarnation has landed, and every later run and restart of the attachment uses the recorded value."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "admitted-pass-snapshot-fits-a-checkpoint-slot",
+      "target": "capture-pass-admission",
+      "name": "a pass that start admits fits a checkpoint slot",
+      "text": "A pass that start admits has a snapshot that a checkpoint slot of the layout can hold.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "cold-load-shards-hold-every-found-entry",
+      "target": "checkpoint-slot-regroup",
+      "name": "a returned load's shards hold every entry it counts as found",
+      "text": "A returned load's shards hold every whole entry the decode found on the intact units, so a cold load can account for each of them.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "compact-unit-zero-admits-every-specified-unit-count",
+      "target": "checkpoint-encode-rules",
+      "name": "a compact unit 0 is admitted for every specified unit count",
+      "text": "Unit 0 of a compact slot is admitted for every unit count from ceil(rows / capacity) + 1 to units(rows), and the slot's intact entries load.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+        "line": 44,
+        "quote": "A compact unit 0 specifies `ceil(rows / capacity) + 1` to `units(rows)` units"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "cut-counts-equal-its-members-walk",
+      "target": "capture-cut-accounting",
+      "name": "counted rows and len equal the members walk",
+      "text": "A cut's counted rows and member count equal the rows and members its members walk yields.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "cut-refused-push-reserves-nothing",
+      "target": "capture-cut-accounting",
+      "name": "a refused push leaves the cut's bytes unchanged",
+      "text": "A push the budget refuses reserves nothing, so the cut holds the bytes it held before the call.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "cut-turn-reserve-bounds-the-turns-pushes",
+      "target": "capture-cut-accounting",
+      "name": "the turn reserve bounds the bytes a turn's pushes reserve",
+      "text": "For a walk turn of at most UNIT_ENTRIES members, the bytes its pushes reserve are at most turn_reserve as read before the turn.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
     {
       "id": "d-closed-release-takes-no-claim",
       "target": "d-closed-release-model",
@@ -123,9 +1264,401 @@
       "bounds": null,
       "check": null,
       "statement": null
+    },
+    {
+      "id": "encode-accepts-only-entries-the-load-guard-admits",
+      "target": "checkpoint-encode-rules",
+      "name": "every entry the encode accepts passes the load guard's shape rule",
+      "text": "Every entry set the encode accepts decodes to a slot whose entries pass the load guard's per-entry shape rule.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "fallback-decide-drops-exactly-when-every-condition-holds",
+      "target": "fallback-decide",
+      "name": "decide drops exactly when every condition holds",
+      "text": "decide returns Drop exactly when the outcome is Unloadable, the cause is Saved or Limit, no unit and no suffix block is unread, the authority is neither Withdrawn nor Closed, the identity holds, the load is covered and the root is cold; for every other Account it returns Hold.",
+      "intent": {
+        "kind": "test",
+        "path": "crates/kestrike/src/host/fallback_tests.rs",
+        "line": 120,
+        "quote": "fn the_decision_drops_exactly_when_every_condition_holds() {"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "intact-units-contradicting-unit-zero-load-cold",
+      "target": "checkpoint-slot-regroup",
+      "name": "intact units that contradict unit 0 load the slot cold",
+      "text": "Intact units of one slot that contradict each other or unit 0's counts hold another encoding, and the slot loads cold with the stale-write refusal, in form 0 as in the compact form.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/checkpoint.rs",
+        "line": 40,
+        "quote": "Intact units that contradict each other or unit 0's counts hold another encoding, and the slot loads cold."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "lost-unit-loses-only-the-entries-with-a-row-on-it",
+      "target": "checkpoint-slot-regroup",
+      "name": "a lost unit loses only the entries with a row on it",
+      "text": "A unit that fails its identity or crc check, or its read, loses only the entries with a row on it, for the slots and windows inside the target's bounds.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+        "line": 17,
+        "quote": "A unit that fails its identity or crc check, or its read, loses only the entries with a row on it (`LossIsFaultLocal`)"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "poll-gone-entry-admits-no-listed-attachment",
+      "target": "owner-poll-verdicts",
+      "name": "a gone entry admits no listed attachment",
+      "text": "A gone entry admits no listed attachment of its host, so a listed record of that host's instance retires the volume.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/failover/records.rs",
+        "line": 518,
+        "quote": "Whether an entry of this kind admits its host's listed attachment: an attach or an ended entry. A gone entry admits none (ENDED-GRANTS-NOTHING)."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "poll-only-a-later-shard-record-deposes-the-owner",
+      "target": "owner-poll-verdicts",
+      "name": "only a later shard record deposes the owner",
+      "text": "Only a shard record that left the owner's (g, owner, E) for a later value deposes the owner.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "poll-over-bound-count-of-ended-registrants-is-no-observation",
+      "target": "owner-poll-verdicts",
+      "name": "an over-bound count of recorded and ended registrants retires nothing",
+      "text": "An over-bound Report whose registrants are the recorded pairs and late Registers under ended keys is no observation and never retires the volume.",
+      "intent": {
+        "kind": "test",
+        "path": "crates/kestrike/src/failover/poll_tests.rs",
+        "line": 2725,
+        "quote": "An over-bound Report under `N_reg` below `MAX_REGISTRANTS` whose registrants the recorded pairs and a late Register under a dropped ended key account for is no observation"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "replay-equals-its-records-applied-in-order",
+      "target": "delta-replay-fates",
+      "name": "a replay with no hole equals its records applied in order",
+      "text": "The entries a replay with no hole returns are the membership that applying its records in sequence order gives, for the histories inside the target's bounds.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "reserved-refusal-raises-the-extension-signal",
+      "target": "suffix-log-extension-signal",
+      "name": "a Reserved refusal is followed by the extension signal",
+      "text": "A record refused as Reserved leaves needs_extension true, for a record of any admitted width.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "same-level-peers-withheld-only-when-neither-is-superseded",
+      "target": "delta-replay-fates",
+      "name": "two entries of one level are withheld only when neither is superseded",
+      "text": "Two entries of one level that share a unit or a slot are withheld only when neither of them is superseded.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/recovery/delta_replay.rs",
+        "line": 16,
+        "quote": "two entries of one level sharing a unit or slot, neither superseded, are both withheld."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-allocation-readiness-delivered-once-admits-fills",
+      "target": "serving-machine-steps",
+      "name": "an allocation readiness delivered once admits fills",
+      "text": "An allocation readiness delivered once under the held token admits fills once the machine serves.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-deposing-status-is-never-retried",
+      "target": "serving-token-and-retry",
+      "name": "a deposing status is never retried",
+      "text": "A command that ended with a reservation conflict or a preempt abort is never retried.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/failover/serving.rs",
+        "line": 359,
+        "quote": "`0x83` and `0x1b` are never retried; the volume's terminal path withdraws on them."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-failed-read-before-window-start-leaves-the-window",
+      "target": "serving-machine-steps",
+      "name": "a failed read sent at or before the window start leaves the window",
+      "text": "A failed shard-record read sent at or before the start of a record-basis window leaves the window that a later-sent naming read renewed.",
+      "intent": {
+        "kind": "comment",
+        "path": "crates/kestrike/src/failover/serving.rs",
+        "line": 651,
+        "quote": "RECORD-WINDOW: a failed read sent at `sent_at` closes a record-basis window at `sent_at` as [`Self::expire`] does, provided `window_start` is `None` or `sent_at` follows the window's start; a read sent later than `sent_at` that renewed the window keeps it."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-only-a-fence-above-the-own-session-supersedes",
+      "target": "serving-machine-steps",
+      "name": "only a fence above the own session supersedes",
+      "text": "Only a coverage page fenced above the machine's own session marks the tenure superseded.",
+      "intent": {
+        "kind": "comment",
+        "path": "crates/kestrike/src/failover/serving.rs",
+        "line": 131,
+        "quote": "A coverage page result with `fence` above the own session."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-planned-exit-requests-no-flip",
+      "target": "serving-machine-steps",
+      "name": "a planned exit requests no flip",
+      "text": "Once Withdraw(Cause::Planned) is stepped, the machine requests no flip, whatever cause withdrew it first.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-renewal-after-the-window-ran-out-reopens-it",
+      "target": "serving-machine-steps",
+      "name": "a renewal sent after the window ran out reopens it",
+      "text": "After a window closes, the next Report or naming read submitted after the real time of the close reopens it.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "serving-token-of-another-owner-instance-is-refused",
+      "target": "serving-token-and-retry",
+      "name": "a token of another owner instance is refused",
+      "text": "An operation issued under one owner instance's token is refused by every other instance of the tenure.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "side-list-covering-n-max-holds-the-snapshot",
+      "target": "capture-pass-admission",
+      "name": "a side list that covers n_max holds the whole snapshot",
+      "text": "A side list whose entry capacity covers n_max holds the whole snapshot, so a pass under an accepted config is not abandoned for side-list overflow.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/recovery/capture_policy.rs",
+        "line": 9,
+        "quote": "A capacity covering `n_max` keeps the paced interval because the whole snapshot fits the side list."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "slot-decode-estimate-covers-every-window",
+      "target": "slot-decode-chunk-estimate",
+      "name": "the chunk state estimate covers every window the slot touches",
+      "text": "The chunk state SlotDecode::bytes charges covers every window of the slot for every destination, wherever the slot starts inside its read windows.",
+      "intent": {
+        "kind": "comment",
+        "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+        "line": 1685,
+        "quote": "[`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four chunk handles, four pending places, and two four-word masks."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "stage-holds-every-row-of-its-cut-or-is-refused",
+      "target": "checkpoint-encode-rules",
+      "name": "a stage holds every row of its cut or is refused",
+      "text": "A stage holds every row of its cut or is refused, so a published slot names the whole cut.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/storage/checkpoint.rs",
+        "line": 31,
+        "quote": "A stage holds every row of its cut or is refused, so a published slot names the whole cut."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "unit-failing-its-content-check-loses-only-its-entries",
+      "target": "checkpoint-slot-regroup",
+      "name": "a unit that fails its content check loses only its entries",
+      "text": "A data unit that fails its content check is listed as failed and loses only the entries with a row on it.",
+      "intent": {
+        "kind": "comment",
+        "path": "crates/kestrike/src/storage/recovery/mod.rs",
+        "line": 45,
+        "quote": "Recovery marks the unit as failed, skips its rows, and drops every entry with a row on that unit."
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
+      "id": "withhold-mark-is-the-earliest-failure-after-the-last-refresh",
+      "target": "withhold-first-failure-mark",
+      "name": "the mark is the earliest failure after the last refresh",
+      "text": "The first-failure mark is the earliest send time among the failed shard-record reads sent after the last refresh.",
+      "intent": {
+        "kind": "comment",
+        "path": "crates/kestrike/src/failover/withhold.rs",
+        "line": 28,
+        "quote": "The first-failure mark: the earliest send time among the failed shard-record reads sent after the last"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
     }
   ],
   "uncovered": [
+    {
+      "item": "LossIsFaultLocal for a slot of any unit count and any read window: a unit that fails its identity or crc check, or its read, loses only the entries with a row on it",
+      "why": "Needs a proof for every slot length and every window boundary. checkpoint-slot-regroup checks the slots its bounds name. A candidate for a verus row on the regroup."
+    },
+    {
+      "item": "a replay with no hole returns the membership that its records give when applied in sequence order, for a history of any length",
+      "why": "Needs a proof for every record list, and no source states the rule. delta-replay-fates checks lists of at most 4 records. A candidate for a verus row once the owner states the rule."
+    },
+    {
+      "item": "admitted-effect-lands-after-window-end",
+      "why": "About `admit_at` in crates/kestrike/src/failover/serving.rs: The owner admits an operation at a serving-clock sample inside the window, its thread is delayed past the window's end before the device command, publication or reply takes effect, and the effect lands after the window closed, when a successor may already hold the tenure. Needs a bound on the delay between the admission's clock sample and the effect of the admitted operation, which no cited source states; serving.rs:755 states that the sample is taken at admission. A timing premise for the owner: a model shows the outcome for any unbounded delay by construction."
+    },
+    {
+      "item": "attach-claims-storage-after-admission-close",
+      "why": "About `attach_lent` in crates/kestrike/src/storage/volume/attach.rs: Thread A's attach reads the storage's admission open at its closed check and goes on through the plan; thread B calls `Storage::close` (or the close lands after the attach returned and before the warm bootstrap's install ticks); the attach then swaps the attach bit with no second read of the cutoff and builds the volume, whose warm bootstrap installs restored slots behind the cutoff, which the inspection finalization paid for assumed could not happen. It belongs to the model target attach-claim-sequence (The reads and the claim of an attach), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "boundary-crossing-pair-check-is-debug-only",
+      "why": "About `cross_boundary` in crates/kestrike/src/failover/serving.rs: A machine built by `Machine::gated` for pair A crosses the boundary with a `Fenced` value that names pair B in a release build, where the pair comparison is a `debug_assert_eq!` and compiles to nothing, so the machine enters `Recovering` holding a token for A: on the Report basis every own-holder Report of the fenced pair then stays `PairMismatch` and the window never opens, and on the record basis the tenure serves under a token that names a pair the gate did not fence. The outcome exists only in a build without debug assertions: the pair comparison at serving.rs:537 is a debug_assert_eq. The contract's test command and the Kani build keep debug assertions on, where a crossing with another pair's value panics, so neither a search nor a reproduction shows the release behavior. For the owner: whether the comparison is an assert_eq."
+    },
+    {
+      "item": "bring-up-fault-hands-over-no-final-status",
+      "why": "About `turn_up` in crates/kestrike/src/host/serve.rs: A record-basis bring-up's renewal read fails with a store error other than Unavailable, turn_up returns Rising::Short(Exit::Fault) with the owner in custody, and ended_short builds a final status only for Exit::Held; the incarnation ends on a fault behind its first turn and hands no final status over, so the status cell keeps the incarnation's Starting status. No source states the rule: serve.rs:420 builds a final status for Exit::Held alone, as written, and the reader inferred that a fault needs one. The owner's rule decides whether the Starting status a fault leaves in the cell is wrong; with a stated rule this joins host-turn-exit-rows."
+    },
+    {
+      "item": "bring-up-holds-deposed-tenure-as-held",
+      "why": "About `short_of_live` in crates/kestrike/src/host/serve.rs: During a bring-up a cause that names a later tenure of the shard withdraws the authority with no flip request, such as a renewal read that returns a later shard record, and the turn ends short of Live: short_of_live has no arm for a successor and returns Exit::Held at the tenure's own (g, owner, E), so the deposed incarnation is recorded and labeled held where the rule names Deposed. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "bring-up-retires-deposed-tenure",
+      "why": "About `short_of_live` in crates/kestrike/src/host/serve.rs: During a bring-up a retirement trigger withdraws the tenure's authority with a flip request, a later cause of the same poll names a later tenure of the shard, and the turn ends short of Live: short_of_live reads only the report's flip and state and returns Exit::Retire(flip), so the deposed tenure parks with a retirement request of its own where the serving rows end Deposed with none. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "chunk-crcs-indexes-by-foreign-chunk",
+      "why": "About `chunk_crcs` in crates/kestrike/src/storage/volume/attach.rs: Two volumes take read-response buffers from one arena (or a caller holds chunks of two arenas under one lifetime), one volume hands off a ValidatedChunk, and the caller passes it to the other volume's chunk_crcs, which indexes its own table by the buffer's pool index with no check of the chunk's origin, so it returns checksums that volume never verified for those bytes, or panics past its table when the chunk spans more windows than that volume reads per command. The source states the precondition, a chunk this volume handed off (attach.rs:1874), and the hypothesis breaks it from the caller's side; chunk_crcs indexes by the chunk's buffer index as written (attach.rs:1876). For the owner: whether a chunk carries its volume so that the call refuses another's."
+    },
+    {
+      "item": "clock-drop-unwind-turns-refusal-into-unwind",
+      "why": "About `attach_lent` in crates/kestrike/src/storage/volume/attach.rs: A check ahead of the claim refuses an attach, the physical clock attach took by value drops at that return with no unwind boundary of its own (it has one only behind the claim), the clock's drop unwinds, and the refusal turns into an unwind out of attach, so the caller receives neither the error nor the driver. Needs the drop of the caller's clock to unwind at a refusal ahead of the claim (attach.rs:472); behind the claim the drop runs inside a boundary (attach.rs:112). No backend of this build follows an unwind. A test that passes a clock whose drop panics to a refused attach decides it."
+    },
+    {
+      "item": "close-unwind-between-armed-spans-keeps-volume",
+      "why": "About `close` in crates/kestrike/src/storage/volume/attach.rs: `close` reads the table's loss under the armed flag, restores the flag, and then runs the recovery observation, the metadata halt, the waiting reads' wake and the open runs' failure with the flag clear; one of those steps unwinds, the caller catches the unwind, and `is_lost` still reads false, and for an unwind ahead of the closed flag's store the volume still reads open, so a volume whose `close` unwound midway goes on admitting calls on half-closed state. Needs a panic inside the recovery observation, the metadata halt, the wake of the waiting reads or the failing of the open runs. The cited lines show that those steps run between the restore of the armed flag and its next set (attach.rs:1680 to attach.rs:1695), which a review reads against the loss rule (volume/mod.rs:20). No backend of this build follows an unwind; a test with a helper that panics in close decides it."
+    },
+    {
+      "item": "closed-authority-bring-up-drops-flip-request",
+      "why": "About `short_of_live` in crates/kestrike/src/host/serve.rs: A bring-up's authority withdraws with a flip request and then closes before the turn reads it; short_of_live returns Exit::Retire only for State::Withdrawn, so the bring-up of the closed authority ends Exit::Held, the process ends, and the flip request is dropped where the serving rows return Exit::Retire for a closed authority as well. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "committed-clear-behind-lost-reply-leaves-no-drop-record",
+      "why": "About `fall_back_owner` in crates/kestrike/src/host/fallback.rs: A bring-up ends held with a verdict of drop, fall_back issues the clear, the store commits it and the reply is lost or the commit is read as a regression, so drop_checkpoint returns Unknown or Regression; fall_back records no fell_back entry and releases no held status, and the next incarnation opens cold with nothing that reports the refused checkpoint as dropped. It belongs to the model target fallback-clear-outcomes (The fallback's clear against the store's outcomes), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "contending-gates-leave-device-held-and-registered",
+      "why": "About `gate_terminal` in crates/kestrike/src/storage/volume/fence.rs: Hosts A and B attach over one shared device and both run the Register, Acquire and Report gate: A's Register and B's Register succeed, A's Acquire succeeds, B's Acquire is refused and B's attach ends `CommandFailed(Acquire)` with B still registered, and A's Report lists B, so A's attach ends `ForeignRegistrant` with A still holding the reservation; neither volume serves, a refused gate issues no further command, and every later Register, Acquire and Report gate on the device meets the same holder and registrant. No source states the rule; fence.rs:17 states each refusal by itself: a Register or Acquire that another key refuses ends CommandFailed, and another pair in a successful Report ends ForeignHolder or ForeignRegistrant. The outcome is those two refusals side by side on one device. For the owner: whether a refused gate releases what it registered."
+    },
+    {
+      "item": "controller-event-rerun-drops-retirement-request",
+      "why": "About `ended` in crates/kestrike/src/host/serve.rs: A serving tenure's authority withdraws with a flip request and the volume loses its device before the turn's exit reading; ended returns Rerun(ControllerEvent) ahead of the rows of a withdrawn authority, so the exit carries no retirement request, the process ends, and the next incarnation reruns its restart over the lost device. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "crates/kestrike/src/storage/ outside volume/, recovery/, device/ and store/",
+      "why": "In scope and not surveyed in this run, as the contract's scope says: 381 Rust files that no reading scope holds and no reader read."
+    },
     {
       "item": "d-premise-end",
       "why": "END is a premise about the volume's reservation service. No backend can establish a property of the device. It stands as an external assumption."
@@ -181,6 +1714,366 @@
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
       "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the hypothesis d-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "driver-unwind-ends-incarnation-without-exit",
+      "why": "About `start_up_with_nonce` in crates/kestrike/src/host/serve.rs: The driver's code unwinds inside the attach shape's check or the attach of a start-up, or inside the volume's release that Owner::shutdown makes at the end of teardown, and the function resumes or passes the unwind: bring_up, serve or teardown returns no value, so the incarnation's step ends with no Exit and the driver drops in the unwinding frame in place of reaching the caller's stop in a custody. Needs the driver's code to unwind inside the attach shape's check, the attach or the release of teardown (serve.rs:818, serve.rs:1238). No backend of this build follows an unwind, and ONE-EXIT (host/mod.rs:62) is about what the caller receives behind one. A test with a driver that panics in those calls decides it."
+    },
+    {
+      "item": "durable-removal-read-as-tail-keeps-member-live",
+      "why": "About `records` in crates/kestrike/src/storage/recovery/delta_replay.rs: A REMOVE of member A is appended, its block's write persists and the durable prefix passes the block, so A's retired slot returns and a fill overwrites A's units; the tenure stops before the store certifies that block, and the next load reads the block as a hole (a misread or a decayed unit) with no valid block of the suffix behind it: the replay classifies the hole as the tail because it lies at or above the certified end, reports the load installable and keeps A live over units that hold another record's bytes. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "earlier-incarnation-queued-write-lands-after-gate",
+      "why": "About `pass_gate` in crates/kestrike/src/storage/volume/fence.rs: An earlier incarnation of this host, registered under the same host ID and key, has a root or payload write of its earlier session queued at the controller; the new attach's Register and Acquire succeed, its Report shows the own pair as the one holder and the one registrant, the gate passes and the bootstrap RESETs both roots and opens; the queued write then lands over a block the new tenure wrote, so a write of an earlier incarnation lands on the new tenure's medium. Needs the device to hold a write of an ended process and land it after the next attach's gate. fence.rs:17 states that the gate drains no earlier incarnation's commands and admits an earlier incarnation under the same host ID and key, so the rule rests on what the controller does with queued commands when its queues are torn down, which is outside the code. A run on a real device decides it."
+    },
+    {
+      "item": "excluded-later-entry-leaves-earlier-owner-live",
+      "why": "About `resolve` in crates/kestrike/src/storage/recovery/delta_replay.rs: A warm load takes a predecessor suffix block for the unflushed tail (the block is misread, or its write lands after the load read the unit) and so never applies that block's INSERT of Y, the loading tenure reuses Y's slot and units for Z and records INSERT Z and later REMOVE Z, and a later load reads the predecessor block whole: the replay marks Z excluded, leaves excluded entries out of the slot and unit comparison, keeps Y live and reports the load installable, so Y is installed as a member over units that hold another incarnation's bytes. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "excluded-later-entry-revives-older-key-entry",
+      "why": "About `keys` in crates/kestrike/src/storage/recovery/delta_replay.rs: Tenure B's warm load takes block h of predecessor A's suffix for the unflushed tail, so B never holds entry X of key k whose INSERT lies in h; B fills k again as Y with a plain INSERT, serves Y and later records REMOVE Y; a later load reads h whole, and because only an entry that is not excluded supersedes its key's earlier entries, the older X of k is live again after the newer Y was served and removed. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "facade-issued-between-check-and-attach",
+      "why": "About `start_up_with_nonce` in crates/kestrike/src/host/serve.rs: start_up reads the storage's facade as unissued, another holder of the storage issues the facade before start_up's own issue_cache call, and the refusal arrives after Volume::attach_lent consumed the driver; the result returns Custody::Volume with the attach made, where an issued facade is promised to refuse before the attach and return the driver. It belongs to the model target attach-claim-sequence (The reads and the claim of an attach), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "failed-publish-leaves-log-requirement-standing",
+      "why": "About `cut_intact` in crates/kestrike/src/storage/capture.rs: A tenure with no checkpoint finishes a pass, `cut_intact` mints the proof and calls `SuffixLog::require`, the Publish's store write then fails or is refused so the record names no checkpoint and the log stays unopened, and from then every fill and every removal refuses `Closed` with nothing that withdraws the requirement, so the cache admits no change until a later pass publishes. No source states the rule: suffix.rs:273 sets the requirement and suffix.rs:509 refuses Closed while the log is not open, as written. Whether a Publish that fails withdraws the requirement is the owner's rule; with a stated rule this joins capture-pass-admission."
+    },
+    {
+      "item": "fallback-drop-follows-exchanged-custody",
+      "why": "About `fall_back_owner` in crates/kestrike/src/host/fallback.rs: Two bring-ups end held at one tenure with stored shard reads that compare equal, one over a load refused with the cause Saved (verdict drop) and one over a load refused for the clock (verdict hold); the caller exchanges the public custody fields of the two results and calls fall_back on each, and the call that carries the drop verdict clears the checkpoint of the load that was refused for the clock. It belongs to the model target fallback-clear-outcomes (The fallback's clear against the store's outcomes), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "fallback-unwind-drops-retained-held-status",
+      "why": "About `fall_back` in crates/kestrike/src/host/fallback.rs: ended_short stores a verdict of Drop and retains the held load's final status, fall_back takes that status out of the result before its owner step, and the device loss query of that step unwinds ahead of any store request: the retained status drops with the unwinding frame, so the record keeps its checkpoint, the incarnation ends Rerun::Unwound, and the held load reaches neither the status cell nor Unbrought::unpublished although the clear certainly did not commit. Needs an unwind inside fall_back between the take of the retained status (fallback.rs:154) and its return. No backend of this build follows an unwind to its catch boundary: Kani ends the run at the panic, and a model would restate each boundary by hand. The readers cite no line that panics there. A test whose driver panics in the loss query decides it."
+    },
+    {
+      "item": "foreign-writer-leaves-clean-report",
+      "why": "About `poll` in crates/kestrike/src/failover/poll.rs: An attachment outside the desired state registers a key, preempts the owner's key, writes the medium, releases the reservation, unregisters and detaches before the owner's next listing read, the owner's next Report shows nobody holding beside recorded registrants, and the poll judges the Report clean and returns Withdraw with no request, so the volume is retained for the shard's next tenure with a foreign attachment's writes on it. Needs an attachment outside the desired state that preempts, writes, releases, unregisters and detaches between two observations of the owner. The source states that such a Report shows no volume loss (serving.rs:96), and the code does what it says; a model shows the outcome by giving that actor those steps. For the owner: whether such an actor is inside the fault model."
+    },
+    {
+      "item": "fresh-check-activates-written-spare",
+      "why": "About `fresh` in crates/kestrike/src/failover/poll.rs: The fresh check reads a listing that holds only the standby's own attachment and returns Continue, another instance attaches the spare and writes it between that listing read and the fresh path's Acquire, or attached and wrote it earlier and is absent from the eventually consistent listing, and the fresh path activates a spare that holds another attachment's writes as an unwritten volume. The source states the rule under a premise it says the listing cannot establish: no attachment is made between the listing read and the fresh path's Acquire (poll.rs:70 to poll.rs:75). The outcome needs an instance outside the desired state to attach and write in that gap, so a model shows it by giving that actor those steps. For the owner: whether that actor is inside the fault model, and what closes the gap if it is."
+    },
+    {
+      "item": "gate-deadline-checked-before-terminals-apply",
+      "why": "About `poll_storage_turn` in crates/kestrike/src/storage/volume/tick.rs: The gate's Register or Acquire completes inside `preempt_timeout`, the owner's following ticks pass an output with fewer than two spare slots so no tick polls the table or applies the terminal, the serving-clock sample each tick takes passes the deadline, and the metadata step's deadline check ends the attach `Unfenced(CommandFailed)` and closes the storage's admission although the command completed in time. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "infallible-allocation-aborts-slot-decode",
+      "why": "About `held` in crates/kestrike/src/storage/recovery/checkpoint.rs: The allocator refuses the row vector a window job reserves for its room, a lead copy, a destination's span list or a queue slot while a slot decode runs, each of those reservations is an infallible one, and the process aborts in place of failing the decode, so the caller never receives the None of finish that lets it keep the record. Needs the allocator to refuse a reservation that the code makes through a call that cannot report a refusal (checkpoint.rs:2104, :2158, :2665 and :3123). No backend of this build models a refused allocation. The cited lines are read directly; for the owner: whether those reservations become fallible like the decode's others."
+    },
+    {
+      "item": "label-commit-refusal-discards-store-error",
+      "why": "About `commit_label` in crates/kestrike/src/host/serve.rs: A single-reach bring-up formats and loads its volume, the store refuses or leaves unanswered the write that commits the pending label, and commit_label maps the store's error to Exit::Held and discards it: the Unbrought the bring-up returns holds Exit::Held and no cause, so no caller can name the write that refused the open. Read off one line: serve.rs:652 maps the store's error to Exit::Held and drops it, against CAUSE-KEPT (host/cause.rs:12). A search has no input to vary, and the bring-up it sits in takes the host gate, outside a reproduction test's reach. For a review of that line."
+    },
+    {
+      "item": "lapsed-single-reach-statement-ends-gate-unsupported",
+      "why": "About `gate_admitted` in crates/kestrike/src/storage/volume/fence.rs: A volume attaches over a driver that states single reach and no reservation limits, and at one authority-admitted tick before the gate has passed the driver's live single-reach statement reads None (the SPDK driver states it only while its controller reads enabled, ready and unfailed, which can lapse with no loss latched), so gate_admitted counts the driver as stating neither, gate_step takes the Unstated arm and the attach ends Unfenced(Unsupported) for good and closes the storage's admission, also for a standby that holds no token and for an authority whose pending record-basis value would have passed one tick later. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "late-register-after-reclaim-drop-retires-volume",
+      "why": "About `reclaim` in crates/kestrike/src/failover/poll.rs: A standby's recorded pair carries a retained key that its attach entry does not derive, the reconciler ends that attach while the standby's Register is in flight, the owner's next Report samples the registrants without the key, `reclaim` names the pair in `dropped` and the owner drops it from the volume record, the Register lands, and the following poll finds a registrant that the record classes unknown and returns `Retire` on `ForeignRegistrant` for an active volume whose only extra registrant belongs to an ended attach. It belongs to the model target owner-poll-ended-attach (Owner polls beside ended and gone attach entries), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "lost-device-gate-refusal-ends-command-failed",
+      "why": "About `gate_step` in crates/kestrike/src/storage/volume/fence.rs: The driver latches a device loss and then refuses the gate's Register, Acquire or Report with a reason other than a full queue or the loss itself, and gate_step ends the attach Unfenced(CommandFailed(step)) with no read of the driver's loss (the periodic Report path reads it after every refused submit), so a lost device is recorded as a failed gate command where a loss during the gate keeps the outcome Bootstrapping. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "not surveyed: crates/kestrike/src/failover/arbiter_kani.rs; crates/kestrike/src/failover/detect/window_kani.rs; crates/kestrike/src/failover/flip_kani.rs; crates/kestrike/src/failover/loss_kani.rs; crates/kestrike/src/failover/rollout_kani.rs; crates/kestrike/src/failover/route_kani.rs; crates/kestrike/src/failover/serving/record_window_kani.rs; crates/kestrike/src/failover/serving_kani.rs; crates/kestrike/src/failover/standbys/population_kani.rs; crates/kestrike/src/failover/symbolic_kani.rs; crates/kestrike/src/failover/zone_loop/evidence_kani.rs; crates/kestrike/src/host/supervise_kani.rs; crates/kestrike/src/storage/device/area_kani.rs; crates/kestrike/src/storage/recovery/load_guard_kani.rs; crates/kestrike/src/storage/recovery/sector_kani.rs; crates/kestrike/src/storage/volume/read_kani_bands.rs; crates/kestrike/src/storage/volume/ready_kani.rs",
+      "why": "Kani proof harnesses of the repository, compiled under cfg(kani) alone: they state properties of the code in scope and hold none of it."
+    },
+    {
+      "item": "not surveyed: crates/kestrike/src/failover/fence_search.rs; crates/kestrike/src/failover/search.rs; crates/kestrike/src/failover/sim.rs; crates/kestrike/src/failover/tenure_search.rs; crates/kestrike/src/host/supervise_rules.rs; crates/kestrike/src/storage/device/custody_witness.rs; crates/kestrike/src/storage/device/disk_contract.rs; crates/kestrike/src/storage/device/identify_fixture.rs; crates/kestrike/src/storage/device/loss_pairing.rs; crates/kestrike/src/storage/device/persistence_contract.rs; crates/kestrike/src/storage/device/sim.rs; crates/kestrike/src/storage/device/write_cache.rs; crates/kestrike/src/storage/store/sim.rs; crates/kestrike/src/storage/volume/gate_fixture.rs; crates/kestrike/src/storage/volume/gate_replay.rs; crates/kestrike/src/storage/volume/write_guard.rs",
+      "why": "Simulated devices and stores, fixtures, contract suites and search drivers of the tests, compiled under cfg(test); gate_fixture.rs, identify_fixture.rs and store/sim.rs also compile under the feature measure, and supervise_rules.rs under cfg(kani). The library the contract's test command builds holds none of them."
+    },
+    {
+      "item": "not surveyed: crates/kestrike/src/host/lab.rs; crates/kestrike/src/host/provision.rs; crates/kestrike/src/storage/device/spdk/withheld.rs",
+      "why": "Compiled under the lab cfg or cfg(test) alone, and no manifest or Cargo configuration of the repository sets the lab cfg, so the library the contract's test command builds holds none of them."
+    },
+    {
+      "item": "not surveyed: crates/kestrike/src/storage/device/spdk/statistics/statistics_model.rs; crates/kestrike/src/storage/volume/helpers_model.rs; crates/kestrike/src/storage/volume/warm_model.rs",
+      "why": "Loom models, compiled under cfg(all(test, loom)) alone."
+    },
+    {
+      "item": "not surveyed: files named *_tests.rs or tests.rs, and files under a *_tests/ directory, in crates/kestrike/src/storage/volume/, crates/kestrike/src/storage/recovery/, crates/kestrike/src/storage/device/, crates/kestrike/src/storage/store/, crates/kestrike/src/failover/ and crates/kestrike/src/host/",
+      "why": "Test code, compiled under cfg(test) alone. A reader opens the tests of its scope as the statement of a rule, so no reading scope holds them."
+    },
+    {
+      "item": "not surveyed: files that are no Rust source in crates/kestrike/src/storage/volume/, crates/kestrike/src/storage/recovery/, crates/kestrike/src/storage/device/, crates/kestrike/src/storage/store/, crates/kestrike/src/failover/ and crates/kestrike/src/host/: the fixture directories, three JSON files under failover/report/, and the recipes and patches under storage/device/spdk/hardware_tests/",
+      "why": "Recorded fixtures and data the tests and codecs read; they hold no code."
+    },
+    {
+      "item": "outstanding-handoff-keeps-deposed-tenure-polling",
+      "why": "About `withdrawn` in crates/kestrike/src/host/serve.rs: A serving tenure submits a planned transfer and withdraws, a later shard record then names another tenure, and the store lane does not complete the transfer's job: on every turn withdrawn returns no exit for Handoff::Outstanding ahead of its successor row, so ended names no exit and the deposed tenure keeps its device and polls until its duties or a stop request end it. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "overlapping-suffix-reads-leave-lsn-unread",
+      "why": "About `blocks` in crates/kestrike/src/storage/recovery/checkpoint.rs: Two suffix reads whose LSN ranges overlap land through `blocks` (two ancestry suffixes that share LSNs, or one read landed a second time after a failure), the map keeps one buffer per first LSN, a lookup takes the read with the greatest first LSN at or below the LSN, and `left` falls by both counts, so the replay starts before a later read landed or looks a readable LSN up in a shorter or empty buffer, reports it unread, and the load never becomes installable. It belongs to the model target checkpoint-decode-landing (Windows and suffix reads landing on a slot decode), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "overlapping-window-stays-landed-unstitched",
+      "why": "About `landed` in crates/kestrike/src/storage/recovery/checkpoint.rs: A window of units [0,4) and a window of units [2,6) both land before unit 0 stitches, the first stitches and moves `next` to 4, and the second stays in `landed` under key 2, which `stitch` never asks for: the second window is neither stitched nor dropped, units 4 and 5 never join, and the decode holds that window's rows and never reports done. It belongs to the model target checkpoint-decode-landing (Windows and suffix reads landing on a slot decode), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "planned-withdrawal-drops-attachment-evidence",
+      "why": "About `flip_open` in crates/kestrike/src/failover/serving.rs: The owner withdraws on Cause::Planned for a transfer to its standby, a later listing or Report shows an attachment or registrant outside the desired state, the machine keeps its flip closed and the owner's poll maps the retiring verdict to Withdraw, and the foreign attachment detaches before the standby's takeover checks run, so the next tenure serves a volume whose retirement evidence was observed and dropped. Two stated rules meet. poll.rs:55 states the mapping the code makes after a planned withdrawal (a retiring verdict becomes Withdraw), and poll.rs:7 states the rule it sets aside (ATTACH-OUTSIDE-DESIRED-STATE-RETIRES). The code does what the first says, so a search has nothing to decide; the owner rules which holds."
+    },
+    {
+      "item": "ready-frame-at-epoch-zero-binds-route",
+      "why": "About `merge` in crates/kestrike/src/failover/route.rs: An authenticated READY frame arrives with a tenure whose epoch is 0, which names an attempt that has not activated, for a shard with no route or a lower one; `merge` returns `Bound` for it without reading the epoch, so `response` admits responses from a tenure that no attempt activated. No source states the rule, and route.rs:108 and route.rs:139 bind on a READY frame without reading its epoch, as written. Whether an authenticated READY frame can carry epoch 0 is decided where frames are sealed, outside the scopes read: a reader of the sender decides it."
+    },
+    {
+      "item": "reattach-refills-recovery-io-share",
+      "why": "About `of` in crates/kestrike/src/storage/recovery/io_share.rs: An owner's volume attaches, charges its bucket to capacity, detaches and attaches again inside one interval; the new `IoShare` starts with an empty bucket, so the owner charges a further capacity at once, and each repeat adds one more, which takes the host's recovery bytes in that interval past its share. io_share.rs:17 states that each share starts with an empty bucket, so a second share inside one interval gives a second capacity by construction. The outcome needs a detach and a second attach inside one interval, which the supervisor's backoff between incarnations decides, in a scope no reader read. For the owner: whether the share is per attach or per host."
+    },
+    {
+      "item": "reclaim-preempts-key-of-ended-attach",
+      "why": "About `reclaim` in crates/kestrike/src/failover/poll.rs: A serving owner's poll continues, `reclaim` selects the smallest key that a registrant of the Report carries and the volume record ties to ended entries, and the owner issues a Preempt naming that key, which is neither its own key nor the key of a recorded holder that a takeover's compare-and-swap superseded; a host whose attach the record ended while it still runs a restart or takeover on the volume loses its registration to a core that is not its successor and fails at its next reservation command. It belongs to the model target owner-poll-ended-attach (Owner polls beside ended and gone attach entries), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "record-basis-bring-up-loops-on-unavailable-store",
+      "why": "About `turn_up` in crates/kestrike/src/host/serve.rs: A record-basis tenure's load completes, the store then answers every shard-record read unavailable, and each turn_up finds the record window closed at readiness Loaded and returns Rising::Initializing: bring_up loops with no exit and no yield for as long as the reads fail, though the bootstrap left its initializing states with a completed load. Temporal as stated: the source says the bring-up loop ends (serve.rs:290), and no adapter checks that something eventually happens. Restated as safety it is one call of turn_up at readiness Loaded under a closed record window, which no source states as a rule of that call and which runs inside the gated bring-up. /systems-design:tla-spec can state the liveness outside the binary."
+    },
+    {
+      "item": "recovering-request-admitted-after-later-bump",
+      "why": "About `admit` in crates/kestrike/src/failover/retire.rs: A host's fresh bump at (g, owner, E) returns an unknown outcome without committing and the host sends a recovering retirement request, the same fleet host then attaches the volume under a new attachment that holds no retained refusal, bumps E to E + 1 and serves, and Retirement::admit admits the old request against the record at (g, owner, E + 1), so the reconciler flips away a serving tenure whose bump the request does not account for. It belongs to the model target retirement-request-admission (Admission of retirement requests across bumps and role changes), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "refresh-event-stepped-outside-authority-renewal",
+      "why": "About `step` in crates/kestrike/src/failover/serving.rs: A caller that holds the machine steps Event::Refresh into a record-basis machine in Serving with a send time later than the present clock reading, or with one that came from no naming shard-record read, refresh() renews the window to that time plus delta, and the machine admits operations after the end of the belief that its last naming read gave. The rule is about which call sites step a record-basis Event::Refresh (serving.rs:8), and Machine::step is public (serving.rs:560). A search of the machine cannot show who calls it; a reading of the call sites that step Event::Refresh decides it."
+    },
+    {
+      "item": "release-driver-drops-volume-outside-unwind-boundary",
+      "why": "About `release_driver` in crates/kestrike/src/storage/volume/attach.rs: release_driver reaches a proven quiesce, takes the driver out of the table, and at its return drops the rest of the volume with no unwind boundary around those drops (the authority with its serving clock, the physical clock, the recovery helpers whose drop joins their threads), one of those drops unwinds, and the driver and the quiesce proof never reach the caller, who can then neither detach the driver nor show the proof. Needs a drop of the volume's remaining parts to unwind at the return of release_driver (attach.rs:1805 to attach.rs:1808); the readers cite no line that panics in those drops. No backend of this build follows an unwind."
+    },
+    {
+      "item": "repeated-window-refusal-fails-decode",
+      "why": "About `landed` in crates/kestrike/src/storage/recovery/checkpoint.rs: A window lands and waits to stitch, a second decode of the same first unit lands whose chunk reservation the allocator refused, `landed` takes the repeat's refusal before `or_insert` drops the repeat, so the decode fails and `finish` returns no load although the adopted copy decoded every unit. It belongs to the model target checkpoint-decode-landing (Windows and suffix reads landing on a slot decode), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "replayed-live-entry-shares-slot-with-kept-entry",
+      "why": "About `verdict` in crates/kestrike/src/storage/recovery/checkpoint.rs: The suffix's replay keeps a live entry that shares a slot or a payload unit with a checkpoint entry the patch leaves `Kept`, the destination guards mark only the slot's rows, the final-set rules compare only the entry count and the unit total, and `finish` appends the live chunk to the destination's kept chunks, so the load passes with two entries that own one slot or one unit. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "report-basis-gate-value-passes-on-other-driver",
+      "why": "About `gate_step` in crates/kestrike/src/storage/volume/fence.rs: An authority that carries a pending `Basis::Report` value minted from a Report that showed pair X is attached over a reservation driver whose own pair is Y, with a machine that holds no token; the gate step takes the pending value and passes the gate with no gate command and no comparison with the driver, the machine issues the tenure's token for X, and the volume records the gate as passed and starts its root probes although no Report showed the attached driver's pair as holder. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "report-window-bound-leaves-no-slack-for-late-submit",
+      "why": "About `new` in crates/kestrike/src/failover/bounds.rs: Bounds::new accepts a window of P_report + T_report + tau + 1, the owner submits its next Report more than tau + 1 after the Report period because a tick or a full queue delays it, and that Report is certified at its deadline, so the window of the previous Report ends before the certification and the owner refuses admissions in between with no fault. Needs a Report submitted later than the slack the bound is sized for. Bounds::new refuses a window at or below the needed sum (bounds.rs:69), as the rule says; whether a tick or a full queue delays a submission beyond that slack is a timing premise outside the arithmetic. For the owner, with a measurement of the submit delay."
+    },
+    {
+      "item": "retirement-frame-for-spare-darkens-live-route",
+      "why": "About `merge` in crates/kestrike/src/failover/route.rs: A client receives a retirement observation for a volume that is not the active volume of the shard's current generation, such as a dropped spare, stamped with the current owner's tenure, merge() reads the frame's generation and epoch alone, and the route turns Dark for the live generation and withholds requests and responses until a later generation arrives. The outcome depends on which tenure the sender stamps on a retirement observation of a dropped spare. The route core reads the frame's generation and epoch, as its comment says (route.rs:32); the sender's code is outside the cited lines and the scopes read. A reader of the sender decides it."
+    },
+    {
+      "item": "scope device-acceptance-reservation, 2297 lines: crates/kestrike/src/storage/device/acceptance.rs, crates/kestrike/src/storage/device/profile.rs, crates/kestrike/src/storage/device/reservation.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope device-arena-identify, 2863 lines: crates/kestrike/src/storage/device/arena.rs, crates/kestrike/src/storage/device/config.rs, crates/kestrike/src/storage/device/geometry.rs, crates/kestrike/src/storage/device/disk.rs, crates/kestrike/src/storage/device/status.rs, crates/kestrike/src/storage/device/identify.rs, crates/kestrike/src/storage/device/mod.rs, crates/kestrike/src/storage/device/shape.rs, crates/kestrike/src/storage/device/reach.rs, crates/kestrike/src/storage/device/torn_write.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope device-spdk-disk, 3092 lines: crates/kestrike/src/storage/device/spdk/disk.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope device-spdk-support, 2416 lines: crates/kestrike/src/storage/device/spdk/connect.rs, crates/kestrike/src/storage/device/spdk/native.rs, crates/kestrike/src/storage/device/spdk/staging.rs, crates/kestrike/src/storage/device/spdk/certify.rs, crates/kestrike/src/storage/device/spdk/checks.rs, crates/kestrike/src/storage/device/spdk/admin.rs, crates/kestrike/src/storage/device/spdk/limits.rs, crates/kestrike/src/storage/device/spdk/statistics.rs, crates/kestrike/src/storage/device/spdk/mod.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope device-table-pool, 3817 lines: crates/kestrike/src/storage/device/table.rs, crates/kestrike/src/storage/device/pool.rs, crates/kestrike/src/storage/device/custody.rs, crates/kestrike/src/storage/device/area.rs, crates/kestrike/src/storage/device/packet.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-detect, 2455 lines: crates/kestrike/src/failover/detect.rs, crates/kestrike/src/failover/detect/host.rs, crates/kestrike/src/failover/detect/beat.rs, crates/kestrike/src/failover/detect/probe.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-flip-loss, 3308 lines: crates/kestrike/src/failover/flip.rs, crates/kestrike/src/failover/loss.rs, crates/kestrike/src/failover/arbiter.rs, crates/kestrike/src/failover/assignment.rs, crates/kestrike/src/failover/attachments.rs, crates/kestrike/src/failover/standbys.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-planned-rollout, 1880 lines: crates/kestrike/src/failover/planned/machine.rs, crates/kestrike/src/failover/planned/request.rs, crates/kestrike/src/failover/planned/mod.rs, crates/kestrike/src/failover/rollout/formats.rs, crates/kestrike/src/failover/rollout/grade.rs, crates/kestrike/src/failover/rollout/mod.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-reconcile, 3560 lines: crates/kestrike/src/failover/reconcile.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-records, 6395 lines: crates/kestrike/src/failover/records.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-report, 3889 lines: crates/kestrike/src/failover/report.rs, crates/kestrike/src/failover/report/headroom.rs, crates/kestrike/src/failover/report/observed.rs, crates/kestrike/src/failover/report/recovery.rs, crates/kestrike/src/failover/report/sha256.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-report-status, 1867 lines: crates/kestrike/src/failover/report/status/build.rs, crates/kestrike/src/failover/report/status/codec.rs, crates/kestrike/src/failover/report/status/part.rs, crates/kestrike/src/failover/report/status/events.rs, crates/kestrike/src/failover/report/status/mod.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-rollout-gate, 4383 lines: crates/kestrike/src/failover/rollout/gate.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-sequences, 3368 lines: crates/kestrike/src/failover/restart.rs, crates/kestrike/src/failover/fresh.rs, crates/kestrike/src/failover/takeover.rs, crates/kestrike/src/failover/single_reach.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-zone-actuate, 3093 lines: crates/kestrike/src/failover/zone_loop/actuate.rs, crates/kestrike/src/failover/zone_loop/deploy.rs, crates/kestrike/src/failover/zone_loop/mod.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-zone-observe, 3265 lines: crates/kestrike/src/failover/zone_loop/observe.rs, crates/kestrike/src/failover/zone_loop/evidence.rs, crates/kestrike/src/failover/zone_loop/directory.rs, crates/kestrike/src/failover/zone_loop/config.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-zone-plan, 3303 lines: crates/kestrike/src/failover/zone_loop/plan.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope failover-zone-replace, 2671 lines: crates/kestrike/src/failover/zone_loop/replace.rs, crates/kestrike/src/failover/zone_loop/reclaim.rs, crates/kestrike/src/failover/zone_loop/sources.rs, crates/kestrike/src/failover/zone_loop/status.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope host-agent-link, 2768 lines: crates/kestrike/src/host/agent.rs, crates/kestrike/src/host/link.rs, crates/kestrike/src/host/config.rs, crates/kestrike/src/host/keys.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope host-capture-roll, 2143 lines: crates/kestrike/src/host/duties_capture.rs, crates/kestrike/src/host/duties_roll.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope host-duties-lane, 3308 lines: crates/kestrike/src/host/duties.rs, crates/kestrike/src/host/duties_status.rs, crates/kestrike/src/host/lane.rs, crates/kestrike/src/host/renewal.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope host-incarnation-supervise, 2960 lines: crates/kestrike/src/host/incarnation.rs, crates/kestrike/src/host/supervise.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope host-recover-fencer, 2681 lines: crates/kestrike/src/host/recover.rs, crates/kestrike/src/host/fencer.rs, crates/kestrike/src/host/inputs.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope recovery-roots-session, 2568 lines: crates/kestrike/src/storage/recovery/root.rs, crates/kestrike/src/storage/recovery/block.rs, crates/kestrike/src/storage/recovery/sector.rs, crates/kestrike/src/storage/recovery/layout.rs, crates/kestrike/src/storage/recovery/session.rs, crates/kestrike/src/storage/recovery/load_guard.rs, crates/kestrike/src/storage/recovery/persisted.rs, crates/kestrike/src/storage/recovery/mod.rs, crates/kestrike/src/storage/recovery/durable.rs, crates/kestrike/src/storage/recovery/journal.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope store-client-watermark, 3228 lines: crates/kestrike/src/storage/store/client.rs, crates/kestrike/src/storage/store/client/volume_memo.rs, crates/kestrike/src/storage/store/watermark.rs, crates/kestrike/src/storage/store/contract.rs, crates/kestrike/src/storage/store/dynamo.rs, crates/kestrike/src/storage/store/mod.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope volume-authority-checkpoint, 3437 lines: crates/kestrike/src/storage/volume/authority.rs, crates/kestrike/src/storage/volume/readiness.rs, crates/kestrike/src/storage/volume/checkpoint.rs, crates/kestrike/src/storage/volume/placement.rs, crates/kestrike/src/storage/volume/report.rs, crates/kestrike/src/storage/volume/clock.rs, crates/kestrike/src/storage/volume/cpus.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope volume-metadata-warm, 4125 lines: crates/kestrike/src/storage/volume/metadata.rs, crates/kestrike/src/storage/volume/warm.rs, crates/kestrike/src/storage/volume/helpers.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "scope volume-read-write-tick, 3307 lines: crates/kestrike/src/storage/volume/read.rs, crates/kestrike/src/storage/volume/write.rs, crates/kestrike/src/storage/volume/tick.rs, crates/kestrike/src/storage/volume/ready.rs",
+      "why": "in scope, surveyed, not read in this run"
+    },
+    {
+      "item": "second-limits-read-underflows-write-share",
+      "why": "About `metadata_area` in crates/kestrike/src/storage/volume/attach.rs: The driver answers one reservation command share to the attach's range check and a larger one to the later read that sizes the write share, so behind the claim of the storage the subtraction of the read, metadata and reservation shares from the depth passes below zero and the attach panics with the storage claimed, or with overflow checks off builds a volume whose write share wrapped. It belongs to the model target attach-claim-sequence (The reads and the claim of an attach), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "sequence-extent-units-unchecked-at-read",
+      "why": "About `admit` in crates/kestrike/src/storage/volume/attach.rs: A read of a sequence object reaches an extent whose locator names zero units or more units than the largest admissible extent; the unit bound was checked for a direct extent only, so the read plans and submits a command for that extent, and a header that fills those units names more chunks than the read slot's share of the chunk table holds, which the verification then indexes past and the tick unwinds. One path of a volume's read over a sequence block whose extent names 0 units or more than the largest extent's (attach.rs:1258, attach.rs:1924). The path needs a volume over a driver and its ticks, and the simulated disk is compiled under cfg(test), outside a reproduction test's reach. A unit test in the library's own test target, over the simulated disk, decides it."
+    },
+    {
+      "item": "setup-fault-unwind-loses-final-status",
+      "why": "About `unattached` in crates/kestrike/src/host/serve.rs: start_up is refused ahead of the attach (an issued facade, a refused shape or a refused attach) and the drop of the tenure's unused authority unwinds inside unattached, which replaces the fault with Rerun(Unwound); bring_up then asks setup_fault_status for that exit, gets none, and hands nothing over for an incarnation that ended on a setup fault. Needs the drop of the tenure's unused authority to unwind inside unattached (serve.rs:928). No backend of this build follows an unwind to its catch boundary, and the readers cite no line that panics in that drop."
+    },
+    {
+      "item": "shape-refusal-formatted-into-fault-text",
+      "why": "About `start_up_with_nonce` in crates/kestrike/src/host/serve.rs: HostGate::admit refuses the attach shape and returns a typed ShapeRefusal; start_up formats it with Debug into the text of an Exit::Fault and sets no cause, so the incarnation's result carries the refusal as fault text and its reason code reads Exit::Fault in place of the refusal's own value. Read off one line: serve.rs:823 formats the typed ShapeRefusal into the fault's text, against CAUSE-KEPT (host/cause.rs:12). A search has no input to vary, and the path starts at HostGate::admit, whose constructors compile under the test and lab configurations alone, so no reproduction test reaches it. For a review of that line."
+    },
+    {
+      "item": "single-reach-foreign-format-retires-before-basis",
+      "why": "About `short_of_live` in crates/kestrike/src/host/serve.rs: A single-reach tenure's bootstrap ends MetadataOutcome::ForeignFormat while its authority stands with no basis recorded yet (the report's basis reads None ahead of the fencing boundary), so short_of_live's single-reach test is false and the turn returns Exit::Retire at the tenure's own target: a single-reach tenure parks with a retirement request where the rule gives it Exit::Fault and no flip. It belongs to the model target host-turn-exit-rows (The exit a turn names for a withdrawn or deposed tenure), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "single-reach-gate-value-skips-reach-comparison",
+      "why": "About `single_reach` in crates/kestrike/src/storage/volume/fence.rs: The volume record keeps one reach for the shard and the attached driver states single reach with another reach value (`Shared` included) for the serving token's pair; the fencer's mint refuses such a statement, but the gate step's single-reach arm compares the pair alone, mints `Fenced::single_reach` and passes the gate with no gate command on a statement whose reach the record does not keep. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "spare-request-admitted-for-successor-host",
+      "why": "About `admit` in crates/kestrike/src/failover/retire.rs: A standby's spare check builds a retirement request for the spare volume from reads taken while the shard record named that standby, the shard record then names the same volume as spare under another host at the same (g, owner, E), and Retirement::admit compares the spare's volume alone and admits DropSpare for the earlier holder's request. It belongs to the model target retirement-request-admission (Admission of retirement requests across bumps and role changes), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "stale-activation-write-refuses-holder-as-foreign",
+      "why": "About `start` in crates/kestrike/src/storage/volume/activation.rs: A superseded tenure's write of the activation unit is still queued at the controller when the next tenure's step writes its own record; the stale write lands after the new write's completion and before its read-back, the read-back decodes a whole record of the other tenure, and `read` ends the step `Refused(Fault::Foreign)` with no retry, refusing the activating attempt of the tenure that holds the volume. No source states the rule, and the outcome needs a write of a superseded tenure to land after the superseding tenure's own write completed. Whether the device lands it behind the reservation that superseded its sender is the reservation's guarantee, outside the code. A run on a real device decides it."
+    },
+    {
+      "item": "stale-listing-of-gone-entry-retires-volume",
+      "why": "About `listing` in crates/kestrike/src/failover/poll.rs: A standby's ended attach turns gone after two settled listings showed its instance detached, a later listing read, which the control plane serves eventually consistent, returns that instance's attachment record once more, `listing` admits no instance of a gone entry, and the owner's poll returns `Retire` with `Mismatch::Foreign`, so a serving owner stops every I/O and requests retirement of its active volume on one stale listing record. It belongs to the model target owner-poll-ended-attach (Owner polls beside ended and gone attach entries), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "stitch-decode-failure-unwinds-through-landed",
+      "why": "About `stitch` in crates/kestrike/src/storage/recovery/checkpoint.rs: A compact unit's rows pass its window's room, every destination applies that window, and `stitch` then decodes the rest of the read with `held()` on the thread that called `landed`, not as a helper job: a panic in that decode unwinds through the owner's `landed` call instead of reaching the decode through `fail`, so the owner fails where a helper's failure would have left a decode that yields no load. Needs a panic inside the decode that stitch runs on the caller's thread (checkpoint.rs:2611 to checkpoint.rs:2621); the readers cite no line that panics there, and no source states the containment rule. No backend of this build follows an unwind."
+    },
+    {
+      "item": "suffix-lsn-range-exhausts-after-long-history",
+      "why": "About `open` in crates/kestrike/src/storage/recovery/suffix.rs: Tenures of one shard record append delta blocks for long enough without an ownership flip that the record's suffix ends, which only grow (a new tenure's suffix starts one past every recorded suffix and every reservation and block takes a higher LSN), pass `LSN_LIMIT`, 2^32 - 2: no later tenure can place or open a suffix log, so a tenure whose history is required refuses every membership change until a flip resets the record. Needs a proof over a history of any length, and no bounded search reaches it: the suffix ends pass LSN_LIMIT (durable.rs:20) only after 2^32 - 2 delta blocks under one shard record. No source states the rule, and as the reader states it (a later tenure can record its next change) it is temporal. A candidate for a lean row on a model of the LSN ranges, once the owner states the rule as safety."
+    },
+    {
+      "item": "table-refusal-behind-claim-leaves-attach-bit-set",
+      "why": "About `attach_lent` in crates/kestrike/src/storage/volume/attach.rs: An attach passes every check and claims the storage (the attach bit is swapped to true, the journal words are claimed and the authority is published to the readiness word), then the command table's build behind the claim refuses, for a driver that answers its geometry or its reservation limits otherwise than it answered the checks or for a Reservation pool whose free count fell below the reservation share since the plan, or unwinds; attach returns `Table` or resumes the unwind with the bit still set and the authority dropped, so the storage holds no volume and every later attach is refused `AlreadyAttached`. It belongs to the model target attach-claim-sequence (The reads and the claim of an attach), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "tenures-with-different-slot-counts-pass-entry-cap",
+      "why": "About `past_entry_cap` in crates/kestrike/src/storage/recovery/suffix.rs: Tenures with different pool slot counts write and read one volume's retained history: a successor with fewer slots than its predecessor bounds the replayed set by its own slot count in `past_entry_cap` and acknowledges a fill although a replay of the inherited record keeps more entries than the entry cap, or a tenure with more slots records inserts into slots that a later, smaller reader does not have; the later load counts more entries than it admits, or reads such an insert as a hole past its limits, and refuses the warm load of history whose every publication was acknowledged. The source states the rule under a premise it says no code enforces (suffix.rs:38): the tenures of one volume run one pool slot count within the layout's entry cap. The outcome needs two tenures configured apart, which a model shows by construction. For the owner: whether the count can differ across tenures, and a check at attach if it can."
+    },
+    {
+      "item": "the Kani source audit of the pinned judge build, for every target of this contract",
+      "why": "The Kani adapter of the pinned judge build audits the sources of crates/kestrike and of the selectors' inputs before it starts Kani, and refuses a source in which it cannot read which file an include loads. It refuses two forms: a call of include, include_str or include_bytes whose argument is not one string literal, and the bare name of one of the three inside the arguments of a macro call or in a use declaration. At the pinned commit a text search finds 34 calls of the first form in 28 files: 16 in crates/kestrike, 13 in crates/kestrike-tools and 5 in crates/spdk-sys, the two of crates/spdk-sys/src/lib.rs loading build output. The second form is not counted here; crates/spdk-sys/src/select_tests.rs and crates/kestrike/src/sim/chaos_guard_tests.rs each hold the name include inside the arguments of assert_eq. With the selectors' inputs as they stand, the audit's first refusal names crates/kestrike/src/failover/endbind_replay_tests.rs. So a check of any target ends with exit 2 and no verdict before Kani runs, and no property of this contract can leave unchecked yet. No selector lifts the refusal. What lifts it is a judge build whose audit reads these sources, entered under judge_builds with its own digest, or sources that hold neither form at a moved pin with every citation resolved again. One check of a target that passes the audit and reaches Kani shows that it is lifted. The inputs of each selector name the harness directory, the workspace manifest and lock, the six local packages that Cargo builds crates/kestrike with, and each file that a source under them loads by a literal path at the pinned commit; the list is shown only as far as the audit runs, up to that first refusal."
+    },
+    {
+      "item": "the activation step's byte comparison with the written unit holds exactly when Activation::decode returns the step's own activation, for every read-back",
+      "why": "Needs a proof for every read-back. activation-record-checksum checks read-backs that differ from the written unit in one byte. A candidate for a verus row on the comparison."
+    },
+    {
+      "item": "the checksum folded over the activation header and the bytes from the first nonzero tail chunk on equals the crc32c of the whole unit with the crc field read as zero, for every 4 KiB unit",
+      "why": "Needs a proof for every unit. activation-record-checksum checks tails with one nonzero byte. A candidate for a verus row on the fold."
+    },
+    {
+      "item": "uncommitted-clear-drops-retained-held-status",
+      "why": "About `uncommitted` in crates/kestrike/src/host/fallback.rs: A bring-up ends Exit::Held on a warm load refused with the cause Saved under a verdict of Drop, so ended_short retains the held load's final status and hands none over, the one drop_checkpoint write then gets no reply and did not commit, and fall_back reads Refused(StoreError::Unknown) as possibly committed and drops the retained status: the incarnation ends held with its checkpoint still named and no final status in the cell or in Unbrought::unpublished, so no report shows the held load. It belongs to the model target fallback-clear-outcomes (The fallback's clear against the store's outcomes), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "unit-due-called-after-walk-with-empty-side-list",
+      "why": "About `unit` in crates/kestrike/src/host/duties_capture.rs: A pass starts with `q_cap` below `n_max`, the driver walks `UNIT_ENTRIES` slots a turn with no call of `unit_due`, removals fill the side list during that walk, the one production call of `unit_due` comes after the walk took the side list and passes 0 for its length, so the boost never latches and nothing shortens the walk, and a walk that outlasts the duration the reserve was sized for fills the side list to `q_cap` and the pass is abandoned. Read off two lines: duties_capture.rs:663 calls unit_due with a side-list length of 0 after the walk took the list, against the sizing premise at capture_policy.rs:15. Whether that abandons a pass depends on the walk's turn cadence against max_removals_per_second, a question of rates that no bounded search of this build answers. A simulation or a measurement of the walk under removals decides it."
+    },
+    {
+      "item": "unread-volume-record-retires-on-ended-attach-listing",
+      "why": "About `listing` in crates/kestrike/src/failover/poll.rs: The reconciler ends another host's attach while that host's attachment record is still in the control plane's listing, the owner's poll reads the listing and its volume-record read then returns no value, listing() admits the caller-bound peers and no entry's instance, check reports the ended host's instance as Foreign, and the poll returns Retire for a volume on which the same poll with the record read would continue. It belongs to the model target owner-poll-ended-attach (Owner polls beside ended and gone attach entries), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "unrecorded-registrant-writes-then-unregisters",
+      "why": "About `requests_flip` in crates/kestrike/src/failover/serving.rs: A pair outside the recorded pairs registers while nobody holds the reservation or its type is 0, its deferral window lapses and the owner withdraws on Cause::Unverified with no flip request, the pair writes the medium and unregisters before the owner's poll reads a Report and a volume record, and no retirement is requested, so the shard's next tenure recovers a volume that an unrecorded registrant could write. No source states the rule, and the source names the case: a pair that unregisters before the owner's reads (serving.rs:109). It needs a registrant outside the recorded pairs that writes and leaves between two observations, the premise of the clean Report after a foreign writer. For the owner's fault model."
+    },
+    {
+      "item": "unsupported-refusal-hides-pair-mismatch",
+      "why": "About `gate_step` in crates/kestrike/src/storage/volume/fence.rs: A driver states both reservation limits and single reach, or outside test builds neither, the authority carries a pending value under a held serving token of another pair, and gate_step ends the attach Unfenced(Unsupported) before it compares the two pairs, where the step's contract names Unfenced(NotHolder) for that pairing on every arm, so the recorded refusal names the driver and hides the pair mismatch. It belongs to the model target attach-gate-step (The attach gate's step over ticks), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "warm-replay-completes-without-feed-events",
+      "why": "About `turn_up` in crates/kestrike/src/host/serve.rs: A predecessor acknowledges an invalidation whose record lies in the unflushed tail of its suffix and in no fenced coverage page, a restart loads the checkpoint's bindings warm, and the turn begins replay at position 0 and completes it in the same turn with no feed event read: the owner reaches Live and serves the restored entry that the invalidation removed. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "wrapped-refusal-shares-code-across-open-ends",
+      "why": "About `write_code` in crates/kestrike/src/storage/volume/open.rs: One open ends with `OpenReason::Area(AreaRefusal::Prefix { units })` from an area check and another with `OpenReason::Attach(AttachError::Metadata(AreaRefusal::Prefix { units }))` from the volume attach; a wrapping variant writes its inner value's code, so both print the same `AreaRefusal::Prefix` text and a consumer keyed on the code cannot tell which end refused. Two fixed values and one comparison of their printed codes: open.rs:97 and open.rs:250 both write the inner refusal's code. A search has no input to vary; a plain test that prints OpenReason::Area and OpenReason::Attach over one AreaRefusal decides it against the rule at open.rs:1."
     }
   ]
 }

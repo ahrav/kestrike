@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::tools::no_python::{LEFT_PATH, NAME, tips};
@@ -1096,6 +1096,30 @@ fn a_python_file_added_and_deleted_within_a_push_fails_the_hosted_step() {
     );
 }
 
+/// A graft file gives Git other parents for a commit than the commit stores. The tip here
+/// deletes a Python file that its parent added, and a graft names the base as the tip's
+/// parent, so Git's own walk from the tip lists the tip alone, whose tree passes. The tool
+/// starts Git with no graft file: the range holds the commit between the two and draws its
+/// fault at exit 1, as it does before the graft is written. A reader whose Git children read
+/// the repository's graft file judges the tip alone and passes the range at exit 0.
+#[test]
+fn a_graft_file_hides_no_commit_of_a_range() {
+    let repo = passing("no-python-range-graft");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    added(&repo, "tools/new.py", "x = 1\n");
+    let held = repo.commit(NOTHING);
+    repo.git(&["rm", "-q", "--", "tools/new.py"]);
+    let tip = repo.commit(NOTHING);
+    let fault = "tools/new.py: the file's name is a Python file's";
+    let judged = (Some(1), String::new(), lines(&held, &[fault]));
+    assert_eq!(read(step(&repo, &base)), judged);
+    let info = repo.repo.join(".git/info");
+    fs::create_dir_all(&info).expect("the directory of the graft file is made");
+    fs::write(info.join("grafts"), format!("{tip} {base}\n")).expect("the graft file is written");
+    assert_eq!(repo.git(&["rev-list", &tip, &format!("^{base}")]), tip);
+    assert_eq!(read(step(&repo, &base)), judged);
+}
+
 fn gained(path: &str, line: &str) -> String {
     format!("{path}: the port list holds a row that the first parent's list lacks: {line}")
 }
@@ -1547,7 +1571,7 @@ fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s
 fn the_listing_of_a_first_parent_for_a_row_that_enters_is_held_under_a_cap_in_bytes() {
     use std::process::Stdio;
 
-    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
 
     let repo = passing("no-python-range-listing-cap");
     added(&repo, WORKFLOW, &started(1));
@@ -1575,7 +1599,7 @@ fn the_listing_of_a_first_parent_for_a_row_that_enters_is_held_under_a_cap_in_by
         bytes - 1
     );
     assert_eq!(read(bytes - 1), Err(above));
-    assert_eq!(LISTING, 16_777_216);
+    assert_eq!(PARENT_LISTING, 16_777_216);
 }
 
 /// The line of the cases on a first parent's line that the class on a program's name takes: a
@@ -1648,7 +1672,7 @@ fn a_row_for_a_line_that_the_class_on_a_name_took_in_the_first_parent_enters_onc
 fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes() {
     use std::process::Stdio;
 
-    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
 
     let repo = passing("no-python-range-classed-count");
     let runner = "const RUNNER: &str = \"python3\";\n\n";
@@ -1683,7 +1707,7 @@ fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes
     let line = (both.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
     let behind = (headed.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
     assert_eq!(
-        started_of(&start, tree, &paths, LISTING, &mut { usize::MAX }),
+        started_of(&start, tree, &paths, PARENT_LISTING, &mut { usize::MAX }),
         Ok(vec![line.clone(), line, behind])
     );
 }
@@ -1718,7 +1742,7 @@ fn classed() -> String {
 /// keeps a line of the second read outside the room leaves the room as it was given.
 #[test]
 fn a_line_of_a_first_parent_s_second_read_is_charged_to_the_room_of_a_commit_s_lists() {
-    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
 
     use super::rule::LISTS_FULL;
 
@@ -1729,7 +1753,13 @@ fn a_line_of_a_first_parent_s_second_read_is_charged_to_the_room_of_a_commit_s_l
     let start = git_in(&repo);
     let read = |mut spare: usize| {
         let paths = [path.as_bytes()];
-        let lines = started_of(&start, Tree::Commit(&parent), &paths, LISTING, &mut spare);
+        let lines = started_of(
+            &start,
+            Tree::Commit(&parent),
+            &paths,
+            PARENT_LISTING,
+            &mut spare,
+        );
         lines.map(|lines| (lines, spare))
     };
     let line = (path.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
@@ -1757,7 +1787,7 @@ fn a_first_parent_s_file_that_cannot_be_read_a_second_time_gives_an_error_and_no
     use std::io;
     use std::process::{Child, Stdio};
 
-    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
 
     let repo = passing("no-python-range-classed-unread");
     let path = "src/run.rs";
@@ -1772,9 +1802,13 @@ fn a_first_parent_s_file_that_cannot_be_read_a_second_time_gives_an_error_and_no
             _ => git(args, piped),
         };
         let paths = [path.as_bytes()];
-        started_of(&start, Tree::Commit(&parent), &paths, LISTING, &mut {
-            usize::MAX
-        })
+        started_of(
+            &start,
+            Tree::Commit(&parent),
+            &paths,
+            PARENT_LISTING,
+            &mut { usize::MAX },
+        )
     };
     let gone = || Err(io::Error::other("the object store is gone"));
     assert_eq!(
@@ -2022,32 +2056,75 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
-/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
-/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
-/// the source, a depth among them.
-fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+/// A root commit is told by its stored header, which the tool holds within a bound: it reads
+/// each line behind the first to its end and keeps at most seven bytes of it, enough to tell
+/// the word `parent `, and it holds no byte of the message. The root here has a tree that
+/// passes the rule, a signature of 5,000 lines in its header and a message of two megabytes,
+/// and its range passes. A reader that holds the
+/// commit within a count of bytes gives the range no verdict, for a reply larger than the
+/// count or for a header that the count cuts.
+#[test]
+fn a_root_with_a_long_header_and_a_long_message_is_read_as_a_root() {
+    let repo = passing("no-python-range-signed-root");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let person = "t <t@example.com> 1 +0000";
+    let stored = format!(
+        "tree {tree}\nauthor {person}\ncommitter {person}\ngpgsig -----BEGIN PGP SIGNATURE-----\n{} \
+         -----END PGP SIGNATURE-----\n\n{}\n",
+        " a line of the signature\n".repeat(5_000),
+        "m".repeat(2 << 20)
+    );
+    let file = repo.temp.join("commit");
+    fs::write(&file, stored).expect("the commit's bytes are written");
+    let file = file.to_str().expect("the scratch path is UTF-8");
+    let root = repo.git(&["hash-object", "-t", "commit", "-w", file]);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &root, "--since", &head], "")),
+        passed(&root)
+    );
+}
+
+/// A clone of the scratch repository, made in a directory of its own. `tip` and `base` are the
+/// words that `git clone` and the fetch of the branch `base` take ahead of the source, a depth
+/// among them. The source is the repository's path with `--no-local`: Git copies a local
+/// source whole otherwise, whatever depth the clone names.
+fn clone_of(repo: &Repo, name: &str, tip: &[&str], base: &[&str]) -> PathBuf {
     let clone = repo.temp.join(name);
     let path = clone.to_str().expect("the scratch path is UTF-8");
-    let source = format!("file://{}", repo.repo.display());
-    let first: &[&str] = &["clone", "-q"];
-    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    let first: &[&str] = &["clone", "-q", "--no-local"];
+    repo.git(&[first, tip, &[source, path]].concat());
     let second: &[&str] = &["-C", path, "fetch", "-q"];
     repo.git(&[second, base, &["origin", "base:base"]].concat());
+    clone
+}
+
+/// The tool's run with `clone` as its working directory.
+fn run_in(repo: &Repo, clone: &Path, args: &[&str]) -> Run {
     let mut command = repo.command(BINARY);
     command
-        .current_dir(&clone)
+        .current_dir(clone)
         .arg(&repo.temp)
         .arg(NAME)
         .args(args);
     finished(spawn_with_input(&mut command, ""))
 }
 
+/// The tool's run in a clone that [`clone_of`] makes.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    run_in(repo, &clone_of(repo, name, tip, base), args)
+}
+
 /// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
 /// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
-/// with the whole history the range draws that fault. A shallow clone of depth one holds the
-/// tip as a boundary commit and the base as a ref of its own, and there the range has no
-/// verdict in one line that names the commit, whose stored header names its parent. A range
-/// that takes such a commit for a root reads it by its tree alone and passes it.
+/// with the whole history the range draws that fault. A clone of depth one holds the tip as
+/// a boundary commit and, behind a fetch of the base with its history, the base whole. There
+/// the range has no verdict in one line that names the commit, whose stored header names its
+/// parent. A range that takes such a commit for a root reads it by its tree alone and passes
+/// it. With a commit above the tip, a clone of depth two holds a range of two commits whose
+/// older one stands at the boundary, and the range has no verdict in the same line: a range
+/// that reads the stored header of its newest commit alone passes both.
 #[test]
 fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     let repo = passing("no-python-range-shallow");
@@ -2065,7 +2142,13 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     );
     let depth = ["--depth", "1"];
     assert_eq!(
-        read(cloned(&repo, "shallow", &depth, &depth, &range)),
+        read(cloned(&repo, "shallow", &depth, &[], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.commit(&[("notes.txt", "m\n")]);
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "older", &depth, &[], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -2078,7 +2161,10 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
 /// first commit in the range. The tool gives the range no verdict in one line that names the
 /// base and the first commit, the oldest listed, and asks for the base's history. A range
 /// that judges what Git lists reads the first commit by its tree alone, as a root, and
-/// reports `old.py` as a fault of this range at exit 1.
+/// reports `old.py` as a fault of this range at exit 1. Where the tip then joins the base as
+/// its second parent, the tip reaches the cut commit and the first commit still stands
+/// below the cut: the range keeps its line, and a range that asks the tip for descent in
+/// the place of its oldest commit judges the first commit.
 #[test]
 fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     let repo = passing("no-python-range-base-cut");
@@ -2098,6 +2184,11 @@ fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     );
     assert_eq!(
         read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "base"]);
+    assert_eq!(
+        read(cloned(&repo, "joined", &[], &["--depth", "1"], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -2120,6 +2211,130 @@ fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
     assert_eq!(read(tool(&repo, &range, "")), judged);
     let depth = ["--depth", "2"];
     assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
+}
+
+/// A file of the working directory takes no verdict from a range by its name. The clone here
+/// is that of the case above, cut below the place where the range leaves its base, and its
+/// working directory holds a file named as the range's head and one named as its base. The
+/// range gives the tip's fault at exit 1, as it does with no such file. Git refuses a revision
+/// that is a file's name as well where no `--` ends the revisions: a listing of the range
+/// without it gives the range no verdict by the first file, and a read of the commits at
+/// which the base's history ends without it by the second.
+#[test]
+fn a_file_named_as_the_head_or_the_base_of_a_range_takes_no_verdict_from_it() {
+    let repo = passing("no-python-range-named-ends");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let depth = ["--depth", "2"];
+    let clone = clone_of(&repo, "named", &depth, &depth);
+    for name in [&tip, &base] {
+        fs::write(clone.join(name), "a file\n").expect("the clone's directory takes a file");
+    }
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(run_in(&repo, &clone, &range)),
+        (Some(1), String::new(), fault)
+    );
+}
+
+/// A base's history may be cut at more than one commit, and a commit may then descend from
+/// one cut and stand below another. The base here joins `late`, the last commit of a line,
+/// with `early`, a commit of the same line below it; the commit between the two holds the
+/// file `old.py`, which `late` removes. The tip `below` is a child of that commit and removes
+/// the file as well, beside a note, so with the histories whole its range holds the tip alone
+/// and passes. A
+/// clone that fetches the base at depth two is cut at `late` and at `early`. Git then lists
+/// the commit between them in the range of `below`: it descends from `early`, and the whole
+/// history holds it below `late`. The range has no verdict, in the line that names that
+/// commit. A reader that takes a commit which descends from one cut commit for one above the
+/// cut reads it by its tree and reports `old.py` as this range's fault. The tip `above`, a
+/// child of the base, descends from both cut commits and keeps the verdict of the whole
+/// history, the line of its shell file: a reader that refuses each base which is cut at more
+/// than one commit gives it none.
+#[test]
+fn a_range_has_a_verdict_above_each_cut_of_its_base_and_none_below_one_of_them() {
+    let repo = passing("no-python-range-two-cuts");
+    repo.git(&["checkout", "-q", "--orphan", "line"]);
+    repo.commit(&[("notes.txt", "a\n")]);
+    let early = repo.commit(&[("notes.txt", "b\n")]);
+    let between = repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let late = repo.commit(NOTHING);
+    let tree = repo.git(&["rev-parse", &format!("{late}^{{tree}}")]);
+    let base = repo.git(&[
+        "commit-tree",
+        "-p",
+        &late,
+        "-p",
+        &early,
+        "-m",
+        "join",
+        &tree,
+    ]);
+    repo.git(&["branch", "base", &base]);
+    repo.git(&["checkout", "-q", "-b", "above", &base]);
+    let above = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    repo.git(&["checkout", "-q", "-b", "below", &between]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let below = repo.commit(&[("notes.txt", "c\n")]);
+    let depth = ["--depth", "2"];
+    let range = ["--commit", "below", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&below));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {between} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let range = ["--commit", "origin/below", "--since", "base"];
+    assert_eq!(
+        read(cloned(&repo, "below", &[], &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
+    let fault = lines(&above, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    let range = ["--commit", "above", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let range = ["--commit", "origin/above", "--since", "base"];
+    assert_eq!(read(cloned(&repo, "above", &[], &depth, &range)), judged);
+}
+
+/// A clone may be cut on the tip's side and on the base's. The tip here is a child of the
+/// commit that the base's branch left two commits ago, and the clone holds the tip and the
+/// base at depth two each: the commit they share is cut from its parent, and the base is
+/// cut above that commit, so Git lists the shared commit in the range and gives it no
+/// parent. With the base's history whole the shared commit is no part of the range, which
+/// then has the tip's verdict, so the range ends with the line that asks for the base's
+/// history. A range that reads a listed commit with no parent ahead of the base's side ends
+/// with the line that names the shared commit for its missing parent, whose fetch leaves
+/// the base cut.
+#[test]
+fn a_range_cut_on_both_sides_asks_for_the_base_s_history() {
+    let repo = passing("no-python-range-both-cut");
+    let shared = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "b\n")]);
+    let base = repo.commit(&[("notes.txt", "c\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {shared} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "both", &depth, &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
 }
 
 #[test]
@@ -2155,6 +2370,31 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     );
     let kept = repo.commit(&[("tools/moved.sh", "echo done\n")]);
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
+}
+
+/// The line of a shell file that a commit adds shows the file's path within the bound, as a
+/// fault of the tree shows its path: the path here is 4,997 letters and `.sh`, 5,000 bytes,
+/// of which the line holds the first 4,096 and counts 904. The line is written by hand. A
+/// range that writes the path whole holds all 5,000 bytes and no count.
+#[test]
+fn a_shell_file_that_a_commit_adds_shows_its_path_within_the_bound() {
+    let repo = passing("no-python-range-long-shell");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    repo.stage(
+        "100644",
+        &note,
+        format!("{}.sh", "s".repeat(4_997)).as_bytes(),
+    );
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "{} [904 more bytes]: the commit adds a shell file",
+        "s".repeat(4_096)
+    );
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
 }
 
 /// The range check reads a commit's first parent for the comparison alone, its port list and

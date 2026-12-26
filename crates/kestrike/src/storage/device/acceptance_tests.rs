@@ -1,7 +1,7 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, LossState, Mechanism, Named,
     Observation, OpenReport, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict,
-    Unreported, attaches_kind, attaches_row, mechanism,
+    Unreported, attaches_kind, attaches_row, hdd_on_ebs, mechanism,
 };
 use std::mem::offset_of;
 
@@ -52,7 +52,7 @@ fn attached_sealed(facts: &AttachFacts, assumed: bool) -> Vec<(Key, DeviceAccept
     by_key(rows, |(key, _)| *key)
 }
 
-fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
+pub(super) fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
     match (kind, pci) {
         (DeviceKind::Ebs, EBS_PCI) => EBS,
         (DeviceKind::Nvme, CD01) => NVME_CD01,
@@ -134,6 +134,13 @@ const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 const LABEL_AT_OPEN: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::LabelAtOpen);
+
+const fn unselected_loss(kind: DeviceKind) -> SupplyVerdict {
+    match kind {
+        DeviceKind::Nvme => LABEL_AT_OPEN,
+        DeviceKind::Ebs | DeviceKind::Hdd => NO_MECHANISM,
+    }
+}
 
 const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
@@ -221,7 +228,7 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
 }
 
 #[test]
-fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {
+fn no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies() {
     let local = |loss| {
         [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -232,20 +239,24 @@ fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {
     };
     for (kind, pci) in identities() {
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
-        let single = kind != DeviceKind::Ebs;
-        let built = if single { local(None) } else { FULL };
+        let hdd = kind == DeviceKind::Hdd;
+        let built = match kind {
+            DeviceKind::Ebs => FULL,
+            DeviceKind::Nvme => local(Some(Mechanism::LabelAtOpen)),
+            DeviceKind::Hdd => local(None),
+        };
         assert_eq!(
             SUPPLIES.map(|supply| mechanism(kind, pci, supply)),
             built,
             "{at}: the table outside the assumed supplies"
         );
         let record = record_at(kind, pci, &facts(EBS), true);
-        assert_eq!(record.unsupplied(), single, "{at}");
-        assert_eq!(record.loss().verdict() == NO_MECHANISM, single, "{at}");
-        assert!(!attaches_kind(kind, pci) || !single, "{at}");
+        assert_eq!(record.unsupplied(), hdd, "{at}");
+        assert_eq!(record.loss().verdict() == NO_MECHANISM, hdd, "{at}");
+        assert_eq!(attaches_kind(kind, pci), !hdd, "{at}");
         let others = [0, 1, 2].map(|slot| record.verdicts()[slot]);
         assert!(!others.contains(&NO_MECHANISM), "{at}: {others:?}");
-        if single {
+        if hdd {
             assert_eq!(record.ownership().verdict(), SINGLE_REACH, "{at}");
             let _assumed = super::acceptance::assume_supplies(kind);
             assert_eq!(
@@ -270,6 +281,72 @@ fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {
             row, expected,
             "{kind}: a pair outside the reach table holds no single-reach mechanism"
         );
+    }
+}
+
+#[test]
+fn the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_there() {
+    use super::acceptance::{assume_label, assume_supplies, serves_kind};
+    let (kind, pci) = (DeviceKind::Nvme, CD01);
+    let labelled = [
+        Some(Mechanism::CompletionWithoutVolatileCache),
+        Some(Mechanism::IdentifyAtomicUnit),
+        Some(Mechanism::SingleReach),
+        Some(Mechanism::LabelAtOpen),
+    ];
+    let row = move || SUPPLIES.map(|supply| mechanism(kind, pci, supply));
+    assert_eq!(
+        row(),
+        labelled,
+        "a table that reads S4 of nvme from the thread's selection holds no mechanism here"
+    );
+    let apart = std::thread::spawn(row);
+    assert_eq!(apart.join().unwrap(), labelled, "another thread");
+    let record = record_at(kind, pci, &facts(NVME_CD01), true);
+    assert_eq!(
+        record.verdicts(),
+        [ACCEPTED_S1, SEALED, SINGLE_REACH, LABEL_AT_OPEN],
+        "{record}"
+    );
+    assert_eq!(
+        *record.loss().reading(),
+        LossReading::LabelAtOpen {
+            state: LossState::Instance
+        }
+    );
+    assert!(record.accepted() && !record.unsupplied(), "{record}");
+    assert!(attaches_kind(kind, pci));
+    assert!(
+        !serves_kind(kind, pci),
+        "a serving rule that follows the table admits an attach authority for nvme in every build"
+    );
+    assert!(
+        !std::thread::spawn(move || serves_kind(kind, pci))
+            .join()
+            .unwrap()
+    );
+    {
+        let _other = assume_supplies(DeviceKind::Hdd);
+        assert!(!serves_kind(kind, pci), "the selection of another kind");
+    }
+    for select in [assume_supplies, assume_label] {
+        let selected = select(kind);
+        assert!(serves_kind(kind, pci));
+        assert_eq!(row(), labelled);
+        drop(selected);
+        assert!(!serves_kind(kind, pci), "the guard's drop");
+    }
+    assert!(
+        serves_kind(DeviceKind::Ebs, EBS_PCI),
+        "control: the shared row is served with no selection"
+    );
+    for (kind, pci) in [(DeviceKind::Nvme, EBS_PCI), (DeviceKind::Ebs, CD01)] {
+        assert!(!serves_kind(kind, pci), "{kind}: no identity row");
+    }
+    for (kind, pci) in [(DeviceKind::Hdd, EBS_PCI), (DeviceKind::Hdd, CD02)] {
+        assert!(!serves_kind(kind, pci) && !attaches_kind(kind, pci));
+        let _selected = assume_label(kind);
+        assert!(serves_kind(kind, pci) && attaches_kind(kind, pci));
     }
 }
 
@@ -303,8 +380,8 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
     }
     assert_eq!(
         rows.map(|(kind, pci)| ((kind, pci), attaches_kind(kind, pci))),
-        rows.map(|(kind, pci)| ((kind, pci), kind == DeviceKind::Ebs)),
-        "outside the assumed supplies no single-reach row attaches"
+        rows.map(|(kind, pci)| ((kind, pci), kind != DeviceKind::Hdd)),
+        "outside the assumed supplies the ebs row and the nvme row attach, and no hdd row"
     );
     let single = |(kind, _): &&(DeviceKind, (u16, u16))| *kind != DeviceKind::Ebs;
     assert_eq!(rows.iter().filter(single).count(), 3);
@@ -633,11 +710,14 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                     (DeviceKind::Ebs, None) => [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]],
                     (DeviceKind::Ebs, Some(_)) => ACCEPTED,
                     (DeviceKind::Nvme | DeviceKind::Hdd, None) => {
-                        [ineligible, ineligible, SINGLE_REACH, NO_MECHANISM]
+                        [ineligible, ineligible, SINGLE_REACH, unselected_loss(kind)]
                     }
-                    (DeviceKind::Nvme | DeviceKind::Hdd, Some(_)) => {
-                        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, NO_MECHANISM]
-                    }
+                    (DeviceKind::Nvme | DeviceKind::Hdd, Some(_)) => [
+                        ACCEPTED_S1,
+                        ACCEPTED_S2,
+                        SINGLE_REACH,
+                        unselected_loss(kind),
+                    ],
                 };
                 assert_eq!(record.verdicts(), expected, "{kind}");
             }
@@ -747,10 +827,16 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
             Observation::Undecodable(malformed),
             "{kind}"
         );
+        let loss = match kind {
+            DeviceKind::Nvme => LossReading::LabelAtOpen {
+                state: LossState::Instance,
+            },
+            DeviceKind::Ebs | DeviceKind::Hdd => LossReading::NothingAtAttach,
+        };
         assert_eq!(
             *record.loss().reading(),
-            LossReading::NothingAtAttach,
-            "{kind}: S4 reads no snapshot, and outside the assumed supplies no kind reads the label at open"
+            loss,
+            "{kind}: S4 reads no snapshot, and outside the assumed supplies nvme alone reads the label at open"
         );
     }
     let ebs = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
@@ -977,7 +1063,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                     SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
                 ],
                 DeviceKind::Nvme | DeviceKind::Hdd => {
-                    [local[0], local[1], SINGLE_REACH, NO_MECHANISM]
+                    [local[0], local[1], SINGLE_REACH, unselected_loss(kind)]
                 }
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
@@ -992,8 +1078,8 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
             );
             assert_eq!(
                 record.unsupplied(),
-                kind != DeviceKind::Ebs,
-                "{name} on {kind}: outside the assumed supplies S4 of a single-reach row reads no mechanism"
+                kind == DeviceKind::Hdd,
+                "{name} on {kind}: outside the assumed supplies S4 of an hdd row reads no mechanism"
             );
             let Observation::Read(atomic) = *record.atomic().reading() else {
                 panic!("{name}: the pages decode");
@@ -1492,6 +1578,7 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
             assert_eq!(record.block_write(), expected, "{kind}");
             given.block_write = expected;
             given.read_share = record.read_share();
+            given.kind = kind;
             assert_eq!(returned, given, "{kind}: every other fact stands");
         }
     }
@@ -1528,6 +1615,11 @@ fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
             assert_eq!(record.read_share(), expected, "{row}");
             given.read_share = expected;
             given.block_write = record.block_write();
+            assert_eq!(
+                returned.kind, kind,
+                "{row}: the facts name the record's kind"
+            );
+            given.kind = kind;
             assert_eq!(returned, given, "{row}: every other fact stands");
         }
     }
@@ -1539,7 +1631,33 @@ fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
 }
 
 #[test]
-fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_block_writes_the_atomic_root_alone()
+fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
+    let rows = [
+        (DeviceKind::Ebs, EBS, EBS_PCI, false),
+        (DeviceKind::Nvme, NVME_CD01, CD01, false),
+        (DeviceKind::Hdd, HDD_CD02, CD02, false),
+        (DeviceKind::Hdd, HDD_8061, EBS_PCI, true),
+    ];
+    assert_eq!(
+        by_key(rows.map(|row| (row.0, row.2)).to_vec(), |key| *key),
+        by_key(identities().to_vec(), |key| *key),
+        "premise: the rows are the identity table's"
+    );
+    for (kind, fields, pci, expected) in rows {
+        let (returned, _) = DeviceAcceptance::form_over(
+            kind,
+            "0000:00:1f.0".to_owned(),
+            fields.model.to_owned(),
+            pci,
+            facts(fields),
+            true,
+        );
+        assert_eq!(hdd_on_ebs(&returned), expected, "{kind} at {pci:04x?}");
+    }
+}
+
+#[test]
+fn the_nvme_row_attaches_under_the_sealed_verdict_with_no_selection_so_every_build_declares_the_sealed_root_s_write()
  {
     use crate::failover::rollout::{Family, FormatSet};
     let below = facts(NVME_CD01);
@@ -1549,9 +1667,15 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     };
     assert_eq!(
         sealed_rows(false),
-        [],
-        "a row that attaches under the sealed verdict outside the test build originates a sealed root, which the recovery block's write range does not declare"
+        [(DeviceKind::Nvme, CD01)],
+        "with no selection the nvme row attaches under the sealed verdict, and no hdd row attaches"
     );
+    for (kind, pci) in sealed_rows(false) {
+        assert!(
+            !super::acceptance::serves_kind(kind, pci),
+            "{kind}: a row that attaches sealed is served only under a test's selection"
+        );
+    }
     let single_reach = vec![
         (DeviceKind::Nvme, CD01),
         (DeviceKind::Hdd, EBS_PCI),
@@ -1566,7 +1690,11 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(versions.reads, (atomic, sealed));
-    assert_eq!(versions.writes, (atomic, atomic));
+    assert_eq!(
+        versions.writes,
+        (atomic, sealed),
+        "a format row that declares the atomic root alone passes this build beside a build whose reads end at the atomic root"
+    );
 }
 
 #[test]
@@ -1708,8 +1836,10 @@ fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
             ..fields_of(kind, pci)
         });
         let unselected = record_at(kind, pci, &quiet, true);
-        assert_eq!(unselected.loss().verdict(), NO_MECHANISM, "{at}");
-        assert!(unselected.unsupplied() && !attaches_kind(kind, pci), "{at}");
+        let hdd = kind == DeviceKind::Hdd;
+        assert_eq!(unselected.loss().verdict(), unselected_loss(kind), "{at}");
+        assert_eq!(unselected.unsupplied(), hdd, "{at}");
+        assert_eq!(attaches_kind(kind, pci), !hdd, "{at}");
         {
             let _label = super::acceptance::assume_label(kind);
             let loss = mechanism(kind, pci, Supply::Loss);
@@ -1731,14 +1861,20 @@ fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
             assert!(attaches_kind(kind, pci), "{at}");
             for (other, other_pci) in identities() {
                 let labels = mechanism(other, other_pci, Supply::Loss);
-                let own = other == kind;
+                let own = other == kind || other == DeviceKind::Nvme;
                 assert_eq!(labels == Some(Mechanism::LabelAtOpen), own, "{at}: {other}");
             }
             let apart = std::thread::spawn(move || mechanism(kind, pci, Supply::Loss));
-            assert_eq!(apart.join().unwrap(), None, "{at}: another thread");
+            let elsewhere = (!hdd).then_some(Mechanism::LabelAtOpen);
+            assert_eq!(apart.join().unwrap(), elsewhere, "{at}: another thread");
         }
-        assert_eq!(mechanism(kind, pci, Supply::Loss), None, "{at}: the drop");
-        assert!(!attaches_kind(kind, pci), "{at}: the drop");
+        let dropped = (!hdd).then_some(Mechanism::LabelAtOpen);
+        assert_eq!(
+            mechanism(kind, pci, Supply::Loss),
+            dropped,
+            "{at}: the drop"
+        );
+        assert_eq!(attaches_kind(kind, pci), !hdd, "{at}: the drop");
     }
     let ebs = record(DeviceKind::Ebs, &facts(EBS), true);
     let _label = super::acceptance::assume_label(DeviceKind::Ebs);
@@ -1843,6 +1979,7 @@ fn opened(
 const EBS_NAMED: &str = "device kind=ebs serial=vol0123456789abcdef0 volume=vol-0123456789abcdef0";
 const NVME_NAMED: &str =
     "device kind=nvme serial=AWS1F2E3D4C5B6A79801 volume=vol-0123456789abcdef0";
+const HDD_NAMED: &str = "device kind=hdd serial=AWS1F2E3D4C5B6A79801 volume=vol-0123456789abcdef0";
 
 #[test]
 fn an_attached_record_that_accepts_every_supply_reports_accepted_with_the_four_slots() {
@@ -1868,7 +2005,7 @@ fn an_attached_record_that_accepts_every_supply_reports_accepted_with_the_four_s
 
 #[test]
 fn a_refused_record_reports_each_class_of_supply_refusal_by_its_code_and_reading() {
-    let no_mechanism = attached(DeviceKind::Nvme, &facts(NVME_CD01));
+    let no_mechanism = attached(DeviceKind::Hdd, &facts(NVME_CD01));
     let shared = {
         let _assumed = super::acceptance::assume_supplies(DeviceKind::Nvme);
         attached(DeviceKind::Nvme, &sharing(NVME_CD01, true))
@@ -1881,7 +2018,7 @@ fn a_refused_record_reports_each_class_of_supply_refusal_by_its_code_and_reading
             &no_mechanism,
             true,
             format!(
-                "{NVME_NAMED} verdict=refused supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach"
+                "{HDD_NAMED} verdict=refused supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach"
             ),
         ),
         (

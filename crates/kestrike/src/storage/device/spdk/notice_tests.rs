@@ -82,8 +82,9 @@ fn free(setup: &Setup, bdf: &str) -> bool {
     !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
 }
 
-const READS: [Call; 4] = [
+const READS: [Call; 5] = [
     Call::ControllerData,
+    Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceFacts,
@@ -119,6 +120,8 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
         let bdf = format!("0000:cf:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(kind, &bdf);
         let record = crate::failover::assignment_tests::record();
+        let _selected = (kind != DeviceKind::Ebs && entry != "qualification")
+            .then(|| crate::storage::device::assume_label(kind));
         if entry != "qualification" {
             SCRIPT.with_borrow_mut(|script| script.feature_host_id = record.pair().exhid.bytes());
         }
@@ -182,7 +185,23 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
                 );
                 stop(disk, registration);
             }
-            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
+            (DeviceKind::Nvme | DeviceKind::Hdd, Ok(disk))
+                if kind == DeviceKind::Nvme || entry != "qualification" =>
+            {
+                let log = calls();
+                assert_eq!(
+                    (
+                        count(&log, Call::GetFeature),
+                        count(&log, Call::Admin),
+                        count(&log, Call::ControllerData),
+                        count(&log, Call::AllocQpair)
+                    ),
+                    (0, 0, 1, 1),
+                    "{kind} {entry}: {log:?}"
+                );
+                stop(disk, registration);
+            }
+            (DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) if entry == "qualification" => {
                 let log = calls();
                 let (log, rollback) = log.split_at(log.len() - ROLLBACK.len());
                 assert_eq!(rollback, ROLLBACK, "{kind} {entry}");

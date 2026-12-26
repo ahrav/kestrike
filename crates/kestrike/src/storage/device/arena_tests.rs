@@ -704,6 +704,32 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
     );
 }
 
+#[test]
+fn a_refused_populate_whose_rollback_kept_the_mapping_ends_with_the_mapping_and_no_act() {
+    let (platform, log) = heap();
+    for (op, code) in [(Op::Populate, libc::EFAULT), (Op::Unmap, libc::EBUSY)] {
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+    }
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let failure = BufferArena::initialize(&validated, platform, &mut budget(CHARGE)).unwrap_err();
+    let base = mapped_base(&log);
+    assert_eq!(
+        failure.refusal(&validated),
+        format!(
+            "the Populate of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its limit; arena rollback retained \
+             RetainedMapping {{ region: Buffers, base: {base}, len: 4194304, code: OsCode({}) }}",
+            std::io::Error::from_raw_os_error(libc::EFAULT),
+            libc::EBUSY
+        )
+    );
+}
+
 /// A 1 GiB configuration maps with its own size and refuses typed; the heap
 /// backing never allocates a gigabyte for it.
 #[test]

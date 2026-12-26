@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::hook::Check;
 
-use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, Run, Tool, finished, masked, spawn_with_input};
 use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
@@ -311,8 +311,12 @@ fn a_scan_whose_standard_output_stands_at_the_file_size_limit_exits_120() {
 }
 
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that \
-                    weaken a Rust test or its budget.\n\noptional arguments:\n  -h, --help   show this \
-                    help message and exit\n  --base BASE\n  --head HEAD\n";
+                    weaken a Rust test or its budget.\nThe tool reads the repository Git finds from \
+                    the working directory. From a\nworking directory at or below the checkout's top, \
+                    Git's search ends at that\ntop, and the tool exits 2 where Git then finds no \
+                    repository, as in a copy of\nthe tree that holds no .git entry inside another \
+                    checkout.\n\noptional arguments:\n  -h, --help   show \
+                    this help message and exit\n  --base BASE\n  --head HEAD\n";
 
 #[test]
 fn the_scan_prints_its_help_and_exits_0_or_120_at_the_file_size_limit() {
@@ -466,7 +470,11 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             (None, true) => (0, announcements, started_checks.clone()),
         };
         let shown = format!("{soft:?} {} {emptied}", &head[..12]);
-        assert_eq!(unplaced(&behind(&errors, kept)), written, "{shown}");
+        assert_eq!(
+            masked(&unplaced(&behind(&errors, kept))),
+            written,
+            "{shown}"
+        );
         assert_eq!(run.code, Some(code), "{shown}");
         assert!(run.stdout.is_empty(), "{shown}: {}", run.stdout);
         assert_eq!(fx.ran(), ran, "{shown}");

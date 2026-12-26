@@ -28,18 +28,19 @@
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most
 //!   [`INBOX`] messages in storage reserved at construction.
 //! - TRY-LOCK-ONLY: the owner thread and the link side both take the cell and the inbox with `try_lock`, so each
-//!   call returns at once. A contended publication returns `false` and keeps the cell's value, and a contended
+//!   call returns at once. A contended publication returns `false` and keeps what the cell holds, and a contended
 //!   drain keeps the messages queued.
 //! - OCCUPANCY-FLAG: the cell and the inbox each keep an atomic flag that only the side holding the lock writes:
-//!   set before the lock is released over a status or a message, cleared by the take and by the drain that passed
-//!   its last message. The flag is true whenever a status or a message waits. After a drain whose callback unwinds
-//!   on the last message it stays true over an empty queue until the next drain. [`StatusCell::take`] and
-//!   [`Inbox::drain`] load the flag first and a call that loads false returns without the lock, so the owner's
-//!   turn with nothing delivered costs one load. A false load is a missed poll, as a contended `try_lock` is, and a
-//!   later call takes what waits. The flag gates the `try_lock`: the lock orders every read and write of the
-//!   status and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`] also loads the
-//!   cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left, and a publisher
-//!   that reads it after its own accepted publication learns whether a take has followed that publication.
+//!   set before the lock is released over a status or a message, cleared by the take that leaves the cell empty
+//!   and by the drain that passed its last message. The flag is true whenever a status or a message waits. After a
+//!   drain whose callback unwinds on the last message it stays true over an empty queue until the next drain.
+//!   [`StatusCell::take`] and [`Inbox::drain`] load the flag first and a call that loads false returns without the
+//!   lock, so the owner's turn with nothing delivered costs one load. A false load is a missed poll, as a contended
+//!   `try_lock` is, and a later call takes what waits. The flag gates the `try_lock`: the lock orders every read
+//!   and write of the statuses and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`]
+//!   also loads the cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left,
+//!   and a publisher that reads it after its own accepted publication learns whether a take has followed that
+//!   publication: a publication into the first slot leaves no status of an earlier incarnation in the second.
 //! - LINK-CARRIES-VALUES: a nomination starts the takeover sequence, and that sequence's step 1 and its
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
@@ -50,6 +51,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
+use super::agent::Agent;
 use super::exit::Exit;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
@@ -57,11 +59,8 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// Link version 5 carries each status's [`Incarnation`] and a 509-byte schema-6 report entry. Changes to the report
-/// schema or `ENTRY_LEN` require a new link version. Readers return [`LinkError::Version`] on a version mismatch
-/// before decoding the remaining fields.
-pub const VERSION: u16 = 5;
-const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 5);
+pub const VERSION: u16 = 7;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 7);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -71,10 +70,11 @@ const TARGET: u8 = 1 << 1;
 const REPORT_AGE: u8 = 1 << 2;
 const READ_AGE: u8 = 1 << 3;
 const ENTRY: u8 = 1 << 4;
-const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
+const SAMPLED: u8 = 1 << 5;
+const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -218,15 +218,25 @@ pub struct Status {
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
     pub read_age_us: Option<u64>,
-    /// `io` counts the completed device commands of the tenure's attach.
+    /// `io` counts the payload and metadata commands that the volume's report counts as ended in the tenure's
+    /// attach, done or failed: its reads and writes and its metadata commands. No reservation command (the serving
+    /// machine's Report, the reclaim's preempt, the gate's Register and Acquire) moves it, at its end or at any
+    /// other time: a tenure on a volume with reservation support submits a Report each period whatever it serves,
+    /// so a Report counted at its end would read as progress for an owner that serves nothing.
     pub io: u64,
     /// `completions` counts the requests the owner answered in the tenure, each once at its answer, which a
     /// heartbeat header carries as its completions.
     pub completions: u64,
-    /// `pending` counts the device commands the owner's table holds pending or abandoned and the owner's live
-    /// requests, which a heartbeat header carries as its pending count.
+    /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
+    /// the owner's live GETs and PUTs, which a heartbeat header carries as its pending count. A reservation
+    /// command counts in it in one state alone: a Report that the serving machine timed out at its deadline and
+    /// that the table still holds, from the deadline pass that timed it out until its late terminal or until the
+    /// stopped drain delivers it. So an owner with no payload or metadata command, no live request and no such
+    /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
+    /// carries work pending beside counts that stand still.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
+    pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
     pub ended: Option<Ended>,
 }
@@ -254,6 +264,7 @@ impl Status {
             completions: 0,
             pending: 0,
             entry: None,
+            sampled_us: None,
             ended: None,
         }
     }
@@ -418,6 +429,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         (status.report_age_us.is_some(), REPORT_AGE),
         (status.read_age_us.is_some(), READ_AGE),
         (entry.is_some(), ENTRY),
+        (status.sampled_us.is_some(), SAMPLED),
     ];
     let presence = (present.iter()).fold(0, |bits, &(set, bit)| bits | if set { bit } else { 0 });
     out.put(&[phase_code(status.phase), presence, ended_code(status.ended)]);
@@ -435,6 +447,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         status.io,
         status.completions,
         status.pending,
+        status.sampled_us.unwrap_or(0),
     ] {
         out.put(&value.to_be_bytes());
     }
@@ -579,6 +592,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let report_age_us = body.optional(presence & REPORT_AGE != 0)?;
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
+    let sampled_us = body.optional(presence & SAMPLED != 0)?;
     let entry: [u8; ENTRY_LEN] = body.take();
     let entry = match presence & ENTRY != 0 {
         true => Some(VolumeEntry::decode(&entry).map_err(LinkError::Entry)?),
@@ -599,6 +613,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         completions,
         pending,
         entry,
+        sampled_us,
         ended,
     })
 }
@@ -612,22 +627,37 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
-/// The owner's latest status: the owner thread writes it and the link side takes it.
+/// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
+/// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
+/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
+/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
+/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
+/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
+/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
+/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
 #[derive(Debug, Default)]
 pub struct StatusCell {
-    /// True while `status` holds an untaken status. Each side writes it while it holds `status`.
+    /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
     full: AtomicBool,
-    status: Mutex<Option<Status>>,
+    slots: Mutex<[Option<Status>; 2]>,
 }
 
 impl StatusCell {
     /// `publish` returns `false` while the link side holds the cell. Otherwise it stores `status`, replacing any
-    /// untaken status, and returns `true`.
+    /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
+    /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
-        let Some(mut cell) = try_hold(&self.status) else {
+        let last = Agent::unrefused_hold(&status);
+        let Some(mut slots) = try_hold(&self.slots) else {
             return false;
         };
-        *cell = Some(status);
+        let [first, second] = &mut *slots;
+        if last {
+            *second = Some(status);
+        } else {
+            second.take_if(|waiting| waiting.incarnation < status.incarnation);
+            *first = Some(status);
+        }
         self.full.store(true, Ordering::Relaxed);
         true
     }
@@ -639,21 +669,35 @@ impl StatusCell {
         self.full.load(Ordering::Relaxed)
     }
 
-    /// `take` returns the status written since the last take, and `None` when the cell is empty or the owner thread
-    /// holds it. A call that loads a false flag returns without the lock.
+    /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
+    /// the second's, and `None` when the cell is empty or the owner thread holds it. A call that loads a false flag
+    /// returns without the lock, and the flag clears only on a take that leaves both slots empty. The agent's
+    /// caller takes twice in a turn and stops at the first `None`, so both slots reach the agent in that turn; a
+    /// caller that takes once passes the final status at its next take, unless a successor's publication discards
+    /// it first.
     pub fn take(&self) -> Option<Status> {
         if !self.full.load(Ordering::Relaxed) {
             return None;
         }
-        let mut cell = try_hold(&self.status)?;
-        self.full.store(false, Ordering::Relaxed);
-        cell.take()
+        let mut slots = try_hold(&self.slots)?;
+        let [status, last] = &mut *slots;
+        let taken = status.take().or_else(|| last.take());
+        self.full.store(last.is_some(), Ordering::Relaxed);
+        taken
     }
 
-    /// Holds the cell as the other side would and shows its status; a test places a status through `publish`.
+    /// Holds the cell as the other side would and shows the status its next take gives; a test places a status
+    /// through `publish`.
     #[cfg(test)]
     pub(crate) fn hold(&self) -> impl std::ops::Deref<Target = Option<Status>> + '_ {
-        self.status.lock().unwrap()
+        struct Held<'a>(MutexGuard<'a, [Option<Status>; 2]>);
+        impl std::ops::Deref for Held<'_> {
+            type Target = Option<Status>;
+            fn deref(&self) -> &Option<Status> {
+                &self.0[usize::from(self.0[0].is_none())]
+            }
+        }
+        Held(self.slots.lock().unwrap())
     }
 }
 

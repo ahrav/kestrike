@@ -36,6 +36,7 @@ fn dropping() -> Account {
         identity: true,
         covered: true,
         cold_root: true,
+        spent: false,
     }
 }
 
@@ -75,7 +76,7 @@ fn table() -> Result<usize, String> {
         for cause in causes {
             for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 for authority in states {
-                    for bits in 0..8_u8 {
+                    for bits in 0..16_u8 {
                         let account = Account {
                             outcome,
                             cause,
@@ -85,6 +86,7 @@ fn table() -> Result<usize, String> {
                             identity: bits & 1 != 0,
                             covered: bits & 2 != 0,
                             cold_root: bits & 4 != 0,
+                            spent: bits & 8 != 0,
                         };
                         let expected = if !matches!(outcome, MetadataOutcome::Unloadable(_)) {
                             Verdict::Hold(Held::Outcome)
@@ -100,6 +102,8 @@ fn table() -> Result<usize, String> {
                             Verdict::Hold(Held::Coverage)
                         } else if !account.cold_root {
                             Verdict::Hold(Held::Root)
+                        } else if account.spent {
+                            Verdict::Hold(Held::Spent)
                         } else {
                             Verdict::Drop
                         };
@@ -122,7 +126,7 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
     assert_eq!(
         table(),
         Ok(REFUSALS.len() * 2 * 3),
-        "each refusal code, two causes and three standing authority states drop"
+        "each refusal code, two causes and three standing authority states drop, over a record that is not spent"
     );
 }
 
@@ -1706,9 +1710,24 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.suffix_overlong, 1, "{name}");
             assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{name}");
+            let first = |count: u64, at: u64| match count {
+                0 => "-".to_owned(),
+                _ => at.to_string(),
+            };
+            let account = match unread {
+                (0, 0) => String::new(),
+                (units, blocks) => format!(
+                    " unread_units={units} first_unread_unit={} unread_blocks={blocks} first_unread_lsn={} \
+                     disputed_units=0 disputed_blocks=0",
+                    first(u64::from(units), 1),
+                    first(blocks, lap + 1)
+                ),
+            };
             assert_eq!(
-                owner.open_reason().to_string(),
-                "LoadRefusal::Unreadable cause=Saved",
+                (owner.open_reason().to_string())
+                    .split(" second_reads=")
+                    .next(),
+                Some(&format!("LoadRefusal::Unreadable cause=Saved{account}")[..]),
                 "{name}"
             );
             assert_eq!(
@@ -2675,7 +2694,8 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an overlong suffix with one block unread",
             false,
             &inside,
-            "LoadRefusal::Unreadable cause=Saved",
+            "LoadRefusal::Unreadable cause=Saved unread_units=0 first_unread_unit=- unread_blocks=1 \
+             first_unread_lsn=2 disputed_units=0 disputed_blocks=0",
             2,
             Some(Held::Unread),
         ),
@@ -2683,7 +2703,8 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an overlong suffix with one checkpoint unit unread",
             false,
             &slot_unit,
-            "LoadRefusal::Unreadable cause=Saved",
+            "LoadRefusal::Unreadable cause=Saved unread_units=1 first_unread_unit=1 unread_blocks=0 \
+             first_unread_lsn=- disputed_units=0 disputed_blocks=0",
             2,
             Some(Held::Unread),
         ),
@@ -2732,7 +2753,12 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
                 panic!("{row}: the load reached Live");
             };
             let owner = owner(unbrought);
-            assert_eq!(owner.open_reason().to_string(), reason, "{row}");
+            let printed = owner.open_reason().to_string();
+            assert_eq!(
+                printed.split(" second_reads=").next(),
+                Some(reason),
+                "{row}"
+            );
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.cold_root, held.is_none(), "{row}: {warm:?}");
             let unread = match faults {

@@ -117,12 +117,16 @@ fn the_append_submits_the_complete_row_once_even_on_a_short_write() {
         (32, Err(Other.into()), Err(Other)),
     ] {
         let mut sink = Sink(Vec::new(), limit, Vec::new());
-        let result = super::run::append(&mut sink, |_| close, b"bin", (-15, 123));
+        let result = super::run::append(&mut sink, |_| close, b"bin", (-15, 123), None);
         let full = b"bin\tsignal 15\t123\n";
         assert_eq!(sink.0, [full, full]);
         assert_eq!(sink.2, full[..limit.min(full.len())]);
         assert_eq!(result.map_err(|e| e.kind()), expected);
     }
+    let mut sink = Sink(Vec::new(), 32, Vec::new());
+    let result = super::run::append(&mut sink, |_| Ok(()), b"bin", (0, 123), Some(45));
+    assert!(result.is_ok());
+    assert_eq!(sink.2, b"bin\texit 0\t123\t45\n");
 }
 
 #[test]
@@ -279,13 +283,14 @@ fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
     use std::io;
     let closed = |result: io::Result<()>| move |_: Vec<u8>| result;
     let odd = b"a\xff";
-    let refused = recorded(Ok(Vec::new()), closed(Ok(())), odd, (0, 1));
+    let refused = recorded(Ok(Vec::new()), closed(Ok(())), odd, (0, 1), None);
     assert_eq!(refused.unwrap_err(), "binary basename is not UTF-8");
     let failed = recorded(
         Ok(Vec::new()),
         closed(Err(io::ErrorKind::Other.into())),
         odd,
         (0, 1),
+        None,
     );
     assert_eq!(failed.unwrap().unwrap_err().kind(), io::ErrorKind::Other);
     let unopened = recorded::<Vec<u8>>(
@@ -293,6 +298,7 @@ fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
         closed(Ok(())),
         odd,
         (0, 1),
+        None,
     );
     assert_eq!(
         unopened.unwrap().unwrap_err().kind(),
@@ -303,9 +309,15 @@ fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
         row.extend_from_slice(file);
         Ok(())
     };
-    let appended = recorded(Ok(Vec::new()), |mut file| kept(&mut file), b"bin", (3, 9));
+    let appended = recorded(
+        Ok(Vec::new()),
+        |mut file| kept(&mut file),
+        b"bin",
+        (3, 9),
+        Some(7),
+    );
     assert!(matches!(appended, Ok(Ok(()))));
-    assert_eq!(row, b"bin\texit 3\t9\n");
+    assert_eq!(row, b"bin\texit 3\t9\t7\n");
 }
 
 #[test]
@@ -402,4 +414,244 @@ fn a_report_descriptor_that_cannot_be_read_is_named_the_report() {
         reason(Err(error)),
         Some(b"the report: Is a directory".to_vec())
     );
+}
+
+fn judged(record: &str, pattern: &str, bound: u64, tree_bound: u64) -> (u8, String) {
+    let (code, line) = super::own_verdict(
+        record.as_bytes(),
+        "peak-rss.txt".as_ref(),
+        pattern.as_ref(),
+        &bound.into(),
+        &tree_bound.into(),
+    );
+    (code, line.to_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_process_within_its_bound_passes_beside_a_larger_tree_within_the_tree_s_bound() {
+    let record = "kestrike-0a\texit 0\t4537888\t3389856\nother-1\texit 0\t9\n";
+    assert_eq!(
+        judged(record, "kestrike-[0-9a-f]+", 4096, 11264),
+        (
+            0,
+            "the library's test process kestrike-0a (exit 0) peaked at 3311 MiB resident, within its \
+             bound of 4096 MiB, and the largest process of its tree at 4432 MiB resident, within \
+             that tree's bound of 11264 MiB"
+                .to_owned()
+        )
+    );
+    let exact = "kestrike-0a\texit 0\t11534336\t4194304\n";
+    assert_eq!(judged(exact, "kestrike-[0-9a-f]+", 4096, 11264).0, 0);
+}
+
+#[test]
+fn a_process_above_its_bound_or_a_tree_above_the_tree_s_bound_is_refused_with_that_bound() {
+    let own = "kestrike-0a\texit 0\t4537888\t4194305\n";
+    assert_eq!(
+        judged(own, "kestrike-[0-9a-f]+", 4096, 11264),
+        (
+            1,
+            "the library's test process kestrike-0a (exit 0) peaked at 4097 MiB resident, above its \
+             bound of 4096 MiB, and the largest process of its tree at 4432 MiB resident, within \
+             that tree's bound of 11264 MiB"
+                .to_owned()
+        )
+    );
+    let tree = "kestrike-0a\texit 0\t11534337\t1024\n";
+    assert_eq!(
+        judged(tree, "kestrike-[0-9a-f]+", 4096, 11264),
+        (
+            1,
+            "the library's test process kestrike-0a (exit 0) peaked at 1 MiB resident, within its \
+             bound of 4096 MiB, and the largest process of its tree at 11265 MiB resident, above \
+             that tree's bound of 11264 MiB"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_matching_row_with_no_own_peak_is_refused_by_name_whatever_the_other_rows_hold() {
+    let record = "kestrike-0a\texit 0\t2048\t1024\nkestrike-0b\tsignal 9\t3000\n";
+    assert_eq!(
+        judged(record, "kestrike-[0-9a-f]+", 4096, 11264),
+        (
+            1,
+            "the library's test process kestrike-0b (signal 9) has no own peak in its row beside \
+             the 3 MiB resident of its tree's largest process; the runner records none for a \
+             process that a signal ended or that ran no exit handler, or where it made or read no \
+             file for the figure"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_row_of_another_form_behind_a_match_with_no_own_peak_is_the_refusal() {
+    let record = "kestrike-0a\texit 0\t2048\nother-1\texit 0\t5\t6\n";
+    let (code, line) = judged(record, "kestrike-[0-9a-f]+", 4096, 11264);
+    assert_eq!(code, 1);
+    assert!(
+        line.starts_with("peak-rss.txt line 2 is not a file name"),
+        "{line}"
+    );
+    let record = "kestrike-0a\texit 0\t2048\t1024\nkestrike-0b\texit 0\t4096\t512\nkestrike-0c\tsignal 9\t3000\n";
+    assert!(
+        judged(record, "kestrike-[0-9a-f]+", 4096, 11264)
+            .1
+            .starts_with("the library's test process kestrike-0c (signal 9) has no own peak in its row beside the 3 MiB"),
+    );
+}
+
+#[test]
+fn a_tree_peak_of_another_run_of_the_same_binary_is_named_as_another_run_s() {
+    let record = "kestrike-0a\texit 0\t2048\t2048\nkestrike-0a\texit 0\t8192\t1024\n";
+    assert_eq!(
+        judged(record, "kestrike-[0-9a-f]+", 2, 8),
+        (
+            0,
+            "the library's test process kestrike-0a (exit 0) peaked at 2 MiB resident, within its \
+             bound of 2 MiB, and the largest process of the tree of another run of kestrike-0a \
+             (exit 0) at 8 MiB resident, within that tree's bound of 8 MiB"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait() {
+    use super::check::record;
+    use crate::verify_receipts::test_support::{fifo_at, unwaited};
+    use std::os::unix::fs::symlink;
+    let dir = crate::paths::tests::Scratch::new("peak-record");
+    let whole = dir.0.join("whole");
+    std::fs::write(&whole, b"12345678").unwrap();
+    assert_eq!(record(whole.as_os_str(), 8), Ok(b"12345678".to_vec()));
+    assert_eq!(
+        record(whole.as_os_str(), 7),
+        Err("it holds more than 7 bytes".to_owned())
+    );
+    symlink("whole", dir.0.join("link")).unwrap();
+    assert_eq!(
+        record(dir.0.join("link").as_os_str(), 8),
+        Err("Too many levels of symbolic links".to_owned())
+    );
+    assert_eq!(
+        record(dir.0.as_os_str(), 8),
+        Err("Is a directory".to_owned())
+    );
+    assert_eq!(
+        record(dir.0.join("absent").as_os_str(), 8),
+        Err("No such file or directory".to_owned())
+    );
+    let pipe = dir.0.join("pipe");
+    fifo_at(&pipe);
+    let read = pipe.clone();
+    assert_eq!(
+        unwaited(&pipe, move || record(read.as_os_str(), 8)),
+        Err("it is no regular file".to_owned())
+    );
+}
+
+#[test]
+fn each_bound_is_held_over_every_matching_row() {
+    let record = "kestrike-0a\texit 0\t2048\t2048\nkestrike-0b\texit 0\t8192\t1024\n";
+    assert_eq!(
+        judged(record, "kestrike-[0-9a-f]+", 2, 8),
+        (
+            0,
+            "the library's test process kestrike-0a (exit 0) peaked at 2 MiB resident, within its \
+             bound of 2 MiB, and the largest process of the tree of kestrike-0b (exit 0) at 8 MiB \
+             resident, within that tree's bound of 8 MiB"
+                .to_owned()
+        )
+    );
+    assert_eq!(judged(record, "kestrike-[0-9a-f]+", 1, 8).0, 1);
+    assert_eq!(judged(record, "kestrike-[0-9a-f]+", 2, 7).0, 1);
+}
+
+#[test]
+fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first() {
+    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                 ahead of an own peak at most as large, parted by tabs: ";
+    for row in [
+        "kestrike-0a\texit 0\t5\t6",
+        "kestrike-0a\texit 0\t5\t",
+        "kestrike-0a\texit 0\t5\t4\t3",
+        "kestrike-0a\texit 0\t\t4",
+        "kestrike-0a\texit 0\t5\t+4",
+        "kestrike-0a\texit 0",
+        "kestrike-0a\tsignal 9\t5\t4",
+        "kestrike-0a\tsignal 9\t5\t5",
+        "kestrike-0a\t\t5\t4",
+        "kestrike-0a\tsignal\t5\t4",
+        "kestrike-0a\texited\t5\t4",
+        "kestrike-0a\texit \t5\t4",
+        "kestrike-0a\texit 256\t5\t4",
+        "kestrike-0a\texit +1\t5\t4",
+        "kestrike-0a\texit 01\t5\t4",
+    ] {
+        let record = format!("other-1\texit 0\t9\t9\n{row}\n");
+        let (code, line) = judged(&record, "other-[0-9a-f]+", 1, 1);
+        assert_eq!(code, 1, "{row}");
+        let refusal = format!(
+            "peak-rss.txt line 2{shape}{}",
+            crate::text::Text::from(row).repr()
+        );
+        assert_eq!(line, refusal);
+    }
+    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\nkestrike-0b\texit 255\t5\t4\n";
+    assert_eq!(judged(ended, "other-[0-9a-f]+", 1, 1).0, 0);
+    let cut = "kestrike-0a\texit 0\t5\t4";
+    assert!(
+        judged(cut, "kestrike-[0-9a-f]+", 1, 1)
+            .1
+            .starts_with("peak-rss.txt line 1 ends with no newline")
+    );
+    assert_eq!(
+        judged("x\texit 0\t1\n", "other-[0-9a-f]+", 1, 1).1,
+        "no peak resident memory recorded for a test process named other-[0-9a-f]+ in peak-rss.txt"
+    );
+    assert_eq!(judged("no row\n", "(?=x)", 1, 1).0, 2);
+}
+
+#[test]
+fn an_own_peak_is_one_to_nineteen_digits_and_a_line_feed_and_an_empty_file_holds_none() {
+    use super::run::own_peak;
+    for (text, peak) in [
+        ("", Ok(None)),
+        ("0\n", Ok(Some(0))),
+        ("3389856\n", Ok(Some(3_389_856))),
+        ("9223372036854775807\n", Ok(Some(i64::MAX as u64))),
+        ("12345678901234567890\n", Err(())),
+        ("3389856", Err(())),
+        ("\n", Err(())),
+        ("12\n34\n", Err(())),
+        ("12 \n", Err(())),
+        ("+12\n", Err(())),
+        ("12\n\n", Err(())),
+    ] {
+        assert_eq!(own_peak(text.as_bytes()), peak, "{text:?}");
+    }
+}
+
+#[test]
+fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_is_resolved() {
+    use super::run::scratch_parent;
+    let default = std::fs::canonicalize("/tmp").unwrap();
+    assert_eq!(scratch_parent(None).unwrap(), default);
+    assert_eq!(scratch_parent(Some("".into())).unwrap(), default);
+    let scratch = crate::paths::tests::Scratch::new("peak-scratch-parent");
+    let real = std::fs::canonicalize(&scratch.0).unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink("real", scratch.0.join("link")).unwrap();
+    let linked = scratch.0.join("link").into_os_string();
+    assert_eq!(scratch_parent(Some(linked)).unwrap(), real);
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(
+        scratch_parent(Some("/proc/self/cwd".into())).unwrap(),
+        std::fs::canonicalize(&here).unwrap()
+    );
+    assert_eq!(scratch_parent(Some(".".into())).unwrap(), here);
+    assert!(scratch_parent(Some(real.join("absent").into())).is_err());
 }

@@ -454,6 +454,19 @@ fn a_run_is_refused_ahead_of_any_directory_for_each_path_it_cannot_take() {
         format!("run_scenario: {folder} is no executable file\n"),
         "a directory the caller may search is no executable file"
     );
+    let away = Scratch::new("chaos-harness-away");
+    fs::create_dir(away.0.join("archive")).expect("the directory is new");
+    fs::write(away.0.join("archive/build"), b"the build\n").expect("the build record");
+    script(&away.0.join("campaign"), CAMPAIGN);
+    for (option, name) in [("--archive", "archive"), ("--campaign", "campaign")] {
+        let path = away.0.join(name);
+        assert_eq!(
+            refused(&[option, path.to_str().expect("a UTF-8 path")]),
+            "run_scenario: --archive and --campaign name entries of the directory that holds --roots: \
+             the run record names each path relative to it\n",
+            "{option} outside the campaign's directory"
+        );
+    }
     let [archive, campaign, roots] = bench.paths();
     let given = [
         ["--archive", &archive],
@@ -595,20 +608,15 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
     );
     let interpreter = format!(r#""chaos-run-scenario {}""#, env!("CARGO_PKG_VERSION"));
     assert_eq!(shown("interpreter"), interpreter);
-    let quoted = |path: PathBuf| format!(r#""{}""#, path.display());
-    let (root, archive) = (bench.at("roots/run-1"), bench.at("archive"));
-    assert_eq!(shown("root"), quoted(root.clone()));
-    assert_eq!(shown("archive"), quoted(archive.clone()));
-    assert_eq!(shown("cgroup_root"), quoted(bench.at("cgroup")));
+    assert_eq!(shown("root"), r#""roots/run-1""#);
+    assert_eq!(shown("archive"), r#""archive""#);
+    assert_eq!(shown("cgroup_root"), r#""cgroup""#);
     let build = sha256(&bench.at("archive/build")).expect("the build's digest");
     assert_eq!(shown("archive_build_after"), format!(r#""{build}""#));
     assert_eq!(shown("system_build"), format!(r#""{build}""#));
-    let staged = bench.at("roots/run-1.harness/campaign");
+    let staged = "roots/run-1.harness/campaign";
     let words = format!(
-        r#"["{}","sweep","--root","{}","--archive","{}","--campaign","run-1","--profiles","upload","--workers","2","--batch","3","--for","4","--set","restarts=1"]"#,
-        staged.display(),
-        root.display(),
-        archive.display()
+        r#"["{staged}","sweep","--root","roots/run-1","--archive","archive","--campaign","run-1","--profiles","upload","--workers","2","--batch","3","--for","4","--set","restarts=1"]"#
     );
     let commands = record.get("commands").expect("the commands");
     assert_eq!(json::text(member(commands, "sweep")), words);
@@ -636,9 +644,7 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
     assert_eq!(
         shown("campaign_binary"),
         format!(
-            r#"{{"path":"{}","sha256":"{binary}","sha256_after":"{binary}","source_sha256_after":"{binary}","staged":"{}"}}"#,
-            bench.at("campaign").display(),
-            staged.display()
+            r#"{{"path":"campaign","sha256":"{binary}","sha256_after":"{binary}","source_sha256_after":"{binary}","staged":"{staged}"}}"#
         )
     );
     let Some(Value::Float(seconds)) = record.get("seconds") else {
@@ -652,6 +658,15 @@ fn a_complete_run_records_itself_writes_the_evidence_and_keeps_each_judges_recei
     assert!(
         text.starts_with("{\n  \"archive\": ") && text.ends_with("\n}\n"),
         "sorted keys, indent 2"
+    );
+    let place = bench.scratch.0.to_str().expect("a UTF-8 path");
+    assert!(!text.contains(place), "the record names no path: {text}");
+    assert!(!crate::hook::host_value(&text), "{text}");
+    let swept = format!("--root {place}/roots/run-1 --archive {place}/archive ");
+    let given = bench.file("stand/args.sweep");
+    assert!(
+        given.contains(&swept),
+        "the command gets whole paths: {given}"
     );
     let mut evidence: Vec<String> = fs::read_dir(bench.at("top/chaos/runs/run-1"))
         .expect("the evidence directory")
@@ -919,10 +934,9 @@ fn a_binary_that_left_its_path_records_neither_digest_and_its_fault() {
         "{after}"
     );
     let error = recorded(&bench, "error");
-    let source = bench.at("campaign");
-    assert!(
-        error.starts_with("\"RunError: cannot read ") && error.contains(&*source.to_string_lossy()),
-        "{error}"
+    assert_eq!(
+        error,
+        r#""RunError: cannot read campaign: it does not exist""#
     );
     assert_eq!(recorded(&bench, "complete"), "false");
 }
@@ -1005,7 +1019,7 @@ fn the_cgroup_root_option_stands_ahead_of_the_variable() {
     let cgroup = cgroup.to_str().expect("a UTF-8 path");
     let (code, _, err) = bench.run(&["--cgroup-root", cgroup]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(recorded(&bench, "cgroup_root"), format!(r#""{cgroup}""#));
+    assert_eq!(recorded(&bench, "cgroup_root"), r#""cgroup""#);
     assert_eq!(
         bench.file("stand/environ.sweep"),
         format!("unset|{cgroup}\n"),
@@ -1152,12 +1166,7 @@ fn the_width_is_the_terminals_where_columns_names_no_whole_number_above_0() {
 fn deep(site: &str, shape: &str, depth: usize) -> (String, Vec<String>, String) {
     let (bench, suspects) = deep_run(site, shape, depth);
     let error = bench.record().get("error").map(python::str_3_9);
-    let scratch = bench.at("roots/run-1");
-    let error = error.map(|error| {
-        error
-            .to_string()
-            .replace(&*scratch.to_string_lossy(), "<R>")
-    });
+    let error = error.map(|error| error.to_string().replace("roots/run-1", "<R>"));
     let listed = fs::read_dir(bench.at("top/chaos/runs/run-1")).expect("the evidence");
     let named = |entry: io::Result<fs::DirEntry>| entry.ok()?.file_name().into_string().ok();
     let mut evidence: Vec<String> = listed.filter_map(named).collect();

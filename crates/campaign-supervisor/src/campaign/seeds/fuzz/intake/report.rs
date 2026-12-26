@@ -1,6 +1,12 @@
+use std::collections::BTreeMap;
+
 const ERROR: &str = "ERROR: ";
 
-const RUNTIMES: [&str; 14] = [
+const WRITTEN: &str = "Test unit written to ";
+
+const TIMED_OUT: &str = "libFuzzer: timeout";
+
+const RUNTIMES: [&str; 15] = [
     "__sanitizer",
     "__asan",
     "__lsan",
@@ -13,6 +19,7 @@ const RUNTIMES: [&str; 14] = [
     "core::",
     "alloc::",
     "std::",
+    "hashbrown::",
     "rust_panic",
     "__rust",
 ];
@@ -46,13 +53,22 @@ const PASSED: [&str; 24] = [
 
 const ALLOCATOR: &str = " as core::alloc::global::GlobalAlloc>::";
 
-const STANDARD: [&str; 3] = ["core", "alloc", "std"];
+const STANDARD: [&str; 4] = ["core", "alloc", "std", "hashbrown"];
+
+fn stated(line: &str) -> Option<&str> {
+    let marked = line.strip_prefix("==").and_then(|process| {
+        let behind = process.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let numbered = behind.len() < process.len();
+        behind.strip_prefix("==").filter(|_| numbered)
+    });
+    marked.map_or(line, str::trim_start).strip_prefix(ERROR)
+}
 
 fn last(output: &str) -> Option<(&str, std::str::Lines<'_>)> {
     let mut lines = output.lines();
     let mut found = None;
     while let Some(line) = lines.next() {
-        if let Some((_, stated)) = line.split_once(ERROR) {
+        if let Some(stated) = stated(line) {
             found = Some((stated, lines.clone()));
         }
     }
@@ -84,12 +100,37 @@ fn named(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// In `frame`, ` /` introduces a source position and ` (` introduces a
-/// module. A trailing `+0x<hex>` is an offset, `@` introduces a symbol
+fn unmoduled(frame: &str) -> &str {
+    let built = frame.rsplit_once(" (BuildId: ").filter(|(_, id)| {
+        let id = id.strip_suffix(')');
+        id.is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    });
+    let frame = built.map_or(frame, |(head, _)| head);
+    let module = frame.rsplit_once(" (").filter(|(_, module)| {
+        let offset = module.strip_suffix(')');
+        let offset = offset.and_then(|module| module.rsplit_once("+0x"));
+        offset.is_some_and(|(path, offset)| {
+            !path.is_empty()
+                && !offset.is_empty()
+                && offset.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    });
+    module.map_or(frame, |(head, _)| head)
+}
+
+/// In `frame`, ` /` introduces a source position, and a closing
+/// ` (<module>+0x<hex>)`, optionally followed by ` (BuildId: <id>)`,
+/// names the module. A trailing `+0x<hex>` is an offset, `@` introduces a symbol
 /// version, a trailing `::h<16 hex>` is a legacy hash and `[<hex>]`
 /// behind a name is a crate disambiguator.
 fn function(frame: &str) -> String {
-    let cuts = [" /", " ("].iter().filter_map(|cut| frame.find(cut));
+    let frame = unmoduled(frame);
+    let relative = frame.rsplit_once(' ').and_then(|(name, word)| {
+        let (path, number) = word.rsplit_once(':')?;
+        let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+        (numbered && !path.is_empty() && !path.ends_with(':')).then_some(name.len())
+    });
+    let cuts = frame.find(" /").into_iter().chain(relative);
     let name = &frame[..cuts.min().unwrap_or(frame.len())];
     let name = unmarked(name, "+0x", None);
     let name = name.split_once('@').map_or(name, |(name, _)| name);
@@ -97,17 +138,13 @@ fn function(frame: &str) -> String {
     let mut plain = String::with_capacity(rest.len());
     while let Some((head, tail)) = rest.split_once('[') {
         plain.push_str(head);
-        let hash = tail.split_once(']').filter(|(hash, _)| {
-            !hash.is_empty()
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && plain.ends_with(named)
-        });
-        rest = match hash {
-            Some((_, behind)) => behind,
-            None => {
-                plain.push('[');
-                tail
-            }
+        let digits = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let hash = digits > 0 && tail[digits..].starts_with(']') && plain.ends_with(named);
+        rest = if hash {
+            &tail[digits + 1..]
+        } else {
+            plain.push('[');
+            tail
         };
     }
     plain.push_str(rest);
@@ -127,7 +164,47 @@ fn crates(function: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The standard library alone defines the inherent methods of a raw pointer, a slice, an array and a
+/// primitive type, which print by their receiver type, as `<*const u8>::read`, `<[u8]>::to_vec` and
+/// `<usize>::pow`. `bare` is the function behind its opening `<`.
+fn primitive(bare: &str) -> bool {
+    let behind = bare.trim_start_matches(named);
+    let word = behind.len() < bare.len() && behind.starts_with(">::");
+    let composed = ["*const ", "*mut ", "["]
+        .iter()
+        .any(|start| bare.starts_with(start));
+    (word || composed) && !qualified(bare)
+}
+
+fn qualified(bare: &str) -> bool {
+    let (mut depth, mut arrow) = (0_usize, false);
+    for (at, character) in bare.char_indices() {
+        match character {
+            '<' | '(' | '[' => depth += 1,
+            '>' if arrow => {}
+            '>' if depth == 0 => return false,
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && bare[at..].starts_with(" as ") => return true,
+            _ => {}
+        }
+        arrow = character == '-';
+    }
+    false
+}
+
+fn returned(function: &str) -> &str {
+    let mut name = function;
+    while let Some((word, rest)) = name.split_once(' ') {
+        if word.is_empty() || !word.chars().all(named) {
+            break;
+        }
+        name = rest;
+    }
+    name
+}
+
 fn passed(function: &str) -> bool {
+    let function = returned(function);
     let bare = function.strip_prefix('<');
     let standard = || {
         let mut crates = crates(function).peekable();
@@ -138,10 +215,10 @@ fn passed(function: &str) -> bool {
             .iter()
             .any(|prefix| bare.unwrap_or(function).starts_with(prefix))
         || PASSED.contains(&function)
-        || bare.is_some() && (function.contains(ALLOCATOR) || standard())
+        || bare.is_some_and(|bare| function.contains(ALLOCATOR) || standard() || primitive(bare))
 }
 
-pub(super) fn place(output: &str) -> Option<String> {
+fn place(output: &str) -> Option<String> {
     let (_, lines) = last(output)?;
     lines
         .skip_while(|line| frame(line).is_none())
@@ -154,7 +231,7 @@ pub(super) fn place(output: &str) -> Option<String> {
 /// An `ERROR: ` line names its error ahead of the word `on`, `after` or
 /// `at` and ahead of its first address, count or time, as in
 /// `AddressSanitizer: heap-buffer-overflow on address 0x...`.
-pub(super) fn error_type(output: &str) -> Option<String> {
+fn error_type(output: &str) -> Option<String> {
     let (stated, _) = last(output)?;
     let words = stated.split_whitespace().take_while(|word| {
         !["on", "after", "at"].contains(word)
@@ -162,6 +239,98 @@ pub(super) fn error_type(output: &str) -> Option<String> {
     });
     let named = words.collect::<Vec<_>>().join(" ");
     (!named.is_empty()).then_some(named)
+}
+
+const AUDITED: &str = "fuzz: audited and tore down ";
+
+const RETAINED: &str = " teardowns; retained ";
+
+/// The worker prints `fuzz: audited and tore down TARGET: CLAIM; N
+/// teardowns; retained KEPT` for a failure it judged. The first `: `
+/// behind [`AUDITED`] ends the target, and the last
+/// `; N teardowns; retained `, with N in decimal digits, ends the claim.
+fn claim(line: &str) -> Option<&str> {
+    let (_, judged) = line.strip_prefix(AUDITED)?.split_once(": ")?;
+    let (judged, _) = judged.rsplit_once(RETAINED)?;
+    let (claim, teardowns) = judged.rsplit_once("; ")?;
+    let counted = !teardowns.is_empty() && teardowns.bytes().all(|byte| byte.is_ascii_digit());
+    counted.then_some(claim)
+}
+
+fn reports<'a>(output: &'a str, mut found: impl FnMut(&'a str, std::ops::Range<usize>)) {
+    let (mut report_awaiting_file, mut timeout_awaiting_report) = (None, None);
+    let mut end = 0;
+    for line in output.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let start = end;
+        end += line.len();
+        let written = line.split_once(WRITTEN);
+        let file = written.and_then(|(_, path)| path.trim_end().rsplit('/').next());
+        let header = stated(line);
+        if file.is_none() && header.is_none() {
+            continue;
+        }
+        if let Some((timeout, Some(report))) = timeout_awaiting_report {
+            found(timeout, report..start);
+            timeout_awaiting_report = None;
+        }
+        match file {
+            Some(file) if file.starts_with("timeout-") => {
+                report_awaiting_file = None;
+                timeout_awaiting_report = Some((file, None));
+            }
+            Some(file) => {
+                if let Some(report) = report_awaiting_file.take() {
+                    found(file, report..start);
+                }
+                timeout_awaiting_report = None;
+            }
+            None => match timeout_awaiting_report {
+                Some((timeout, _))
+                    if header.is_some_and(|header| header.starts_with(TIMED_OUT)) =>
+                {
+                    timeout_awaiting_report = Some((timeout, Some(start)));
+                }
+                _ => {
+                    timeout_awaiting_report = None;
+                    report_awaiting_file = Some(start);
+                }
+            },
+        }
+    }
+    if let Some((timeout, Some(report))) = timeout_awaiting_report {
+        found(timeout, report..end);
+    }
+}
+
+pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
+    let mut pairs = BTreeMap::new();
+    reports(output, |file, report| {
+        let report = &output[report];
+        if let Some(named) = place(report).zip(error_type(report)) {
+            pairs.entry(file.to_owned()).or_insert(named);
+        }
+    });
+    pairs
+}
+
+/// `claimed` associates a claim with the report's input file when the
+/// claim line and a `fuzz: ` counts line immediately precede the report,
+/// in that order.
+pub(super) fn claimed(output: &str) -> BTreeMap<String, String> {
+    let mut claims = BTreeMap::new();
+    reports(output, |file, report| {
+        let mut ahead = output[..report.start].lines().rev();
+        let counted = ahead.next().is_some_and(|line| line.starts_with("fuzz: "));
+        if let Some(claim) = ahead.next().filter(|_| counted).and_then(claim) {
+            claims
+                .entry(file.to_owned())
+                .or_insert_with(|| claim.to_owned());
+        }
+    });
+    claims
 }
 
 #[cfg(test)]

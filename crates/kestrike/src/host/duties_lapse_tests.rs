@@ -499,11 +499,12 @@ fn checked_takeover(
 ) -> (Option<crate::failover::takeover::Check>, Vec<&'static str>) {
     use crate::failover::restart::tests::Stored;
     use crate::failover::takeover::tests::successor_record;
-    use crate::failover::takeover::tests::{designate, takeover_of};
+    use crate::failover::takeover::tests::{designate, fence_owner, takeover_of};
     use crate::host::fencer::Release;
     use crate::host::fencer_tests::{commands, fencer_of, host, stop};
     let pair = enroll(store, b_host(), b_pair().exhid);
     designate(store, Some(b_host()));
+    fence_owner(store);
     let before = commands(registry).len();
     registry.borrow_mut().budget = completions;
     let (disk, control) = host(registry, pair, 9);

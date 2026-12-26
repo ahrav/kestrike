@@ -10,8 +10,8 @@ use crate::storage::owner_fixture::{
     storage, storage_leasing, storage_marked, storage_watched,
 };
 use crate::storage::{
-    BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition, RefusalReason,
-    Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition,
+    RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -27,8 +27,8 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive, entries, key, open,
-    payload, pool,
+    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
+    entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -97,7 +97,7 @@ pub(super) fn start_owner<'s, 'a, 'm>(
     ends: Vec<LinkEnd<'a>>,
     config: OwnerConfig,
     put: &[u32],
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Started<'s, 'a, 'm> {
     let device = published(storage, Device::new(storage, buffers));
     start_on(device, storage, receive, ends, (config, put), nonce)
@@ -121,7 +121,7 @@ pub(super) fn start_on<'s, 'a, 'm>(
     receive: &'m PacketPool<'a>,
     ends: Vec<LinkEnd<'a>>,
     (config, put): (OwnerConfig, &[u32]),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Started<'s, 'a, 'm> {
     start_refusing(device, storage, receive, ends, (config, put), nonce)
         .map_err(|(refused, budget)| (refused.error, budget))
@@ -134,7 +134,7 @@ fn start_refusing<'s, 'a, 'm>(
     receive: &'m PacketPool<'a>,
     ends: Vec<LinkEnd<'a>>,
     (config, put): (OwnerConfig, &[u32]),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Result<(TestOwner<'s, 'a, 'm>, SimControl), Refusal<'s, 'a>> {
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
@@ -198,10 +198,20 @@ pub(super) struct Drawn<'d> {
     pub(super) links: [u16; 2],
 }
 
-/// Source slots client 0 of [`scene_drawn`], [`scenes_drawn`] and
-/// [`scene_unformatted`] holds, and its spare as well; client 1 holds none,
-/// except in a [`scene_relaunching`] scene that gives it a count.
+/// Source slots client 0 of [`scene_drawn`], [`scene_unformatted`] and a
+/// [`scenes_drawn`] scene on the fixture's geometry holds, and its spare as
+/// well; client 1 holds none, except in a [`scene_relaunching`] scene that
+/// gives it a count.
 pub(crate) const SOURCES: u32 = 4;
+
+/// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold:
+/// [`SOURCES`] on the fixture's geometry and, on an attach shape, one for
+/// each whole fragment of the shape's buffer: 32 on `ebs`, whose buffer
+/// holds a whole extent, so an upload of one extent holds a slot for each
+/// of its 31 fragments.
+pub(crate) fn sources_on(attach: Option<AttachShape>) -> u32 {
+    attach.map_or(SOURCES, |shape| shape.buffer_bytes / FRAGMENT_LEN)
+}
 
 /// [`scene_over`] whose owner and clients start from the drawn nonces and
 /// whose links draw from the run's chooser when `drawn` is given, else from
@@ -380,7 +390,7 @@ fn scene_incarnations(
         })
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
-    let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
+    let arenas = Arenas::new(&storage, &config, [sources, second_sources], None);
     let pools = Pools::over(&arenas, first);
     let controls = Controls::default();
     let scene = built(
@@ -446,21 +456,31 @@ fn scene_incarnations(
 /// attaches under the condition [`Scoped`] states for the thread's device
 /// unit.
 ///
+/// Each cell names what its scene stands on: `None` for the fixture's
+/// buffers, device and table depth, or an attach shape, whose buffer
+/// length, queue and table depth the scene's arena and device then hold
+/// and whose admission the scene asks ahead of its attach
+/// ([`Device::shaped`]). Client 0 and its spare each hold the source slots
+/// [`sources_on`] gives the cell's shape.
+///
 /// # Panics
 ///
 /// As `body` takes a scene whose [`Drawn`] holds a nonce its doc rules
-/// out. If `body` returns with a scene left untaken, or with a link still
-/// holding a draw the chooser refused. A body that reports the refusal as
-/// its run's defect takes it from the link first.
+/// out, or whose cell names an attach shape that its storage, arena or
+/// device departs from. If `body` returns with a scene left untaken, or
+/// with a link still holding a draw the chooser refused. A body that
+/// reports the refusal as its run's defect takes it from the link first.
 pub(super) fn scenes_drawn(
-    cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
+    cells: Vec<(Storage<TestPlatform>, Option<AttachShape>, Drawn<'_>)>,
     config: OwnerConfig,
     put: &[u32],
     body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
 ) {
     let arenas: Vec<_> = cells
         .iter()
-        .map(|(storage, _)| Arenas::new(storage, &config, [SOURCES, 0]))
+        .map(|(storage, attach, _)| {
+            Arenas::new(storage, &config, [sources_on(*attach), 0], *attach)
+        })
         .collect();
     let pools: Vec<_> = arenas
         .iter()
@@ -468,7 +488,7 @@ pub(super) fn scenes_drawn(
         .collect();
     let controls = Controls::default();
     let mut links = Vec::new();
-    let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
+    let mut scenes = (cells.iter().zip(&pools)).map(|((storage, _, drawn), pools)| {
         let scene = built(storage, pools, &controls, (config, true), put, Some(drawn));
         links.extend(scene.nets.iter().map(Rc::clone));
         scene
@@ -507,7 +527,7 @@ mod scope {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::warm_sim::{LoadClock, warm_device};
     use crate::storage::{
-        Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
+        AttachShape, Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
         ServingAuthority, Session, Storage, Volume,
     };
 
@@ -599,6 +619,15 @@ mod scope {
             self.registered(Device::new(storage, self.arena))
         }
 
+        /// [`Device::shaped`] over the arena on `shape`, its control registered.
+        pub(crate) fn device_shaped<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            shape: AttachShape,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::shaped(storage, self.arena, shape))
+        }
+
         /// [`Device::over`] the arena, its control registered.
         pub(crate) fn device_over<'s>(
             self,
@@ -641,13 +670,26 @@ mod scope {
             self,
             storage: &'s Storage<TestPlatform>,
         ) -> Device<'s, 'm> {
+            self.device_unformatted_under(storage, ServingAuthority::fixture())
+        }
+
+        /// [`device_unformatted`](Self::device_unformatted) under
+        /// `authority`: the call polls nothing, so a volume whose authority
+        /// starts ahead of the fencing boundary stays there at least until
+        /// later polls of the volume, direct or through an owner, run the
+        /// attach gate. Its control is registered.
+        pub(crate) fn device_unformatted_under<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            authority: ServingAuthority,
+        ) -> Device<'s, 'm> {
             let (disk, control) = device_with(7, BUFFER);
             let volume = Volume::attach(
                 storage,
                 self.arena,
                 disk,
                 ScriptedClock::trusted(),
-                ServingAuthority::fixture(),
+                authority,
                 DEPTH,
                 TICK,
                 &mut EngineBudget::new(1 << 24),
@@ -728,30 +770,43 @@ struct Arenas {
     second_sourcing: Option<BufferArena<TestPlatform>>,
     /// The source slots client 0 and its spare each hold, then client 1's.
     sources: [u32; 2],
+    /// The attach shape the owner's buffers hold and its device grants, or `None` for the fixture's.
+    attach: Option<AttachShape>,
 }
 
 impl Arenas {
-    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`.
+    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`. The owner's read-response and receive-write buffers hold `attach`'s buffer length, or the fixture's under `None`.
     fn new(
         storage: &Storage<TestPlatform>,
         config: &OwnerConfig,
         [sources, second_sources]: [u32; 2],
+        attach: Option<AttachShape>,
     ) -> Self {
         // Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device. A fill holds two lease credits, so the fills admitted at once are at most half the lease limit and the doubling fits a `usize`.
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
+        // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+        let (read, receive) = (
+            read_buffers(config),
+            staged.max(attach_floor(storage)).max(4),
+        );
         Self {
-            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
-            buffers: crate::storage::volume_fixture::arena_with(
-                read_buffers(config),
-                staged.max(attach_floor(storage)).max(4),
-            ),
+            buffers: match attach {
+                None => crate::storage::volume_fixture::arena_with(read, receive),
+                Some(shape) => crate::storage::volume_fixture::pools_on(
+                    TestPlatform::heap(4096),
+                    (read, shape.buffer_bytes),
+                    (receive, shape.buffer_bytes),
+                    crate::storage::volume_fixture::maintenance_len(),
+                ),
+            },
             packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
             second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
             sources: [sources, second_sources],
+            attach,
         }
     }
 }
@@ -817,6 +872,7 @@ fn built<'s, 'm, 'a>(
         sourcing,
         spare_sourcing,
         second_sourcing,
+        attach,
         ..
     } = arenas;
     let clean = [Faults::default(); 2];
@@ -829,13 +885,20 @@ fn built<'s, 'm, 'a>(
     };
     let ends = vec![owner0, owner1];
     let buffers = controls.scope(buffers);
-    let device = if formatted {
-        published(storage, buffers.device(storage))
-    } else {
-        buffers.device_unformatted(storage)
+    let device = match (formatted, attach) {
+        (true, None) => published(storage, buffers.device(storage)),
+        (true, Some(shape)) => published(storage, buffers.device_shaped(storage, *shape)),
+        (false, None) => buffers.device_unformatted(storage),
+        // `scenes_drawn` alone passes a shape, and it builds formatted scenes.
+        (false, Some(_)) => unreachable!("an unformatted scene stands on the fixture"),
+    };
+    let mut drawn_owner = nonces.map(|drawn| crate::entropy::fixed_draws(drawn[0]));
+    let owner_draws = |bytes: &mut [u8; 16]| match &mut drawn_owner {
+        Some(fixed) => fixed(bytes),
+        None => super::auth::os_entropy(bytes),
     };
     let (owner, control) =
-        start_on(device, storage, receive, ends, (config, put), nonce(0)).unwrap();
+        start_on(device, storage, receive, ends, (config, put), owner_draws).unwrap();
     let nets = [net0, net1];
     let spare_end = end0.rejoin();
     let routes = super::client_tests::routes();
@@ -1209,13 +1272,16 @@ impl<'s, 'm> Scene<'s, 'm> {
         let mut encoded = [0u8; HEADER_LEN];
         encode(crc, header, [body, &[]], &mut encoded).unwrap();
         edit(&mut encoded);
-        let input = mac_input_for(
-            &encoded,
-            [body, &[]],
-            OWNER.endpoint,
-            Direction::ClientToOwner,
-        )
-        .unwrap();
+        let mut digest = [0; 16];
+        let input = self.rings[peer]
+            .mac_input(
+                PeerId(0),
+                &encoded,
+                [body, &[]],
+                (OWNER.endpoint, Direction::ClientToOwner),
+                &mut digest,
+            )
+            .unwrap();
         let tag = self.rings[peer].tag(PeerId(0), &input).unwrap();
         seal(&mut encoded, tag);
         let mut datagram = encoded.to_vec();
@@ -2290,13 +2356,18 @@ fn an_unwound_stage_ends_the_put_on_its_next_frame() {
 /// Polls the owner once with the simulated driver's next submit unwinding,
 /// and requires that unwind and the owner's poison; any other unwind resumes.
 fn unwound_write_submit(scene: &mut Scene<'_, '_>) {
-    scene.control.unwind_next(Some(Unwind::Submit));
+    unwound_poll(scene, 0, Unwind::Submit);
+}
+
+/// Polls the owner once while the simulated driver unwinds the call of kind `at` that follows `skips` returned calls of that kind. The poll must unwind with the driver's payload and leave the owner poisoned; an unwind with another payload propagates.
+fn unwound_poll(scene: &mut Scene<'_, '_>, skips: usize, at: Unwind) {
+    scene.control.unwind_after(skips, Some(at));
     let now = scene.turn * 100;
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.owner.poll(now)));
     scene.control.unwind_next(None);
     scene.turn += 1;
     match unwound {
-        Ok(()) => panic!("the write submit unwound the turn"),
+        Ok(()) => panic!("the driver's call of kind {at:?} unwound the turn"),
         Err(payload) if payload.downcast_ref::<&str>() == Some(&"the driver unwound") => {}
         Err(payload) => std::panic::resume_unwind(payload),
     }
@@ -3488,12 +3559,10 @@ fn a_changed_frame_among_three_is_dropped_alone() {
     });
 }
 
-/// An authentic version 2 PUT DATA of a granted fragment reaches the owner and is dropped at parse, alone and as one
-/// of a full DATA group: each drop is counted, the group's version 3 neighbors are received around the missing
-/// fragment, and the version 3 copies at the refused frames' sequences are then taken, so no refusal consumed a
-/// replay position, and the upload publishes.
+/// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 4 copy at the same sequence number.
 #[test]
-fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
+fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {
+    let version = super::DropReason::Version as usize;
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 29);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3503,31 +3572,36 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
                 scene.sealed(1, &header, &body, |_| {})
             })
             .collect();
-        let v2 = |scene: &Scene<'_, '_>, index: usize| {
-            super::frame_tests::recast_to_version_2(
+        let other = |scene: &Scene<'_, '_>, index: usize| {
+            super::frame_tests::recast_to_version(
                 &scene.rings[1],
                 PeerId(0),
                 OWNER.endpoint,
                 &datagrams[index],
                 Direction::ClientToOwner,
+                3,
             )
         };
         let before = scene.owner.report();
-        let lone = v2(&scene, 0);
+        let lone = other(&scene, 0);
         scene.nets[1].borrow_mut().inject(1, &lone);
         scene.turns(4);
         let alone = scene.owner.report();
         assert_eq!(
-            (alone.received, alone.dropped),
-            (before.received + 1, before.dropped + 1),
-            "the lone version 2 fragment reaches the owner and is dropped"
+            (alone.received, alone.dropped, alone.dropped_by[version]),
+            (
+                before.received + 1,
+                before.dropped + 1,
+                before.dropped_by[version] + 1
+            ),
+            "the lone version 3 fragment reaches the owner and is dropped for its version"
         );
         assert_eq!(acks(&scene.replies(1)), [], "no fragment is received");
-        let grouped = v2(&scene, 1);
+        let grouped = other(&scene, 1);
         for recast in [&lone, &grouped] {
             assert_eq!(
                 parse(Crc32c::detect(), recast, false).err(),
-                Some(FrameError::Version { found: 2 })
+                Some(FrameError::Version { found: 3 })
             );
         }
         super::owner::TRIPLED_DATA.with(|count| count.set(0));
@@ -3538,13 +3612,17 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
         assert_eq!(
             super::owner::TRIPLED_DATA.with(std::cell::Cell::get),
             3,
-            "the group's three version 3 fragments share one pass"
+            "the group's three version 4 fragments share one pass"
         );
         let group = scene.owner.report();
         assert_eq!(
-            (group.received, group.dropped),
-            (alone.received + 4, alone.dropped + 1),
-            "the group's version 2 fragment alone is dropped"
+            (group.received, group.dropped, group.dropped_by[version]),
+            (
+                alone.received + 4,
+                alone.dropped + 1,
+                alone.dropped_by[version] + 1
+            ),
+            "the group's version 3 fragment alone is dropped for its version"
         );
         let replies = scene.replies(1);
         assert_eq!(
@@ -3645,7 +3723,7 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 writes > before,
                 "the owner submitted writes, so its consume pass ran"
             );
-            let mut compared = retag_groups();
+            let mut compared = resend_comparisons();
             let (again, body) = scene.fragment(at, serial, &object, 1);
             assert!(again.sequence > sent, "the resend's sequence is fresh");
             scene.inject_edited(1, &again, &body, |_| {});
@@ -3658,9 +3736,9 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 "an equal resend repeats the ACK before it"
             );
             assert_eq!(scene.owner.volume_report().writes_submitted, writes);
-            compared[1] += 1;
+            compared += 1;
             assert_eq!(
-                retag_groups(),
+                resend_comparisons(),
                 compared,
                 "the equal resend was compared alone, as a resend of a consumed fragment"
             );
@@ -3696,9 +3774,9 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 writes,
                 "the conflicting resend writes nothing"
             );
-            compared[1] += 1;
+            compared += 1;
             assert_eq!(
-                retag_groups(),
+                resend_comparisons(),
                 compared,
                 "the changed resend was compared alone, as a resend of a consumed fragment"
             );
@@ -3728,7 +3806,7 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
             assert_eq!(last, Some((3, 0, 3)), "the last ACK covers all three");
             assert_eq!(scene.live(), 1, "unfinished writes hold publication");
             let writes = scene.owner.volume_report().writes_submitted;
-            let mut compared = retag_groups();
+            let mut compared = resend_comparisons();
             for resend in 0..resends {
                 let (again, body) = scene.fragment(at, serial, &object, 1);
                 scene.inject_edited(1, &again, &body, |_| {});
@@ -3740,9 +3818,9 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
                     "resend {resend} repeats the ACK before it"
                 );
                 assert!(replies.iter().all(|reply| error(reply).is_none()));
-                compared[1] += 1;
+                compared += 1;
                 assert_eq!(
-                    retag_groups(),
+                    resend_comparisons(),
                     compared,
                     "resend {resend} was compared alone"
                 );
@@ -3829,16 +3907,16 @@ fn a_group_of_consumed_resends_compares_each_with_its_own_evidence() {
         }
         let writes = scene.owner.volume_report().writes_submitted;
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 0..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
         }
         scene.polls(1);
         assert_eq!(
-            retag_groups()[4],
-            groups[4] + 1,
-            "one group tagged all four"
+            resend_comparisons(),
+            compared + 4,
+            "each of the four resends was compared"
         );
         assert_eq!(
             acks(&scene.replies(1)),
@@ -3880,7 +3958,7 @@ fn three_resends_around_a_fresh_fragment_keep_their_positions() {
             scene.polls(4);
             scene.replies(1);
             let dropped = scene.owner.report().dropped;
-            let groups = retag_groups();
+            let compared = resend_comparisons();
             for index in [0, 1, 4, 2] {
                 let (header, mut body) = scene.fragment(at, serial, &object, index);
                 if flipped == Some(index) {
@@ -3889,7 +3967,13 @@ fn three_resends_around_a_fresh_fragment_keep_their_positions() {
                 scene.inject_edited(1, &header, &body, |_| {});
             }
             scene.polls(1);
-            assert_eq!(retag_groups()[3], groups[3] + 1, "one group tagged three");
+            // The owner's final comparison is the first conflicting resend. Flipping fragment 1 makes fragments 0 and 1 the two comparisons.
+            let expected = if flipped == Some(1) { 2 } else { 3 };
+            assert_eq!(
+                resend_comparisons(),
+                compared + expected,
+                "flipped {flipped:?}: each resend up to the first conflict was compared"
+            );
             let replies = scene.replies(1);
             let errors: Vec<_> = replies.iter().filter_map(error).collect();
             match flipped {
@@ -3985,7 +4069,7 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
             for peer in 0..2 {
                 assert_eq!(acks(&scene.replies(peer)).last().map(|ack| ack.0), Some(3));
             }
-            let groups = retag_groups();
+            let compared = resend_comparisons();
             for (peer, index) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let (at, serial) = uploads[peer];
                 let (header, mut body) =
@@ -3997,9 +4081,9 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
             }
             scene.polls(1);
             assert_eq!(
-                retag_groups()[4],
-                groups[4] + 1,
-                "one group held both peers"
+                resend_comparisons(),
+                compared + 4,
+                "both peers' resends were compared"
             );
             let errors = [0, 1].map(|peer| {
                 scene
@@ -4041,7 +4125,7 @@ fn resend_comparisons_spend_the_copy_budget() {
         scene.polls(6);
         assert_eq!(acks(&scene.replies(1)).last().map(|ack| ack.0), Some(4));
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 0..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
@@ -4053,13 +4137,9 @@ fn resend_comparisons_spend_the_copy_budget() {
             "the budget compares two resends"
         );
         assert_eq!(
-            retag_groups(),
-            {
-                let mut after = groups;
-                after[2] += 1;
-                after
-            },
-            "only the two paid resends were hashed"
+            resend_comparisons(),
+            compared + 2,
+            "only the two paid resends were digested"
         );
         assert_eq!(acks(&scene.replies(1)), [(4, 0, 4)]);
         for index in 2..4 {
@@ -4092,7 +4172,7 @@ fn held_resend_comparisons_spend_the_copy_budget() {
         scene.polls(4);
         scene.replies(1);
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 1..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
@@ -4103,7 +4183,7 @@ fn held_resend_comparisons_spend_the_copy_budget() {
             1,
             "the budget compares two held resends"
         );
-        assert_eq!(retag_groups(), groups, "held resends compare bytes");
+        assert_eq!(resend_comparisons(), compared, "held resends compare bytes");
         let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
         assert_eq!(errors, []);
         let (header, body) = scene.fragment(at, serial, &object, 0);
@@ -4113,8 +4193,8 @@ fn held_resend_comparisons_spend_the_copy_budget() {
     });
 }
 
-fn retag_groups() -> [usize; 5] {
-    super::put::RETAG_GROUPS.with(std::cell::Cell::get)
+fn resend_comparisons() -> usize {
+    super::put::RESEND_COMPARISONS.with(std::cell::Cell::get)
 }
 
 /// Fragment `index` of `object`.
@@ -4458,7 +4538,7 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
     let (peers, slots) = (2u16, base.puts);
     let writes = u64::from(peers);
     let fits = |put: PutConfig, (data_cap, write_cap): (u32, u64)| {
-        put.fits((peers, slots), (data_cap, write_cap, segment_len))
+        put.fits((peers, slots), (data_cap, write_cap, segment_len, false))
     };
     let data_cap = base.puts * base.window;
     assert!(
@@ -4527,6 +4607,56 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         ),
     ] {
         assert_eq!(fits(put, caps), expected, "{what}");
+    }
+    let putless = PutConfig {
+        puts: 0,
+        peer_puts: 0,
+        ..base
+    };
+    for (commands, joins, expected) in [
+        (0, false, true),
+        (0, true, false),
+        (1, false, true),
+        (1, true, true),
+    ] {
+        let put = PutConfig {
+            commands,
+            ..putless
+        };
+        assert_eq!(
+            put.fits((peers, slots), (data_cap, writes, segment_len, joins)),
+            expected,
+            "no PUT, {commands} write commands a turn, a volume that joins: {joins}"
+        );
+    }
+    assert!(
+        base.fits((peers, slots), (data_cap, writes, segment_len, true)),
+        "the base fits a volume that joins"
+    );
+}
+
+#[test]
+fn a_write_allowance_of_zero_refuses_start_on_a_volume_that_joins() {
+    let unit = crate::storage::IO_UNIT as u32;
+    let none = OwnerConfig {
+        put: PutConfig {
+            commands: 0,
+            ..PUTLESS.put
+        },
+        ..PUTLESS
+    };
+    for (join, config, expected) in [
+        (0, none, Ok(())),
+        (2 * unit, none, Err(OwnerError::Puts)),
+        (2 * unit, PUTLESS, Ok(())),
+    ] {
+        let storage = crate::storage::owner_fixture::storage_joining(join);
+        assert_eq!(
+            start_or_retry(&storage, config),
+            expected,
+            "write_join {join}, {} write commands a turn",
+            config.put.commands
+        );
     }
 }
 
@@ -6213,21 +6343,17 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
 
 /// An upload whose first PUT ERROR a full reply ring dropped still holds its
 /// wire slot while its write drains; the answer its client's resent CANCEL
-/// draws frees the slot once sent: the replayed terminal while the retained
-/// row lasts, and `UnknownOutcome` after it expired. A GET of the same peer
+/// draws, under that CANCEL's request and key, frees the slot once sent:
+/// the replayed terminal while the retained
+/// row lasts, under the serial that CANCEL carried, and `UnknownOutcome`
+/// after it expired, under that serial or none, as its client takes it.
+/// A GET of the same peer
 /// on that slot at the next generation is then admitted while the ended
 /// fill still holds its write.
 #[test]
 fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
     for (remaining_ms, answer) in [(60_000, Status::Cancelled), (30, Status::UnknownOutcome)] {
-        scene_with(config, &PRINCIPALS, |mut scene| {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
             let object = payload(2 * FRAGMENT_LEN as usize, 64);
             let (at, serial) = upload_at(&mut scene, request(1, 1), &object, remaining_ms);
             let writes = send_all(&mut scene, at, serial, &object, 0..2);
@@ -6248,7 +6374,9 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             assert_eq!(scene.owner.serve_report().dropped_replies, dropped + 1);
             assert_eq!(scene.owner.put_report().cancelled, 1);
             if answer == Status::UnknownOutcome {
-                scene.turns((u64::from(remaining_ms) * 1_000 + config.serve.linger_us) / 100 + 20);
+                scene.turns(
+                    (u64::from(remaining_ms) * 1_000 + ONE_REPLY_RING.serve.linger_us) / 100 + 20,
+                );
                 scene.sent(1);
             }
             assert!(
@@ -6256,7 +6384,26 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
                 "{answer:?}: the unsent terminal left the slot bound"
             );
             let again = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
-            assert_eq!(error(&scene.one(1, &again)), Some(answer));
+            let replay = scene.one(1, &again);
+            assert_eq!(error(&replay), Some(answer));
+            assert_eq!(
+                (replay.request, replay.key),
+                (again.request, again.key),
+                "{answer:?}: the answer names its CANCEL's request and key"
+            );
+            if answer == Status::Cancelled {
+                assert_eq!(
+                    replay.allocation, again.allocation,
+                    "the replayed terminal names the serial its CANCEL carried"
+                );
+            } else {
+                // Past BEGIN the upload client takes a PUT ERROR under its own serial or under none.
+                assert!(
+                    [0, again.allocation].contains(&replay.allocation),
+                    "the answer behind the row's end names a serial its client takes: {}",
+                    replay.allocation
+                );
+            }
             reused_while_draining(&mut scene, &writes, &format!("{answer:?}"));
         });
     }
@@ -6429,7 +6576,7 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let charge = PutCore::charge(&config, (peers, slots), limits.fragments).unwrap();
     let mut exact = EngineBudget::new(charge);
     let bytes = crate::instrument::allocated_bytes();
-    let core = PutCore::new(config, &limits, &requests, &mut exact);
+    let core = PutCore::new(config, &limits, [7; 16], &requests, &mut exact);
     assert_eq!(
         crate::instrument::allocated_bytes() - bytes,
         charge,
@@ -6440,8 +6587,8 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let wider = PutCore::charge(&config, (peers, slots), limits.fragments + 1).unwrap();
     assert_eq!(
         wider - charge,
-        config.puts as usize * 24,
-        "each lane holds 24 bytes of evidence per fragment"
+        config.puts as usize * 16,
+        "each lane holds a 16-byte digest per fragment"
     );
 }
 
@@ -6521,6 +6668,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         let mut core = PutCore::new(
             OWNER.put,
             &limits,
+            [7; 16],
             &requests,
             &mut EngineBudget::new(1 << 24),
         )
@@ -7322,6 +7470,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// `joined` records the first turn in which a write command carried multiple members.
+    joined: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7367,6 +7517,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.commands, commands == limits.commands);
     first(&mut bound.copy, copied == limits.copy_bytes);
     first(&mut bound.maintain, stopped);
+    first(&mut bound.joined, members > submits as u64);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
 }
@@ -7381,7 +7532,8 @@ fn allowances_over_a_burst(
     storage: Storage<TestPlatform>,
     commands: usize,
     lower: impl FnOnce(Allowances) -> Allowances,
-) {
+) -> Bound {
+    let mut bound = Bound::default();
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -7407,7 +7559,7 @@ fn allowances_over_a_burst(
     let limits = lower(configured);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         take_refused_walks();
-        let mut bound = Bound::default();
+        let bound = &mut bound;
         for name in 5..13u8 {
             let object = payload(6 * FRAGMENT_LEN as usize, u64::from(name));
             // Maintenance evicts until the placeable units pass the low watermark; the PUT starts once a slot is free, no retired unit holds the allowance the promise checks, and the placeable units pass that watermark.
@@ -7427,14 +7579,14 @@ fn allowances_over_a_burst(
                 {
                     break;
                 }
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
             }
             let at = request(1, u64::from(name));
             let begin = scene.frame(1, Kind::PutBegin, at, name, |_| {});
             scene.inject(1, &begin);
             let mut serial = None;
             for _ in 0..8 {
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
                 serial = scene
                     .replies(1)
                     .iter()
@@ -7457,7 +7609,7 @@ fn allowances_over_a_burst(
             let count = FragmentGeometry::fragments(object.len() as u64) as u32;
             let (mut granted, mut sent, mut published) = (0, 0, false);
             for _ in 0..200 {
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
                 for reply in scene.replies(1) {
                     match reply.kind {
                         Kind::PutReady | Kind::PutAck => granted = granted.max(reply.grant),
@@ -7515,7 +7667,7 @@ fn allowances_over_a_burst(
         let retired = scene.storage.domain_report().unwrap().retired_units;
         assert!(retired > 0, "the invalidations retired the burst's units");
         for _ in 0..16 {
-            checked_turn(&mut scene, limits, &mut bound);
+            checked_turn(&mut scene, limits, bound);
         }
         assert_eq!(
             scene.storage.domain_report().unwrap().retired_units,
@@ -7534,7 +7686,73 @@ fn allowances_over_a_burst(
             0,
             "no flush of the burst saved a refusal, so no turn walked the live PUTs for one"
         );
+        pair_behind_the_burst(&mut scene, limits, bound);
     });
+    bound
+}
+
+/// Queueing both peers' fragments before the same turn gives the owner an opportunity to join their writes in one command.
+fn pair_behind_the_burst(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
+    const UPLOADS: [(usize, u8); 2] = [(0, 13), (1, 14)];
+    let at = request(2, 1);
+    let objects = [41, 42].map(|seed| payload(1000, seed));
+    for (peer, name) in UPLOADS {
+        let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+        scene.inject(peer, &begin);
+    }
+    let mut serials = [None; 2];
+    for _ in 0..8 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            serials[peer] = (scene.replies(peer).iter())
+                .find(|reply| reply.kind == Kind::PutAuthority)
+                .map(|reply| reply.allocation)
+                .or(serials[peer]);
+        }
+        if serials.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let serials = serials.map(|serial| serial.expect("the owner granted authority"));
+    for (peer, name) in UPLOADS {
+        let len = objects[peer].len() as u32;
+        let ready = scene.frame(
+            peer,
+            Kind::PutPrepare,
+            at,
+            name,
+            prepare(serials[peer], len, 60_000),
+        );
+        scene.inject(peer, &ready);
+    }
+    let mut granted = [false; 2];
+    for _ in 0..8 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            granted[peer] |= (scene.replies(peer).iter())
+                .any(|reply| reply.kind == Kind::PutReady && reply.grant > 0);
+        }
+        if granted == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(granted, [true; 2], "each upload of the pair is granted");
+    for (peer, name) in UPLOADS {
+        let (data, body) = scene.fragment_from(peer, at, serials[peer], name, &objects[peer], 0);
+        scene.inject_edited(peer, &data, &body, |_| {});
+    }
+    let mut published = [false; 2];
+    for _ in 0..200 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            published[peer] |=
+                (scene.replies(peer).iter()).any(|reply| reply.kind == Kind::PutResult);
+        }
+        if published == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(published, [true; 2], "each upload of the pair published");
 }
 
 #[test]
@@ -7555,7 +7773,12 @@ fn owner_turns_stay_within_their_allowances_at_each_join_size_and_write_allowanc
         for commands in [1, 2] {
             eprintln!("write_join {join}, {commands} write commands a turn");
             let storage = crate::storage::owner_fixture::storage_joining(join);
-            allowances_over_a_burst(storage, commands, |configured| configured);
+            let bound = allowances_over_a_burst(storage, commands, |configured| configured);
+            assert_eq!(
+                bound.joined.is_some(),
+                join > 0 && commands > 1,
+                "a turn submits two members in one command where the volume joins and the turn charges two: {bound:?}"
+            );
         }
     }
 }
@@ -11070,30 +11293,71 @@ fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write()
     });
 }
 
-#[test]
-fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
+/// The store of a scene's fenced coverage and the coverage's store client.
+type Covered = (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+);
+
+/// In `scene`, whose reply rings hold one reply, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so the ring holds the first INVALIDATED and the owner keeps the others. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Header)>) {
+    use super::owner_drain_tests::wire_invalidate;
     use crate::storage::page_coverage::page_of;
     use crate::storage::store_tests::record;
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+    let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let pages = record().pages;
+    let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+    let asked: Vec<(u8, Header)> = (1..=count)
+        .zip(names)
+        .map(|(slot, name)| (name, wire_invalidate(scene, slot, name)))
+        .collect();
+    let mut acknowledged = Vec::new();
+    scene
+        .owner
+        .cover_pending(&mut client, &mut acknowledged, 0)
+        .unwrap();
+    assert_eq!(
+        acknowledged.len(),
+        asked.len(),
+        "one page write covers each"
+    );
+    let kept = scene.owner.kept_invalidated().len();
+    assert_eq!(
+        kept,
+        asked.len() - 1,
+        "the ring of one took the first answer"
+    );
+    ((store, client), asked)
+}
+
+/// At a reply ring of one, one page write ends two INVALIDATEs of one peer: the ring takes the first INVALIDATED and the owner keeps the second, so both are sent, the kept one behind the first, each whole under its own request, key and interval, and no reply is counted dropped. A resend of an acknowledged entry is a new pair: it is held and draws no answer until its own page write, which acknowledges it under its own request and interval.
+#[test]
+fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_acknowledged() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{record, shard};
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let pages = record().pages;
         let mut same = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
         let (a, b) = (same.next().unwrap(), same.next().unwrap());
-        let interval = |header: &mut Header| {
-            header.allocation = 3;
-            header.offset = 5;
+        // The two inputs carry distinct intervals, so an acknowledgment under the other input's interval shows.
+        let inputs = [(request(1, 1), a, 3, 5), (request(2, 1), b, 6, 9)];
+        let interval = |low: u64, high: u64| {
+            move |header: &mut Header| {
+                header.allocation = low;
+                header.offset = high;
+            }
         };
-        for (n, name) in [(1, a), (2, b)] {
-            let frame = scene.frame(1, Kind::Invalidate, request(n, 1), name, interval);
+        for (at, name, low, high) in inputs {
+            let frame = scene.frame(1, Kind::Invalidate, at, name, interval(low, high));
             scene.inject(1, &frame);
         }
         scene.turns(4);
@@ -11104,27 +11368,712 @@ fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
             .unwrap();
         assert_eq!(acknowledged.len(), 2, "one page write covers both");
         scene.turns(4);
-        let sent = scene.sent_of(1, Kind::Invalidated);
-        assert_eq!(sent.len(), 1, "a ring of one carries one INVALIDATED");
-        assert_eq!(scene.owner.serve_report().dropped_replies, 1);
-        let dropped = if sent[0].key == key(a) { b } else { a };
-        let resend = scene.frame(1, Kind::Invalidate, request(3, 1), dropped, interval);
+        let whole = |sent: Vec<Header>| -> Vec<_> {
+            sent.iter()
+                .map(|header| (header.request, header.key, header.allocation, header.offset))
+                .collect()
+        };
+        let submitted = inputs.map(|(at, name, low, high)| (at, key(name), low, high));
+        assert_eq!(
+            whole(scene.sent_of(1, Kind::Invalidated)),
+            submitted,
+            "a ring of one carries both INVALIDATED, each whole, the kept one behind the first"
+        );
+        assert_eq!(scene.owner.serve_report().dropped_replies, 0);
+        let (_, again, low, high) = inputs[1];
+        let resend = scene.frame(
+            1,
+            Kind::Invalidate,
+            request(3, 1),
+            again,
+            interval(low, high),
+        );
         scene.inject(1, &resend);
         scene.turns(4);
+        // The ring has room and sends pass, so an answer ahead of the resend's own page write would stand on the link.
+        assert_eq!(scene.owner.held_invalidations(), 1, "the resend is held");
+        assert_eq!(
+            whole(scene.sent_of(1, Kind::Invalidated)),
+            [],
+            "no INVALIDATED ahead of the resend's own page write"
+        );
+        let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
+        let before = commits();
+        let mut acknowledged = Vec::new();
         scene
             .owner
             .cover_pending(&mut client, &mut acknowledged, 0)
             .unwrap();
+        assert_eq!(
+            (acknowledged, commits()),
+            (vec![(key(again), versions(low, high))], before + 1),
+            "the resend's own page write"
+        );
         scene.turns(4);
+        assert_eq!(
+            whole(scene.sent_of(1, Kind::Invalidated)),
+            [(request(3, 1), key(again), low, high)],
+            "the resend is acknowledged under its own request and interval"
+        );
+    });
+}
+
+/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted. The sum is one for every asker: with sends toward peer 1 blocked, a wire INVALIDATE of peer 0, which has no answer kept, changes neither list, the gauge nor the coverage and draws no answer, and peer 0's next INVALIDATE is held once a place is free.
+#[test]
+fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
+    use super::link::Faults;
+    use super::owner_entry_tests::{active, entry, viewed};
+    use crate::failover::report::{Gauge, Observed};
+    use crate::storage::{CacheVersion, InvalidateError};
+    let bound = super::owner::INVALIDATIONS;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        viewed(&mut scene, active());
+        scene.reopen(0);
+        scene.reopen(1);
+        let (_, asked) = keep_answers(&mut scene, 3);
+        // Key 1 is the object the fixture published; no pair of the fill names it, so it is resident at the refusal.
+        let next = 1;
+        let mut local = (0..=u8::MAX)
+            .filter(|name| *name != next && asked.iter().all(|(asked, _)| asked != name));
+        let hold = |scene: &mut Scene<'_, '_>, name: u8| {
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner).invalidate_interval(&key(name), versions(1, 1), 4, &mut budget)
+        };
+        for name in local.by_ref().take(bound - 2) {
+            hold(&mut scene, name).unwrap();
+        }
+        let read = |scene: &Scene<'_, '_>| {
+            let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            let held = scene.owner.held_invalidations();
+            (
+                held,
+                scene.owner.kept_invalidated().len(),
+                entry.invalidations,
+            )
+        };
+        let gauge = |used: usize| Gauge::known(used as u64, bound as u64);
+        assert_eq!(read(&scene), (bound - 2, 2, gauge(bound)));
+        assert!(scene.visible(next), "the declined pair's key is resident");
+        let declined = hold(&mut scene, next);
+        assert_eq!(declined.err(), Some(InvalidateError::Contended));
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 2, gauge(bound)),
+            "nothing changed"
+        );
+        assert!(scene.visible(next), "the refusal removed nothing");
+        let coverage = scene.owner.coverage_mut().unwrap();
+        assert!(
+            coverage.admits(&key(next), CacheVersion(1)),
+            "nor the coverage"
+        );
+        // Peer 0 has no answer kept and asks for a pair no row names. Sends toward peer 1 stay blocked while its frame is taken, so no ring takes a kept answer and the sum stands at the bound.
+        let blocked = Faults {
+            would_block: 100,
+            ..Faults::default()
+        };
+        scene.nets[1].borrow_mut().set_faults(0, blocked);
+        let wire = local.next().unwrap();
+        let one = |header: &mut Header| {
+            header.allocation = 1;
+            header.offset = 1;
+        };
+        let asked_at_the_bound = scene.frame(0, Kind::Invalidate, request(1, 1), wire, one);
+        scene.inject(0, &asked_at_the_bound);
+        scene.turns(4);
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 2, gauge(bound)),
+            "another peer's INVALIDATE changed nothing"
+        );
+        let coverage = scene.owner.coverage_mut().unwrap();
+        assert!(
+            coverage.admits(&key(wire), CacheVersion(1)),
+            "nor the coverage"
+        );
+        assert_eq!(
+            scene.sent_of(0, Kind::Invalidated).len(),
+            0,
+            "a declined INVALIDATE draws nothing"
+        );
+        scene.nets[1].borrow_mut().set_faults(0, Faults::default());
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (bound - 2, 1, gauge(bound - 1)),
+            "a ring took one"
+        );
+        assert!(
+            matches!(hold(&mut scene, next), Ok(Some(_))),
+            "a pair is admitted"
+        );
+        assert!(!scene.visible(next), "the admitted pair's removal ran");
+        assert_eq!(read(&scene), (bound - 1, 1, gauge(bound)));
+        // One more poll frees the last kept answer's place; peer 0's next INVALIDATE of the same pair is then held, so the refusal above was the bound's and no fault of its session.
+        scene.turns(1);
+        assert_eq!(read(&scene), (bound - 1, 0, gauge(bound - 1)));
+        let asked_with_room = scene.frame(0, Kind::Invalidate, request(2, 1), wire, one);
+        scene.inject(0, &asked_with_room);
+        scene.turns(4);
+        assert_eq!(
+            read(&scene),
+            (bound, 0, gauge(bound)),
+            "peer 0's pair is held once a place is free"
+        );
+    });
+}
+
+/// Nine INVALIDATEs of peer 1 on one page are held when one page write begins, and the fixture's reply ring holds 8. The write's end acknowledges the nine, the owner sends nine INVALIDATED, one for each request, and counts no reply dropped: the ring takes eight answers, and the ninth waits with the owner until a send made room for it.
+fn nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let mut asked = Vec::new();
+        for (slot, name) in (1..=9).zip(names) {
+            let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
+                header.allocation = 3;
+                header.offset = 5;
+            });
+            scene.inject(1, &frame);
+            asked.push((frame.request, frame.key));
+        }
+        scene.turns(4);
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            9,
+            "held ahead of the write"
+        );
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 9, "one page write covers the nine");
+        scene.turns(4);
+        let sent = scene.sent_of(1, Kind::Invalidated);
+        assert_eq!(
+            (sent.len(), scene.owner.serve_report().dropped_replies),
+            (9, 0),
+            "nine INVALIDATED are sent and no reply is dropped"
+        );
+        let mut answered: Vec<_> = sent.iter().map(|sent| (sent.request, sent.key)).collect();
+        answered.sort_unstable();
+        asked.sort_unstable();
+        assert_eq!(answered, asked, "each request is answered once");
+    });
+}
+
+#[test]
+fn an_owner_answers_each_of_nine_invalidates_one_page_write_ends_at_a_ring_of_eight() {
+    nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight();
+}
+
+/// The control of the case above: an owner that keeps no INVALIDATED its asker's full ring refuses (`Plant::RefusedAnswerDropped`) sends eight of the nine and counts no drop, and the case's assertion on the sent and dropped counts fails.
+#[test]
+#[should_panic(
+    expected = "nine INVALIDATED are sent and no reply is dropped\n  left: (8, 0)\n right: (9, 0)"
+)]
+fn control_an_owner_that_keeps_no_refused_invalidated_answers_eight_of_the_nine() {
+    use super::owner_drain_tests::{Plant, with_plant};
+    with_plant(
+        Plant::RefusedAnswerDropped,
+        nine_invalidates_one_page_write_ends_are_each_answered_at_a_ring_of_eight,
+    );
+}
+
+/// One poll moves a kept answer into each slot of a reply ring that its send freed. Seventeen INVALIDATEs of peer 1 on one page are held when one page write begins, at the fixture's reply ring of 8: the ring takes eight answers and the owner keeps nine. The next poll sends the eight and leaves one answer kept: each of the eight slots its send freed took a kept answer. The seventeen INVALIDATED then leave in the order the owner offered them, and no reply is counted dropped.
+#[test]
+fn one_poll_moves_a_kept_invalidated_into_each_slot_its_send_freed() {
+    use super::owner_drain_tests::{invalidated, wire_invalidate};
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let asked: Vec<u64> = (1..=17)
+            .zip(names)
+            .map(|(slot, name)| wire_invalidate(&mut scene, slot, name).request)
+            .collect();
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 17, "one page write covers each");
+        let kept = |scene: &Scene<'_, '_>| scene.owner.kept_invalidated().len();
+        assert_eq!(kept(&scene), 9, "the ring of 8 took eight answers");
+        scene.turns(1);
+        let mut sent = invalidated(&mut scene);
+        assert_eq!(
+            (sent.len(), kept(&scene)),
+            (8, 1),
+            "one poll sends the ring's eight, and each slot it freed took a kept answer"
+        );
+        scene.turns(20);
+        sent.extend(invalidated(&mut scene));
+        assert_eq!(sent, asked, "the seventeen leave in the order offered");
+        assert_eq!(scene.owner.serve_report().dropped_replies, 0);
+    });
+}
+
+/// What the kept answers cost their peer's other replies, at reply rings of one. One page write leaves one INVALIDATED of peer 1 in the ring and two kept. One poll sends the ring's INVALIDATED, and the slot its send freed takes a kept answer. Peer 1 then sends a PUT CANCEL of no upload, which draws a PUT ERROR: the poll that takes the frame finds the ring full of the kept answer, so the ring drops the PUT ERROR and counts it, and the slot that poll's send frees goes to the last kept answer. Each INVALIDATED still leaves, in the order offered. Once no answer is kept, the same CANCEL under a new request draws its PUT ERROR and no further reply is counted dropped.
+#[test]
+fn a_peer_s_other_reply_is_dropped_and_counted_while_its_kept_answers_refill_the_ring() {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let (_, asked) = keep_answers(&mut scene, 3);
+        let read = |scene: &Scene<'_, '_>| {
+            let dropped = scene.owner.serve_report().dropped_replies;
+            (dropped, scene.owner.kept_invalidated().len())
+        };
+        let errors = |sent: &[Header], at: u64| {
+            let of = sent.iter().filter(|frame| frame.request == at);
+            of.filter(|frame| frame.kind == Kind::PutError).count()
+        };
+        let (before, _) = read(&scene);
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (before, 1),
+            "the slot the first send freed took a kept answer"
+        );
+        let refused = scene.frame(1, Kind::PutCancel, request(4, 1), 200, cancel(7));
+        scene.inject(1, &refused);
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (before + 1, 0),
+            "the refilled ring dropped the PUT ERROR, and the slot this send freed took the last kept answer"
+        );
+        scene.turns(4);
+        let sent = scene.sent(1);
+        assert_eq!(errors(&sent, request(4, 1)), 0, "{sent:?}");
+        let answered = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
+        let answered: Vec<u64> = answered.map(|frame| frame.request).collect();
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        assert_eq!(answered, asked, "each INVALIDATED leaves in order");
+        let answered = scene.frame(1, Kind::PutCancel, request(5, 1), 200, cancel(7));
+        scene.inject(1, &answered);
+        scene.turns(4);
+        let sent = scene.sent(1);
+        assert_eq!(
+            (errors(&sent, request(5, 1)), read(&scene)),
+            (1, (before + 1, 0)),
+            "with no answer kept the same CANCEL draws its PUT ERROR: {sent:?}"
+        );
+    });
+}
+
+/// An INVALIDATE of an entry and session whose INVALIDATED the owner still keeps is a new pair where no held row names its entry, as none does here. Sends toward peer 1 are blocked, so the ring stays full and the second INVALIDATE's answer stays kept while its entry is asked again. The owner holds the later INVALIDATE as a pair of its own and runs its removal, one step of the key's shard between two probing removals; the kept answer still names the earlier frame's session, request and sequence; and the new pair takes its own page write. Once sends resume, each answer leaves under its own request, in the order the owner offered them.
+#[test]
+fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
+    use super::link::Faults;
+    use super::owner_drain_tests::wire_invalidate;
+    use super::serve::Asker;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::shard;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let ((store, mut client), asked) = keep_answers(&mut scene, 2);
+        let (name, first) = asked[1];
+        let entry = (key(name), versions(3, 5));
+        let blocked = Faults {
+            would_block: 100,
+            ..Faults::default()
+        };
+        scene.nets[1].borrow_mut().set_faults(0, blocked);
+        let probe = |scene: &mut Scene<'_, '_>| {
+            let mut budget = WorkBudget::new(1 << 12);
+            let removal = scene.owner.invalidate(&key(name), 4, &mut budget);
+            removal.unwrap().sequence
+        };
+        let (zero, one) = (probe(&mut scene), probe(&mut scene));
+        assert!(one > zero, "a removal steps the shard's sequence");
+        let later = wire_invalidate(&mut scene, 3, name);
+        let two = probe(&mut scene);
+        assert_eq!(two - one, 2 * (one - zero), "the new pair's own removal");
+        assert_eq!(scene.owner.held_invalidations(), 1, "a pair of its own");
+        let saved = Asker {
+            peer: PeerId(1),
+            epoch: first.epoch,
+            request: first.request,
+            sequence: first.sequence,
+        };
+        assert_eq!(
+            scene.owner.kept_invalidated(),
+            [(saved, entry)],
+            "the kept answer names the earlier INVALIDATE"
+        );
+        let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
+        let before = commits();
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!((acknowledged, commits()), (vec![entry], before + 1));
+        scene.nets[1].borrow_mut().set_faults(0, Faults::default());
+        scene.turns(6);
         let sent = scene.sent_of(1, Kind::Invalidated);
         assert_eq!(
             sent.iter()
                 .map(|header| (header.request, header.key))
                 .collect::<Vec<_>>(),
-            [(request(3, 1), key(dropped))],
-            "the resend is acknowledged under its own request"
+            [asked[0].1, first, later].map(|asked| (asked.request, asked.key)),
+            "each answer leaves under the request of its own INVALIDATE"
         );
     });
+}
+
+/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, that drain with a cover call behind it, which the gate the drain shut refuses, a coverage withdrawal that leaves the authority serving, and the latch of a spent tenure, behind which the owner refuses every later INVALIDATE, each leave no held entry and drop no kept answer: a kept answer is the answer of a page write acknowledged ahead of the cause, and every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
+#[test]
+fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its_retired_peer() {
+    use super::owner::DrainStage;
+    use super::owner_drain_tests::invalidated;
+    use crate::failover::records::CoveragePage;
+    use crate::failover::serving::{Cause, Event};
+    use crate::storage::page_coverage::Withdraw;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::shard;
+    type Apply = fn(&mut Scene<'_, '_>, &mut Covered);
+    let drain: Apply = |scene, _| scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+    let refused_cover: Apply = |scene, (_, client)| {
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        let mut acknowledged = Vec::new();
+        let covered = scene.owner.cover_pending(client, &mut acknowledged, 0);
+        assert_eq!((covered, acknowledged), (Ok(()), vec![]));
+    };
+    let withdrawn_coverage: Apply = |scene, (store, client)| {
+        let mut other = crate::storage::store_tests::client(store);
+        let read = other.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+        let undecodable = CoveragePage {
+            entries: vec![0; 3],
+            ..read.value().clone()
+        };
+        other.replace(&read, undecodable).unwrap();
+        let covered = scene.owner.cover_pending(client, &mut Vec::new(), 0);
+        assert_eq!(covered, Err(Withdraw::Malformed { page: 0 }));
+        assert_eq!(scene.owner.authority_report().withdrawal, None);
+    };
+    let latched: Apply = |scene, _| scene.owner.refuse_mutations();
+    let withdrawn: Apply = |scene, _| {
+        let withdraw = Event::Withdraw(Cause::Planned);
+        scene.owner.authority_event(withdraw, scene.turn * 100);
+    };
+    let closed: Apply = |scene, _| {
+        scene.owner.authority_event(Event::Close, scene.turn * 100);
+    };
+    let replaced: Apply = |scene, _| scene.reopen(1);
+    let close: Apply = |scene, _| {
+        scene.owner.close(scene.turn * 100);
+    };
+    let causes = [
+        ("a drain to stage two", true, drain),
+        ("a cover call the gate refuses", true, refused_cover),
+        ("a coverage withdrawal", true, withdrawn_coverage),
+        ("a spent tenure's latch", true, latched),
+        ("a withdrawn authority", false, withdrawn),
+        ("a closed authority", false, closed),
+        ("a replaced session", false, replaced),
+        ("close", false, close),
+    ];
+    for (cause, offered, apply) in causes {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            let (mut covered, asked) = keep_answers(&mut scene, 8);
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(&asked[0].1.key, versions(7, 7), 4, &mut budget)
+                .unwrap();
+            let start = scene.turn;
+            apply(&mut scene, &mut covered);
+            if offered {
+                let lists = (
+                    scene.owner.held_invalidations(),
+                    scene.owner.kept_invalidated().len(),
+                );
+                assert_eq!(lists, (0, 7), "{cause}: the held entry alone is dropped");
+                scene.turns(12);
+                let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+                assert_eq!(invalidated(&mut scene), asked, "{cause}: each is sent");
+            } else {
+                let polls = scene.turn - start;
+                let early = invalidated(&mut scene).len() as u64;
+                assert!(
+                    early <= polls,
+                    "{cause}: one INVALIDATED a poll at the most"
+                );
+                // Seven answers are kept, and each poll takes one at the most, the poll below among them.
+                assert!(polls + 1 < 7, "{cause}: answers were still kept");
+                scene.turns(1);
+                assert_eq!(scene.owner.kept_invalidated(), [], "{cause}");
+                scene.turns(3);
+                let sent = invalidated(&mut scene);
+                assert_eq!(sent, Vec::<u64>::new(), "{cause}: none is sent");
+            }
+        });
+    }
+}
+
+/// Kept answers of two peers at reply rings of one. One page write ends twelve INVALIDATEs of peer 0 and then twelve of peer 1: each ring takes its peer's first INVALIDATED, and the owner keeps eleven for peer 0 ahead of eleven for peer 1. The offer goes on behind an answer a ring still refuses: two polls send peer 1's first two INVALIDATED, though each stood behind refused answers of peer 0. Peer 1's session is then replaced while answers of both peers are kept, which retires peer 1 alone: its kept answers leave with its ring, the kept list holds peer 0's answers alone, in their order, and each of peer 0's twelve INVALIDATED is sent.
+#[test]
+fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_alone() {
+    use super::owner_drain_tests::invalidated;
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let mut asked = [Vec::new(), Vec::new()];
+        for (peer, slots) in [(0, 1..=12), (1, 13..=24)] {
+            for (slot, name) in slots.zip(names.by_ref()) {
+                let at = request(slot, 1);
+                let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
+                    header.allocation = 3;
+                    header.offset = 5;
+                });
+                scene.inject(peer, &frame);
+                asked[peer].push(at);
+            }
+            scene.turns(4);
+        }
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 24, "one page write covers each");
+        let kept_of = |scene: &Scene<'_, '_>, peer: u16| {
+            let kept = scene.owner.kept_invalidated().iter();
+            kept.filter(|(asker, _)| asker.peer == PeerId(peer)).count()
+        };
+        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 11));
+        scene.turns(2);
+        assert_eq!(
+            invalidated(&mut scene),
+            asked[1][..2],
+            "offered behind a refusal"
+        );
+        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (9, 9));
+        let start = scene.turn;
+        scene.reopen(1);
+        // Nine answers of peer 1 are kept and each poll takes one at the most, so some were still kept when the replacement retired the peer.
+        assert!(
+            scene.turn - start + 1 < 9,
+            "answers of peer 1 were still kept at its retirement"
+        );
+        let kept = scene.owner.kept_invalidated().iter();
+        let kept: Vec<u64> = kept.map(|(asker, _)| asker.request).collect();
+        assert!(!kept.is_empty(), "peer 0's answers outlast the replacement");
+        assert_eq!(
+            kept,
+            asked[0][asked[0].len() - kept.len()..],
+            "the kept list holds peer 0's answers alone, in their order"
+        );
+        scene.turns(12);
+        let sent = scene.sent_of(0, Kind::Invalidated);
+        let sent: Vec<u64> = sent.iter().map(|header| header.request).collect();
+        assert_eq!(sent, asked[0], "another peer's retirement drops none");
+    });
+}
+
+/// Two peers that ask for one coverage entry each keep their own refused answer, at reply rings of one. Each peer first sends an INVALIDATE of a key of its own, and both then send an INVALIDATE of one shared key and interval under one request number. One page write acknowledges the shared entry once. Each ring takes its peer's first INVALIDATED, so the ring of each peer refuses the shared entry's answer, and the owner keeps one for each peer. Each peer then receives its two INVALIDATED whole, the shared entry's behind its own.
+#[test]
+fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let own = [names.next().unwrap(), names.next().unwrap()];
+        let shared = names.next().unwrap();
+        let interval = |header: &mut Header| {
+            header.allocation = 3;
+            header.offset = 5;
+        };
+        // Each peer's own key stands first, so its ring is full when the shared entry's answer is offered.
+        let mut asked = [Vec::new(), Vec::new()];
+        for slot in [1, 2] {
+            for peer in [0, 1] {
+                let name = if slot == 1 { own[peer] } else { shared };
+                let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, interval);
+                scene.inject(peer, &frame);
+                scene.turns(4);
+                asked[peer].push((request(slot, 1), key(name), 3, 5));
+            }
+        }
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            4,
+            "each session holds the shared entry"
+        );
+        let entry = (key(shared), versions(3, 5));
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let of_shared = acknowledged.iter().filter(|held| **held == entry).count();
+        assert_eq!(
+            (acknowledged.len(), of_shared),
+            (3, 1),
+            "the shared entry is acknowledged once"
+        );
+        let kept = scene.owner.kept_invalidated().iter();
+        let kept: Vec<_> = kept
+            .map(|(asker, entry)| (asker.peer, asker.request, *entry))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (PeerId(0), request(2, 1), entry),
+                (PeerId(1), request(2, 1), entry)
+            ],
+            "one kept answer of the shared entry for each peer"
+        );
+        scene.turns(4);
+        for peer in [0, 1] {
+            let sent = scene.sent_of(peer, Kind::Invalidated);
+            let sent: Vec<_> = sent
+                .iter()
+                .map(|header| (header.request, header.key, header.allocation, header.offset))
+                .collect();
+            assert_eq!(
+                sent, asked[peer],
+                "peer {peer} receives its two answers whole"
+            );
+        }
+    });
+}
+
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker as the reply is applied: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the refused answer of an ended session is dropped uncounted.
+#[test]
+fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
+    use super::owner_drain_tests::invalidated;
+    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::store_tests::record;
+    for row in ["replaced", "no successor", "replaced in flight"] {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+            let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+            scene.owner.install_coverage(fencing).unwrap();
+            let pages = record().pages;
+            let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+            let mut ask = |scene: &mut Scene<'_, '_>, peer: usize, slot: u16| {
+                let name = names.next().unwrap();
+                let at = request(slot, 1);
+                let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
+                    header.allocation = 3;
+                    header.offset = 5;
+                });
+                scene.inject(peer, &frame);
+                scene.turns(4);
+            };
+            for (peer, slot) in [(0, 1), (0, 2), (1, 3), (1, 4)] {
+                ask(&mut scene, peer, slot);
+            }
+            // In the third row the write carries the four pairs before the session changes.
+            let begun = (row == "replaced in flight")
+                .then(|| scene.owner.cover_begin(None, 0).unwrap().expect("a write"));
+            let (live, reached) = match row {
+                "replaced" => {
+                    scene.reopen(1);
+                    ask(&mut scene, 1, 5);
+                    let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
+                    (kept, vec![request(5, 1)])
+                }
+                "replaced in flight" => {
+                    scene.reopen(1);
+                    (vec![(PeerId(0), request(2, 1))], Vec::new())
+                }
+                _ => {
+                    scene.owner.end_sessions();
+                    (Vec::new(), Vec::new())
+                }
+            };
+            let dropped = scene.owner.serve_report().dropped_replies;
+            let mut acknowledged = Vec::new();
+            match begun {
+                Some(write) => {
+                    let reply = write.run(&mut client);
+                    let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+                    assert!(matches!(ended, Ok(Cover::Done)), "{row}: {ended:?}");
+                }
+                None => scene
+                    .owner
+                    .cover_pending(&mut client, &mut acknowledged, 0)
+                    .unwrap(),
+            }
+            assert_eq!(
+                acknowledged.len(),
+                4 + reached.len(),
+                "{row}: one write covers each"
+            );
+            assert_eq!(scene.owner.held_invalidations(), 0, "{row}");
+            let kept = scene.owner.kept_invalidated().iter();
+            let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
+            assert_eq!(kept, live, "{row}");
+            scene.turns(4);
+            assert_eq!(invalidated(&mut scene), reached, "{row}");
+            assert_eq!(
+                scene.owner.serve_report().dropped_replies,
+                dropped,
+                "{row}: no refused INVALIDATED counts as dropped, an ended session's among them"
+            );
+        });
+    }
+}
+
+/// The planned exit's limit on an acknowledged INVALIDATE's answer. Sends toward peer 1 are blocked while the owner drains both stages, so its ring of one holds one INVALIDATED and the owner keeps two. A deadline's resume clears none of the three, and each is sent once sends resume. A planned withdrawal retires every peer: the kept answers leave with the one the ring took and had not sent, and none of the three is sent.
+#[test]
+fn a_deadline_s_resume_keeps_each_kept_invalidated_and_a_planned_withdrawal_sends_none() {
+    use super::link::Faults;
+    use super::owner::DrainStage;
+    use super::owner_drain_tests::invalidated;
+    use crate::failover::report::Resume;
+    use crate::failover::serving::{Cause, Event};
+    for withdrawn in [false, true] {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            let (_, asked) = keep_answers(&mut scene, 3);
+            let blocked = Faults {
+                would_block: 100,
+                ..Faults::default()
+            };
+            scene.nets[1].borrow_mut().set_faults(0, blocked);
+            for stage in [DrainStage::Fills, DrainStage::Mutations] {
+                scene.owner.drain(stage, scene.turn * 100);
+                scene.turns(2);
+            }
+            let mut sent: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+            let kept = |scene: &Scene<'_, '_>| scene.owner.kept_invalidated().len();
+            assert_eq!(kept(&scene), 2, "the drain drops no kept answer");
+            if withdrawn {
+                let withdraw = Event::Withdraw(Cause::Planned);
+                scene.owner.authority_event(withdraw, scene.turn * 100);
+                sent.clear();
+            } else {
+                assert!(scene.owner.resume(Resume::Deadline), "the tenure resumes");
+                assert_eq!(kept(&scene), 2, "the resume clears no kept answer");
+            }
+            scene.nets[1].borrow_mut().set_faults(0, Faults::default());
+            scene.turns(8);
+            assert_eq!(invalidated(&mut scene), sent, "withdrawn: {withdrawn}");
+            assert_eq!(scene.owner.kept_invalidated(), [], "withdrawn: {withdrawn}");
+        });
+    }
 }
 
 #[test]
@@ -13116,7 +14065,9 @@ fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
 
 /// Two cells for [`scenes_drawn`] over the link actors 5 to 8, with fixed
 /// nonces. Their links are clean and draw at no site of `draws`.
-fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_>)> {
+fn two_cells(
+    draws: &super::link::Draws,
+) -> Vec<(Storage<TestPlatform>, Option<AttachShape>, Drawn<'_>)> {
     [([5, 6], 16), ([7, 8], 32)]
         .map(|(links, cell)| {
             let drawn = Drawn {
@@ -13124,7 +14075,7 @@ fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_
                 draws,
                 links,
             };
-            (storage(8), drawn)
+            (storage(8), None, drawn)
         })
         .into()
 }
@@ -13161,6 +14112,41 @@ fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
     }));
     assert!(unwound.is_err(), "the body unwound through its builder");
     dropped_unrun(&kept.unwrap());
+}
+
+/// A cell that names an attach shape over a storage that departs from it
+/// is refused as its scene is built: the shape's admission, asked ahead of
+/// the attach, names the fixture storage's four read operations against
+/// the shape's eight.
+#[test]
+#[should_panic(expected = "Departs { member: ReadOps, held: 4, shape: 8 }")]
+fn a_scene_whose_storage_departs_from_its_attach_shape_is_refused_ahead_of_its_attach() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_cells(&draws);
+    cells.truncate(1);
+    cells[0].1 = Some(AttachShape::EBS);
+    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| drop(scenes.next()));
+}
+
+/// A cell that names an attach shape over a storage on it builds, its
+/// scene passing the shape's admission, and its client 0 and spare each
+/// hold a source slot for each fragment of the shape's buffer; the cell
+/// beside it, on the fixture's geometry, holds [`SOURCES`].
+#[test]
+fn a_scene_on_an_attach_shape_holds_a_source_slot_for_each_fragment_of_its_buffer() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_cells(&draws);
+    cells[0].0 = crate::storage::owner_fixture::storage_of_extents(AttachShape::EBS);
+    cells[0].1 = Some(AttachShape::EBS);
+    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| {
+        let slots: Vec<_> = scenes
+            .map(|scene| {
+                let spare = scene.spare.as_ref().unwrap().sources().len();
+                (scene.clients[0].sources().len(), spare)
+            })
+            .collect();
+        assert_eq!(slots, [(32, 32), (SOURCES as usize, SOURCES as usize)]);
+    });
 }
 
 /// Runs `body` over the resources of one successor over `later`, built
@@ -13832,72 +14818,58 @@ fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stag
     });
 }
 
+/// `answers` consumes all PUT replies on `peer`'s link, including replies for requests other than `at`.
+fn answers(scene: &mut Scene<'_, '_>, peer: usize, at: u64) -> Vec<Answer> {
+    (scene.replies(peer).into_iter())
+        .filter(|reply| reply.request == at)
+        .map(|reply| (reply.kind, error(&reply), reply.key, reply.allocation))
+        .collect()
+}
+
+type Answer = (Kind, Option<Status>, [u8; 32], u64);
+
+/// With a two-unit join, the upload's one-unit segment stays buffered until `flush_writes` submits the run after PUT progress. The device refuses that submission with `DeviceGone`.
 #[test]
 fn a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll() {
-    for refusal in [
-        None,
-        Some(RefusalReason::InvalidRange),
-        Some(RefusalReason::DeviceGone),
-    ] {
-        let lost = refusal == Some(RefusalReason::DeviceGone);
-        let storage =
-            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
-        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-            let at = request(1, 1);
-            let object = payload(1000, 41);
-            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
-            let before = scene.owner.volume_report();
-            if let Some(reason) = refusal {
-                scene
-                    .control
-                    .refuse_next(SubmitRefusal { reason, code: None });
-            }
-            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
-            scene.inject_edited(1, &header, &body, |_| {});
-            scene.turns(1);
-            let report = scene.owner.volume_report();
-            assert_eq!(
-                (
-                    report.writes_submitted - before.writes_submitted,
-                    report.writes_refused - before.writes_refused
-                ),
-                if refusal.is_some() { (0, 1) } else { (1, 0) },
-                "premise: the DATA poll's flush made the run's one submit attempt, refused {refusal:?}"
-            );
-            assert_eq!(scene.owner.lost(), lost, "refused {refusal:?}");
-            let replies: Vec<_> = (scene.replies(1).into_iter())
-                .filter(|reply| reply.request == at)
-                .collect();
-            let kinds: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
-            if refusal.is_some() {
-                assert_eq!(
-                    kinds,
-                    [Kind::PutError],
-                    "the poll whose flush ended the run unwritten sent the upload's PUT ERROR and no PUT ACK, refused {refusal:?}"
-                );
-                assert_eq!(
-                    (error(&replies[0]), replies[0].key, replies[0].allocation),
-                    (
-                        Some(if lost {
-                            Status::OwnerUnavailable
-                        } else {
-                            Status::DeviceError
-                        }),
-                        key(7),
-                        serial
-                    ),
-                    "the PUT ERROR carries the saved cause's status, the upload's key and its allocation, refused {refusal:?}"
-                );
-                assert!(!scene.visible(7), "nothing published");
-            } else {
-                assert_eq!(
-                    kinds,
-                    [Kind::PutAck],
-                    "premise: the same poll on a live device sends the upload's PUT ACK"
-                );
-            }
+    let storage =
+        crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let before = scene.owner.volume_report();
+        scene.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None,
         });
-    }
+        let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &body, |_| {});
+        scene.turns(1);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused
+            ),
+            (0, 1),
+            "premise: the DATA poll's flush made the run's one submit attempt, which the device refused"
+        );
+        assert!(
+            scene.owner.lost(),
+            "premise: the flush read the device's loss behind the refused submit"
+        );
+        assert_eq!(
+            answers(&mut scene, 1, at),
+            [(
+                Kind::PutError,
+                Some(Status::OwnerUnavailable),
+                key(7),
+                serial
+            )],
+            "the poll whose flush read the loss sent the upload's PUT ERROR, with the saved cause's status, the upload's key and its allocation, and no PUT ACK"
+        );
+        assert!(!scene.visible(7), "nothing published");
+    });
 }
 
 /// At a two-unit join, the five-unit record's one-unit tail joins a run. During PUT progress, the four-unit header segment triggers a flush before its own command can submit, and the device refuses the tail's run at that flush.
@@ -13936,22 +14908,15 @@ fn a_tail_s_run_refused_at_the_header_segment_s_flush_answers_the_upload_in_that
                 "premise: the pass charged the tail's member and the header segment's command, the tail's run made its one refused submit attempt and no command was submitted, lost {lost}"
             );
             assert_eq!(scene.owner.lost(), lost, "lost {lost}");
-            let replies: Vec<_> = (scene.replies(1).into_iter())
-                .filter(|reply| reply.request == at)
-                .collect();
+            let status = if lost {
+                Status::OwnerUnavailable
+            } else {
+                Status::DeviceError
+            };
             assert_eq!(
-                replies.iter().map(|reply| reply.kind).collect::<Vec<_>>(),
-                [Kind::PutError],
+                answers(&mut scene, 1, at),
+                [(Kind::PutError, Some(status), key(7), serial)],
                 "the poll that read the refusal sent the upload's PUT ERROR and no PUT ACK, lost {lost}"
-            );
-            assert_eq!(
-                replies.iter().filter_map(error).collect::<Vec<_>>(),
-                [if lost {
-                    Status::OwnerUnavailable
-                } else {
-                    Status::DeviceError
-                }],
-                "lost {lost}"
             );
             assert!(!scene.visible(7), "nothing published, lost {lost}");
         });
@@ -13961,21 +14926,226 @@ fn a_tail_s_run_refused_at_the_header_segment_s_flush_answers_the_upload_in_that
 /// At a four-unit join, the upload's first full segment joins a run while two of its six fragments are still to come. A full device queue keeps that run past the poll that opened it, and the device refuses the run for its range at the next poll's first flush, before PUT progress.
 #[test]
 fn a_run_refused_at_a_poll_s_first_flush_answers_an_upload_with_fragments_to_come_in_that_poll() {
+    a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to_come(
+        Ended::AtTheFirstFlush,
+    );
+}
+
+/// A full device queue returns the run for retry; refusal at the storage tick's flush ends the run.
+#[test]
+fn a_run_refused_at_the_storage_tick_s_flush_answers_an_upload_with_fragments_to_come_in_that_poll()
+{
+    a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to_come(
+        Ended::AtTheTick,
+    );
+}
+
+#[test]
+fn a_run_ended_ahead_of_its_submit_answers_an_upload_with_fragments_to_come_in_that_poll() {
+    a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to_come(
+        Ended::AheadOfItsSubmit,
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    AtTheFirstFlush,
+    AtTheTick,
+    AheadOfItsSubmit,
+}
+
+fn a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to_come(
+    ended: Ended,
+) {
     let unit = crate::storage::IO_UNIT;
     let storage = crate::storage::owner_fixture::storage_joining(4 * unit as u32);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
         let at = request(1, 1);
-        let object = payload(6 * FRAGMENT_LEN as usize, 41);
+        let (serial, before) = four_of_six_fragments_behind_a_full_queue(&mut scene, at);
+        let full = SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        };
+        let range = SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        };
+        let (attempts, status) = match ended {
+            Ended::AtTheFirstFlush => {
+                scene.control.refuse_next(range);
+                (1, Status::DeviceError)
+            }
+            Ended::AtTheTick => {
+                scene.control.refuse_next(full);
+                scene.control.refuse_next(range);
+                (2, Status::DeviceError)
+            }
+            Ended::AheadOfItsSubmit => {
+                let _ = scene.storage.withdraw();
+                (0, Status::Closed)
+            }
+        };
+        scene.turns(1);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused
+            ),
+            (0, attempts),
+            "premise: {ended:?}: the submit attempts that the next poll's flushes made for the run, each refused"
+        );
+        assert!(
+            !scene.owner.lost(),
+            "premise: {ended:?}: the device stays live"
+        );
+        assert_eq!(
+            answers(&mut scene, 1, at),
+            [(Kind::PutError, Some(status), key(7), serial)],
+            "{ended:?}: the poll whose flush ended the run unwritten sent the upload's PUT ERROR"
+        );
+        assert_eq!(
+            take_refused_walks(),
+            1,
+            "{ended:?}: that poll walked the live uploads once"
+        );
+        scene.turns(1);
+        assert_eq!(
+            (take_refused_walks(), answers(&mut scene, 1, at)),
+            (0, vec![]),
+            "{ended:?}: the take cleared the mark, so the poll behind walks no upload and sends the ended one nothing"
+        );
+        assert!(!scene.visible(7), "{ended:?}: nothing published");
+    });
+}
+
+fn four_of_six_fragments_behind_a_full_queue(
+    scene: &mut Scene<'_, '_>,
+    at: u64,
+) -> (u64, crate::storage::VolumeReport) {
+    let object = payload(6 * FRAGMENT_LEN as usize, 41);
+    let serial = ready_upload_from(scene, 1, at, 7, &object);
+    let before = scene.owner.volume_report();
+    scene.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    for index in 0..4 {
+        let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
+        scene.inject_edited(1, &header, &body, |_| {});
+    }
+    take_refused_walks();
+    scene.turns(1);
+    let report = scene.owner.volume_report();
+    assert_eq!(
+        (
+            report.writes_submitted - before.writes_submitted,
+            report.writes_refused - before.writes_refused,
+            take_refused_walks()
+        ),
+        (0, 1, 0),
+        "premise: a full queue sent back the run the DATA poll opened, so the run waits and no refusal is saved"
+    );
+    assert_eq!(
+        (answers(scene, 1, at).iter())
+            .map(|answer| (answer.0, answer.1))
+            .collect::<Vec<_>>(),
+        [(Kind::PutAck, None)],
+        "premise: the DATA poll acknowledged the four fragments and the upload stays ready"
+    );
+    (serial, report)
+}
+
+#[test]
+fn a_walk_that_unwinds_at_its_loss_query_runs_again_in_the_next_poll_and_answers_the_upload() {
+    let unit = crate::storage::IO_UNIT;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let (serial, before) = four_of_six_fragments_behind_a_full_queue(&mut scene, at);
+        let failed = scene.owner.put_report().failed_other;
+        scene.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+        let queries = scene.control.loss_queries();
+        // The poll makes its first loss query behind the refused submit and its fourth inside the walk.
+        unwound_poll(&mut scene, 3, Unwind::LossQuery);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused,
+                scene.control.loss_queries() - queries,
+                take_refused_walks(),
+                scene.owner.put_report().failed_other - failed,
+                answers(&mut scene, 1, at)
+            ),
+            (0, 1, 4, 1, 0, vec![]),
+            "premise: the poll's first flush made the run's one refused submit attempt and saved the refusal, so the walk began, and the poll's fourth loss query unwound inside the walk, ahead of the upload's failure and of the send round"
+        );
+        scene.turns(1);
+        assert_eq!(
+            answers(&mut scene, 1, at),
+            [(
+                Kind::PutError,
+                Some(Status::OwnerUnavailable),
+                key(7),
+                serial
+            )],
+            "the poll behind the unwound walk takes no frame and sends the upload's PUT ERROR, with the saved cause's status on a lost volume, the upload's key and its allocation"
+        );
+        assert_eq!(
+            (
+                take_refused_walks(),
+                scene.owner.put_report().failed_other - failed
+            ),
+            (1, 1),
+            "the mark stood behind the walk that unwound, so that poll walked the live uploads once and the upload failed once"
+        );
+        scene.turns(1);
+        assert_eq!(
+            (
+                take_refused_walks(),
+                answers(&mut scene, 1, at),
+                scene.owner.put_report().failed_other - failed
+            ),
+            (0, vec![], 1),
+            "the walk that returned cleared the mark, so the poll behind it walks no upload and sends the ended one nothing"
+        );
+        assert!(!scene.visible(7), "nothing published");
+    });
+}
+
+#[test]
+fn a_refusal_a_local_fill_s_flush_saves_between_two_polls_is_walked_by_the_next_poll_and_answered_once()
+ {
+    let unit = crate::storage::IO_UNIT;
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
         let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(10_000, 43);
+        assert!(
+            body.len() > 2 * unit,
+            "premise: the local fill's record is longer than the join"
+        );
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
         let mut before = scene.owner.volume_report();
         scene.control.refuse_next(SubmitRefusal {
             reason: RefusalReason::QueueFull,
             code: None,
         });
-        for index in 0..4 {
-            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
-            scene.inject_edited(1, &header, &body, |_| {});
-        }
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
         take_refused_walks();
         scene.turns(1);
         let mut report = scene.owner.volume_report();
@@ -13988,38 +15158,65 @@ fn a_run_refused_at_a_poll_s_first_flush_answers_an_upload_with_fragments_to_com
             (0, 1, 0),
             "premise: a full queue sent back the run the DATA poll opened, so the run waits and no refusal is saved"
         );
-        let kinds = |scene: &mut Scene<'_, '_>| -> Vec<_> {
-            (scene.replies(1).into_iter())
-                .filter(|reply| reply.request == at)
-                .map(|reply| (reply.kind, error(&reply)))
-                .collect()
-        };
         assert_eq!(
-            kinds(&mut scene),
-            [(Kind::PutAck, None)],
-            "premise: the DATA poll acknowledged the four fragments and the upload stays ready"
+            (answers(&mut scene, 1, at).iter())
+                .map(|answer| answer.0)
+                .collect::<Vec<_>>(),
+            [Kind::PutAck],
+            "premise: the DATA poll acknowledged the upload's one fragment"
         );
         before = report;
+        let failed = scene.owner.put_report().failed_other;
         scene.control.refuse_next(SubmitRefusal {
             reason: RefusalReason::InvalidRange,
             code: None,
         });
-        scene.turns(1);
+        let mut ample = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        assert_eq!(
+            (scene.owner).receive_fill(&mut local, &body, &mut ample),
+            Ok(body.len()),
+            "premise: the owner takes the local fill's bytes between the two polls"
+        );
         report = scene.owner.volume_report();
         assert_eq!(
             (
                 report.writes_submitted - before.writes_submitted,
-                report.writes_refused - before.writes_refused
+                report.writes_refused - before.writes_refused,
+                scene.owner.put_report().failed_other - failed
             ),
-            (0, 1),
-            "premise: the next poll's first flush made the run's refused submit attempt"
+            (1, 1, 0),
+            "premise: between the polls the flush ahead of the local fill's segment made the run's refused submit attempt, the segment went out as its own command, and no upload has ended"
+        );
+        scene.turns(1);
+        assert_eq!(
+            take_refused_walks(),
+            1,
+            "the mark that the flush between the polls set stands behind the next turn's start, so that poll walks the live uploads"
+        );
+        assert_eq!(
+            answers(&mut scene, 1, at),
+            [(Kind::PutError, Some(Status::DeviceError), key(7), serial)],
+            "the poll behind the refusal sends the upload one PUT ERROR, with the saved cause's status, its key and its allocation"
+        );
+        assert_eq!(
+            scene.owner.put_report().failed_other - failed,
+            1,
+            "the walk passes over the upload that the progress pass ended, so the upload fails once"
         );
         assert!(!scene.owner.lost(), "premise: the device stays live");
+        scene.turns(1);
         assert_eq!(
-            kinds(&mut scene),
-            [(Kind::PutError, Some(Status::DeviceError))],
-            "the poll whose first flush ended the run unwritten sent the upload's PUT ERROR"
+            (
+                take_refused_walks(),
+                answers(&mut scene, 1, at),
+                scene.owner.put_report().failed_other - failed
+            ),
+            (0, vec![], 1),
+            "the take cleared the mark, so the poll behind walks no upload and sends the ended one nothing"
         );
+        scene.turns(20);
+        assert!(!scene.visible(7), "the refused upload publishes nothing");
+        local.abort();
     });
 }
 
@@ -14060,12 +15257,7 @@ fn a_refused_run_ends_each_peer_s_upload_that_rode_it_and_no_upload_of_an_accept
                 "premise: the device refused the first run and took each run behind it, and the poll walked the live PUTs once, shared {shared}"
             );
             assert!(!scene.owner.lost(), "premise: the device stays live");
-            let answers = [0, 1].map(|peer| {
-                (scene.replies(peer).into_iter())
-                    .filter(|reply| reply.request == at)
-                    .map(|reply| (reply.kind, error(&reply), reply.key, reply.allocation))
-                    .collect::<Vec<_>>()
-            });
+            let answers = [0, 1].map(|peer| answers(&mut scene, peer, at));
             let refused = |peer: usize| {
                 let (name, serial) = uploads[peer];
                 vec![(Kind::PutError, Some(Status::DeviceError), key(name), serial)]

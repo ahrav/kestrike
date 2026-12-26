@@ -10,21 +10,23 @@ use std::path::Path;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    held_elsewhere, index_holds_mac, mappings_path, prepare_state_dir, private_state_dir,
-    sole_member,
+    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
+use super::fake_links::{self, Link};
 use super::fixture::{
-    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
-    release,
+    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
+    INSTANCE, LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
+use super::listing;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
+use super::mappings_tests::replaced_once;
 use super::record_step::{RecordStep, SCRIPT, Script};
 use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
@@ -1273,7 +1275,8 @@ fn release_restores_the_eni_and_its_network_state() {
     assert_eq!(
         *binder.kernel.runs.borrow(),
         [
-            "ip -o link show",
+            fake_links::VERSION,
+            fake_links::LINKS,
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
@@ -1307,8 +1310,9 @@ fn release_restores_the_eni_and_its_network_state() {
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
     assert!(matches!(binder.release(&[]), Err(BindError::Network(_))));
-    assert!(
-        binder.kernel.runs.borrow().is_empty(),
+    assert_eq!(
+        *binder.kernel.runs.borrow(),
+        [fake_links::VERSION],
         "no network change without the device"
     );
     assert!(mappings_path(&fixture.state_dir()).exists());
@@ -1438,7 +1442,7 @@ fn release_waits_for_the_eni_device_to_return() {
         binder.kernel.on_settle.borrow().is_empty(),
         "two intervals passed"
     );
-    assert_eq!(binder.kernel.runs.borrow()[2], "ip link set dev if6 up");
+    assert_eq!(binder.kernel.runs.borrow()[3], "ip link set dev if6 up");
 }
 
 #[test]
@@ -1449,7 +1453,7 @@ fn release_restores_a_recorded_down_link() {
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
-    assert_eq!(binder.kernel.runs.borrow()[2], "ip link set dev if6 down");
+    assert_eq!(binder.kernel.runs.borrow()[3], "ip link set dev if6 down");
 }
 
 /// An ENI enslaved to a bond, bridge or VRF refuses before any write, since release replays no master membership.
@@ -2247,10 +2251,6 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     );
 }
 
-/// Another owner's directory holds a record of the ENI. Between the bind's first lookup of that directory and its
-/// read of the record, the directory moves aside, or the link that names it is retargeted, and a directory whose
-/// record names another device takes the name. The bind refuses with `Mappings(Format("state directory"))` ahead
-/// of any driver write: the replacement's record is never read as the other owner's.
 #[test]
 fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuses_the_bind() {
     let mut seen = Vec::new();
@@ -2278,9 +2278,12 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
                 text.lines()
                     .any(|line| line == format!("eni.bdf={ENI_BDF}"))
             });
-        let elsewhere = super::mappings_tests::sample(None);
-        let names_another = elsewhere.first_bdf() != ENI_BDF
-            && elsewhere.write(&mappings_path(&replacement)).is_ok();
+        let record = mappings_path(&replacement);
+        let refused_alone = fs::write(&record, "format=4\n").is_ok()
+            && matches!(
+                Mappings::read(&record),
+                Err(MappingsError::Format(field)) if field != "state directory"
+            );
         let writes = binder.kernel.writes.borrow().len();
         let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
         let (ran, link, aside) = (
@@ -2315,7 +2318,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
         }
         seen.push((
             row,
-            (bound, copied, released, names_the_eni, names_another),
+            (bound, copied, released, names_the_eni, refused_alone),
             acted.get(),
             (refusal_of(&result), wrote, recorded, driver),
         ));
@@ -2335,7 +2338,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
             ("the directory moved aside", premise, (1, true), refused()),
             ("the link retargeted", premise, (1, true), refused()),
         ],
-        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the replacement's record names another device), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
+        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the reader refuses the replacement's record with another name than the state directory's), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
     );
 }
 
@@ -2740,6 +2743,292 @@ fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the
         ],
         "(row, (bound, the true record releases), (the refusal, the record kept, a driver write)): {seen:?}"
     );
+}
+
+/// Behind the owner lock and its sweep, a release reads its record through the lock's read ahead of the checks
+/// of the record, the host and the devices and of every restore, so a record that the read refuses is
+/// returned with the field's name: no driver file is written, no
+/// `ip` command runs, the ENI stays on `vfio-pci` and the record keeps its bytes. Each row replaces one text of
+/// the record a bind of the ENI wrote: a next hop's MAC by the same MAC with its group bit set; the ENI's
+/// address by `198.51.100.5`, outside the record's `10.0.1.0/24`, and by `10.0.1.6`, inside it and beside the
+/// record's one saved address; and the ENI's MAC by all zeros, by the group
+/// MAC `01:00:5e:90:10:01` and by broadcast. With the bind's own text back in place the release goes through,
+/// so each row's fixture is one a release restores.
+#[test]
+fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes_no_driver() {
+    let mac = "eni.mac=0a:11:22:33:44:55\n";
+    let rows = [
+        (
+            "a next hop under a group MAC",
+            "@0a:00:00:00:01:09",
+            "@0b:00:00:00:01:09",
+            "eni.next_hops",
+        ),
+        (
+            "an address outside the subnet",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=198.51.100.5\n",
+            "eni.ipv4",
+        ),
+        (
+            "an address the saved addresses lack",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=10.0.1.6\n",
+            "eni.ipv4",
+        ),
+        (
+            "the all-zero MAC",
+            mac,
+            "eni.mac=00:00:00:00:00:00\n",
+            "eni.mac",
+        ),
+        ("a group MAC", mac, "eni.mac=01:00:5e:90:10:01\n", "eni.mac"),
+        (
+            "the broadcast MAC",
+            mac,
+            "eni.mac=ff:ff:ff:ff:ff:ff\n",
+            "eni.mac",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in rows {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let path = mappings_path(&fixture.state_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        let edited = replaced_once(&text, from, to);
+        fs::write(&path, &edited).unwrap();
+        let [writes, runs, ..] = kernel_logs(&binder);
+        let released = binder.release(&[]);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let [written, ran, ..] = kernel_logs(&binder);
+        let on_vfio = observed(&fixture, ENI_BDF).0.as_deref() == Some("vfio-pci");
+        let kept = fs::read_to_string(&path).ok().as_ref() == Some(&edited);
+        fs::write(&path, &text).unwrap();
+        let restored = binder.release(&[]).is_ok();
+        let answer = (refused, written != writes, ran != runs, on_vfio, kept);
+        if answer != (true, false, false, true, true) || !restored {
+            wrong.push((row, answer, restored, format!("{released:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, the record kept), the bind's own record releases): {wrong:?}"
+    );
+}
+
+/// One text of a client's ENI record of the record fixtures, replaced so that the read refuses the record: (the
+/// row, the text, its replacement, the field the read names). The rows are a next hop's MAC with its group bit
+/// set, the ENI's address at `198.51.100.5`, outside the record's `10.0.1.0/24`, the ENI's address at
+/// `10.0.1.6`, inside that subnet and beside the one saved address `10.0.1.5`, and the ENI's MAC as the
+/// group MAC `01:00:5e:90:10:01`.
+const REFUSED_TEXTS: [(&str, &str, &str, &str); 4] = [
+    (
+        "a next hop under a group MAC",
+        "@0a:00:00:00:01:00",
+        "@0b:00:00:00:01:00",
+        "eni.next_hops",
+    ),
+    (
+        "an address outside the subnet",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.ipv4=198.51.100.5\n",
+        "eni.ipv4",
+    ),
+    (
+        "an address the saved addresses lack",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.ipv4=10.0.1.6\n",
+        "eni.ipv4",
+    ),
+    (
+        "a group MAC",
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+        "eni.mac",
+    ),
+];
+
+/// Another owner's state directory under the fixture's root with a client's record in it, of an ENI at another
+/// PCI address than the fixture's ENI: the directory, the record's path and the record's text as the writer
+/// wrote it.
+fn other_owner_s_record(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let mut client = super::mappings_tests::sample(None);
+    client.nvme = None;
+    let mut elsewhere = super::mappings_tests::eni(1);
+    elsewhere.eni.bdf = SECONDARY_BDF.into();
+    client.eni = Some(elsewhere);
+    let record = mappings_path(&other);
+    client.write(&record).unwrap();
+    let written = fs::read_to_string(&record).unwrap();
+    (other, record, written)
+}
+
+/// A bind's consult reads each other owner's record through the same read, so a record of another owner that
+/// the read refuses ends the bind with the field's name, ahead of its next hops' resolution, of its own
+/// record's publication and of every driver write, and leaves that record as it stood. The other owner's
+/// record is a client's, of an ENI at another PCI address than the one this bind takes, so the read's refusal
+/// is the consult's one ground: beside that record as the writer wrote it, the same bind goes through. The
+/// fixture's gateway entry stands stale and the binder holds an answer for it, so a bind that resolved its next
+/// hops ahead of its consult would flush and solicit the gateway: the refused bind shows neither, and the bind
+/// that goes through shows both.
+#[test]
+fn a_bind_s_consult_of_another_owner_s_record_the_read_refuses_returns_the_field_s_name() {
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in REFUSED_TEXTS {
+        let fixture = Fixture::new(4096);
+        let metadata = FakeMetadata::new();
+        let (other, record, written) = other_owner_s_record(&fixture);
+        let edited = replaced_once(&written, from, to);
+        fs::write(&record, &edited).unwrap();
+        stale_gateway(&fixture);
+        let binder = new_binder(&fixture);
+        let gateway = Ipv4Addr::new(10, 0, 1, 1);
+        (binder.kernel.answers.borrow_mut()).insert(gateway, "0a:00:00:00:01:01");
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let others = [other];
+        let consulted = binder.bind(&request(false, true, &metadata, &manifest, &others));
+        let refused = matches!(
+            &consulted,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let clean = without_effects(&binder);
+        let kept = fs::read_to_string(&record).ok().as_ref() == Some(&edited);
+        fs::write(&record, &written).unwrap();
+        let admitted = binder
+            .bind(&request(false, true, &metadata, &manifest, &others))
+            .is_ok();
+        let flushed = (binder.kernel.runs.borrow().iter()).any(|run| run.contains("neigh flush"));
+        let solicited = !binder.kernel.solicits.borrow().is_empty();
+        let answer = ((refused, clean, kept), (admitted, flushed, solicited));
+        if answer != ((true, true, true), (true, true, true)) {
+            wrong.push((row, answer, format!("{consulted:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, ((the refusal names the field, no driver write, neighbor change or record, the other owner's record kept), (the bind beside the record as written, its flush of the gateway, its solicitation))): {wrong:?}"
+    );
+}
+
+/// A release's check of the other owners' records reads each through the same read. Beside another owner's
+/// record that the read refuses, a release of a record that reads returns the field's name, writes no driver
+/// file, runs no `ip` command, leaves the ENI on `vfio-pci` and keeps both records; beside that record as the
+/// writer wrote it, the same release goes through. The other owner's record names another PCI address than the
+/// released ENI's, so the read's refusal is the check's one ground.
+#[test]
+fn a_release_beside_another_owner_s_record_the_read_refuses_returns_the_field_s_name_and_keeps_both()
+ {
+    let mut wrong = Vec::new();
+    for (row, from, to, field) in REFUSED_TEXTS {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let own = mappings_path(&fixture.state_dir());
+        let bound = fs::read_to_string(&own).unwrap();
+        let (other, record, written) = other_owner_s_record(&fixture);
+        let edited = replaced_once(&written, from, to);
+        fs::write(&record, &edited).unwrap();
+        let others = [other];
+        let [writes, runs, ..] = kernel_logs(&binder);
+        let released = binder.release(&others);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let [written_to, ran, ..] = kernel_logs(&binder);
+        let on_vfio = observed(&fixture, ENI_BDF).0.as_deref() == Some("vfio-pci");
+        let kept = fs::read_to_string(&own).ok().as_ref() == Some(&bound)
+            && fs::read_to_string(&record).ok().as_ref() == Some(&edited);
+        fs::write(&record, &written).unwrap();
+        let restored = binder.release(&others).is_ok();
+        let answer = (refused, written_to != writes, ran != runs, on_vfio, kept);
+        if answer != (true, false, false, true, true) || !restored {
+            wrong.push((row, answer, restored, format!("{released:?}")));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, both records kept), the release beside the record as written): {wrong:?}"
+    );
+}
+
+/// A bind publishes its record ahead of every driver write, and the record's encoder reads it back through the
+/// read. So a bind over a MAC that names no single station writes no driver file and leaves no record. In this
+/// fixture the metadata's listing and the one device agree on the MAC and the next hops stand reachable, so
+/// such a bind passes its discovery and its next hops and ends at the step `mappings` with the encoder's
+/// `InvalidInput`, and each `ip` command it ran is a `show`. A host where a second device carries the MAC, or
+/// where a hop does not resolve, refuses the bind earlier, at its discovery or at its next hops.
+/// The rows are the all-zero MAC, the group MAC `01:00:5e:90:10:01` and broadcast. Where the two agree on
+/// `00:00:5e:00:53:01` the bind goes through, and the record it published reads back as the one it returned,
+/// under that MAC, so the fixture's change of MAC is no ground of the refusals. A binder that moved a device
+/// ahead of its record would have written a driver file by the time the record is refused.
+#[test]
+fn a_bind_of_an_eni_whose_mac_names_no_single_station_ends_at_the_record_s_publication() {
+    let rows = [
+        ("00:00:00:00:00:00", None),
+        ("01:00:5e:90:10:01", None),
+        ("ff:ff:ff:ff:ff:ff", None),
+        (
+            "00:00:5e:00:53:01",
+            Some([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (mac, admitted) in rows {
+        let fixture = Fixture::new(4096);
+        fixture.file("sys/class/net/ens6/address", &format!("{mac}\n"));
+        let metadata = FakeMetadata::new();
+        {
+            let mut paths = metadata.0.lock().unwrap();
+            let agreed: Vec<_> = paths
+                .drain()
+                .map(|(path, body)| (path.replace(ENI_MAC, mac), body.replace(ENI_MAC, mac)))
+                .collect();
+            paths.extend(agreed);
+        }
+        let binder = new_binder(&fixture);
+        let bound = bind_eni(&binder, None, &metadata);
+        let path = mappings_path(&fixture.state_dir());
+        let recorded = path.exists();
+        let held = match (&bound, admitted) {
+            (Ok(mappings), Some(admitted)) => {
+                Mappings::read(&path).ok().as_ref() == Some(mappings)
+                    && mappings.eni.as_ref().map(|binding| binding.eni.mac) == Some(admitted)
+            }
+            (
+                Err(BindError::Step {
+                    step: "mappings",
+                    error: Some(error),
+                    ..
+                }),
+                None,
+            ) => {
+                let shows = (binder.kernel.runs.borrow().iter())
+                    .all(|run| run == fake_links::VERSION || run.contains(" show"));
+                error.kind() == io::ErrorKind::InvalidInput
+                    && untouched(&binder)
+                    && shows
+                    && !recorded
+            }
+            _ => false,
+        };
+        if !held {
+            let (writes, runs) = (binder.kernel.writes.borrow(), binder.kernel.runs.borrow());
+            let answer = bound.map(|mappings| mappings.eni.map(|binding| binding.eni.mac));
+            let published = fs::read_to_string(&path).ok();
+            wrong.push(format!(
+                "{mac}: {answer:02x?}; the record: {published:?}; driver writes: {writes:?}; runs: {runs:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// If the first lookup of another owner's record returns an error other than
@@ -3515,6 +3804,39 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
 }
 
 #[test]
+fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page =
+        fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
+    let listed = |row: &str| {
+        let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
+        let kind = super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`");
+        let name = row.split('|').nth(1).expect("a row's file system");
+        Some((name.trim().to_owned(), kind))
+    };
+    let rows = page.lines().filter(|line| line.starts_with('|'));
+    let mut listed: Vec<_> = rows.filter_map(listed).collect();
+    let named: [(&str, super::local_fs::Magic); 7] = [
+        ("tmpfs", libc::TMPFS_MAGIC),
+        ("ext2, ext3, ext4", libc::EXT4_SUPER_MAGIC),
+        ("XFS", libc::XFS_SUPER_MAGIC),
+        ("Btrfs", libc::BTRFS_SUPER_MAGIC),
+        ("F2FS", libc::F2FS_SUPER_MAGIC),
+        ("bcachefs", libc::BCACHEFS_SUPER_MAGIC),
+        ("overlayfs", libc::OVERLAYFS_SUPER_MAGIC),
+    ];
+    let mut named: Vec<_> = named.map(|(name, kind)| (name.to_owned(), kind)).to_vec();
+    let mut local = super::local_fs::LOCAL.to_vec();
+    let mut numbers: Vec<_> = listed.iter().map(|(_, kind)| *kind).collect();
+    listed.sort_unstable();
+    named.sort_unstable();
+    numbers.sort_unstable();
+    local.sort_unstable();
+    assert_eq!(numbers, local, "the page's table against the walk's list");
+    assert_eq!(listed, named, "each row's name beside its number");
+}
+
+#[test]
 fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     use super::binder::{PathFault, StateDirFault, StateDirRefusal};
     use std::os::unix::fs::PermissionsExt;
@@ -4268,7 +4590,7 @@ fn release_restores_the_recorded_mtu_first_and_keeps_the_record_on_failure() {
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
     assert_eq!(
-        binder.kernel.runs.borrow()[1..4],
+        binder.kernel.runs.borrow()[2..5],
         [
             step,
             "ip link set dev if6 up".to_owned(),
@@ -4366,11 +4688,28 @@ const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 /// `linkdown` and a carrier flag that changed still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
-    let two = format!("{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n");
+    let line = |address: &str, flags: &str| {
+        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+    };
+    let other = line("10.0.2.5", "noprefixroute ");
+    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
+    let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
+    // The reordering preserves each prefix's primary.
     let two_reordered = format!(
-        "3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n{}",
+        "{other}{}{seven}{six}",
         ENS6_ADDRESS.replace("3000sec", "2990sec")
     );
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
+    // route listing the same under either primary.
+    let promoted = [
+        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
+        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+    ]
+    .map(|pair| {
+        let [first, second] =
+            pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
+        format!("{ENS6_ADDRESS}{first}{second}")
+    });
     let routes =
         "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.9.0.0/16 via 10.0.1.1\n";
     let routes_reordered = "10.9.0.0/16 via 10.0.1.1 linkdown\n10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -4384,6 +4723,8 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
             [Some(routes.to_owned()), Some(second_routes.to_owned())].into(),
         );
         drop(queued);
+        let witness = Some(LOOPBACK_LOCAL.to_owned());
+        (binder.kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), witness);
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
@@ -4392,6 +4733,11 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
         ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        (
+            "a prefix's secondary promoted to its primary",
+            promoted,
+            routes,
+        ),
         (
             "a changed broadcast address",
             [
@@ -5384,25 +5730,6 @@ fn start_one_test_polled(
     })
 }
 
-fn assert_exited_children_wait() {
-    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
-    // one in `current`.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
-            0
-        );
-        current
-    };
-    let ignored = current.sa_sigaction == libc::SIG_IGN;
-    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
-    assert!(
-        !ignored && !unwaited,
-        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
-    );
-}
-
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
     child_or_parent(id, "release-case", body, |base| {
         one_test_child(id, base, deadline)
@@ -5877,13 +6204,16 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
     let pid = libc::pid_t::try_from(pid).expect("a process ID fits pid_t");
     let mut status = 0;
     let mut poll = |until: std::time::Instant| loop {
+        // The clock reading precedes the wait, so a child that ended ahead of `until` is reaped before a late
+        // reading can end the poll. `None` means a wait that began at or past `until` found the child running.
+        let late = std::time::Instant::now() >= until;
         // SAFETY: `status` is writable for one `int`.
         let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if found == pid {
             return Some(std::process::ExitStatus::from_raw(status));
         }
         assert_eq!(found, 0, "wait for {pid}: {}", io::Error::last_os_error());
-        if std::time::Instant::now() >= until {
+        if late {
             return None;
         }
         std::thread::sleep(LEFT_CHILD_POLL);
@@ -5975,11 +6305,12 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
         let entry = format!("entered {id}");
         let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
         let held = loop {
+            // The clock reading precedes the read of `stdout`, so an entry line written ahead of `until` is read
+            // before a late reading can end the wait.
+            let late = std::time::Instant::now() >= until;
             let stdout = fs::read_to_string(base.join("stdout"))
                 .unwrap_or_else(|error| format!("unread: {error}"));
-            if stdout.lines().any(|line| line.ends_with(&entry))
-                || std::time::Instant::now() >= until
-            {
+            if late || stdout.lines().any(|line| line.ends_with(&entry)) {
                 break stdout;
             }
             std::thread::sleep(LEFT_CHILD_POLL);
@@ -6158,114 +6489,156 @@ fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
     );
 }
 
-/// `ip -o link show` from iproute2 6.10 on Linux 6.12.115, captured under
-/// `unshare -rn`: `d0` at index 2, a VLAN on it, and
+/// The links of a host with `d0` at index 2, a VLAN on it at index 4, and
 /// `d1` at index 3 holding no name of the form `if<N>`.
-const LISTING_NONE: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+fn listed_none() -> Vec<Link> {
+    vec![
+        Link::ether(1, "lo", "00:00:00:00:00:00"),
+        Link::ether(2, "d0", "1a:11:dc:da:69:8c"),
+        Link::ether(3, "d1", "1e:bb:98:b2:34:31"),
+        Link::ether(4, "d0.5", "1a:11:dc:da:69:8c").on("d0"),
+    ]
+}
 
-/// As [`LISTING_NONE`], with `d1` renamed `if2`.
-const LISTING_NAMED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: if2: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+/// [`listed_none`] with `change` made to `d1`, the device at index 3.
+fn listed_with(change: impl FnOnce(Link) -> Link) -> Vec<Link> {
+    let mut links = listed_none();
+    links[2] = change(links[2].clone());
+    links
+}
 
-/// As [`LISTING_NONE`], with `d1` holding the altnames `x9` and `if2`.
-const LISTING_ALTNAMED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    altname x9\\    altname if2
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+/// The refusal of a restore's first listing that shows `links`, for the
+/// device at `index`, or `None` where it names that device.
+fn refused_at(links: &[Link], index: u32) -> Option<listing::Refusal> {
+    let printed = fake_links::json(links);
+    let [devices] = listing::arrays(&printed).expect("premise: the listing is in the closed form");
+    let read = match listing::links(&devices) {
+        Ok(read) => read,
+        Err(refusal) => return Some(refusal),
+    };
+    listing::device_at(&read, index).err()
+}
 
-/// On real `ip` listings, the index word `if2` of `d0` counts as held only
-/// when another device holds it as its name or an altname. With no holder,
-/// the case the batch resolves by index, the check passes; a device's own
-/// name, a VLAN's lower device and a word another device does not hold
-/// pass as well. A line that opens with no index counts as holding the
-/// word, alone and beside the device's own line.
+/// The index word `if2` of `d0` counts as held only when another device
+/// holds it as its name or an altname. With no holder, the case the batch
+/// resolves by index, the check passes; the word as the device's own
+/// altname and a VLAN on the device pass as well. A VLAN named by the word
+/// holds it, whatever device it is stacked on. A text that is no listing
+/// is refused whole.
 #[test]
 fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2));
-    assert!(held_elsewhere(LISTING_NAMED, "if2", 2));
-    assert!(held_elsewhere(LISTING_ALTNAMED, "if2", 2));
-    assert!(!held_elsewhere(LISTING_ALTNAMED, "if2", 3));
-    assert!(!held_elsewhere(LISTING_NONE, "d0", 2));
-    assert!(held_elsewhere(LISTING_NONE, "d0.5", 2));
-    assert!(held_elsewhere(LISTING_ALTNAMED, "x9", 2));
-    assert!(held_elsewhere("garbage\n", "if2", 2));
-    // A line that opens with no index is refused beside the device's own line as well. The words
-    // behind a newline in a link's alias print as such a line, and the altnames of the alias's device
-    // then stand on it: here `d1` holds the alias `x`, a newline and `y`, and the altname `if2`.
-    assert!(held_elsewhere(
-        &format!("{LISTING_NONE}garbage\n"),
-        "if2",
-        2
-    ));
-    let aliased = LISTING_NONE.replace(
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\ny\\    altname if2\n",
+    let held = Some(listing::Refusal::Held { index: 2, by: 3 });
+    let named = listed_with(|_| Link::ether(3, "if2", "1e:bb:98:b2:34:31"));
+    let altnamed = listed_with(|d1| d1.altname("x9").altname("if2"));
+    let first = listed_with(|d1| d1.altname("if2").altname("x9"));
+    let mut own = listed_none();
+    own[1] = own[1].clone().altname("if2");
+    let mut own_name = listed_none();
+    own_name[1] = Link::ether(2, "if2", "1a:11:dc:da:69:8c");
+    let mut stacked = listed_none();
+    stacked[3] = Link::ether(4, "if2", "1a:11:dc:da:69:8c").on("d1");
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&named, 2),
+            refused_at(&altnamed, 2),
+            refused_at(&first, 2),
+            refused_at(&own, 2),
+            refused_at(&own_name, 2),
+            refused_at(&stacked, 2),
+        ],
+        [
+            None,
+            held.clone(),
+            held.clone(),
+            held.clone(),
+            None,
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 4 }),
+        ],
+        "(no holder, d1 named if2, d1 with the altnames x9 and if2, d1 with the altnames if2 and \
+         x9, d0 with its own altname if2, the device at 2 named if2, a VLAN named if2 on d1)"
     );
-    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
-    assert!(held_elsewhere(&aliased, "if2", 2));
+    assert!(matches!(
+        listing::arrays::<1>("garbage\n"),
+        Err(listing::Refusal::Form { at: 0, .. })
+    ));
+    // The words behind a newline in a link's alias are the alias's, and the altnames of the alias's
+    // device are read all the same: here `d1` holds the alias `x`, a newline and `y`, and the altname
+    // `if2`.
+    let aliased = listed_with(|d1| d1.alias("x\ny").altname("if2"));
+    assert_eq!(refused_at(&aliased, 2), held);
 }
 
-/// The index word counts only on a listing that leads exactly one line
-/// with the device's index. An empty listing, and one that lists no device
-/// there, show no device to name; a second line led by the index is what a
-/// newline in a link's alias prints, and the altnames of the alias's device
-/// then stand on that line: here `d1` holds the alias `x`, a newline and
-/// `2: y`, and the altname `if2`, which the line led by 2 would hide.
+/// The index word counts only on a listing with one device at the index.
+/// An empty listing, and one that lists no device there, show no device to
+/// name, and two devices at one index are refused. An alias whose words
+/// behind a newline spell a link line of the index is no second device,
+/// and hides no altname of its own device: here `d1` holds the alias `x`,
+/// a newline and `2: y`, and the altname `if2`.
 #[test]
-fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
-    let aliased = LISTING_NONE.replace(
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\n2: y\\    altname if2\n",
+fn an_index_word_counts_only_on_a_listing_with_one_device_at_the_index() {
+    let aliased = listed_with(|d1| d1.alias("x\n2: y").altname("if2"));
+    let doubled = listed_with(|_| Link::ether(2, "d1", "1e:bb:98:b2:34:31"));
+    // The words `altname if2` inside a link's alias name no altname, with a backslash ahead of them
+    // or without one.
+    let described = listed_with(|d1| d1.alias("backup altname if2"));
+    let escaped = listed_with(|d1| d1.alias("backup\\ altname if2"));
+    let plain = listed_with(|d1| d1.alias("x\n2: y"));
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&aliased, 2),
+            refused_at(&[], 2),
+            refused_at(&listed_none(), 9),
+            refused_at(&doubled, 2),
+            refused_at(&described, 2),
+            refused_at(&escaped, 2),
+            refused_at(&plain, 2),
+        ],
+        [
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 3 }),
+            Some(listing::Refusal::Absent(2)),
+            Some(listing::Refusal::Absent(9)),
+            Some(listing::Refusal::Twice(2)),
+            None,
+            None,
+            None,
+        ],
+        "(the control, an alias that spells a line of the index on a device with the altname, an \
+         empty listing, no device at the index, two devices at the index, an alias that holds the \
+         words of an altname, the same behind a backslash, an alias that spells a line of the index)"
     );
-    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
-    assert!(held_elsewhere(&aliased, "if2", 2));
-    assert!(held_elsewhere("", "if2", 2));
-    assert!(held_elsewhere(LISTING_NONE, "if9", 9));
-    assert!(held_elsewhere(
-        &LISTING_NONE.replace("3: d1:", "2: d1:"),
-        "if2",
-        2
-    ));
-    // The words `altname if2` inside a link's alias name no altname: `ip` prints an altname behind
-    // the backslash that ends a line of the link's listing.
-    let described = LISTING_ALTNAMED.replace(
-        "\\    altname x9\\    altname if2",
-        "\\    alias backup altname if2",
-    );
-    assert_ne!(
-        described, LISTING_ALTNAMED,
-        "premise: the alias stands on d1"
-    );
-    assert!(!held_elsewhere(&described, "if2", 2));
 }
 
-/// A word of the listing ends at ASCII whitespace alone, as `ip` ends it:
-/// the kernel admits a device name that holds U+2003, and a VLAN on such a
-/// device prints its name and its lower device as one word. Here the VLAN
-/// at index 4 is named `if2` on a lower device named `d`, U+2003 and `0`,
-/// so it holds the index word of the device at index 2. A split at every
-/// Unicode space would end the word at `if2@d`, which closes with no colon
-/// and names no device.
+/// A name of the listing is compared whole, whatever characters it holds:
+/// the kernel admits a device name that holds U+2003, and a VLAN named
+/// `if2` on a lower device named `d`, U+2003 and `0` holds the index word
+/// of the device at index 2. The lower device's name is no name of the
+/// VLAN, so a VLAN on a device named `if2` does not hold the word.
 #[test]
 fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_whitespace() {
-    let spaced = LISTING_NONE.replace("4: d0.5@d0:", "4: if2@d\u{2003}0:");
-    assert_ne!(spaced, LISTING_NONE, "premise: the VLAN is renamed");
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
-    assert!(held_elsewhere(&spaced, "if2", 2));
-    // The VLAN's own line holds the word for no other device.
-    assert!(!held_elsewhere(&spaced, "if2", 4));
+    let mut spaced = listed_none();
+    spaced[3] = Link::ether(4, "if2", "1a:11:dc:da:69:8c").on("d\u{2003}0");
+    let mut lower = listed_none();
+    lower[3] = Link::ether(4, "v0", "1a:11:dc:da:69:8c").on("if2");
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&spaced, 2),
+            refused_at(&spaced, 4),
+            refused_at(&lower, 2),
+        ],
+        [
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 4 }),
+            None,
+            None,
+        ],
+        "(the control, a VLAN named if2 on such a device, the VLAN's own index, a VLAN on a device \
+         named if2)"
+    );
 }
 
 /// `LISTING_ALIASED` uses the `ip -o link show` format.
@@ -6683,7 +7056,8 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
 
 /// A state in which no name follows a number of its attribute replays its
 /// routes through one batch: names alone, and numbers listed after every
-/// name. The restore is then four `ip` processes: the link listing, the
+/// name. The release is then five `ip` processes: the read of the tool's
+/// version, the link listing, the
 /// batch of the MTU, the link state and the addresses, the route read, and
 /// the batch of the routes.
 #[test]
@@ -6697,13 +7071,14 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [listing, state, read, replay] = &processes[..] else {
+        let [version, listing, state, read, replay] = &processes[..] else {
             panic!(
-                "the link listing, the batch ahead of the route read, the read and one batch of routes: \
-                 {processes:#?}"
+                "the tool's version, the link listing, the batch ahead of the route read, the read and \
+                 one batch of routes: {processes:#?}"
             );
         };
-        assert_eq!(listing[..], ["ip -o link show"]);
+        assert_eq!(version[..], [fake_links::VERSION]);
+        assert_eq!(listing[..], [fake_links::LINKS]);
         assert_eq!(read[..], ROUTE_READ);
         let routed = |batch: &[String]| {
             batch
@@ -7143,6 +7518,102 @@ fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     );
     assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
     assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+/// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
+/// kernel's driver, so a release clears the record with no bind ahead of it. The lines stand in the reverse of
+/// the writer's order, so these bytes are not the ones the decoded record encodes to.
+const EARLIER_RECORD: &str = "nvme.pci=1d0f:8061\n\
+    nvme.serial=vol0123456789abcdef0\n\
+    nvme.kind=ebs\n\
+    nvme.original_override=\n\
+    nvme.original_driver=nvme\n\
+    nvme.capacity=68719476736\n\
+    nvme.sector_size=512\n\
+    nvme.nsid=1\n\
+    nvme.bdf=0000:00:1f.0\n\
+    nvme.volume=vol-0123456789abcdef0\n\
+    wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:4C1D2E3F4A5B6C7D8E9F0A1\n\
+    wc.patch=wc-1\n\
+    wc.config_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+    wc.kernel=6.1.0-wc\n\
+    boot=6f2a9a1c-0000-4000-8000-000000000000\n\
+    instance=i-0123456789abcdef0\n\
+    format=4\n";
+/// The boot ID [`EARLIER_RECORD`] holds.
+const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000000";
+/// The SHA-256 of the 575 bytes of [`EARLIER_RECORD`], as `sha256sum` prints it for a file that holds them.
+const EARLIER_RECORD_SHA256: &str =
+    "55a598b99f3995ff88b86e0da04ac57858527cdd35d454042fbdb0f6e0e94a45";
+
+/// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock,
+/// and of no earlier and no later read. Another record stands under the record's name until the step that
+/// reads it under the lock, and a copy of that other record is renamed over the name once the locked read has
+/// pinned its file. So a release that reported the digest of a read ahead of that step, or of a second read
+/// by the name behind the pin, would return the other record's, and one that reported the digest of the
+/// decoded record written again would return that of other bytes than the file held.
+#[test]
+fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let path = mappings_path(&binder.state_dir);
+    let other = EARLIER_RECORD.replace(EARLIER_BOOT, LATER_BOOT);
+    let staged = fixture.root.join("staged-record");
+    fs::write(&path, &other).unwrap();
+    fs::write(&staged, &other).unwrap();
+    let (at, from) = (path.clone(), staged.clone());
+    let ahead = super::replay_control::ahead_of("readRecord", move || {
+        fs::write(&at, EARLIER_RECORD).unwrap();
+        let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
+        super::held_directory::PINNED.set(Some(renamed));
+    });
+    let released = binder.release_digested(&[]).0;
+    drop(ahead);
+    assert_eq!(
+        released.map_err(|error| format!("{error:?}")),
+        Ok((
+            Released::Cleared {
+                boot: EARLIER_BOOT.to_owned()
+            },
+            EARLIER_RECORD_SHA256.to_owned()
+        )),
+        "the release clears the record put in place ahead of its locked read and returns that record's digest"
+    );
+    assert!(
+        !staged.exists(),
+        "the other record took the name behind the locked read's pin"
+    );
+    assert!(!path.exists(), "the release removed its record");
+}
+
+/// The hardware release case holds two digests: the one of the read it selects its device from and the one
+/// its release returns. Where other bytes replace the record between such a read and the release's read under
+/// the owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns.
+/// The replacement is the bound record with its first line last: other bytes that decode to the same record.
+#[test]
+fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_sha256() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let path = mappings_path(&binder.state_dir);
+    let (_, selected) = Mappings::read_digested(&path).unwrap();
+    let bound = fs::read_to_string(&path).unwrap();
+    let (first, rest) = bound.split_once('\n').unwrap();
+    let replacement = format!("{rest}{first}\n");
+    let beside = fixture.root.join("replacement");
+    fs::write(&beside, &replacement).unwrap();
+    let (_, replaced) = Mappings::read_digested(&beside).unwrap();
+    let at = path.clone();
+    let ahead = super::replay_control::ahead_of("readRecord", move || {
+        fs::write(&at, replacement).unwrap();
+    });
+    let (outcome, released) = binder.release_digested(&[]).0.unwrap();
+    drop(ahead);
+    assert_ne!(
+        selected, released,
+        "the caller's read and the release decoded different bytes"
+    );
+    assert_eq!((outcome, released), (Released::Restored, replaced));
 }
 
 #[test]

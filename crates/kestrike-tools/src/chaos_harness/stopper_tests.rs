@@ -1,11 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::chaos_harness::tests::wait_gone;
+use crate::chaos_harness::tests::{
+    childless, occupied, occupied_in, up, uptime, vacated, wait_gone,
+};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -57,6 +59,181 @@ echo "$!" > "$PWD/sleeper"
 while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
+
+/// The background subshell inherits the command's SIGTERM disposition, so both ignore SIGTERM.
+const STRAYS: &str = r#"trap '' TERM
+(i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done) &
+: > "$PWD/ready"
+i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
+
+const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$PWD/term-ups"' TERM
+read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
+i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
+
+/// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
+const DEEP: &str = r#"name=$(printf '%0250d' 0)
+i=0
+while [ "$i" -lt 20 ]; do /usr/bin/mkdir "$name" && cd -P "$name" || exit 3; i=$((i+1)); done
+: > "$1"
+exec /usr/bin/sleep 30"#;
+
+#[test]
+fn a_stop_leaves_no_process_in_the_benchs_directory() {
+    let bench = Bench::new(STRAYS);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(60), Duration::from_millis(200));
+    let exit = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(bench.ready(), "the command and its member run");
+            assert!(
+                occupied(&bench.0.0),
+                "the scan finds the running command in the bench's directory"
+            );
+            interrupt.record(libc::SIGTERM);
+        });
+        bench.run(&mut stopper, "sweep")
+    });
+    assert_eq!(exit, Ok(Some(-9)));
+    assert!(childless(), "the stopper left the command unreaped");
+    assert_eq!(stopper.signal(), Some(libc::SIGTERM));
+    assert!(
+        vacated(&bench.0.0),
+        "a process of the command's group runs on in the bench's directory"
+    );
+}
+
+#[test]
+fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_to_a_stand_in_whose_trap_stands() {
+    let bench = Bench::new(STAMPED);
+    let mut command = Command::new(bench.path("campaign"));
+    command.current_dir(&bench.0.0).stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut command = started(command, &Vec::new(), true).expect("the start");
+    let stood = bench.ready();
+    let wait = Duration::from_secs(1);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(1), wait);
+    let armed = up();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    stopper.deadline = Some(deadline);
+    let exit = stopper.followed(&mut command);
+    if exit.is_err() {
+        ended(&command, Reach::Group).expect("the command is killed and reaped");
+    }
+    assert!(stood, "the stand-in's trap stands");
+    assert_eq!(exit.map_err(|error| error.to_string()), Ok(-9));
+    assert!(childless(), "the stopper left the command unreaped");
+    assert!(stopper.deadline_fired() && stopper.signal().is_none());
+    let stamp = |name: &str| {
+        let file = bench.file(name);
+        let stamp = file.strip_suffix('\n').and_then(uptime);
+        stamp.unwrap_or_else(|| panic!("{name} holds {file:?}, which is no one uptime"))
+    };
+    let (ready, term) = (stamp("ready"), stamp("term-ups"));
+    assert!(
+        ready < term,
+        "the trap stood {ready:?} into the kernel's uptime, and SIGTERM came at {term:?}"
+    );
+    let sent = stopper
+        .kill_at
+        .and_then(|kill_at| kill_at.checked_sub(wait));
+    assert!(
+        sent.is_some_and(|sent| sent >= deadline),
+        "the first SIGTERM was due ahead of the deadline"
+    );
+    let waited = term.checked_sub(armed);
+    assert!(
+        waited.is_some_and(|waited| waited >= Duration::from_secs(1)),
+        "SIGTERM came {waited:?} of the kernel's uptime behind the deadline's start, under a \
+         deadline of 1 s"
+    );
+}
+
+#[test]
+fn childless_reads_a_running_command_and_an_unreaped_one_as_a_child() {
+    let command = sleeping("30");
+    let running = childless();
+    let sent = signalled(&command, libc::SIGKILL, Reach::Child);
+    let unreaped = wait_gone(&command.child.id().to_string()).then(childless);
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert_eq!(sent.ok(), Some(true));
+    assert!(!running, "a running command reads as no child");
+    assert_eq!(
+        unreaped,
+        Some(false),
+        "an ended command that stands unreaped reads as no child"
+    );
+    assert!(childless(), "a reaped command reads as a child");
+}
+
+#[test]
+fn the_scan_finds_a_command_by_its_working_directory_and_passes_over_a_path_too_long_to_read() {
+    let place = Scratch::new("chaos-harness-scan");
+    assert!(!occupied(&place.0), "a new directory holds no process");
+    let deep = Bench::new(DEEP);
+    let mut below = Command::new(deep.path("campaign"));
+    below.arg(deep.path("ready")).current_dir(&deep.0.0);
+    below.stdin(Stdio::null());
+    let below = started(below, &Vec::new(), true).expect("the start");
+    let stood = deep.ready();
+    let link = format!("/proc/{}/cwd", below.child.id());
+    let unread = fs::read_link(link).map_err(|error| error.raw_os_error());
+    let passed = stood.then(|| occupied(&place.0));
+    let mut inside = Command::new("/usr/bin/sleep");
+    inside.arg("30").current_dir(&place.0);
+    inside.stdin(Stdio::null());
+    let inside = started(inside, &Vec::new(), true).expect("the start");
+    let found = occupied(&place.0);
+    ended(&inside, Reach::Group).expect("the command is killed and reaped");
+    let left = occupied(&place.0);
+    ended(&below, Reach::Group).expect("the command is killed and reaped");
+    assert!(stood, "the command stands below its nested directories");
+    assert_eq!(
+        unread,
+        Err(Some(libc::ENAMETOOLONG)),
+        "the kernel refuses the text of the command's working directory"
+    );
+    assert_eq!(passed, Some(false), "the scan passes over that command");
+    assert!(
+        found,
+        "the scan finds the command in the directory, beside the one it passes over"
+    );
+    assert!(!left, "the scan finds no process behind the reap");
+}
+
+#[test]
+fn the_scan_follows_a_link_only_where_its_text_names_the_directory() {
+    use std::os::unix::fs::symlink;
+    let place = Scratch::new("chaos-harness-scan");
+    let table = Scratch::new("chaos-harness-table");
+    let entry = |id: &str, target: &Path| {
+        fs::create_dir(table.0.join(id)).expect("the entry's directory");
+        symlink(target, table.0.join(id).join("cwd")).expect("the entry's link");
+    };
+    let alias = table.0.join("alias");
+    symlink(&place.0, &alias).expect("a second name of the directory");
+    entry("6", &alias);
+    entry("7", Path::new("cwd"));
+    entry("self", &place.0);
+    let looped = fs::metadata(table.0.join("7").join("cwd")).map_err(|error| error.raw_os_error());
+    assert_eq!(
+        looped.map(drop),
+        Err(Some(libc::ELOOP)),
+        "a link that names itself cannot be followed"
+    );
+    assert!(
+        !occupied_in(&table.0, &place.0),
+        "the scan counts a link whose text is another name, or reads an entry with no number"
+    );
+    entry(
+        "8",
+        &fs::canonicalize(&place.0).expect("the directory's path"),
+    );
+    assert!(
+        occupied_in(&table.0, &place.0),
+        "the scan finds the link whose text names the directory"
+    );
+}
 
 #[test]
 fn a_command_runs_in_its_own_session_with_the_given_variables_and_its_output_in_new_files() {
@@ -249,6 +426,27 @@ fn a_kept_status_reads_as_exit_0_and_a_stop_as_its_negated_signal() {
     command.kept.set(true);
     assert_eq!(statuses.map(|status| command.exit(status)), [0, 0, -19]);
     ended(&command, Reach::Group).expect("the command is killed and reaped");
+}
+
+#[test]
+fn the_first_sigterm_sets_sigkill_one_stop_wait_ahead_and_a_later_sigterm_keeps_that_instant() {
+    let wait = Duration::from_millis(1200);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(3600), wait);
+    let command = sleeping("30");
+    let before = Instant::now();
+    let first = stopper.terminate(&command);
+    let (after, set) = (Instant::now(), stopper.kill_at);
+    let second = stopper.terminate(&command);
+    let kept = stopper.kill_at;
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    let set = set.expect("the first SIGTERM sets the instant of SIGKILL");
+    assert!(
+        set >= before + wait && set <= after + wait,
+        "SIGKILL is due {wait:?} behind the first SIGTERM"
+    );
+    assert_eq!(kept, Some(set), "a later SIGTERM keeps that instant");
 }
 
 /// Under an ignored SIGCHLD the frozen script's `Stopper.run` reads exit 0 for a command its

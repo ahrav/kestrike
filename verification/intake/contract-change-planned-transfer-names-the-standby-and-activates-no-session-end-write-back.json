@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-transfer-names-the-standby-and-activates-no-session-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. The transfer moves the shard record's version, so the end of its target's attach whose volume write commits between the transfer's two requests returns Conflict, where it returned a witness that reported the target named.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-transfer-names-the-standby-and-activates-no-session",
+    "reason": "The invariant states the change in \"does not stop the transfer: the end returns Conflict\". host::duties::transfer_tests::an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_a_third_host_takes_over asserts the Conflict and the record that names the ended target. host::duties::transfer_tests::an_end_s_write_back_ahead_of_the_transfer_s_write_refuses_it_and_the_owner_restarts_once commits a write-back over the ended entry ahead of the transfer's write and finds that write refused."
+  }
+}

@@ -14,6 +14,8 @@
 //! fifth step is not checked. Each step is a symbolic admission, by a symbolic peer
 //! under a symbolic wire-slot cap of 0 through 2 and a symbolic operation,
 //! or the release of a symbolic choice among the handles admitted so far.
+//! Each history starts from a symbolic set of refusal marks on both peers'
+//! wire slots.
 
 #[cfg(kani)]
 mod verification {
@@ -59,7 +61,10 @@ mod verification {
     /// refused `Generations` exactly when the board has issued its last
     /// generation, whatever the wire slots and the table hold; an admission
     /// that succeeds carries the board's next generation and advances it by
-    /// one.
+    /// one. Against a model of each peer's held and marked wire slots, an
+    /// admission takes the lowest free unmarked slot below its cap, else the
+    /// lowest free marked one, and a `Requests(Peer)` refusal finds every
+    /// slot below the cap held.
     #[kani::proof]
     #[kani::unwind(5)]
     fn a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first() {
@@ -71,16 +76,46 @@ mod verification {
             ClientNamespace::<Record>::new(RequestTable::new(2, 2, 2), &releases, &mut budget)
                 .unwrap();
         let mut handles = [RequestId::from_wire(0); STEPS];
+        let mut places = [(0, 0); STEPS];
         let mut count = 0;
+        let (mut held, mut marked) = ([[false; 2]; 2], [[false; 2]; 2]);
+        for row in 0..2u16 {
+            for slot in 0..2u16 {
+                if kani::any() {
+                    requests.mark_refused(PeerId(row), u64::from(slot) << 48);
+                    marked[usize::from(row)][usize::from(slot)] = true;
+                }
+            }
+        }
         let (mut exhausted, mut by_table, mut by_slots) = (false, false, false);
+        let (mut passed, mut retaken, mut again) = (false, false, false);
+        let mut lifted = [[false; 2]; 2];
         for _ in 0..STEPS {
             if kani::any() {
                 let pick: usize = kani::any();
                 kani::assume(pick < count);
-                requests.release(handles[pick]);
+                if requests.release(handles[pick]) {
+                    let (row, slot): (usize, usize) = places[pick];
+                    held[row][slot] = false;
+                }
                 continue;
             }
             let peer = PeerId(u16::from(kani::any::<bool>()));
+            let row = usize::from(peer.0);
+            if kani::any() {
+                let slot: u16 = kani::any();
+                requests.mark_refused(peer, u64::from(slot) << 48);
+                if slot < 2 {
+                    marked[row][usize::from(slot)] = true;
+                    lifted[row][usize::from(slot)] = false;
+                }
+                continue;
+            }
+            if kani::any() {
+                requests.forget_refused();
+                marked = [[false; 2]; 2];
+                continue;
+            }
             let cap: u32 = kani::any();
             kani::assume(cap <= 2);
             let operation = if kani::any() {
@@ -110,6 +145,30 @@ mod verification {
                         releases.next_generation() == (generation < last).then_some(generation + 1),
                         "an admission advances the board by one"
                     );
+                    let slot = usize::from(RequestId::from_wire(wire).slot());
+                    let free = |at: usize| (at as u32) < cap && !held[row][at];
+                    assert!(
+                        slot < 2 && free(slot),
+                        "an admission takes a free wire slot below its cap"
+                    );
+                    let other = 1 - slot;
+                    assert!(
+                        !(marked[row][slot] && free(other) && !marked[row][other]),
+                        "an admission takes a marked slot only when every free slot below its cap is marked"
+                    );
+                    assert!(
+                        !(free(other) && other < slot && marked[row][other] == marked[row][slot]),
+                        "an admission takes the lower of two free slots that are both marked or both unmarked"
+                    );
+                    passed |= free(other) && other < slot;
+                    retaken |= marked[row][slot];
+                    again |= lifted[row][slot] && free(other) && marked[row][other];
+                    held[row][slot] = true;
+                    if marked[row][slot] {
+                        lifted[row][other] = marked[row][other];
+                        marked[row] = [false; 2];
+                    }
+                    places[count] = (row, slot);
                     handles[count] = id;
                     count += 1;
                 }
@@ -125,6 +184,11 @@ mod verification {
                     exhausted |= refusal == IdentityPressure::Generations && census.live() > 0;
                     by_table |= refusal == IdentityPressure::Requests(RequestPressure::Table);
                     by_slots |= refusal == IdentityPressure::Requests(RequestPressure::Peer);
+                    assert!(
+                        refusal != IdentityPressure::Requests(RequestPressure::Peer)
+                            || !(0..2).any(|at| (at as u32) < cap && !held[row][at]),
+                        "a wire-slot refusal finds every slot below the cap held"
+                    );
                 }
             }
         }
@@ -132,5 +196,11 @@ mod verification {
         kani::cover!(exhausted, "an exhausted board beside a live request");
         kani::cover!(by_table, "a table refusal");
         kani::cover!(by_slots, "a wire-slot refusal");
+        kani::cover!(passed, "an admission that passed over a marked free slot");
+        kani::cover!(retaken, "an admission that took a marked slot");
+        kani::cover!(
+            again,
+            "an admission past a marked free slot, on a slot whose mark an admission on that other slot cleared"
+        );
     }
 }

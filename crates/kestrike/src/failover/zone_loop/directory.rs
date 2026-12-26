@@ -163,6 +163,12 @@ pub enum SuccessionRefusal {
     Rezoned(Host),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    Repeats,
+    Succeeds,
+}
+
 impl DerivedKey {
     fn bytes(&self) -> [u8; 32] {
         match self {
@@ -558,13 +564,12 @@ impl<P> Directory<P> {
             .filter(|entry| entry.placement.zone == self.zone)
     }
 
-    /// Peers include retired hosts and follow ascending host order within the directory's zone.
     pub fn peers(&self) -> Vec<Peer> {
         let peer = |entry: &HostEntry| Peer {
             host: entry.host,
             instance: entry.instance,
         };
-        self.zone_hosts().map(peer).collect()
+        self.hosts.iter().map(peer).collect()
     }
 
     /// The most hosts of the directory's zone, retired hosts left out, that share one placement partition.
@@ -602,6 +607,13 @@ impl Directory<ReconcilerProjection> {
                 keys.same_report_key(&held.keys, entry.host)
                     && keys.same_request_key(&held.keys, entry.host)
             })
+    }
+
+    pub fn follows(&self, held: &Self) -> Result<Follows, SuccessionRefusal> {
+        if self.repeats(held) {
+            return Ok(Follows::Repeats);
+        }
+        self.succeeds(held).map(|()| Follows::Succeeds)
     }
 
     pub fn rekeyed(&self, prior: &Self) -> Vec<Host> {

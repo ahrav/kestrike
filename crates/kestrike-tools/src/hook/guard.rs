@@ -1,7 +1,8 @@
 //! The chaos record guard: the entries of a tip's chaos tree, the records pushed commits add or change, and
-//! the read of each record for what may be an AWS account number.
+//! the read of each record for what may be an AWS account number and of each new record for a value of the
+//! host that made it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
@@ -104,16 +105,42 @@ pub(super) fn tip_records(
     Ok((failures, records))
 }
 
+/// What [`pushed_records`] reads of the pushed commits.
+pub(super) struct Pushed {
+    pub(super) failures: Vec<String>,
+    pub(super) records: Vec<Record>,
+    /// The blob of each new record, one that no parent of its commit holds at that path. A record a
+    /// merge takes from one of its parents is not new.
+    pub(super) new: HashSet<String>,
+}
+
+/// `parents` counts the parents of each of `commits`.
+fn parents(reads: Reads<'_>, commits: &[Text]) -> Result<HashMap<Text, usize>, Failure> {
+    if commits.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut args = ["rev-list", "--no-walk", "--parents"]
+        .map(OsString::from)
+        .to_vec();
+    args.extend(commits.iter().map(argument));
+    let listed = git(reads, &args)?;
+    let counted = |line: &str| {
+        let mut ids = crate::text::words(line);
+        Some((Text::from(ids.next()?), ids.count()))
+    };
+    Ok(listed.lines().filter_map(counted).collect())
+}
+
 /// `pushed_records` returns the failures of the chaos records that `commits` add or change, and those
 /// records. Each merge's change against each of its parents counts, and a root commit adds each record it
 /// holds. A record that a commit deletes is skipped, and a commit that makes a record path a link or a
 /// submodule fails: Git sends that entry with the commit, and it is no JSON record to read.
-pub(super) fn pushed_records(
-    reads: Reads<'_>,
-    commits: &[Text],
-) -> Result<(Vec<String>, Vec<Record>), Failure> {
+pub(super) fn pushed_records(reads: Reads<'_>, commits: &[Text]) -> Result<Pushed, Failure> {
     let (mut failures, mut records) = (Vec::new(), Vec::new());
+    let mut new = HashSet::new();
+    let parents = parents(reads, commits)?;
     for commit in commits {
+        let mut differing: HashMap<&str, usize> = HashMap::new();
         let mut args: Vec<OsString> = [
             "diff-tree",
             "-r",
@@ -139,6 +166,14 @@ pub(super) fn pushed_records(
                 continue;
             }
             if REGULAR.contains(mode) {
+                let differing = differing.entry(path).or_default();
+                *differing += 1;
+                if parents
+                    .get(commit)
+                    .is_none_or(|parents| *differing >= *parents)
+                {
+                    new.insert((*oid).to_owned());
+                }
                 records.push(Record {
                     commit: commit.clone(),
                     path: path.to_owned(),
@@ -153,7 +188,11 @@ pub(super) fn pushed_records(
             }
         }
     }
-    Ok((failures, records))
+    Ok(Pushed {
+        failures,
+        records,
+        new,
+    })
 }
 
 /// `account_numbers` returns a failure for each of `records` that holds what may be an AWS account number,
@@ -169,12 +208,17 @@ pub fn account_numbers(environ: &Environ, records: &[Record]) -> Result<Vec<Stri
         environ,
         probe: unprobed,
     };
-    read_accounts(reads, records)
+    read_records(reads, records, &HashSet::new())
 }
 
-/// `read_accounts` is [`account_numbers`] with the batch read made through `reads`, whose probe runs once
-/// it returns.
-pub(super) fn read_accounts(reads: Reads<'_>, records: &[Record]) -> Result<Vec<String>, Failure> {
+/// `read_records` is [`account_numbers`] with the batch read made through `reads`, whose probe runs once
+/// it returns. It also returns a failure for each record whose blob `new` names and that holds a value of
+/// the host by [`host_value`].
+pub(super) fn read_records(
+    reads: Reads<'_>,
+    records: &[Record],
+    new: &HashSet<String>,
+) -> Result<Vec<String>, Failure> {
     let mut seen = HashSet::new();
     let unique: Vec<&Record> = records
         .iter()
@@ -192,7 +236,13 @@ pub(super) fn read_accounts(reads: Reads<'_>, records: &[Record]) -> Result<Vec<
             failures.push(format!("{at} is a chaos record Git could not read"));
             continue;
         };
-        match record_values(&String::from_utf8_lossy(&bytes)) {
+        let text = String::from_utf8_lossy(&bytes);
+        if new.contains(&record.oid) && host_value(&text) {
+            failures.push(format!(
+                "{at} holds what may be an absolute path or a user's number"
+            ));
+        }
+        match record_values(&text) {
             None => failures.push(format!("{at} is a chaos record that is not JSON")),
             Some(values) if values.iter().any(account_number) => {
                 failures.push(format!("{at} holds what may be an AWS account number"));
@@ -222,6 +272,55 @@ pub fn record_values(text: &str) -> Option<Vec<Text>> {
         }
     }
     Some(found)
+}
+
+/// A text that starts with `/` is an absolute path. Inside a text one opens at a `/` behind a space, a
+/// quote, an opening bracket or another mark that ends a word, with any character but a space behind its
+/// slashes. Behind `:` two slashes open the host of a URL, and any other count opens a path. A user's
+/// number is digits behind `user`, `uid` or `gid` and one of `-`, `@` and `=`.
+static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r#"\A/|[\s"'`=,;|&(\[{]/+[^\s/]|:(?:/|/{3,})[^\s/]|(?i:\b(?:user|e?[ug]id)[-@=][0-9])"#,
+    )
+});
+
+/// The keys whose number is a user's.
+const USER_KEYS: [&str; 5] = ["uid", "euid", "gid", "egid", "user"];
+
+/// `host_value` holds when a key or a string of the JSON document `text`, at any depth, holds a match of
+/// [`HOST_VALUE`], or a key of [`USER_KEYS`] names an integer or a decimal string. It is false for a text
+/// that is no JSON document.
+pub fn host_value(text: &str) -> bool {
+    let mut pending: Vec<Value> = parse_members(text).into_iter().collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => {
+                let user = |key: &Text| USER_KEYS.iter().any(|name| *key == *name);
+                let numbered = |pair: &[Value]| {
+                    matches!(pair, [Value::String(key), Value::Integer(_)]
+                        if user(key))
+                };
+                // An object reads as its keys and values in turn, so a key stands at each even place, and
+                // a string behind a value is the next key.
+                let spelled = |pair: &[Value; 2]| {
+                    matches!(pair, [Value::String(key), Value::String(value)]
+                        if user(key) && decimal(value))
+                };
+                if items.windows(2).any(numbered) || items.as_chunks().0.iter().any(spelled) {
+                    return true;
+                }
+                pending.extend(items);
+            }
+            Value::String(text) if HOST_VALUE.is_match(&text.to_string()) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn decimal(value: &Text) -> bool {
+    let digits = value.strip();
+    !digits.is_empty() && digits.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
 /// `account_number` holds when `value` holds 12 ASCII digits with no ASCII letter or digit beside them, so a

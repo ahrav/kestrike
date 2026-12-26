@@ -1,0 +1,589 @@
+//! The host's route-step lock ([`RouteStepLock`]) in a release and in a
+//! failed bind's rollback: its place among the locks a replay holds, and
+//! its wait.
+//!
+//! ROUTE-STEP: a replay of the ENI's network state takes the lock last,
+//! behind its owner lock and the ENI's device lock, holds it from ahead of
+//! its route read to behind its last route command, and acquires no lock
+//! under it. A replay that cannot take it runs no route read. A second
+//! holder waits and goes on once the first lets go. An entry that is a
+//! second name of another file is refused ahead of the wait.
+//! A failed acquisition ends the release's restore under any device name.
+//! The system kernel's `run_holding` starts a program that holds the
+//! locked file open.
+//!
+//! The cases probe each regular file of the fixture's state directory and
+//! device lock directory for a lock, so a lock the replay held on any
+//! entry of either would show, and read the second holder's request as
+//! waiting in `/proc/locks` ([`lock_requests`]). The watched replays run
+//! over a record whose routes take two `ip` processes, and the lock's
+//! entry is renamed at their route read: the file the replay locked ahead
+//! of that read is the one held at its last route command.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::MetadataExt;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::binder::{BindError, Binder, mappings_path};
+use super::binder_tests::{bind_eni, new_binder};
+use super::fixture::{
+    Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
+};
+use super::host::{Kernel, SysfsKernel};
+use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
+use crate::exact_child;
+
+/// The listing of the ENI's addresses that a bind's capture reads.
+const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+/// The listing of the ENI's routes that a bind's capture reads.
+const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
+/// The routes of the watched replays' record, in listing order: the prefix
+/// route of each of the ENI's two addresses, and between them a link route
+/// under a protocol number. One `ip` process keeps the number it parsed
+/// for the next `proto kernel`, so the replay gives the third route an `ip`
+/// process of its own: its route commands run in two batches.
+const ROUTES: [&str; 3] = [
+    "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003",
+    "10.0.2.0/24 proto 250 scope link",
+    "10.0.3.0/24 proto kernel scope link src 10.0.3.5",
+];
+/// The first command of a watched replay's first route batch.
+const FIRST_ROUTE: &str =
+    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6";
+/// The second command of a watched replay's first route batch.
+const NUMBERED_ROUTE: &str = "ip route replace 10.0.2.0/24 proto 250 scope link dev if6";
+/// The one command of a watched replay's second route batch: its last
+/// route command.
+const LAST_ROUTE: &str =
+    "ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6";
+/// The last command of the address batch a watched replay runs ahead of
+/// the route-step lock.
+const LAST_ADDRESS: &str = "ip addr replace 10.0.3.5/24 brd 10.0.3.255 dev if6";
+/// The last command of the address batch a replay of the fixture's own
+/// record, of one address, runs ahead of the route-step lock.
+const LONE_ADDRESS: &str = "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6";
+/// The name a watched replay's route read gives the lock's entry.
+const RENAMED: &str = "route-step.lock.renamed";
+/// The bound of the second holder's wait and of the wait for it. Both end
+/// at once in a run that goes as the case states.
+const HELD: Duration = Duration::from_secs(60);
+/// The bound of the wait for the answer to a request on an entry of two
+/// names. The answer comes at once where the entry is refused.
+const ALIASED: Duration = Duration::from_secs(10);
+/// The bound of a wait that the case of the wait's end lets run out.
+const SHORT: Duration = Duration::from_millis(200);
+/// The deadline of the case that runs in a process of its own.
+const ALONE: Duration = Duration::from_secs(60);
+
+/// The regular files of the fixture's state directory and device lock
+/// directory that hold a lock, each as its directory and its name, sorted.
+/// A file holds one where a second open file of it is refused the lock.
+fn locked(fixture: &Fixture) -> Vec<String> {
+    let mut locked = Vec::new();
+    let dirs = [
+        (STATE, fixture.state_dir()),
+        (DEVICE_LOCKS, fixture.device_locks()),
+    ];
+    for (of, dir) in dirs {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let refused =
+                |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && fs::File::open(entry.path()).is_ok_and(refused)
+            {
+                let name = entry.file_name().into_string();
+                locked.extend(name.map(|name| format!("{of}: {name}")));
+            }
+        }
+    }
+    locked.sort();
+    locked
+}
+
+/// What [`locked`] calls the fixture's state directory.
+const STATE: &str = "the state directory";
+/// What [`locked`] calls the fixture's device lock directory.
+const DEVICE_LOCKS: &str = "the device lock directory";
+
+/// Scripts the fixture's kernel so that a bind of the ENI records two
+/// addresses and the routes [`ROUTES`], whose replay takes two route
+/// batches.
+fn two_route_batches(binder: &Binder<FakeKernel>) {
+    let second = "3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(SHOW_ADDR.into(), Some(format!("{ENS6_ADDRESS}{second}")));
+    outputs.insert(SHOW_ROUTE.into(), Some(ROUTES.join("\n") + "\n"));
+}
+
+/// Runs `replay` on a binder of a fresh fixture, whose ENI holds two
+/// addresses and the routes [`ROUTES`], and returns its answer with the
+/// fixture's locked entries at four instants: at the last address command,
+/// ahead of the route-step lock's acquisition; at the first listing of the
+/// route read; at the last route command, the one command of the second
+/// route batch; and behind the replay's return. At the route read it gives
+/// the lock's entry the name [`RENAMED`]: a replay that let its lock go
+/// behind the read and took the lock again would hold a new entry at its
+/// last route command, and the renamed file would be free.
+///
+/// Each hook holds the binder weakly, so a replay that ends ahead of a
+/// hook leaves no cycle that keeps the fixture.
+///
+/// # Panics
+///
+/// Where no entry stands at the lock's name at the route read, where the
+/// replay passed another count of the three hooks than each once, and
+/// where its route commands ran in one `ip` process.
+fn watched<T>(replay: impl FnOnce(&Binder<FakeKernel>) -> T) -> (T, [Vec<String>; 4]) {
+    let fixture = Rc::new(Fixture::new(4096));
+    let binder = Rc::new(new_binder(&fixture));
+    two_route_batches(&binder);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let look = {
+        let (fixture, seen) = (Rc::clone(&fixture), Rc::clone(&seen));
+        move || seen.borrow_mut().push(locked(&fixture))
+    };
+    let arm = {
+        let binder = Rc::downgrade(&binder);
+        move |line: &str, action: Action| {
+            if let Some(binder) = binder.upgrade() {
+                let armed = (line.to_owned(), action);
+                binder.kernel.during_run.replace(Some(armed));
+            }
+        }
+    };
+    let entry = fixture.device_locks().join(ROUTE_STEP_LOCK);
+    let at_the_read = {
+        let (look, arm) = (look.clone(), arm.clone());
+        move || {
+            look();
+            fs::rename(&entry, entry.with_file_name(RENAMED))
+                .expect("premise: the lock's entry stands at the route read");
+            arm(LAST_ROUTE, Box::new(look));
+        }
+    };
+    let at_the_address = {
+        let arm = arm.clone();
+        move || {
+            look();
+            arm(ROUTE_READ[0], Box::new(at_the_read));
+        }
+    };
+    arm(LAST_ADDRESS, Box::new(at_the_address));
+    let answer = replay(&binder);
+    let mut seen = seen.take();
+    seen.push(locked(&fixture));
+    let instants = <[Vec<String>; 4]>::try_from(seen).unwrap_or_else(|seen| {
+        panic!("premise: the replay passed each of its three instants once: {seen:?}")
+    });
+    let runs = binder.kernel.runs.borrow();
+    let starts = binder.kernel.processes.borrow();
+    let process_of = |line: &str| {
+        let at = runs.iter().rposition(|run| run == line)?;
+        starts.iter().rposition(|start| *start <= at)
+    };
+    let batches = (process_of(FIRST_ROUTE), process_of(LAST_ROUTE));
+    assert!(
+        matches!(batches, (Some(first), Some(last)) if first < last),
+        "premise: the replay's route commands ran in two `ip` processes: {batches:?} of {runs:?}"
+    );
+    (answer, instants)
+}
+
+/// What the fixture's locked entries read at the four instants of
+/// [`watched`] where the route-step lock is taken last and nothing under
+/// it: the owner lock in the state directory and the ENI's device lock in
+/// the device lock directory ahead of it; those two and the route-step
+/// lock, an entry of the device lock directory, at the route read; the
+/// same two and the file that read renamed at the last route command; and
+/// none behind the return.
+fn taken_last() -> [Vec<String>; 4] {
+    let of = |dir: &str, name: &str| format!("{dir}: {name}");
+    let device = of(DEVICE_LOCKS, &format!("{ENI_BDF}.lock"));
+    let owner = of(STATE, LOCK_NAME);
+    let ahead = vec![device.clone(), owner.clone()];
+    let at_the_read = vec![
+        device.clone(),
+        of(DEVICE_LOCKS, ROUTE_STEP_LOCK),
+        owner.clone(),
+    ];
+    let at_the_last_route = vec![device, of(DEVICE_LOCKS, RENAMED), owner];
+    [ahead, at_the_read, at_the_last_route, Vec::new()]
+}
+
+/// A release takes the route-step lock with its owner lock and the ENI's
+/// device lock held, holds the three from its route read to the last
+/// command of its second route batch with no other entry locked, and holds
+/// none once it returned.
+#[test]
+fn a_release_takes_the_route_step_lock_behind_its_other_locks_and_no_lock_under_it() {
+    let (released, instants) = watched(|binder| {
+        bind_eni(binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+        binder.release(&[]).map_err(|error| format!("{error:?}"))
+    });
+    assert_eq!(
+        (released, instants),
+        (Ok(()), taken_last()),
+        "(the release's answer, the locked entries ahead of the route-step lock, at the route read, at the \
+         last route command and behind the release)"
+    );
+}
+
+/// A failed bind's rollback restores the ENI through the function a
+/// release restores it through: its replay holds the route-step lock at
+/// the same instants, behind the bind's owner lock and the ENI's device
+/// lock. The bind's write of the ENI to `vfio-pci` fails behind the ENI's
+/// unbind from `ena`.
+#[test]
+fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
+    let (failed, instants) = watched(|binder| {
+        binder.kernel.fail.replace(Some("vfio-pci/bind"));
+        let answer = bind_eni(binder, None, &FakeMetadata::new());
+        matches!(answer, Err(BindError::Step { step: "bind", .. }))
+    });
+    assert_eq!(
+        (failed, instants),
+        (true, taken_last()),
+        "(the bind fails at its driver step, the locked entries ahead of the route-step lock, at the route \
+         read, at the last route command and behind the bind)"
+    );
+}
+
+/// A release that cannot take the route-step lock fails its `network` step
+/// behind the addresses: it makes no route read, runs no route command and
+/// leaves the record as it stood, byte for byte, and its line names the
+/// lock and its directory ahead of the error. A directory stands at the
+/// lock's entry, which no acquisition opens: the entry's type is read on
+/// a pin, and an entry that is no regular file is refused with
+/// `PermissionDenied`.
+#[test]
+fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_of_the_route_read() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let entry =
+        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let recorded = || fs::read(mappings_path(&fixture.state_dir())).ok();
+    let bound = recorded();
+    binder.kernel.runs.borrow_mut().clear();
+    let answer = binder.release(&[]);
+    let runs = binder.kernel.runs.borrow();
+    let failed = matches!(
+        &answer,
+        Err(BindError::Step {
+            step: "network",
+            error: Some(_),
+            ..
+        })
+    );
+    let named = format!(
+        "network failed: the route-step lock in {}: {}; device now ",
+        fixture.device_locks().display(),
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    );
+    let line = answer.as_ref().map_err(ToString::to_string);
+    assert_eq!(
+        (
+            entry,
+            failed,
+            line.is_err_and(|line| line.starts_with(&named)),
+            bound.is_some() && recorded() == bound,
+            runs.last().map(String::as_str),
+            runs.iter().any(|run| run == ROUTE_READ[0]),
+        ),
+        (Ok(()), true, true, true, Some(LONE_ADDRESS), false),
+        "(the directory made at the lock's entry, the release fails at its network step, its line names the \
+         lock and its directory ahead of the refusal, the record's bytes as the bind left them, the \
+         last command run, a route read among the commands): {answer:?} behind {runs:?}"
+    );
+}
+
+/// The rename tests whether a route-step lock failure triggers a restore
+/// retry under `eth0`. A second address batch or a retry wait exposes that
+/// retry.
+#[test]
+fn a_failed_route_step_acquisition_ends_the_restore_under_a_new_device_name() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let entry =
+        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let net = fixture.root.join("sys/class/net");
+    let (named, renamed) = (net.join("ens6"), net.join("eth0"));
+    let rename = {
+        let renamed = renamed.clone();
+        move || fs::rename(&named, &renamed).expect("premise: the ENI's device takes a new name")
+    };
+    (binder.kernel.during_run).replace(Some((LONE_ADDRESS.to_owned(), Box::new(rename))));
+    let recorded = || fs::read(mappings_path(&fixture.state_dir())).ok();
+    let bound = recorded();
+    binder.kernel.runs.borrow_mut().clear();
+    let started = binder.kernel.now();
+    let answer = binder.release(&[]);
+    let waited = binder.kernel.now() - started;
+    let runs = binder.kernel.runs.borrow();
+    let batches = runs.iter().filter(|run| *run == LONE_ADDRESS).count();
+    let named = format!(
+        "network failed: the route-step lock in {}: ",
+        fixture.device_locks().display()
+    );
+    let line = answer.as_ref().map_err(ToString::to_string);
+    assert_eq!(
+        (
+            entry,
+            renamed.exists(),
+            line.is_err_and(|line| line.starts_with(&named)),
+            batches,
+            waited,
+            bound.is_some() && recorded() == bound,
+        ),
+        (Ok(()), true, true, 1, Duration::ZERO, true),
+        "(the directory made at the lock's entry, the device under its new name, the release's line names \
+         the lock and its directory, the address batches run, the intervals waited, the record's bytes as \
+         the bind left them): {answer:?} behind {runs:?}"
+    );
+}
+
+/// A second holder's acquisition waits while the first holds the lock, and
+/// returns the lock once the first lets go. The case reads the second
+/// request as waiting in `/proc/locks` before it looks for an answer, so
+/// an acquisition that refused at once, or that took the lock beside its
+/// holder, shows as an answer ahead of the wait. The second holder's
+/// thread is joined only where its answer came, so an acquisition that
+/// never returns reaches the case's judgment.
+#[test]
+fn a_second_holder_of_the_route_step_lock_waits_and_goes_on_once_the_first_ends() {
+    let fixture = Fixture::new(4096);
+    let locks = fixture.device_locks();
+    let first = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+    let (answer, answered) = mpsc::channel();
+    let second = {
+        let locks = locks.clone();
+        thread::spawn(move || {
+            let held = RouteStepLock::acquire(&locks);
+            let _ = answer.send(held.as_ref().map(drop).map_err(io::Error::kind));
+            held
+        })
+    };
+    let until = Instant::now() + HELD;
+    let waits = || lock_requests(&locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
+    let (mut ahead_of_the_wait, mut waited) = (None, false);
+    while ahead_of_the_wait.is_none() && !waited && Instant::now() < until {
+        waited = waits();
+        if !waited {
+            ahead_of_the_wait = answered.recv_timeout(Duration::from_millis(2)).ok();
+        }
+    }
+    let while_held = answered.try_recv().ok();
+    let taken = first.as_ref().map(drop).map_err(|kind| *kind);
+    drop(first);
+    let once_free = answered.recv_timeout(HELD).ok();
+    if once_free.is_some() {
+        drop(second.join());
+    }
+    assert_eq!(
+        (taken, ahead_of_the_wait, waited, while_held, once_free),
+        (Ok(()), None, true, None, Some(Ok(()))),
+        "(the first holder's acquisition, the second's answer ahead of its wait, its request waiting, its \
+         answer while the first holds the lock, its answer once the first let go)"
+    );
+}
+
+/// An entry of the route-step lock that is a second name of a device
+/// lock's entry is refused ahead of the lock request. The case holds the
+/// ENI's device lock and links its entry at the route-step lock's name: a
+/// request on that file waits for the caller's own device lock, which the
+/// caller lets go only once the request returned. The acquisition runs on
+/// a thread of its own and answers `PermissionDenied` inside the bound,
+/// where a request made on the linked file gives no answer.
+#[test]
+fn a_route_step_entry_that_is_a_second_name_of_a_held_device_lock_is_refused_and_not_waited_on() {
+    let fixture = Fixture::new(4096);
+    let locks = fixture.device_locks();
+    let device = DeviceLock::acquire(&locks, ENI_BDF);
+    let entry = locks.join(format!("{ENI_BDF}.lock"));
+    let linked = fs::hard_link(entry, locks.join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let (answer, answered) = mpsc::channel();
+    let asked = {
+        let locks = locks.clone();
+        thread::spawn(move || {
+            let taken = RouteStepLock::acquire(&locks);
+            let _ = answer.send(taken.map(drop).map_err(|error| error.kind()));
+        })
+    };
+    let answered = answered.recv_timeout(ALIASED).ok();
+    let held = device.as_ref().map(drop).map_err(io::Error::kind);
+    // The device lock ends here, so a request that waited on it returns and its thread ends.
+    drop(device);
+    drop(asked.join());
+    assert_eq!(
+        (held, linked, answered),
+        (Ok(()), Ok(()), Some(Err(io::ErrorKind::PermissionDenied))),
+        "(the device lock taken, its entry linked at the route-step lock's name, the route-step lock's \
+         answer inside the bound)"
+    );
+}
+
+/// A wait for the lock ends at its bound: while a first guard stands, an
+/// acquisition under a short bound answers `TimedOut`, and the first guard
+/// still holds the lock. Once the first guard is let go, a plain
+/// acquisition takes the lock: the thread that the timed-out wait left in
+/// its request holds the lock only until it closes its file, so the plain
+/// acquisition, which waits, takes it behind that.
+#[test]
+fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_holder() {
+    let fixture = Fixture::new(4096);
+    let locks = fixture.device_locks();
+    let entry = locks.join(ROUTE_STEP_LOCK);
+    let first = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+    let waited = RouteStepLock::acquire_within(&locks, SHORT)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let refused = |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+    let still_held = fs::File::open(&entry).is_ok_and(refused);
+    let taken = first.as_ref().map(drop).map_err(|kind| *kind);
+    drop(first);
+    let behind = RouteStepLock::acquire(&locks)
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(
+        (taken, waited, still_held, behind),
+        (Ok(()), Err(io::ErrorKind::TimedOut), true, Ok(())),
+        "(the first guard's acquisition, the answer of a wait under a short bound, the lock held behind \
+         that answer, a plain acquisition once the first guard was let go)"
+    );
+}
+
+/// A program that the system's kernel starts holding the lock's open file
+/// keeps the lock behind its caller's guard, until it has exited. The case
+/// takes the lock, starts `sh` through the spawn and the runner a release's
+/// route batch goes through, holding the guard's file, and lets the guard
+/// go: a second open file is still refused the lock. The program waits for
+/// one line of input; the case feeds it that line and finishes the run,
+/// which reaps the program, and the lock is then free.
+///
+/// The case runs in a process of its own. That spawn forks, and a forked
+/// child holds every descriptor of its parent until its exec: in the test
+/// executable those are the locks of every case that runs beside this one,
+/// and a case that lets a lock go and takes it again at once would find it
+/// held.
+#[test]
+fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_exits() {
+    let id = "bind::route_step_lock_tests::\
+              a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_exits";
+    exact_child::run(id, ALONE, || {
+        let fixture = Fixture::new(4096);
+        let locks = fixture.device_locks();
+        let entry = locks.join(ROUTE_STEP_LOCK);
+        let held = || {
+            let refused =
+                |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+            fs::File::open(&entry).is_ok_and(refused)
+        };
+        let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+        let started = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
+            SysfsKernel::spawn_holding("sh", &["-c", "read line"], guard.as_fd())
+                .map_err(|error| error.kind())
+        });
+        drop(guard);
+        let behind_the_guard = held();
+        let ended = started.map(|mut running| {
+            running.feed("\n");
+            running.run().map_err(|error| error.kind())
+        });
+        let behind_the_exit = held();
+        assert_eq!(
+            (ended, behind_the_guard, behind_the_exit),
+            (Ok(Ok(String::new())), true, false),
+            "(the program's run, the lock held behind the guard's drop while the program lives, the lock \
+             held once the program was reaped)"
+        );
+    });
+}
+
+/// The shell can reuse the descriptor number after exec. A matching
+/// `FLOCK` record in the shell's `fdinfo` confirms that the descriptor
+/// still holds the route-step lock.
+///
+/// The test runs in its own process because a forked child inherits the
+/// test process's descriptors until exec.
+#[test]
+fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_open() {
+    let id = "bind::route_step_lock_tests::\
+              the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_open";
+    exact_child::run(id, ALONE, || {
+        let fixture = Fixture::new(4096);
+        let locks = fixture.device_locks();
+        let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+        let inode = fs::metadata(locks.join(ROUTE_STEP_LOCK)).map(|entry| entry.ino().to_string());
+        let printed = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
+            let held = guard.as_fd();
+            let own = format!(
+                "while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/{}",
+                held.as_raw_fd()
+            );
+            (SysfsKernel.run_holding("sh", &["-c", &own], "", held)).map_err(|error| error.kind())
+        });
+        // A lock line reads `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+        let flocks = |printed: &String| {
+            let flock = |line: &&str| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let file = words
+                    .iter()
+                    .rev()
+                    .nth(2)
+                    .and_then(|file| file.rsplit(':').next());
+                words.first() == Some(&"lock:")
+                    && words.get(2) == Some(&"FLOCK")
+                    && file.is_some_and(|file| inode.as_ref().is_ok_and(|inode| inode == file))
+            };
+            printed.lines().filter(flock).count()
+        };
+        let held = printed.as_ref().map(flocks).map_err(|kind| *kind);
+        assert_eq!(
+            held,
+            Ok(1),
+            "(the `flock` lines of the lock entry's inode that the program's own descriptor lists): \
+             {printed:?} for inode {inode:?}"
+        );
+    });
+}
+
+/// A release hands the lock's open file to each of its route batches and
+/// to no other run: over a record whose routes take two batches, the fake
+/// kernel is handed the inode of `route-step.lock` with each batch's
+/// input, and with no address command and no listing.
+#[test]
+fn a_release_starts_each_route_batch_holding_the_route_step_lock_s_file_and_no_other_run() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    two_route_batches(&binder);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let released = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    let entry = fs::metadata(fixture.device_locks().join(ROUTE_STEP_LOCK)).map(|entry| entry.ino());
+    let holding = binder.kernel.holding.borrow();
+    let handed: Vec<(Vec<String>, bool)> = (holding.iter())
+        .map(|(input, inode)| {
+            let commands = (input.lines()).map(|command| format!("ip {}", command.trim_end()));
+            (commands.collect(), entry.as_ref().ok() == Some(inode))
+        })
+        .collect();
+    let batch = |commands: &[&str]| {
+        let commands = commands.iter().map(|command| (*command).to_owned());
+        (commands.collect::<Vec<_>>(), true)
+    };
+    assert_eq!(
+        (released, handed),
+        (
+            Ok(()),
+            vec![batch(&[FIRST_ROUTE, NUMBERED_ROUTE]), batch(&[LAST_ROUTE])]
+        ),
+        "(the release's answer, each run that was started holding a file: its commands, and whether the \
+         file is the route-step lock's entry)"
+    );
+}

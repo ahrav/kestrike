@@ -534,7 +534,7 @@ pub(crate) fn attach_with<'s, 'a>(
 ) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device_with(7, max_transfer);
     let clocked = (ScriptedClock::trusted(), record_backed(storage));
-    let volume = attach_clocked(storage, arena, disk, &control, clocked);
+    let volume = attach_clocked(storage, arena, disk, &control, clocked, DEPTH);
     (volume, control)
 }
 
@@ -620,7 +620,19 @@ pub(crate) fn attach_under_clock<'s, 'a>(
     authority: crate::storage::ServingAuthority,
     clock: Box<dyn PhysicalClock>,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let (disk, control) = sim_attached(config_for(7), std::rc::Rc::clone(store), facts(BUFFER));
+    attach_granted(storage, arena, store, (authority, clock), BUFFER)
+}
+
+#[cfg(test)]
+pub(crate) fn attach_granted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &Media,
+    (authority, clock): (crate::storage::ServingAuthority, Box<dyn PhysicalClock>),
+    granted: u32,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
+    let config = config(7, granted);
+    let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
     let volume = Volume::attach(
         storage,
         arena,
@@ -996,7 +1008,7 @@ fn record_backed(storage: &Storage<TestPlatform>) -> crate::storage::ServingAuth
     crate::storage::ServingAuthority::fixture().laid_out(prefix_layout(storage))
 }
 
-/// `storage`'s volume over `disk` reading `clock`, bootstrapped.
+/// `storage`'s volume over `disk` under a command table of `depth` slots, reading `clock`, bootstrapped.
 #[cfg(test)]
 fn attach_clocked<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -1004,6 +1016,7 @@ fn attach_clocked<'s, 'a>(
     disk: SimDisk,
     control: &SimControl,
     (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
+    depth: u16,
 ) -> TestVolume<'s, 'a> {
     let mut budget = EngineBudget::new(1 << 25);
     let mut volume = Volume::attach(
@@ -1012,7 +1025,7 @@ fn attach_clocked<'s, 'a>(
         disk,
         clock,
         authority,
-        DEPTH,
+        depth,
         TICK,
         &mut budget,
     )
@@ -1349,7 +1362,43 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (disk, control) = sim_attached(config(7, BUFFER), media, facts(BUFFER));
         let clock = ScriptedClock::trusted();
-        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
+        Self { volume, control }
+    }
+
+    pub(crate) fn granting(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        (granted, depth): (u32, u32),
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: depth,
+            ..config(7, granted)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(granted));
+        let (clock, authority) = (ScriptedClock::trusted(), record_backed(storage));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
+        Self { volume, control }
+    }
+
+    /// `storage`'s volume on `shape`, bootstrapped: over a fresh simulated disk whose queue holds the shape's table
+    /// depth and whose largest transfer is the shape's buffer, under a command table of that depth. The shape's
+    /// own admission of the storage, the arena, the disk and the depth, which a serving gate asks ahead of its
+    /// attach, is asked ahead of this one and required.
+    pub(crate) fn shaped(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: super::AttachShape,
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: u32::from(shape.table_depth),
+            ..config(7, shape.buffer_bytes)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(shape.buffer_bytes));
+        let admitted = super::AttachShape::admit_granted(storage, arena, &disk, shape.table_depth);
+        assert_eq!(admitted, Ok(shape), "the shape admits the composition");
+        let clocked = (ScriptedClock::trusted(), record_backed(storage));
+        let volume = attach_clocked(storage, arena, disk, &control, clocked, shape.table_depth);
         Self { volume, control }
     }
 
@@ -1379,7 +1428,7 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
         let authority = record_backed(storage);
-        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
         Self { volume, control }
     }
 

@@ -112,32 +112,31 @@ extern "C" {
  * member the refusal is corrected at.
  *
  * The numbers KESTRIKE_START_STAGE_*: a stage of the start refused, behind
- * the release of what the start acquired. A stage's number that the start
- * returns says that the release behind it is not held behind the port's
- * attach with the port's stop unproven: the port was not attached, or its
- * stop is proven. It does not say that the release ran to its end. One that
- * is held keeps the memory of the held stage and of every stage behind it
- * for the life of the process. One held ahead of the port's attach returns
- * its stage's number too, also where the environment's probe has by then
- * mapped, enabled and reset each device the client's inventory names: the
- * number does not show that such a release ended. A returned stage's number
- * shows neither that native memory was released nor that each device the
- * environment probed has lost its reach of the memory that release keeps.
- * So the number decides whether the process may end, as the table at the
- * calls states. KESTRIKE_START_STAGE_THREAD and KESTRIKE_START_STAGE_ARENA
- * are returned ahead of the environment's probe, and the numbers from
- * KESTRIKE_START_STAGE_MAP on only where the port's stop is proven: behind
- * each of those the process may end. The four between them,
- * KESTRIKE_START_STAGE_ENVIRONMENT, KESTRIKE_START_STAGE_REGISTRATION,
- * KESTRIKE_START_STAGE_CALLER_ATTACH and KESTRIKE_START_STAGE_PORT_ATTACH,
- * show no proven stop of a device that probe may have reached: behind each
- * of them the caller keeps the process alive itself, until the host or the
- * device is confirmed contained from outside. That hold keeps what a held
- * release kept, and it stops no device. A
- * release held behind the port's attach with the port's stop unproven
- * leaves memory the device may still reach, and kestrike_start then returns
- * no number: it does not return, as below. A later start in the process may
- * return KESTRIKE_START_STARTED.
+ * the release of what the start acquired. What a stage's number that the
+ * start returns shows of the client's network function follows the number.
+ * KESTRIKE_START_STAGE_THREAD and KESTRIKE_START_STAGE_ARENA: this call did
+ * not enter the environment's native initialization, whose probe maps,
+ * enables and resets the function, and touched no function.
+ * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
+ * initialization, or the function's bus mastering read off, by a read where
+ * the library made no write. KESTRIKE_START_STAGE_REGISTRATION through
+ * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
+ * mastering read off, by a proven stop of the port, by the library's own
+ * clear read back, or by a read where the library made no write. The
+ * library clears a function's bus mastering only where a port of this
+ * start's environment holds the function; where none does, it writes
+ * nothing and reads the function's command register once. So behind each
+ * returned stage's number the process may end, as the table at the calls
+ * states, each row by its own ground. Where a number's ground cannot be
+ * shown, kestrike_start returns no number: it does not return, as below.
+ * No number says that the release ran to its end. One that is held keeps
+ * the memory of the held stage and of every stage behind it for the life
+ * of the process, and returns its stage's number too: the number does not
+ * show that such a release ended, and it does not show that native memory
+ * was released. A function whose bus mastering reads off can still hold
+ * what a probe programmed into it: a number shows what the function does
+ * now, and nothing of what its next user finds programmed. A later start
+ * in the process may return KESTRIKE_START_STARTED.
  */
 #define KESTRIKE_START_STARTED 3
 #define KESTRIKE_START_CONFIG_RECORD 100
@@ -157,7 +156,11 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_HUGEPAGE_DIR 107
 /* `batch` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_BATCH 108
-/* `mappings`, also where its lock or its file could not be read */
+/*
+ * `mappings`, also where its lock or its file could not be read, and where
+ * the network interface it records is not on `vfio-pci`, shows another
+ * device than an ENA by its PCI id, or its `config` does not open
+ */
 #define KESTRIKE_START_CONFIG_MAPPINGS 109
 /* `clients`, the list's count */
 #define KESTRIKE_START_CONFIG_CLIENTS 110
@@ -542,10 +545,10 @@ typedef struct kestrike_start_result {
  * `held` is the KESTRIKE_RELEASE_* stage the release is held at; nothing
  * is held only where `held_present` reads KESTRIKE_ABSENT. A held release
  * keeps the memory of the held stage and of every stage behind it for the
- * life of the process. Held with `outcome_present` at KESTRIKE_ABSENT, it
- * leaves memory the device may still reach, and the process stays alive
- * until the host or the device is confirmed contained from outside. Held
- * with the outcome present, the device is stopped and the process may end.
+ * life of the process. A report that kestrike_stop returned with
+ * KESTRIKE_OK says that the network function is stopped, whatever `held`
+ * reads, and the process may end. `outcome_present` at KESTRIKE_ABSENT says
+ * that the stop gave the unfinished requests no outcome.
  */
 typedef struct kestrike_stop_report {
 	uint32_t outcome_present;
@@ -645,31 +648,34 @@ uint32_t kestrike_version(void);
  *                               either
  *     KESTRIKE_START_STAGE_THREAD,
  *     KESTRIKE_START_STAGE_ARENA
- *                               may end: the start ended ahead of the
- *                               environment's probe
- *     KESTRIKE_START_STAGE_ENVIRONMENT,
- *     KESTRIKE_START_STAGE_REGISTRATION,
- *     KESTRIKE_START_STAGE_CALLER_ATTACH,
- *     KESTRIKE_START_STAGE_PORT_ATTACH
- *                               stays alive: the number shows no proven
- *                               stop of a device the environment's probe
- *                               may have reached, and the caller keeps
- *                               the process alive itself
- *     KESTRIKE_START_STAGE_MAP through
+ *                               may end: this call did not enter the
+ *                               environment's native initialization
+ *     KESTRIKE_START_STAGE_ENVIRONMENT
+ *                               may end: this call did not enter that
+ *                               initialization, or the network function's
+ *                               bus mastering read off, by a read where
+ *                               the library made no write. Where neither
+ *                               holds, the call does not return
+ *     KESTRIKE_START_STAGE_REGISTRATION through
  *     KESTRIKE_START_STAGE_DRIVER, by their numbers
- *                               may end: such a number is returned only
- *                               where the port's stop is proven. Where
- *                               it is not, the call does not return
+ *                               may end: the network function's bus
+ *                               mastering read off, by a proven stop of
+ *                               the port, by the library's own clear read
+ *                               back, or by a read where the library made
+ *                               no write. Where none shows it, the call
+ *                               does not return
  *     KESTRIKE_PANICKED         stays alive
  *   kestrike_start does not return
  *                               stays alive
  *
  *   kestrike_stop returns
- *     KESTRIKE_OK, with a stage held and no outcome
- *     (`held_present` at KESTRIKE_PRESENT, `outcome_present` at
- *     KESTRIKE_ABSENT)          stays alive
- *     KESTRIKE_OK, with any other report
- *                               may end
+ *     KESTRIKE_OK               may end, whatever the report reads: the
+ *                               network function's bus mastering read
+ *                               off, by a proven stop of the port or by
+ *                               the library's own clear read back. Where
+ *                               neither shows it, the call does not
+ *                               return. `held` names what the process
+ *                               keeps until it ends
  *     KESTRIKE_REFUSED          as before the call, which stopped nothing
  *     KESTRIKE_PANICKED         stays alive
  *   kestrike_stop does not return
@@ -699,22 +705,37 @@ uint32_t kestrike_version(void);
  * rule. A start that failed behind a native step, a stop that returned and a
  * containment each leave the rule standing.
  *
- * The call does not return where a refused stage's release is held in the
- * device's reach: the port's attach was attempted, the release is held, and
- * it shows no proven stop of the port. The library then holds the calling
- * thread for the life of the process and writes nothing into `result`.
- * Ahead of the hold it attempts one line on the error stream, once,
- * `kestrike: the release of the client's dataplane held with its port's
- * stop unproven; custody stays held until the host is contained`. The
- * attempt is skipped where the thread cannot first block the two signals
+ * A start whose recorded network interface does not stand on `vfio-pci`
+ * or shows another device than an ENA by its PCI id, or whose function's
+ * `config` refuses its open, is refused as the
+ * mappings', with KESTRIKE_START_CONFIG_MAPPINGS, ahead of any native step
+ * and with nothing written to the function.
+ *
+ * The call does not return where the start ends at or behind the
+ * environment's native initialization with no stop of a port proven and the
+ * network function's bus mastering is not shown off. Where a port of the
+ * start's environment holds the function, the library clears its bus
+ * mastering through the function's command register, once, and reads the
+ * clear back; where none does, it writes nothing and reads that register
+ * once. Where neither shows bus mastering off, a thread of the library's
+ * own parks for the life of the process, and the call waits on it and
+ * writes nothing into `result`. Ahead of the park that thread attempts one
+ * line on the error stream, at most once, `kestrike: the client's network
+ * function may still reach memory: no stop of its port is proven, and the
+ * clear of its bus mastering did not read back; custody stays held until
+ * the host is contained`, in the same words where no clear was made. The
+ * attempt is skipped where that thread cannot first block the two signals
  * such a write can raise whose default action would end the process there,
  * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
  * second attempt. The device may still
- * reach the memory
- * that release kept, so the process is to stay alive until the host or the
+ * reach memory
+ * the process hands back at its exit, so the process is to stay alive until
+ * the host or the
  * device is confirmed contained from outside. The call also does not return
- * where the port's stop itself stays unproven and the hosted client holds
- * its polling thread, which binds the process the same way.
+ * where the hosted client's supervisor contains the start's release: where
+ * the port's stop itself stays unproven, or where a step of the release
+ * passed the teardown watchdog's deadline. That binds the process the same
+ * way.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -739,10 +760,18 @@ int32_t kestrike_start(const kestrike_config *config,
  * holds follows `held_present` and `held`, whether or not a handle was
  * asked. A handle that was asked keeps the runtime's completion table and
  * its entries' buffers allocated until the process ends, whatever the
- * report reads. So
- * on KESTRIKE_OK a caller reads both presence members ahead of letting the
- * process end. The call does not return where the hosted client holds the
- * polling thread behind an unproven stop of the port. A program ends
+ * report reads. On KESTRIKE_OK the network function is stopped and the
+ * process may end; `held` names what the process keeps until then. The
+ * call does not return in two cases. The first is the supervisor's
+ * containment: the hosted client's supervisor holds the polling thread
+ * behind an unproven stop of the port, or holds the teardown watchdog's
+ * thread where a step of the release passed its deadline, which can stand
+ * behind a proven stop of the port, or holds the recovery watchdog's
+ * thread where a recovery of the port in place passed its own deadline.
+ * The second is the function in reach: the
+ * polling thread parks because the network function's bus mastering could
+ * not be shown off behind a release with no proven stop of the port. A
+ * program ends
  * through this call: the library stops no runtime at
  * the process's exit.
  */

@@ -849,10 +849,90 @@ pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }
 
-pub(crate) fn unstaged(target: &Path) {
-    let mut staged = target.to_owned().into_os_string();
-    staged.push(".tmp");
-    let _ = fs::remove_file(staged);
+/// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of
+/// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,
+/// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails
+/// the step ahead of `call`. A short outcome panics at every step.
+fn stepped<T>(
+    _at: bind::record_step::RecordStep,
+    call: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    #[cfg(test)]
+    {
+        let scripted = SCRIPT.with(|script| {
+            let mut script = script.borrow_mut();
+            let script = script.as_mut()?;
+            (script.observe)(_at);
+            let next = script.outcomes.iter().position(|(step, _)| *step == _at);
+            let outcome = next.map(|next| script.outcomes.remove(next).1);
+            script.reached.push((_at, outcome));
+            outcome
+        });
+        match scripted {
+            Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
+            Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
+            Some(Scripted::Pass) | None => {}
+        }
+    }
+    call()
+}
+
+/// `Staged` passes each write of the staging file through the step `Write`, so a write of no byte reaches no
+/// step, as under the start commit's writer.
+struct Staged<'f>(&'f File);
+
+impl io::Write for Staged<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut file = self.0;
+        stepped(bind::record_step::RecordStep::Write, || {
+            io::Write::write(&mut file, bytes)
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the
+/// result of the directory's open and sync behind the rename, so the file is handed back also where that
+/// result is an error. An outer error precedes a completed rename and hands no file back.
+///
+/// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its
+/// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the
+/// script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that
+/// stands at the staging name ahead of the write is not removed. It creates the staging file at `path` with
+/// `.tmp` behind it exclusively: an entry that stands at the staging name refuses the write with
+/// `AlreadyExists` and stays, a file that an ended write left there included. It writes the bytes, syncs the
+/// file, renames it over `path`, and opens and syncs the directory. Behind a failed write, file sync or rename
+/// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file
+/// this call created; the look and the unlink are two calls, and an entry that takes the staging name between
+/// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    use bind::record_step::RecordStep;
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let _ = stepped(RecordStep::TemporaryUnlink, || Ok(()));
+    let file = stepped(RecordStep::Create, || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&staging)
+    })?;
+    let renamed = io::Write::write_all(&mut Staged(&file), bytes)
+        .and_then(|()| stepped(RecordStep::FileSync, || file.sync_all()))
+        .and_then(|()| stepped(RecordStep::Rename, || fs::rename(&staging, path)));
+    if let Err(error) = renamed {
+        let own = fs::symlink_metadata(&staging).and_then(|entry| Ok((entry, file.metadata()?)));
+        if own.is_ok_and(|(entry, own)| (entry.dev(), entry.ino()) == (own.dev(), own.ino())) {
+            let _ = fs::remove_file(&staging);
+        }
+        return Err(error);
+    }
+    Ok((file, Mappings::sync_directory_of(path)))
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -875,8 +955,108 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
+    match state_type(lock.0.state_dir()) {
+        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),
+        Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
+    }
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;
+
+fn state_type(dir: &Path) -> io::Result<libc::c_long> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(dir)?;
+    #[cfg(test)]
+    if let Some((at, answer)) = TYPED.get() {
+        let meta = held.metadata()?;
+        if at == (meta.dev(), meta.ino()) {
+            return answer.map_err(io::Error::from_raw_os_error);
+        }
+    }
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.
+    Ok(unsafe { found.assume_init() }.f_type)
+}
+
+#[cfg(test)]
+type Answer = ((u64, u64), Result<libc::c_long, i32>);
+
+#[cfg(test)]
+thread_local! {
+    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    base
+}
+
+#[cfg(test)]
+pub(crate) struct Roots(());
+
+#[cfg(test)]
+pub(crate) fn volatile_at(_root: PathBuf) -> Roots {
+    Roots(())
+}
+
+#[cfg(test)]
+pub(crate) struct Typed(());
+
+#[cfg(test)]
+impl Drop for Typed {
+    fn drop(&mut self) {
+        TYPED.set(None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    let meta = fs::metadata(dir).unwrap();
+    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));
+    Typed(())
+}
+
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _spawn_guard: MutexGuard<'static, u32>,
+}
+
+/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
+#[must_use = "the spawn guard ends where this value drops"]
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _spawn_guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &mut Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
+#[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
+    unsafe { libc::unshare(flags) }
 }
 
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
@@ -1674,6 +1854,10 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
 ) -> Option<u32> {
     let _ = volume;
     None
+}
+
+pub(crate) fn gated_returned(_code: &str) -> bool {
+    false
 }
 
 pub(crate) enum Reach {}

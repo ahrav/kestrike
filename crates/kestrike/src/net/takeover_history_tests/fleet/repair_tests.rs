@@ -650,8 +650,14 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
 /// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
 /// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
-/// the first round past this bound.
-const ALONE_HORIZON: u64 = 200;
+/// the first round past this bound. In that run the last sweep ends at round 224.
+const ALONE_HORIZON: u64 = 200 + FENCE_ROUNDS;
+
+/// The fence's bound in rounds on the fleet loop's clock: two detach settles (`detach_settle_us`, the settle floor
+/// plus one round) and one tick.
+const FENCE_ROUNDS: u64 = 2 * (reconcile::SETTLE_FLOOR_US + super::super::ROUND_US)
+    / super::super::ROUND_US
+    + reconcile::TICK_ROUNDS;
 
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
@@ -675,7 +681,12 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
         }
     });
     let past = ("the host scenario's settle", ALONE_HORIZON + 1);
-    assert_eq!(stalled, Some(past), "the stall and its round");
+    assert_eq!(
+        stalled,
+        Some(past),
+        "the stall and its round: each of the three takeovers waits for the fence's mark of its shard, so the \
+         last sweep ends at round 224"
+    );
     report.expect("the stalled fleet's report")
 }
 
@@ -3194,7 +3205,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
             let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
@@ -3500,8 +3511,23 @@ fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_en
             .map(|row| row.round)
             .next()
     };
-    let end = first_at(0, Step::End { shard, host: h0 }).expect("the loop ends H0's attach");
-    let gone = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    let end = first_at(
+        0,
+        Step::End {
+            shard,
+            host: h0,
+            fenced: true,
+        },
+    )
+    .expect("the loop ends H0's attach");
+    let marked = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the fence's mark");
+    let gone =
+        first_at(marked + 1, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    assert!(
+        end < marked && marked < gone,
+        "the fence's End of H0's attach at round {end} opens the hold, the fence's mark at round {marked} lets \
+         H1's takeover commit, and the second ReleaseAttach of H0 at round {gone} marks its ended entry gone"
+    );
     let of_s0 = |row: &&reconcile::Stepped| {
         standby_step(&row.step).is_some_and(|(of, _)| of == shard.get())
     };

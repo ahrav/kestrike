@@ -118,7 +118,9 @@ impl Outgoing<'_, '_> {
 /// A call that failed with nothing taken or received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramError {
-    /// The transport is closed.
+    /// The transport is closed. A transport that returned this from a
+    /// receive carries no datagram again, and an owner ends its tenure on
+    /// it (`Owner::transport_closed`).
     Closed,
     /// The transport reported an error; `code` is its platform error number when it has one.
     Failed { code: Option<i32> },

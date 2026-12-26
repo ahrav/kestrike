@@ -1983,7 +1983,8 @@ fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileE
             true => {
                 let trigger = Trigger::Attachment(Mismatch::Duplicate);
                 let target = Target::of(&named);
-                let request = Retirement::new(next.volume, Role::Spare, target, trigger).unwrap();
+                let request =
+                    Retirement::new(shard(), next.volume, Role::Spare, target, trigger).unwrap();
                 step.retire_spare(shard(), &request)
             }
         };
@@ -2250,4 +2251,130 @@ fn an_unknown_attach_write_ends_the_step_unknown_and_a_rerun_returns_the_witness
             "commit {commit}"
         );
     }
+}
+
+fn wide_predecessor() -> (Shared, ShardRecord) {
+    let store = store_of(populated(Reach::Instance));
+    let held = stored(&store).1;
+    let mut chain = held.ancestry.as_slice().to_vec();
+    chain[0].end = (1 << 32) + 5;
+    let wide = ShardRecord {
+        ancestry: Ancestry::new(&chain).unwrap(),
+        ..held
+    };
+    crate::storage::store_tests::plant_chain(&store, &wide);
+    let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
+    assert_eq!(bytes.unwrap().value[4..6], [0, 7], "premise: format 7");
+    (store, wide)
+}
+
+fn unknown_over_wide(arm: Arm) -> (Shared, ShardRecord, Result<Supersession, ReconcileError>) {
+    unknown_over_wide_behind(move |store| store.schedule(arm))
+}
+
+fn unknown_over_wide_behind(
+    first: impl FnOnce(&Shared) + 'static,
+) -> (Shared, ShardRecord, Result<Supersession, ReconcileError>) {
+    let (store, wide) = wide_predecessor();
+    let armed = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        first(&armed)
+    });
+    let mut decider = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
+    let ended = decider.supersede(shard(), ended(b"incarn-7"), successor("vol-0c"));
+    (store, wide, ended)
+}
+
+fn overwrite(store: &Shared, bytes: Vec<u8>) {
+    let key = Key::Shard(shard());
+    let mut raw = store.clone();
+    let expect = raw.read(&key).unwrap().unwrap().version;
+    let planted = raw.write(
+        &key,
+        &Write::Exact {
+            expect,
+            value: bytes,
+        },
+    );
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
+#[test]
+fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread() {
+    let next = successor("vol-0c");
+    let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
+
+    let (store, wide) = wide_predecessor();
+    let (before, asked) = (commits(&store), requests(&store));
+    drop(store);
+    let (store, _, lost) = unknown_over_wide(Arm::Timeout { commit: true });
+    assert_started(&lost, next);
+    assert_eq!(commits(&store), before + 1, "the successor write alone");
+    assert_eq!(stored(&store).1, expected(&wide, next));
+    assert_eq!(attach_era(&store, next.volume), [next.era]);
+
+    let (store, wide, held) = unknown_over_wide(Arm::Hold);
+    assert_eq!(held, Err(ReconcileError::Store(StoreError::Unknown)));
+    assert_eq!(
+        requests(&store),
+        asked + 3,
+        "the step's read, the successor write and the reread"
+    );
+    assert_eq!(commits(&store), before);
+    assert_eq!(stored(&store).1, wide);
+    let released = store.release();
+    assert!(
+        matches!(released.as_slice(), [Outcome::Committed(_)]),
+        "the held successor write commits behind the call: {released:?}"
+    );
+    assert_eq!(stored(&store).1, expected(&wide, next));
+    assert!(!volume_held(&store, next.volume));
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert_started(&rerun, next);
+
+    let (store, wide, failed) = unknown_over_wide(Arm::Failure { commit: false });
+    assert_eq!(failed, Err(ReconcileError::Store(StoreError::Unknown)));
+    assert_eq!(commits(&store), before);
+    assert_eq!(stored(&store).1, wide);
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert_started(&rerun, next);
+    assert_eq!(stored(&store).1, expected(&wide, next));
+
+    let (store, wide, unread) = unknown_over_wide_behind(|store| {
+        store.schedule(Arm::Timeout { commit: true });
+        store.schedule(Arm::Unavailable);
+    });
+    assert_eq!(unread, Err(ReconcileError::Store(StoreError::Unknown)));
+    assert_eq!(stored(&store).1, expected(&wide, next));
+    assert!(!volume_held(&store, next.volume));
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert_started(&rerun, next);
+
+    let (store, wide, moved) = unknown_over_wide_behind(|store| {
+        let same = store.0.borrow().current(&Key::Shard(shard())).cloned();
+        overwrite(store, same.unwrap().value);
+        store.schedule(Arm::Hold);
+    });
+    assert_eq!(moved, Err(ReconcileError::Retry));
+    assert_eq!(stored(&store).1, wide);
+    assert!(!volume_held(&store, next.volume));
+
+    let (store, _, undecoded) = unknown_over_wide_behind(|store| {
+        let held = store.0.borrow().current(&Key::Shard(shard())).cloned();
+        let mut bytes = held.unwrap().value;
+        bytes[4..6].copy_from_slice(&[0, 9]);
+        overwrite(store, bytes);
+        store.schedule(Arm::Timeout { commit: false });
+    });
+    assert_eq!(
+        undecoded,
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "a reread that decodes no record shows no outcome of the write"
+    );
+    assert!(!volume_held(&store, next.volume));
+    let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-7"), next);
+    assert!(
+        matches!(rerun, Err(ReconcileError::Store(StoreError::Codec(_)))),
+        "the rerun's own read names the record it cannot decode: {rerun:?}"
+    );
 }

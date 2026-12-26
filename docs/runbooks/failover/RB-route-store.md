@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -205,7 +205,9 @@ shard whose active, spare or later-generation replacement volume has no record.
 - A shard record whose bytes do not decode at or below the version the reconciler's watermark holds for it, such
   as an older version a stale read returns, reads `Regression(Value(...))` in place of `Codec(...)`: the reconciler's client
   withdraws and the service exits 3 after the tick, which the `store-regression-reconciler` row handles. Volume
-  records, receipts and the census hold no mark and read `Codec(...)`.
+  records, receipts and the census read `Codec(...)`: receipts and the census hold no mark, and the mark that the
+  client keeps in memory for a volume record judges a decoded record alone. A volume record that decodes below
+  that mark reads `Regression(Value(...))`, with the same withdrawal and exit, and the alarm names no volume.
 - Warm-up: a shard's record, a lookup or a receipt that reads `Codec(...)` counts as answered, so it
   meets the store's part of the warm-up rule, and the settle time and the other sources still apply; an unanswered
   read, a withdrawn client and a census that does not decode count as no answer and hold it until a tick on which

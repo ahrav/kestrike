@@ -1668,7 +1668,11 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     use crate::failover::serving::Event;
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
-    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(
+        readiness,
+        Readiness::Withheld,
+        "the volume holds the load of the closed authority on that turn"
+    );
     assert_eq!(commands, 0, "premise: no naming read opened the window");
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
@@ -1852,9 +1856,10 @@ fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sam
         );
         owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
         let (_, _, expired) = owner.serving_window();
-        assert!(
-            expired.is_some_and(|at| at <= world.serving()),
-            "the expiry is held to the authority's sample: {expired:?}"
+        assert_eq!(
+            expired,
+            Some(world.serving()),
+            "the close is recorded at the authority's sample"
         );
     });
 }
@@ -1927,7 +1932,8 @@ fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_samp
     assert_eq!(
         outcome,
         crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
-        "the dispatcher returns the outcome of the expiry at the authority's sample"
+        "the dispatch answers with the window's close, which the failed read's step and the expiry behind it \
+         both give past the window's start"
     );
     assert_eq!(
         failed_at,
@@ -2073,7 +2079,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
-fn no_instance(
+pub(crate) fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
     None
@@ -3034,7 +3040,7 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 }
 
 #[path = "serve_label_tests.rs"]
-mod label_tests;
+pub(crate) mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;
