@@ -167,6 +167,7 @@ fn run_with(
         session,
         mut client,
         read,
+        ..
     } = open(lock, &nvme())?;
     let taken = read.read().value().attempts;
     let (storage, arena) = fixture();
@@ -501,7 +502,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..8 {
+    for n in 0..48 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -5733,4 +5734,21 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     let expected = "the mappings record kind hdd, which the driver does not attach";
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
+}
+
+#[test]
+fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock, other) = formatted("single-second-source");
+    for _ in 0..2 {
+        let run = run_over(&mut other_lock, &other, WIDE, soak_for(300)).unwrap();
+        assert_eq!(run.failure, None, "{run:?}");
+    }
+    let (state, mut lock) = scratch("single-second");
+    for _ in 0..8 {
+        refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    }
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
 }

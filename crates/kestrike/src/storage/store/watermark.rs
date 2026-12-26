@@ -1137,6 +1137,15 @@ impl FileLog {
         self.dir.placed(&self.name)
     }
 
+    /// `seed` installs [`Watermark::default`] if the log name is available. An existing entry under the name
+    /// keeps its bytes, and `seed` returns an error.
+    pub(crate) fn seed(&mut self) -> io::Result<()> {
+        self.table = None;
+        let mark = Watermark::default();
+        let bytes = mark.encoded(mark.doubled());
+        crate::bind::Mappings::create_bytes_in(&self.dir, &self.name, &bytes)
+    }
+
     /// The log's load of `pinned`, the entry [`pinned`](Self::pinned) returned, with no sweep and no write:
     /// the watermark the file holds, and whether the file is of another format than this build writes, which
     /// a reload converts.

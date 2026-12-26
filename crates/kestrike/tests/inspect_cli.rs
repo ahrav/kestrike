@@ -259,6 +259,83 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_word_given_twice_is_refused_ahead_of_the_open_and_a_range_takes_one_spelling_of_a_number() {
+    let dir = scratch("one-form");
+    let (image, other, missing) = (
+        dir.join("golden.img"),
+        dir.join("other.img"),
+        dir.join("missing.img"),
+    );
+    fs::write(&image, golden()).unwrap();
+    fs::write(&other, golden()).unwrap();
+    let seen = |words: &[(&str, &OsStr)]| {
+        let args: Vec<&OsStr> = words
+            .iter()
+            .flat_map(|(name, value)| [OsStr::new(name), value])
+            .collect();
+        let output = inspect(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (status(&output), stderr, output.stdout.is_empty())
+    };
+    let refused = |sentence: &str| {
+        let line = format!("kestrike-inspect: {sentence}; {SCAN_USAGE}");
+        (Some(2), line, true)
+    };
+    let (first, second, absent) = (image.as_os_str(), other.as_os_str(), missing.as_os_str());
+    let range = |bounds: &'static str| ("--range", OsStr::new(bounds));
+    let twice: [&[(&str, &OsStr)]; 5] = [
+        &[("--image", first), ("--image", first)],
+        &[("--image", first), ("--image", second)],
+        &[("--image", second), ("--image", first)],
+        &[("--image", absent), ("--image", first)],
+        &[("--image", first), ("--image", absent)],
+    ];
+    for words in twice {
+        assert_eq!(seen(words), refused("--image is given twice"), "{words:?}");
+    }
+    let twice: [&[(&str, &OsStr)]; 4] = [
+        &[("--image", first), range("0:4096"), range("0:4096")],
+        &[("--image", first), range("0:8192"), range("0:4096")],
+        &[("--image", first), range("0:4096"), range("0:8192")],
+        &[range("0:4096"), ("--image", first), range("0:0")],
+    ];
+    for words in twice {
+        assert_eq!(seen(words), refused("--range is given twice"), "{words:?}");
+    }
+    for bounds in [
+        "+0:4096",
+        "0:+4096",
+        "00:4096",
+        "0:04096",
+        "003:4096",
+        "18446744073709551616:0",
+        "0:18446744073709551616",
+    ] {
+        assert_eq!(
+            seen(&[("--image", first), range(bounds)]),
+            refused("--range needs <start>:<end> byte offsets"),
+            "{bounds}"
+        );
+    }
+    let taken = |bounds: &'static str| {
+        let (status, stderr, _) = seen(&[("--image", first), range(bounds)]);
+        (status, stderr.contains("--range needs"))
+    };
+    assert_eq!(
+        [
+            taken("0:4096"),
+            taken("0:0"),
+            taken("0:18446744073709551615")
+        ],
+        [(Some(0), false), (Some(1), false), (Some(2), false)],
+        "the whole image, an empty window at 0, and an end at the greatest offset, which the window's check \
+         refuses and the number's reader takes"
+    );
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `open(2)` on a FIFO with no writer waits for one unless the open is
 /// non-blocking, so this wait is bounded: a scan still running after ten
 /// seconds is killed and the test fails instead of hanging the suite.

@@ -127,6 +127,7 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod load_guard_tests;
+pub(crate) mod look;
 mod persisted;
 #[cfg(test)]
 mod persisted_tests;
@@ -173,7 +174,7 @@ pub(crate) use block::Layout;
 pub(crate) use block::SECTORED as SEALED_BLOCK_VERSION;
 pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
-pub(crate) use block::{Roots, field, roots, zero};
+pub(crate) use block::{Roots, field, occupied, roots, zero};
 #[cfg(test)]
 pub(crate) use durable::LSN_SHIFT;
 #[cfg(test)]
@@ -184,11 +185,12 @@ pub(crate) use durable::{advance, position as journal_position};
 pub(crate) use journal::{Attachment, JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
 pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
+pub(crate) use look::Looked;
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
-    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, Wide, beside, candidates, decide,
-    decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, StoreLabel, Wide, beside,
+    candidates, decide, decide_kept, decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 #[cfg(test)]
 pub(crate) use root::{PROBES, decode, decode_written, encode};

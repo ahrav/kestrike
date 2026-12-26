@@ -43,7 +43,7 @@ fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
                 given: false,
             });
         }
-        Some(text) => text.to_str()?.parse().ok()?,
+        Some(text) => kestrike::bind::canonical_number(text.as_encoded_bytes())?,
     };
     Some(Given { value, given: true })
 }
@@ -258,5 +258,31 @@ mod tests {
         for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
             assert_eq!(asked(&[refused], (0, None)), (2, None), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn the_seconds_and_the_seed_take_the_one_decimal_spelling_of_their_number() {
+        const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+        const SEED: &str = "KESTRIKE_SOAK_SEED";
+        const GREATEST: &str = "18446744073709551615";
+        for name in [SECONDS, SEED] {
+            for value in ["+3", "003", "00", "18446744073709551616"] {
+                let refused = [(name, value)];
+                assert_eq!(asked(&refused, (0, None)), (2, None), "{refused:?}");
+            }
+            let (status, handed) = asked(&[(name, GREATEST)], (0, None));
+            let (run, seed, ..) = handed.expect("a run with the greatest number");
+            let taken = match name {
+                SECONDS => run.as_secs(),
+                _ => seed,
+            };
+            assert_eq!((status, taken), (0, u64::MAX), "{name}");
+        }
+        let (status, handed) = asked(&[(SEED, "0")], (0, None));
+        assert_eq!(
+            (status, handed.map(|(_, seed, ..)| seed)),
+            (0, Some(0)),
+            "a seed of zero"
+        );
     }
 }

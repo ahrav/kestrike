@@ -1024,7 +1024,7 @@ fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
 fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
-        (Case::Fresh, (8, 3, 1)),
+        (Case::Fresh, (42, 3, 1)),
         (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
@@ -2814,5 +2814,22 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
         assert_eq!(last, Some(status), "{change:?}");
         assert!(!unpublished, "{change:?}: the cell took the status");
         assert_eq!(at, 100 * turns as u64, "{change:?}: one reading a turn");
+    }
+}
+
+#[test]
+fn a_cold_restart_over_a_volume_that_holds_other_data_holds_and_writes_nothing() {
+    let ext4: (usize, &[u8]) = (1024 + 56, &[0x53, 0xEF]);
+    let btrfs: (usize, &[u8]) = (65_536 + 64, b"_BHRfS_M");
+    for (at, bytes) in [ext4, btrfs] {
+        let (_, media) = warm_volume();
+        media.borrow_mut().fill(0);
+        media.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes);
+        let before = media.borrow().clone();
+        let (exit, target, outcome, writes) = restart_over(&cold_store(), &media);
+        assert_eq!(outcome, Some(MetadataOutcome::Unformatted), "byte {at}");
+        assert_eq!(exit, Exit::Held { recovery: target }, "byte {at}");
+        assert_eq!(writes, 0, "byte {at}");
+        assert!(*media.borrow() == before, "byte {at}: a byte changed");
     }
 }

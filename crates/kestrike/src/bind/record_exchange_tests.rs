@@ -672,7 +672,7 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
             Mappings::write_private_in(&held, OsStr::new("record"), WRITTEN)
         }),
         ("create_bytes", false, |record| {
-            Mappings::create_bytes(record, WRITTEN)
+            Mappings::create_bytes(record, WRITTEN).map(drop)
         }),
         ("create_bytes_in", false, |record| {
             let held = HeldDirectory::open(record.parent().unwrap())?;

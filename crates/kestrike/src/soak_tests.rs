@@ -2210,8 +2210,8 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
         "the act names its cause: {stale}"
     );
     assert!(
-        stale.contains("Do not repeat the run under this store")
-            && stale.contains("the volume then holds the sessions of two stores"),
+        stale.contains("A further run under this store is no remedy")
+            && stale.contains("is refused at every run, whatever its session count"),
         "the act names what a repeat does: {stale}"
     );
     assert!(
@@ -2239,16 +2239,18 @@ const KEEP: &str = "keep the receipt, the file of its name with .partial behind 
 fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
     use crate::failover::records::Reach;
     use crate::storage::{MetadataOutcome, Slot};
-    const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
-    const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+    const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for the volume this state directory was bound for, never for one that can be another owner's, and only where its contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
+    const HELD_BACK: &str = "this run wrote no byte to the volume. Its root slots hold no root of this cache and its first format was held back: a root slot holds bytes that are not this cache's, a Btrfs or ZFS signature stands in the volume's first 262144 bytes, or a read of a signature place failed. The volume can be another owner's, as a mistyped volume ID binds it, so compare the volume in the receipt's run line with the volume meant. Keep the receipt, the file of its name with .partial behind it where one stands, the volume and its binding as they stand: start no run, release, bind, zeroing or reboot for this volume, and escalate with this failure's lines and both files. The escalation can order a zeroing, for the volume meant alone and behind a read of its namespace under the kernel's nvme driver (lsblk -f, blkid -p; a read that finds no signature shows no empty volume): the volume's first 262144 bytes, and then a new bind. A store that stopped inside its own first format asks for none: its next run formats again. A next run that concludes at the same receipt path replaces the receipt";
+    const OTHER_STORE: &str = "this run wrote nothing to the volume: a valid root slot carries another format ID than the label record of the soak store in the state directory's soak-store directory, or that record states that the store formatted no volume. Another store formatted the volume, or this soak-store is an older copy of the store that did, as a restore of the state directory's disk leaves it, or it ended StaleSession at an earlier run, which marked it as a store that formatted no volume. A further run under this store is no remedy: its label refuses the volume at every run. For an older copy, and for a store that ended StaleSession before, restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume; a copy made behind a refused run holds the refusal's label. For a volume that another store formatted, run the soak under the state directory whose soak store formatted it. Where neither can be done, or the restored store is refused again, bind a replacement volume into a new state directory. A soak store that an earlier build made holds no label record: its first run under this build adopts the volume where its earlier sessions cover the volume's roots, and a store that is refused once is refused from then on. Where two state directories ever ran on one volume, the first to run under this build keeps it, so run the right one first and move the other aside";
+    const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. A further run under this store is no remedy: a store that did not format the volume is refused at every run, whatever its session count. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
     let shared = |failure: SoakFailure| failure.remedy(Reach::Shared);
     let outcomes = [
         (MetadataOutcome::FormatMismatch, FORMAT_MISMATCH),
         (MetadataOutcome::StaleSession, STALE_SESSION),
         (MetadataOutcome::BlankDevice, KEEP),
-        (MetadataOutcome::OtherDevice, KEEP),
+        (MetadataOutcome::OtherDevice, OTHER_STORE),
         (MetadataOutcome::Bootstrapping, KEEP),
-        (MetadataOutcome::Unformatted, KEEP),
+        (MetadataOutcome::Unformatted, HELD_BACK),
         (MetadataOutcome::Open, KEEP),
         (MetadataOutcome::SlotUnreadable { slot: Slot::A }, KEEP),
         (MetadataOutcome::TiedRoots, KEEP),
@@ -2278,6 +2280,7 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             STALE_SESSION,
             "{reach:?}"
         );
+        assert_eq!(remedy(MetadataOutcome::OtherDevice), KEEP, "{reach:?}");
     }
 }
 

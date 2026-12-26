@@ -170,7 +170,7 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, Undecoded, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -743,6 +743,16 @@ impl OwnerLock {
     /// The errors of [`mappings`](Self::mappings).
     pub(crate) fn mappings_digested(&self) -> Result<(Mappings, String), MappingsError> {
         Mappings::read_digested_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    }
+
+    pub(crate) fn mappings_told(
+        &self,
+        pin: io::Result<File>,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Mappings, Undecoded> {
+        let name = OsStr::new(MAPPINGS_NAME);
+        let pin = pin.map_err(|error| Undecoded::Fault(MappingsError::Io(error)))?;
+        Mappings::read_told(name, &pin, &self.state_dir().join(name), accept)
     }
 }
 

@@ -118,6 +118,14 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
     }
 }
 
+fn label_store() -> crate::storage::store::sim::Shared {
+    fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+}
+
+fn issued(control: &SimControl) -> usize {
+    control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
 fn acquired<'a>(
     gate: &HostGate,
     disk: Reserving,
@@ -363,21 +371,21 @@ fn refused_before_the_attach(
     let (disk, control) = device(&registry, queue_depth, max_transfer);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, arena, &clock);
-    let issued = |control: &SimControl| {
-        control.accepted(Operation::Read) + control.accepted(Operation::Write)
-    };
     let (sequence, medium) = (commands(&registry), issued(&control));
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(storage, depth),
         endpoint(&wire, &receive),
         &mut budget,
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("the start-up passed the shape's admission");
     };
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!("attach shape: {refusal:?}"))
@@ -534,17 +542,22 @@ fn a_device_whose_atomic_unit_exceeds_its_command_is_refused_at_the_volume_attac
     let (disk, control) = device(&registry, u32::from(shape.table_depth), 8192);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
+    let medium = issued(&control);
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(&storage, shape.table_depth),
         endpoint(&wire, &receive),
         &mut EngineBudget::new(1 << 26),
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("a unit of 16,384 bytes attached over commands of 8,192");
     };
+    assert_eq!(issued(&control), medium, "no medium command");
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!(
@@ -901,6 +914,9 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
         let wire = Wire::new();
         let receive = wire.pool();
         let mut budget = EngineBudget::new(1 << 26);
+        let medium = issued(&control);
+        let labels = label_store();
+        let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
         LIMITS_UNWIND_BEHIND.set(Some(passes));
         let started = catch_unwind(AssertUnwindSafe(|| {
             start_up(
@@ -909,12 +925,14 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
                 attachment(&storage, EBS.table_depth),
                 endpoint(&wire, &receive),
                 &mut budget,
-                None,
+                Some(&mut crate::host::renewal::Renewal::new(&mut held)),
             )
             .is_ok()
         }));
         let left = LIMITS_UNWIND_BEHIND.replace(None);
         let at = format!("{passes} {unwinds}");
+        assert_eq!(issued(&control), medium, "{at}: no medium command");
+        assert_eq!(labels.0.borrow().asked(), asked, "{at}: no label request");
         assert_eq!(
             left,
             Some(0),
