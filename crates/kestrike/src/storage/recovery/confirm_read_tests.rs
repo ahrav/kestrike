@@ -614,6 +614,11 @@ fn a_misread_of_either_issue_of_the_read_that_holds_the_suffix_end_leaves_each_c
                         (unread, unread.len() as u64),
                         "{what}, one {lie} issue"
                     );
+                    assert_eq!(
+                        load.suffix.first_missed,
+                        unread.first().copied(),
+                        "{what}, one {lie} issue: the lowest block that its two reads leave unread"
+                    );
                     assert!(!load.installable(), "{what}, one {lie} issue");
                 }
             }
@@ -993,4 +998,107 @@ fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
             "{write:?}: unit 2 fails two reads on other bytes"
         );
     }
+}
+
+#[test]
+fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_reads_differ() {
+    let (_, units, ahead) = removals(1);
+    let slot = 200;
+    let a = wide(slot, 1 << 16, 1);
+    let mut b = wide(slot, (1 << 16) + 64, 1);
+    b.key[9] ^= 1;
+    b.allocation += 1;
+    assert_eq!((a.slot(), b.slot()), (slot, slot), "premise: one slot");
+    let bystander = wide(slot + 1, (1 << 16) + 128, 1);
+    let remove = |entry: &super::CaptureEntry| Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Evict,
+    };
+    let (first, last) = (Record::Insert(a.clone()), Record::Insert(b.clone()));
+    let one = |lsn: u64, record: &Record| {
+        let packed = packed_at(block(lsn), [(lsn, record)]);
+        assert_eq!(packed.len(), 1, "one block a record");
+        packed[0].to_vec()
+    };
+    let read_of = |from: u64, middle: &Record| {
+        [
+            one(from, &first),
+            one(from + 1, middle),
+            one(from + 2, &last),
+        ]
+        .concat()
+    };
+    let (right, wrong) = (read_of(0, &remove(&a)), read_of(0, &remove(&bystander)));
+    let both = [identity_of(&a), identity_of(&b)];
+    for certified in [0, 3] {
+        let whole = issued(&units, (certified, 3), &[&right]);
+        assert_eq!(
+            (&whole.suffix.withheld[..], &whole.suffix.excluded[..]),
+            (&[][..], &[identity_of(&a)][..]),
+            "certified {certified}, control: the removal excludes the first insert, and one read settles the load"
+        );
+        assert!(whole.installable(), "certified {certified}, control");
+
+        let alike = issued(&units, (certified, 3), &[&wrong, &wrong]);
+        assert_eq!(
+            (&alike.suffix.withheld[..], &alike.suffix.unread[..]),
+            (&both[..], &[][..]),
+            "certified {certified}: two equal reads with no removal between the inserts withhold both"
+        );
+        assert_eq!(alike.suffix.missed, 0, "certified {certified}");
+
+        let differing = issued(&units, (certified, 3), &[&wrong, &right]);
+        assert_eq!(
+            (&differing.suffix.unread[..], &differing.suffix.disputed[..]),
+            (&[1][..], &[1][..]),
+            "certified {certified}: the block whose two reads differ is unread"
+        );
+        assert_eq!(
+            (differing.suffix.missed, differing.installable()),
+            (1, false),
+            "certified {certified}: the load holds for the unread block"
+        );
+    }
+
+    let earlier = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    let last = Suffix {
+        session: SESSION,
+        start: 1,
+        certified: 1,
+        end: 4,
+    };
+    let (right, wrong) = (read_of(1, &remove(&a)), read_of(1, &remove(&bystander)));
+    let mut decode = chain_decode(&units, &[earlier, last]);
+    decode.blocks(0, 1, ahead[0].to_vec());
+    decode.blocks(1, 3, wrong);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        Some(Reread::Blocks { lsn: 1, count: 3 }),
+        "behind an earlier suffix: the second read is the read of the suffix that withholds"
+    );
+    decode.blocks(1, 3, right);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "behind an earlier suffix: the earlier suffix withholds nothing and is read once"
+    );
+    assert!(decode.done());
+    let behind = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&behind.suffix.unread[..], &behind.suffix.disputed[..]),
+        (&[2][..], &[2][..]),
+        "behind an earlier suffix: the block whose two reads differ is unread"
+    );
+    assert_eq!(
+        (behind.suffix.missed, behind.installable()),
+        (1, false),
+        "behind an earlier suffix: the load holds for the unread block"
+    );
 }

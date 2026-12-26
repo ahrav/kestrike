@@ -527,6 +527,7 @@ fn samples() -> [OpenReason; 21] {
         OpenReason::Clocked(
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
+            None,
         ),
         OpenReason::Unfit,
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
@@ -949,6 +950,46 @@ fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
         assert_eq!(
             OpenReason::unloadable(LoadRefusal::Unrestorable, cause, reason).to_string(),
             printed
+        );
+    }
+}
+
+#[test]
+fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_keeps_it() {
+    use crate::storage::portable::{ClockInput, ClockReason};
+    let reason = ClockReason::MissingInput(ClockInput::Segment);
+    let (refusal, clock) = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
+    let both = OpenReason::refused(refusal, clock, Some(reason), Some(unread()));
+    assert_eq!(
+        both,
+        OpenReason::Clocked(refusal, reason, Some(unread())),
+        "the clock's reason stands ahead of an unread account"
+    );
+    assert_eq!(
+        both.to_string(),
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
+         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4"
+    );
+    assert_eq!(
+        OpenReason::refused(refusal, clock, Some(reason), None),
+        OpenReason::Clocked(refusal, reason, None),
+        "a clock reason of a load with no unread account prints alone"
+    );
+    assert_eq!(
+        OpenReason::refused(refusal, clock, None, Some(unread())),
+        OpenReason::Unread(refusal, clock, unread()),
+        "a clock cause with no reason keeps the unread account"
+    );
+    for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
+        assert_eq!(
+            OpenReason::refused(refusal, cause, Some(reason), Some(unread())),
+            OpenReason::Unread(refusal, cause, unread()),
+            "{cause:?}: a reason beside another cause is no clock reason"
+        );
+        assert_eq!(
+            OpenReason::refused(refusal, cause, None, None),
+            OpenReason::unloadable(refusal, cause, None),
+            "{cause:?}: with no unread account the load's reason stands"
         );
     }
 }
