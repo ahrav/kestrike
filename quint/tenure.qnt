@@ -1383,9 +1383,9 @@ module tenure {
   /// An arm whose Report #1 listed a registration of its own key issues no command from `bumped`, so no step of it
   /// fails there (`commands`), and a resume whose Report #1 listed one fails none there either.
   /// The step from `reread` is the arm's failed lineage preempt (`restartLineagePreemptFailed`).
-  /// A restart on the resume fails its Register from `bumped` and its Acquire or its fresh Report from `registered`;
-  /// the flip that the code's resume requests after a failed Register or Acquire is outside the model, as the
-  /// refusals of a first acquisition after its bump are.
+  /// A restart on the resume fails its Register from `bumped` and its Acquire from `registered`, where the
+  /// reservation stays unheld; the flip that the code's resume requests after a failed Register or Acquire is
+  /// outside the model, as the refusals of a first acquisition after its bump are.
   /// The restart refuses into `refusedDevice` with the command issued and no retirement; a hold from `bumped`,
   /// `reread` or `preempted` keeps the activation of its bump, reaches no FB, and the bump stays consumed, so a rerun
   /// takes the next `E`. `deviceFailureServes` is the control whose failed
