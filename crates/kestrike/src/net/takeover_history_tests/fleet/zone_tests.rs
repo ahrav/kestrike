@@ -205,7 +205,7 @@ fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
     }
     assert_eq!((report.takeovers, report.hosts.nominations), (0, 0));
     assert_eq!((report.crashes, report.hosts.host_losses), (6, 6));
-    assert_eq!(report.evidence.losses.hosts, DOWN);
+    assert_eq!(report.evidence.losses.host_shards(), DOWN);
     assert_eq!(report.verdicts.keeps_volume, Verdict::Pass);
     provisions_nothing(report);
     other_zone_untouched(report, 4..=4);

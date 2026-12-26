@@ -8455,6 +8455,85 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     assert_eq!(refiled.judged().retained, unbacked);
 }
 
+fn ends_of_shard_4(report: &Report) -> Vec<(u64, BringUp)> {
+    let entries = report.evidence.activations.iter();
+    let own = entries.filter(|(of, ..)| of.get() == 4);
+    own.map(|&(_, _, host, ended)| (host.get(), ended))
+        .collect()
+}
+
+#[test]
+fn a_volume_stall_inside_a_rise_leaves_the_dropped_tenure_s_sweep_due() {
+    fn booted(_: &Fleet<'_>) -> bool {
+        true
+    }
+    fn rising(fleet: &Fleet<'_>) -> bool {
+        (fleet.rises.iter()).any(|rise| rise.at == hosts::FAULTED && !rise.opened)
+    }
+    let stalls: [fn(&Fleet<'_>) -> bool; 2] = [booted, rising];
+    let stall = |trigger| Episode {
+        trigger: Trigger::When(trigger),
+        scope: Vec::new(),
+        action: Action::Stall(hosts::FAULTED),
+        heal: Some(5),
+    };
+    let config = Config::fallback(1, hosts::Fallback::Intact);
+    let report = scripted(&config, stalls.map(stall).into());
+    assert!(report.hosts.fired.iter().all(Option::is_some));
+    let ends = [BringUp::Served, BringUp::Rising, BringUp::Served];
+    assert_eq!(ends_of_shard_4(&report), ends.map(|end| (H3, end)));
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
+}
+
+#[test]
+fn a_takeover_that_deposes_a_rising_tenure_leaves_no_sweep_due() {
+    let (at, member) = (3, 0);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
+        fleet.unstall(at);
+        assert_eq!(fleet.restarts.pop_front(), Some(at));
+        fleet.restart_named(live, slots, at)?;
+        let rises: Vec<_> = (fleet.rises.iter()).map(|r| (r.at, r.opened)).collect();
+        assert_eq!(rises, [(at, false)], "{:?}", fleet.cells[at].blockers);
+        let before = fleet.record_now(at);
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (before.active, witness, 0))?;
+        while !fleet.rises.is_empty() {
+            fleet.step_rises(live)?;
+            fleet.turn(live);
+        }
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let ends = [
+        (H3, BringUp::Served),
+        (H3, BringUp::Deposed),
+        (H0, BringUp::Served),
+    ];
+    assert_eq!(ends_of_shard_4(&report), ends);
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let mut counted = report.clone();
+    let mut entries = counted.evidence.activations.iter_mut();
+    let deposed = entries.find(|(.., ended)| *ended == BringUp::Deposed);
+    deposed.expect("the deposed bring-up").3 = BringUp::Opened;
+    assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+}
+
 /// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,
 /// with H3's crash held until a session of its takeover loads has opened and is not yet active: by then both loads,
 /// of s0 and of s1, opened theirs. Each of those tenures activated its load in its shard's history, which judges

@@ -293,7 +293,7 @@ fn export(report: &Report) -> Files {
         );
         seeds.push(seed);
     }
-    let taken = &losses.hosts;
+    let taken = &losses.host_shards()[..];
     let owners: BTreeSet<Host> = (taken.iter())
         .map(|&shard| fleet_shard(shards, shard).owner)
         .collect();
@@ -721,7 +721,7 @@ fn assert_restates(report: &Report, files: &Files) {
         .map(|(shard, _, _, _)| shard.get())
         .collect();
     successors.sort_unstable();
-    let mut taken = report.evidence.losses.hosts.clone();
+    let mut taken = report.evidence.losses.host_shards();
     taken.sort_unstable();
     assert_eq!(
         successors, taken,
@@ -1070,12 +1070,12 @@ fn the_export_refuses_a_report_outside_its_premises() {
     refused(&moved(|record, other| record.active = other.active), prefix);
     refused(
         &|report| {
-            let target = fleet_shard(&report.shards, report.evidence.losses.hosts[0]).owner;
+            let target = fleet_shard(&report.shards, report.evidence.losses.hosts[0].0).owner;
             let other = (report.shards.iter())
                 .find(|of| of.owner != target)
                 .expect("a shard of another owner");
             let shard = other.placement.shard.get();
-            report.evidence.losses.hosts.push(shard);
+            report.evidence.losses.hosts.push((shard, other.owner));
         },
         "one host owned every shard the loss took",
     );

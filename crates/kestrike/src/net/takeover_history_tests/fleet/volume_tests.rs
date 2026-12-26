@@ -1430,7 +1430,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&evidence.losses), Verdict::Pass);
     let host = oracles::Losses {
         volumes: Vec::new(),
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host).rule(), Some(oracles::HOST_LOSS));
     let none = oracles::Losses::default();
@@ -1444,7 +1444,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&beside), failed);
     let host_beside = oracles::Losses {
         volumes: vec![S4],
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host_beside).rule(), Some(oracles::HOST_LOSS));
 }

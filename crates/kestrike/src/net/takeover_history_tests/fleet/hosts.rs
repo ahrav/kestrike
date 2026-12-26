@@ -2920,11 +2920,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief | Scenario::ImpairedReread
     ) && !volumes.stalled.is_empty();
     let shards = 1..=report.shards.len() as u32;
-    let host_lost = &report.evidence.losses.hosts;
+    let losses = &report.evidence.losses;
     let healthy = |shard: &u32| {
-        !volumes.stalled.contains(shard)
-            && !volumes.lost.contains(shard)
-            && !host_lost.contains(shard)
+        !volumes.stalled.contains(shard) && !volumes.lost.contains(shard) && !losses.host_of(*shard)
     };
     let moved_or_unfiled = |&shard: &u32| moved(shard) != Some(0);
     if stall_only && let Some(shard) = shards.filter(healthy).find(moved_or_unfiled) {
@@ -5175,7 +5173,8 @@ impl<'c> Fleet<'c> {
                     for &at in &cut {
                         self.cells[at].lost_at = Some(self.round);
                     }
-                    self.host_lost.extend(cut.iter().copied());
+                    let holders = cut.iter().map(|&at| (at, self.cells[at].holder));
+                    self.host_lost.extend(holders);
                     self.log.host_losses += isolated.len() as u32;
                     self.crashes += isolated.len() as u32;
                     self.open_loss(live, cut, ends)?;
@@ -5280,7 +5279,7 @@ impl<'c> Fleet<'c> {
                 (member, &stopped),
             );
         }
-        self.host_lost.extend(lost.iter().copied());
+        self.host_lost.extend(lost.iter().map(|&at| (at, member)));
         // A crash also drops each tenure the host still runs for a shard another host took over.
         for (index, &(at, of)) in self.deposed.iter().enumerate() {
             if up == Up::Down

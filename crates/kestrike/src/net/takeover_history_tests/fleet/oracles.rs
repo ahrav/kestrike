@@ -43,7 +43,7 @@ pub(crate) const ACCOUNT: &str =
 pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
 pub(crate) const UNSERVED_RECOVERY: &str = "a shard's recoveries are not, in order, the tenures and hosts of its activations that read served";
 pub(crate) const UNOPENED_LINE: &str =
-    "a recovery line names a tenure that no activation of its shard reads opened or served";
+    "a recovery line names a tenure that no activation of its shard reads fenced, opened or served";
 pub(crate) const UNSOURCED: &str = "a recovery above a recorded drop of its shard has no one history row that its store versions number";
 pub(crate) const UNACCOUNTED: &str =
     "a shard's unserved objects do not account for the sweeps of its recoveries";
@@ -163,7 +163,19 @@ pub(crate) struct Volumes {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Losses {
     pub(crate) volumes: Vec<u32>,
-    pub(crate) hosts: Vec<u32>,
+    pub(crate) hosts: Vec<(u32, Host)>,
+}
+
+impl Losses {
+    pub(crate) fn host_of(&self, shard: u32) -> bool {
+        self.hosts.iter().any(|(of, _)| *of == shard)
+    }
+
+    pub(crate) fn host_shards(&self) -> Vec<u32> {
+        let mut shards: Vec<u32> = self.hosts.iter().map(|(shard, _)| *shard).collect();
+        shards.dedup();
+        shards
+    }
 }
 
 /// Fleet oracle F2 over the shards whose volume the injector did not mark lost: `volumes` counts those shards'
@@ -184,7 +196,7 @@ pub(crate) fn keeps_volume(
             pair[0].generation != pair[1].generation || pair[0].active != pair[1].active
         });
         if moved {
-            let rule = match losses.hosts.contains(&shard.get()) {
+            let rule = match losses.host_of(shard.get()) {
                 true => HOST_LOSS,
                 false => GENERATION,
             };
@@ -271,13 +283,9 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     use super::restarting::Ending;
     let owed = |row: &super::ShardReport| {
         let shard = row.placement.shard;
-        let recorded = |tenure| {
-            let mut drops = report.evidence.drops.iter();
-            drops.any(|drop| (drop.shard, drop.tenure) == (shard, tenure))
-        };
         let entries = report.evidence.activations.iter();
         let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard && ended.owes_a_sweep() && !recorded(*tenure)
+            *of == shard && ended.owes_a_sweep() && !recorded_drop(report, shard, *tenure)
         });
         Retention {
             shard,
@@ -301,7 +309,7 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     }
     let entries = &report.evidence.activations;
     let mut unopened = (report.degraded.restarts.incarnations.iter())
-        .filter(|of| of.ending == Ending::Unopened)
+        .filter(|of| matches!(of.ending, Ending::Unopened | Ending::Discarded))
         .filter_map(|of| Some((of.shard, super::owners::tenure_at(of.returned?))));
     let served = |named: &(u32, Tenure)| {
         let served = |entry: &super::Activation| {
@@ -320,6 +328,11 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     judged
 }
 
+fn recorded_drop(report: &super::Report, shard: Shard, tenure: Tenure) -> bool {
+    let mut drops = report.evidence.drops.iter();
+    drops.any(|drop| (drop.shard, drop.tenure) == (shard, tenure))
+}
+
 fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static str> {
     use super::BringUp;
     let shard = row.placement.shard;
@@ -334,7 +347,8 @@ fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static
     }
     let opened = |named: &Tenure| {
         own().any(|(_, tenure, _, ended)| {
-            tenure == named && matches!(ended, BringUp::Opened | BringUp::Served)
+            use BringUp::{Fenced, Opened, Served};
+            tenure == named && matches!(ended, Fenced | Opened | Served)
         })
     };
     let lines = report.duties.lines.iter();
@@ -374,12 +388,19 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
     use crate::failover::records::EventKind;
     let evidence = &report.evidence;
     let (shard, tenure, host, ended) = evidence.activations[at];
+    let mut rows = report.shards.iter();
+    let Some(row) = rows.find(|row| row.placement.shard == shard) else {
+        return false;
+    };
+    if recorded_drop(report, shard, tenure) && ended != BringUp::Refused {
+        return false;
+    }
     let last = !(evidence.activations[at + 1..].iter()).any(|(of, ..)| *of == shard);
-    let faulted = evidence.losses.hosts.contains(&shard.get())
+    let faulted = evidence.losses.host_of(shard.get())
         || report.volumes.lost.contains(&shard.get())
         || report.volumes.stalled.contains(&shard.get());
-    let versions = evidence.histories.iter().find(|(of, _)| *of == shard);
-    let versions = versions.map_or(&[][..], |(_, versions)| &versions[..]);
+    let history = super::hosts::paired(report, shard.get());
+    let versions = history.map_or(&[][..], |(versions, _)| versions);
     let named = (versions.iter()).position(|version| {
         super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
     });
@@ -389,27 +410,17 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         let histories = evidence.volume_histories.iter();
         let mut of_volume = histories.filter(|(of, _)| Some(*of) == volume);
         of_volume.any(|(_, versions)| {
-            let entries = (versions.iter()).filter_map(|(_, record)| record.latest_entry(host));
-            entries
-                .into_iter()
-                .any(|(_, entry)| entry.kind == EventKind::Ended)
+            let mut entries = (versions.iter()).filter_map(|(_, record)| record.latest_entry(host));
+            entries.any(|(_, entry)| entry.kind == EventKind::Ended)
         })
     };
-    let mut rows = report
-        .shards
-        .iter()
-        .filter(|row| row.placement.shard == shard);
     match ended {
-        BringUp::Rising => last,
-        BringUp::Crashed => faulted,
+        BringUp::Rising | BringUp::Opened => last || faulted || succeeded,
+        BringUp::Crashed => evidence.losses.hosts.contains(&(shard.get(), host)),
         BringUp::Deposed => succeeded,
         BringUp::Fenced => detached(),
-        BringUp::Refused => rows.any(|row| !row.blockers.is_empty()),
-        BringUp::Opened => last || faulted || succeeded,
-        BringUp::Served => rows.any(|row| {
-            let mut recoveries = row.recoveries.iter();
-            recoveries.any(|r| (r.tenure, r.host) == (tenure, host))
-        }),
+        BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Served => true,
     }
 }
 

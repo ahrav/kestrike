@@ -4035,7 +4035,7 @@ struct Fleet<'c> {
     /// The cells whose stall cleared and whose named owner is due its restart.
     restarts: VecDeque<usize>,
     /// The cells whose holder's host was lost.
-    host_lost: BTreeSet<usize>,
+    host_lost: BTreeSet<(usize, usize)>,
     zone_log: zones::ZoneLog,
     outage: Option<zones::Outage>,
     /// The round the stopped zone's hosts returned in.
@@ -4859,10 +4859,13 @@ impl<'c> Fleet<'c> {
     }
 
     fn losses(&self) -> oracles::Losses {
-        let shard = |at: &usize| self.cells[*at].placement.shard.get();
+        let held = |&(at, member): &(usize, usize)| {
+            let shard = self.cells[at].placement.shard.get();
+            (shard, self.topology.members[member].host)
+        };
         oracles::Losses {
             volumes: self.volumes.lost.clone(),
-            hosts: self.host_lost.iter().map(shard).collect(),
+            hosts: self.host_lost.iter().map(held).collect(),
         }
     }
 
