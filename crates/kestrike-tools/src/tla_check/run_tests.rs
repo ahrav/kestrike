@@ -1242,7 +1242,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
                 let seen = seen.expect("the clock saw the stand-in's PID stamp");
                 assert!(seen.elapsed() < Duration::from_secs(4));
                 assert!(
-                    matches!(result, Err(RunFailure::Limit(ref text)) if text.contains(name)),
+                    matches!(result, Err(RunFailure::Expired(ref text)) if text.contains(name)),
                     "{result:?}"
                 );
                 let pid = java_pid(&case_dir.join("java.pid"))
@@ -2613,7 +2613,7 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     ended_through(&pin);
     pin.released();
     assert!(
-        matches!(&result, Err(RunFailure::Limit(reason)) if reason == "TLC deadline"),
+        matches!(&result, Err(RunFailure::Expired(reason)) if reason == "TLC deadline"),
         "{result:?}"
     );
     assert!(reaped, "the Java wait reaps the stopped child");
@@ -2669,7 +2669,7 @@ fn the_post_start_cutoff_accepts_only_timely_observations() {
     };
     assert!(job.completed_by(start, start + limit).is_ok());
     assert!(
-        matches!(job.completed_by(start, start + limit + Duration::from_nanos(1)), Err(RunFailure::Limit(text)) if text == "deadline")
+        matches!(job.completed_by(start, start + limit + Duration::from_nanos(1)), Err(RunFailure::Expired(text)) if text == "deadline")
     );
 }
 
@@ -2765,7 +2765,7 @@ fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
         expiry: "capture deadline",
     };
     let error = job.captured(1024, "made output").unwrap_err();
-    assert!(matches!(error, RunFailure::Limit(text) if text.starts_with("capture deadline")));
+    assert!(matches!(error, RunFailure::Expired(text) if text.starts_with("capture deadline")));
     assert!(scratch.0.join("writer-ready").is_file());
     new_file(&scratch.0.join("release"), b"").unwrap();
     let until = Instant::now() + Duration::from_secs(3);
@@ -2835,7 +2835,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
     assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
     hold.send(())
         .expect("the read remains held through the deadline and reap");
-    assert!(matches!(result, Err(RunFailure::Limit(text)) if
+    assert!(matches!(result, Err(RunFailure::Expired(text)) if
         text == "capture deadline; Java capture reader did not stop after cancellation"));
 }
 
@@ -2886,7 +2886,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
             .expect("the close is held when the supervisor returns");
         if launches {
             assert!(
-                matches!(result, Err(RunFailure::Limit(text)) if text.starts_with("capture deadline"))
+                matches!(result, Err(RunFailure::Expired(text)) if text.starts_with("capture deadline"))
             );
         } else {
             assert!(
@@ -2940,7 +2940,9 @@ fn the_last_capture_wait_is_clipped_to_the_original_cutoff() {
         if timely {
             assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
-            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(
+                matches!(outcome, Err(RunFailure::Expired(text)) if text == "capture deadline")
+            );
         }
     }
 }
@@ -2989,7 +2991,9 @@ fn the_cutoff_rechecks_capture_published_after_the_last_probe() {
         if timely {
             assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
-            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(
+                matches!(outcome, Err(RunFailure::Expired(text)) if text == "capture deadline")
+            );
         }
     }
 }
@@ -3034,7 +3038,9 @@ fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
                 Err(RunFailure::Interrupted(libc::SIGINT))
             ));
         } else {
-            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(
+                matches!(outcome, Err(RunFailure::Expired(text)) if text == "capture deadline")
+            );
             assert_eq!(status.map(|(_, stamp)| stamp), child_exits.then_some(after));
         }
     }
@@ -3075,7 +3081,9 @@ fn ready_capture_waits_for_java_at_the_original_cutoff() {
             ),
         );
         if late {
-            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert!(
+                matches!(outcome, Err(RunFailure::Expired(text)) if text == "capture deadline")
+            );
         } else {
             assert_eq!(outcome.unwrap(), (exit, Some(b"ready".to_vec())));
         }
@@ -3116,7 +3124,7 @@ fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
             |_, _| panic!("the cutoff has passed"),
         ),
     );
-    assert!(matches!(result, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+    assert!(matches!(result, Err(RunFailure::Expired(text)) if text == "capture deadline"));
 }
 
 #[test]
@@ -3358,7 +3366,7 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
                 );
             }
             _ => assert!(
-                matches!(result, Err(RunFailure::Limit(ref text)) if text == "capture deadline"),
+                matches!(result, Err(RunFailure::Expired(ref text)) if text == "capture deadline"),
                 "{late}: {result:?}"
             ),
         }

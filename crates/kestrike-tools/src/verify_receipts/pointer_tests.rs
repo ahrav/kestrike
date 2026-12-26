@@ -2500,3 +2500,55 @@ fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_t
     });
     assert_eq!(said, refused.collect::<Vec<_>>());
 }
+
+#[test]
+fn a_tlc_record_s_items_hold_the_declared_entry_of_each_of_its_cases_apart_from_a_quint_case() {
+    let scratch = Scratch::new("pointer-tlc-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job tlc --module pr --record t", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let catalog = json::parse(
+        r#"{"records": [
+ {"id": "t", "job": "tlc", "module": "pr", "tests": ["shared"], "controls": [{"test": "killed"}]},
+ {"id": "q", "job": "quint", "tests": ["shared"], "controls": []}]}"#,
+    )
+    .unwrap();
+    let read = |distinct: u64, killed: &str| {
+        let quint =
+            r#"{"tests": ["shared"], "blocked": {}, "cases": {"shared": {"outcome": "ok"}}}"#;
+        let tlc = format!(
+            r#"{{"cases": {{"shared": {{"outcome": "done", "distinct": {distinct}}}{killed}}}}}"#
+        );
+        for (lane, declared) in [("quint", quint), ("tlc", &tlc)] {
+            let place = top.join("verification").join(lane);
+            fs::create_dir_all(&place).unwrap();
+            fs::write(place.join("expected.json"), declared).unwrap();
+        }
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let killed = r#", "killed": {"outcome": "violated"}"#;
+    let shared = "the expected outcome of the case shared";
+    let was = read(7, killed).unwrap();
+    let stated = [
+        LINKED,
+        shared,
+        "the expected outcome of the case killed",
+        r#"the assumed record "q""#,
+        shared,
+        "the block of the case shared",
+    ];
+    assert_eq!(names(&was), stated);
+    assert_eq!(unread(&was, &read(7, killed).unwrap()), None);
+    assert_eq!(unread(&was, &read(8, killed).unwrap()), Some(shared));
+    let other = read(7, r#", "killed": {"outcome": "done"}"#).unwrap();
+    assert_eq!(unread(&was, &other), Some(stated[2]));
+    let undeclared = read(7, "").unwrap_err();
+    assert!(
+        undeclared.contains("no outcome of the case killed"),
+        "{undeclared}"
+    );
+}

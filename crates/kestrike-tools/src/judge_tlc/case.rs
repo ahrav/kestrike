@@ -6,6 +6,7 @@
 //! and [`tla_check::configuration`] reads the case's base `.cfg` by its path under `<top>/tla`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::Path;
 
 use super::contract::Basis;
@@ -62,6 +63,8 @@ pub fn evidence_rules(
     let names: BTreeSet<String> = cases.keys().cloned().collect();
     let Run { results, digests } =
         command_rules(evidence, registry, record, profile, &names, host)?;
+    let jar = index(record, "jar", "the identity record")?;
+    let jar = python::str_of(index(jar, "path", "the record's jar")?);
     let committed: Vec<(String, String)> = models
         .iter()
         .filter(|model| model.name.to_string().ends_with(".tla"))
@@ -81,6 +84,7 @@ pub fn evidence_rules(
             case,
             result,
             &inputs,
+            &jar,
             basis.get(name),
             pinned,
         )?;
@@ -161,6 +165,7 @@ fn case_rules(
     case: &Case,
     result: &Value,
     inputs: &[(String, String)],
+    jar: &Text,
     basis: Option<&Basis>,
     pinned: bool,
 ) -> Result<(Object, String), Error> {
@@ -188,6 +193,24 @@ fn case_rules(
     if case.liveness != final_check {
         let verb = if case.liveness { "lacks" } else { "adds" };
         return Err(tool_failure(format!("{name} {verb} -lncheck final")));
+    }
+    let workers = python::str_of(index(registry, "workers", "the registry")?).to_string();
+    let module = format!("{}.tla", case.module);
+    let jar = jar.to_os().unwrap_or_default();
+    let started = tla_check::tlc_words(case.liveness, &jar, &workers, &module);
+    let started = [OsStr::new("java")].into_iter().chain(started);
+    let started = Value::Array(
+        started
+            .map(|word| Value::String(Text::from_os(word)))
+            .collect(),
+    );
+    let recorded = member("command")?;
+    if !python::equal(recorded, &started) {
+        return Err(tool_failure(format!(
+            "{name} ran {}, where the runner starts {}",
+            python::repr(recorded),
+            python::repr(&started)
+        )));
     }
     if !python::equal(member("coverage")?, &words(&case.coverage))
         || !python::equal(member("tier")?, &word(&case.tier))

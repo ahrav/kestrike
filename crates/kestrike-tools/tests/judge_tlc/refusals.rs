@@ -298,13 +298,19 @@ fn each_result_is_held_to_the_runner_s_case() {
         let at = words.len() - 3;
         words.splice(at..at, [text("-lncheck"), text("final")]);
     };
+    let simulated = |fixture: &mut Fixture| {
+        let words = command(fixture, "put");
+        let at = words.len() - 3;
+        words.insert(at, text("-simulate"));
+    };
+    let another_jar = |fixture: &mut Fixture| command(fixture, "put")[4] = text("/opt/other.jar");
     let coverage =
         |fixture: &mut Fixture| set(fixture, "put", "coverage", Value::Array(Vec::new()));
     let tier = |fixture: &mut Fixture| {
         fixture.scheduled();
         set(fixture, "put", "tier", text("scheduled"));
     };
-    let rows: [Row<'_>; 9] = [
+    let rows: [Row<'_>; 11] = [
         (
             "another outcome",
             &outcome,
@@ -346,6 +352,18 @@ fn each_result_is_held_to_the_runner_s_case() {
             &adds,
             2,
             "put adds -lncheck final".into(),
+        ),
+        (
+            "a random simulation",
+            &simulated,
+            2,
+            "put ran ['java', ".into(),
+        ),
+        (
+            "a run of another jar",
+            &another_jar,
+            2,
+            "put ran ['java', ".into(),
         ),
         (
             "other coverage",

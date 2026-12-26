@@ -657,7 +657,13 @@ fn answer(
             );
             signal_exit(signal)
         }
-        Err(error) => emitted(err, format!("tla-check: {error}\n").as_bytes(), 1),
+        Err(error) => {
+            let code = match error {
+                RunFailure::Expired(_) => 124,
+                _ => 1,
+            };
+            emitted(err, format!("tla-check: {error}\n").as_bytes(), code)
+        }
     }
 }
 
