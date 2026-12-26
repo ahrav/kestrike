@@ -763,7 +763,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   does a parameter `$use`, which a call can fill with the keyword, under its plain
 ///   spelling or as `$r#use`, unless `as` or one
 ///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is
-///   no rename. Inside an import, behind its opening and ahead of the `;` that ends it, one
+///   no rename, and neither does the `use` of a precise capture bound, the word directly
+///   ahead of the `<` of its list, as in `impl Sized + use<>`: no path of an import opens
+///   with `<`, and the word is read where it stands as a name `r#use` is. Inside an import,
+///   behind its opening and ahead of the `;` that ends it, one
 ///   outside every bracket opened since and no separator of a repetition, a name `r#use`
 ///   and a parameter `$use` are read in one of two ways. Where the walk of the import
 ///   ended ahead of the word, as at a `$(` of another form, the walk is taken up at the
@@ -875,9 +878,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         };
         pieces.get(index).is_some_and(plain)
     };
-    // Whether the piece at `index` is the keyword `use`: the word spelled plain, and behind
-    // no `$`, where it is a macro's parameter.
-    let keyword = |index: usize| plainly(index, b"use") && !(index > 0 && mark(index - 1, b'$'));
+    // Whether the piece at `index` is the keyword `use` of an import: the word spelled plain,
+    // behind no `$`, where it is a macro's parameter, and ahead of no `<`, where it opens the
+    // list of a precise capture bound.
+    let keyword = |index: usize| {
+        plainly(index, b"use") && !(index > 0 && mark(index - 1, b'$')) && !mark(index + 1, b'<')
+    };
     // Whether the piece at `index` is a parameter `$use` that a call can fill with the
     // keyword. Behind a `$` the word names the parameter whatever spells it, so `$r#use` is
     // one as well. Directly ahead of the keyword `as` it is the operand of a cast, and
@@ -955,7 +961,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // passes a repetition of that form and reads on, and ends the `use` at the `(` of
             // any other group: it expands nothing. The keyword opens the import, and so does a
             // parameter `$use`, which a call can fill with the keyword, unless `as` or one `:`
-            // stands directly behind it. A name `r#use` opens none: outside an import an `as` behind
+            // stands directly behind it. A name `r#use` opens none, and neither does the `use`
+            // of a capture bound: outside an import an `as` behind
             // such a word is a cast or stands in a qualified path. Inside an import whose walk
             // ended ahead of such a word, the walk is taken up at it.
             Piece::Word(b"use") if index >= read && (import || keyword(index) || filled(index)) => {

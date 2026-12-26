@@ -2020,6 +2020,31 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     }
 }
 
+/// The `use` of a precise capture bound opens no import: the `use<>` of a function that
+/// returns `impl Sized + use<>` holds a list in angle brackets, which the path of an import
+/// never opens with. The control is a real import behind such a bound, which brings the
+/// constant that names the interpreter under the name `TOOL`: the start by that name draws
+/// its line, written by hand, and a reader that reads no import behind a capture bound
+/// passes it. In the second source a cast by a name `r#use` stands behind the bound, in a
+/// macro's call, beside a constant `r#use` that names the interpreter and a constant `TOOL`
+/// that holds `git`: the start by `TOOL` draws no line. A reader that opens an import at
+/// the bound's `use`, which lasts to the next `;`, takes the walk of that import up at the
+/// name, reads the cast as a rename of the constant and refuses the source.
+#[test]
+fn the_use_of_a_capture_bound_opens_no_import() {
+    let start = "    Command::new(TOOL);";
+    let imported = format!(
+        "const P: &str = \"python3\";\n\nfn f() -> impl Sized + use<> {{\n    use crate::P as \
+         TOOL;\n{start}\n}}\n"
+    );
+    assert_eq!(launched(&imported), [start]);
+    let cast = format!(
+        "const r#use: &str = \"python3\";\nconst TOOL: &str = \"git\";\n\nfn f() -> impl Sized + \
+         use<> {{\n    let _ = stringify!(r#use as TOOL);\n{start}\n}}\n"
+    );
+    assert_eq!(launched(&cast), [] as [&str; 0]);
+}
+
 /// A macro's parameter may be named by a raw identifier, and a call can fill a parameter
 /// `$r#use` with the keyword as it fills `$use`: behind a `$` the word names the parameter,
 /// whatever spells it. The first text is an import where the call gives the keyword: a start
