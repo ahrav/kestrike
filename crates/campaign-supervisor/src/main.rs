@@ -64,8 +64,11 @@ fn main() -> ExitCode {
             Exit::Supervisor(Supervisor::Success)
         }
         _ => {
-            if !args.is_empty() {
-                warn("campaign: no such command");
+            if let Some(word) = args.first() {
+                warn(&format!(
+                    "campaign: no such command {}",
+                    word.to_string_lossy()
+                ));
             }
             warn(COMMANDS);
             Exit::Supervisor(Supervisor::Rejected)

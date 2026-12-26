@@ -108,7 +108,7 @@ fn the_command_list_answers_help_at_exit_0_and_no_command_at_exit_2() {
     assert_eq!(text(&unknown.stdout), "");
     assert_eq!(
         text(&unknown.stderr),
-        format!("campaign: no such command\n{list}")
+        format!("campaign: no such command swep\n{list}")
     );
 }
 
