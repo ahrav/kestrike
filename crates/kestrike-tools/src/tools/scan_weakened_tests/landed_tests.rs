@@ -369,6 +369,21 @@ fn a_shallow_clone_that_ends_ahead_of_the_last_change_is_refused_as_unread() {
     }
 }
 
+const NONE_BEHIND: &str =
+    "this shallow clone holds no TABLE at or behind it; fetch the whole history";
+
+fn cloned(history: &History, head: &str, depth: &str) -> Result<(), String> {
+    history.said(&["update-ref", "refs/heads/tip", head]);
+    let url = format!("file://{}", history.scratch.0.display());
+    let clone = Scratch::new("landed-clone");
+    let args = ["clone", "--quiet", "--no-checkout", "--depth", depth];
+    let mut args = args.to_vec();
+    args.extend(["--branch", "tip", &url, "copy"]);
+    git(&clone.0, &args);
+    let judged = held(&reads(&clone.0.join("copy")), head).map(drop);
+    judged.map_err(|failure| failure.to_string())
+}
+
 /// At depth 2, history ends at `removed`, which deleted the table. At depth 3, the clone holds `first`
 /// and gives the verdict of the whole history.
 #[test]
@@ -380,22 +395,27 @@ fn a_shallow_clone_that_holds_no_table_behind_a_removal_is_refused_and_compares_
     let head = history.commit(Some(&file(T1, OTHER)), &[&removed]);
     let whole = history.judged(&head);
     assert!(matches!(&whole, Err(reason) if reason.contains(CHANGE)));
-    history.said(&["update-ref", "refs/heads/tip", &head]);
-    let url = format!("file://{}", history.scratch.0.display());
-    let reason = "this shallow clone holds no TABLE at or behind it; fetch the whole history";
-    for (depth, expected) in [("2", refused(&removed, reason)), ("3", whole)] {
-        let clone = Scratch::new(&format!("landed-shallow-removed-{depth}"));
-        let args = ["clone", "--quiet", "--no-checkout", "--depth", depth];
-        let mut args = args.to_vec();
-        args.extend(["--branch", "tip", &url, "copy"]);
-        git(&clone.0, &args);
-        let judged = held(&reads(&clone.0.join("copy")), &head).map(drop);
-        assert_eq!(
-            judged.map_err(|failure| failure.to_string()),
-            expected,
-            "{depth}"
-        );
-    }
+    assert_eq!(cloned(&history, &head, "2"), refused(&removed, NONE_BEHIND));
+    assert_eq!(cloned(&history, &head, "3"), whole);
+}
+
+/// At depth 3, the first-parent path ends at `emptied`, so the check refuses `bare` with `NONE_BEHIND`.
+/// The whole history carries the table of `moved` through `bare` and refuses the head's `LANDED`.
+#[test]
+fn a_shallow_clone_is_refused_at_a_merge_parent_that_has_no_table_behind_it() {
+    let history = History::new("landed-shallow-merge");
+    let start = history.commit(None, &[]);
+    let oldest = history.commit(Some(&file(T2, OTHER)), &[&start]);
+    let moved = history.commit(Some(&file(T1, T2)), &[&oldest]);
+    let undeclared = "const LANDED: &[Row] = &[(\"Link\", (1, 2), (3, 4))];\n";
+    let emptied = history.commit(Some(undeclared), &[&moved]);
+    let bare = history.commit(Some(&format!("{undeclared}{NOTE}")), &[&emptied]);
+    let base = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let side = history.commit(Some(&file(T1, T0)), &[&base]);
+    let head = history.commit(Some(&(file(T1, T0) + NOTE)), &[&bare, &side]);
+    let whole = history.judged(&head);
+    assert!(matches!(&whole, Err(reason) if reason.contains(CHANGE)));
+    assert_eq!(cloned(&history, &head, "3"), refused(&bare, NONE_BEHIND));
 }
 
 #[test]

@@ -6710,14 +6710,15 @@ equals `4294967295`.
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
 and where no commit ahead of the last change declares one in a whole history,
-as at the commit that first wrote it. Where the history of one parent of the last change
+as at the commit that first wrote it. Where, in a whole history, the history of
+one parent of the last change
 declares a `TABLE` and that of another declares none, as where a branch that
 holds the table merges one that never did, the table ahead of the change cannot
 be read on that side. The scan
 then compares nothing, passes, and writes one line to standard error that
 names the head, the last change and each parent that declares none. Where
 each parent of the last change declares a `TABLE`, it refuses, exit 2, with a
-line that names the file and the head:
+line that names the file and the head or the commit it read:
 
 - a `LANDED` that equals the `TABLE` of no parent of the last change, with the
   rows `LANDED` lacks and the rows it holds beside them, parent by parent;
