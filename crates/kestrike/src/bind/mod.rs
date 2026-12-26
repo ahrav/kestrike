@@ -117,6 +117,11 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
+//!   A bind and a release that name an ENI run under an `ip` of iproute2
+//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write, and
+//!   a release reads its first link listing in the closed form of the
+//!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
 //!   through the kernel's PAT table on x86_64, and through the loaded
@@ -265,6 +270,8 @@
 mod aside;
 #[cfg(test)]
 mod aside_tests;
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
@@ -299,7 +306,9 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
+#[cfg(test)]
+mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
@@ -321,6 +330,8 @@ mod equated_names_tests;
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
+#[cfg(test)]
+mod fake_links;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -357,6 +368,9 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
@@ -406,6 +420,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
+#[cfg(test)]
+mod release_listing_tests;
 #[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
@@ -496,21 +512,27 @@ pub(crate) use behind_open::STAND_IN_READ;
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir, escaped_path,
-    make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
+    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+#[cfg(test)]
+pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
-pub(crate) use held_directory::{Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
+pub(crate) use held_directory::{
+    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin,
+};
 #[cfg(test)]
-pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED,
+};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

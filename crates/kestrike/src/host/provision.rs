@@ -872,7 +872,6 @@ impl Provision {
     /// As a line for the operator: a configuration that cannot be opened or read, an absent one among them,
     /// and a key file that cannot be opened or read other than as absent.
     fn kept(&self) -> Result<Vec<(std::fs::File, Identity, &'static str)>, String> {
-        use std::os::unix::fs::OpenOptionsExt;
         // Each file with whether a reset goes on where it does not stand.
         let files = [
             (&self.config, "the configuration", false),
@@ -880,10 +879,7 @@ impl Provision {
         ];
         let mut kept = Vec::new();
         for (path, what, optional) in files {
-            let named = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH)
-                .open(path);
+            let named = crate::bind::opened_path(path, libc::O_PATH, 0);
             let held = named.and_then(|file| {
                 let numbers = file.metadata()?;
                 Ok((file, (numbers.dev(), numbers.ino()), what))

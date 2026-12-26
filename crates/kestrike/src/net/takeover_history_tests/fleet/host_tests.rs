@@ -7423,6 +7423,7 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
 
 #[test]
 fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -7558,6 +7559,7 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 #[test]
 fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm() {
     use crate::host::{Exit, Rerun};
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -14629,7 +14631,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     let run = declared(root, Holds::TwoAndSilent, None);
     let report = &run.report;
     assert_eq!(two_declared_judged(&run), Ok(()), "{run:?}");
-    assert_eq!(report.hosts.exempt, BTreeSet::from([1, 2, 3, 4, 5]));
+    assert_eq!(report.hosts.exempt, BTreeSet::from([4, 5]));
     assert_eq!(report.hosts.repair_demands, 0);
     assert_eq!(taken(report), [(6, H1)], "H1 takes s5 over and serves it");
     assert_eq!(shard_owner_changes(report), [0, 0, 0, 1, 0, 1]);
@@ -14643,7 +14645,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     let s5 = report.shards[5].recoveries.last().expect("H1's recovery");
     assert_eq!(s5.host.get(), H1);
     assert!(s5.sweep.is_some_and(|(of, served)| of > 0 && of == served));
-    passes_its_fleet_checks(report, Verdict::Unrun(oracles::NO_NEIGHBOUR));
+    passes_its_fleet_checks(report, Verdict::Pass);
     assert_eq!(
         report.credit(),
         Verdict::Unrun(hosts::NO_TAKEOVER),

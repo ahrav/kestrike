@@ -910,9 +910,19 @@ fn the_volume_proof_takes_no_witness_whose_mount_does_not_read_or_that_another_u
     let dir = scratch("witness-place");
     private(&dir.join("mappings"), &own);
     private(&dir.join("mappings.tmp"), &later);
-    super::held_directory::UNREAD.set(Some(libc::EIO));
-    let mut lock = OwnerLock::acquire(&dir).unwrap();
-    let unread = lock.take_kept();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let faulted = |_: &[u8], staged: &fs::File| {
+        super::held_directory::UNREAD.set(Some(libc::EIO));
+        Mappings::staged_beside(&held, user, staged)
+    };
+    let [mappings, _] = OWNER_RECORDS;
+    let family = super::mappings::Family {
+        whole: &faulted,
+        ..mappings
+    };
+    let unread = swept(&held, user, &[family]);
+    let took = super::held_directory::UNREAD.take().is_none();
+    assert!(took, "the proof's read of the witness took the fault");
     let unread = (
         reports(&unread),
         unread
@@ -923,11 +933,11 @@ fn the_volume_proof_takes_no_witness_whose_mount_does_not_read_or_that_another_u
     );
     let proof = |owner: u32| {
         let staged = fs::File::open(dir.join("mappings.tmp")).unwrap();
-        Mappings::staged_beside(lock.directory(), owner, &staged).map_err(|error| error.to_string())
+        Mappings::staged_beside(&held, owner, &staged).map_err(|error| error.to_string())
     };
     let other = user.checked_add(1).unwrap();
     let (by_owner, by_other) = (proof(user), proof(other));
-    drop(lock);
+    drop(held);
     fs::remove_dir_all(&dir).unwrap();
     let error = std::io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
@@ -1276,4 +1286,76 @@ fn a_kept_and_a_removed_line_show_each_byte_of_their_directory_outside_printable
         .map(|(line, open)| line.starts_with(open.as_str()))
         .collect();
     assert_eq!((lines.len(), held), (2, vec![true; 2]), "{lines:#?}");
+}
+thread_local! {
+    static PROVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+const COUNTED: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
+    bound: 64,
+    whole: &|_, _| {
+        PROVED.set(PROVED.get() + 1);
+        Ok(true)
+    },
+};
+
+/// If the mount comparison fails, the sweep preserves the staging entry's bytes whether the entry is empty or
+/// whole. The sweep marks the entry as misplaced, reports the mount-read error, and stops processing the entry
+/// before the family's proof, unlink, or directory sync.
+#[test]
+fn the_sweep_keeps_a_staging_file_whose_mount_comparison_fails_ahead_of_its_proof_and_its_unlink() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let unread = "kept the staging entry \"record.tmp\": its open failed: the mount of the file record.tmp or of \
+                  its directory could not be read: Too many open files (os error 24)";
+    for (case, bytes, proofs) in [("empty", &b""[..], 0), ("whole", &b"a whole record"[..], 1)] {
+        let dir = scratch("unplaced");
+        private(&dir.join("record.tmp"), bytes);
+        let held = HeldDirectory::open(&dir).unwrap();
+        let sweep = || {
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            PROVED.set(0);
+            let kept = swept(&held, owner, &[COUNTED]);
+            let reached = SCRIPT.take().unwrap().reached;
+            let misplaced: Vec<bool> = kept.iter().map(KeptStaging::misplaced).collect();
+            let left = fs::read(dir.join("record.tmp")).ok();
+            (reports(&kept), misplaced, PROVED.get(), reached.len(), left)
+        };
+        super::UNREAD.set(Some(libc::EMFILE));
+        let refused = sweep();
+        let compared = super::UNREAD.take().is_none();
+        let control = sweep();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (refused, compared),
+            (
+                (
+                    vec![unread.to_owned()],
+                    vec![true],
+                    0,
+                    0,
+                    Some(bytes.to_vec())
+                ),
+                true
+            ),
+            "{case}: ((the report, the entry reads as misplaced, the proof's calls, the steps reached, the \
+             entry's bytes), the sweep's pin of the entry took the fault)"
+        );
+        assert_eq!(
+            control,
+            (
+                vec![removed("record.tmp", owner, bytes.len())],
+                vec![false],
+                proofs,
+                3,
+                None
+            ),
+            "{case}: with the mount read, the sweep removes the entry and reports it: an unlink, the \
+             directory's open and its sync"
+        );
+    }
 }
