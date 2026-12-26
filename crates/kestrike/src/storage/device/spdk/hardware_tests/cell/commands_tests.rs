@@ -4124,7 +4124,8 @@ fn the_owner_refuses_another_workload_than_start_chose_it_by_ahead_of_its_entry_
 
 fn the_owner_s_digest_check_on_low_cpus() {
     use super::binding::{Binder, Host};
-    use super::commands::{Owner, owner_by, start_by};
+    use super::commands::{Owner, owner_by, start_by, submitted};
+    use super::inputs::Base;
     use super::owner::{Shape, Storages, clean_stop, open, stop};
     use crate::storage::test_platform::TestPlatform;
     const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
@@ -4226,28 +4227,45 @@ fn the_owner_s_digest_check_on_low_cpus() {
         Ok(Box::new(binder))
     };
     // `start` reads the first workload, and the owner's read finds `read` under launch data that `passed` changed.
+    let started_beside =
+        |manager: &[(&str, &str)], read: &str, passed: &dyn Fn(&mut HashMap<String, String>)| {
+            std::fs::write(&path, first).unwrap();
+            let (made_before, opened_before) = (made.get(), opens.borrow().len());
+            let exit = start_by(
+                &var,
+                (euid(), (0, &host)),
+                &ebs,
+                |_| Counted(0),
+                |exercise, _, _, _, binder, workload_sha256| {
+                    assert_eq!(workload_sha256, digest(first), "start's snapshot");
+                    let launch = launch_at(&exercise.base.state);
+                    let base = Base {
+                        launch: Some(launch.expect("the directory start holds")),
+                        ..exercise.base.clone()
+                    };
+                    let unstarted = || Err(Unlaunched::Unstarted("no unit".to_owned()));
+                    let mut units = Recording::new(&unstarted);
+                    let given = (&base, 1, EXECUTABLE, workload_sha256);
+                    let write_open = |opened: Result<_, String>| Err(opened.err());
+                    let clock = || Some(0);
+                    let unopened =
+                        submitted(&var, binder, given, &mut units, &clock, write_open, |_| {
+                            true
+                        });
+                    assert_eq!(unopened, Err(vec!["no unit".to_owned()]));
+                    let words = lane(&units.ran, binder.case());
+                    let mut env = unit_environment(&words, manager);
+                    passed(&mut env);
+                    std::fs::write(&path, read).unwrap();
+                    owner(&env)
+                },
+            );
+            let opened = opens.borrow()[opened_before..].to_vec();
+            let unchanged = (tree(&state) == stood.0, *media.borrow() == stood.1);
+            (exit, made.get() - made_before, opened, unchanged)
+        };
     let started = |read: &str, passed: &dyn Fn(&mut HashMap<String, String>)| {
-        std::fs::write(&path, first).unwrap();
-        let (made_before, opened_before) = (made.get(), opens.borrow().len());
-        let exit = start_by(
-            &var,
-            (euid(), (0, &host)),
-            &ebs,
-            |_| Counted(0),
-            |exercise, _, _, _, _, workload_sha256| {
-                assert_eq!(workload_sha256, digest(first), "start's snapshot");
-                let mut env: HashMap<String, String> =
-                    unit_env(&var, 1, workload_sha256).into_iter().collect();
-                let launch = launch_at(&exercise.base.state);
-                env.extend(launch.expect("the directory start holds").passed());
-                passed(&mut env);
-                std::fs::write(&path, read).unwrap();
-                owner(&env)
-            },
-        );
-        let opened = opens.borrow()[opened_before..].to_vec();
-        let unchanged = (tree(&state) == stood.0, *media.borrow() == stood.1);
-        (exit, made.get() - made_before, opened, unchanged)
+        started_beside(&[], read, passed)
     };
     let refused = (2, 0, Vec::new(), (true, true));
     assert_eq!(
@@ -4295,6 +4313,31 @@ fn the_owner_s_digest_check_on_low_cpus() {
         second,
         "the path holds the second workload behind the owner's check"
     );
+    let stray = [("KESTRIKE_CELL_ARM", "neither")];
+    let (exit, factories, opened, _) = started_beside(&stray, first, &|_| ());
+    assert_eq!(
+        (exit, factories, opened.len()),
+        (0, 1, 1),
+        "the owner starts beside a stray arm in the service manager's environment"
+    );
+}
+
+fn unit_environment(words: &[String], manager: &[(&str, &str)]) -> HashMap<String, String> {
+    let managed = manager
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+    let mut env: HashMap<String, String> = managed.collect();
+    let set = |word: &String| {
+        let (name, value) = word.strip_prefix("--setenv=")?.split_once('=')?;
+        Some((name.to_owned(), value.to_owned()))
+    };
+    env.extend(words.iter().filter_map(set));
+    for word in words {
+        if let Some(name) = word.strip_prefix("--property=UnsetEnvironment=") {
+            env.remove(name);
+        }
+    }
+    env
 }
 
 const UNIT: &str = "made-run-1-4-1";
@@ -15696,11 +15739,12 @@ fn launched_shown<'h>(
 #[test]
 fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment() {
     use super::commands::{kind_env, submit_bound};
-    const UNSET: [&str; 4] = [
+    const UNSET: [&str; 5] = [
         "KESTRIKE_CELL_KEYS",
         "KESTRIKE_CELL_EVENT",
         "KESTRIKE_CELL_PEER_OPEN",
         "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_CELL_ARM",
     ];
     const ALLOWANCE: &str = "KESTRIKE_ALLOW_NO_IOMMU";
     const LAUNCH_PAIR: [&str; 2] = ["KESTRIKE_CELL_LAUNCH", "KESTRIKE_CELL_STATE_ID"];
@@ -15784,7 +15828,7 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
     let words: Vec<usize> = UNSET.iter().chain([&ALLOWANCE]).map(counted).collect();
     assert_eq!(
         (words, whole("--setenv=KESTRIKE_ALLOW_NO_IOMMU=1")),
-        (vec![0, 0, 0, 0, allowed], allowed),
+        (vec![0, 0, 0, 0, 0, allowed], allowed),
         "the unit's words of each name that the starter leaves unset, then of the allowance, which stands once \
          where the starter holds it: {ahead:?}"
     );
@@ -15852,8 +15896,9 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
 
     use super::commands::submit_bound;
     const UNSET: &str = "--property=UnsetEnvironment=";
-    const WITHHELD: [&str; 5] = [
+    const WITHHELD: [&str; 6] = [
         "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_ARM",
         "KESTRIKE_CELL_PEER_OPEN",
         "KESTRIKE_CELL_PEER_LEDGER",
         "KESTRIKE_CELL_LAUNCH",

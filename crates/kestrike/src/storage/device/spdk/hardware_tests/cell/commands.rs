@@ -60,6 +60,7 @@ const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
 const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+const ARM: &str = "ARM";
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -2454,10 +2455,12 @@ pub(crate) fn submitted(
     if no_iommu_allowed() {
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
-    let unset: Vec<String> = owned_names()
-        .chain(binder.read_names())
-        .filter(|name| env.iter().all(|(set, _)| set != name))
-        .collect();
+    let mut unset: Vec<String> = Vec::new();
+    for name in (owned_names().chain([Reader::name(ARM)])).chain(binder.read_names()) {
+        if env.iter().all(|(set, _)| *set != name) && !unset.contains(&name) {
+            unset.push(name);
+        }
+    }
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
