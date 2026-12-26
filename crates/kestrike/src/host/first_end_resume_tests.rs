@@ -407,3 +407,92 @@ fn a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusa
     assert_eq!(fence_of(&volume, 0), 0);
     drop(ended);
 }
+
+struct Listing {
+    plane: crate::failover::sim::Plane,
+    fail: Rc<Cell<bool>>,
+}
+
+impl crate::failover::attachments::ControlPlane for Listing {
+    fn attachments(
+        &mut self,
+        volume: &crate::failover::records::VolumeId,
+    ) -> Result<Vec<String>, crate::failover::attachments::Unlisted> {
+        self.fail.set(true);
+        self.plane.attachments(volume)
+    }
+}
+
+#[test]
+fn a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that_read_with_no_parked_status()
+ {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    use crate::storage::store::sim::MemLog;
+    use crate::storage::store::{Client, StoreError};
+    let volume = first_start_ending(Behind::Bump, 2);
+    let own = fresh_tests::own();
+    let (disk, control) = host_over(&volume.registry, &volume.media, own);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let mut refusals = Refusals::default();
+    let log = MemLog::default();
+    let mut listing = Listing {
+        plane: fresh_tests::plane(),
+        fail: log.fail.clone(),
+    };
+    let mut client = Client::open(volume.store.clone(), log).unwrap();
+    let (issued, asked) = (commands(&volume.registry).len(), requests(&volume));
+    let _resuming = Resuming::set();
+    let recovery = recover(
+        &HostGate::qualified(),
+        (Role::Restart, reached_over(&volume.store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client,
+            local: &mut owner_records(&volume.setup),
+            plane: &mut listing,
+            refusals: &mut refusals,
+        },
+        fencer_of(disk, own, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+        (&mut attempts, 0),
+    );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the resume activated behind a page read that failed");
+    };
+    assert!(
+        client.withdrawn(),
+        "the log refused the mark of page 0's first read"
+    );
+    let read = fresh::Check::Records(StoreError::Log);
+    assert_eq!(ended.exit, Exit::Rerun(super::super::exit::Rerun::Records));
+    assert_eq!(ended.cause, Some(super::super::cause::Cause::Fresh(read)));
+    assert_eq!(
+        super::super::recover_tests::class_of(ended.refusal),
+        Some((RecoveryCheck::Records, RecoveryNext::Stop))
+    );
+    let part = attempts.recovery(0);
+    assert_eq!(
+        (part.kind, part.outcome, part.check),
+        (
+            Some(RecoveryKind::Restart),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Records)
+        )
+    );
+    let run = (7, super::super::link::Incarnation::new(1).unwrap());
+    let key = (&fresh_tests::holder(), shard(), run);
+    let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
+    assert_eq!(status, None, "no park begins, so no parked status is built");
+    assert_eq!(commands(&volume.registry)[issued..], ["report"]);
+    assert_eq!(
+        requests(&volume)[2..],
+        [asked[2] + 1, asked[3]],
+        "page 0 was read once and page 1 not"
+    );
+    assert_eq!(refusals, Refusals::default());
+    assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 1);
+    assert_eq!(fence_of(&volume, 0), 0);
+    drop(ended);
+}

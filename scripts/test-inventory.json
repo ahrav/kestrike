@@ -3462,6 +3462,7 @@
             "host::first_end_tests::a_restart_s_first_write_meets_a_fault_of_every_write",
             "host::first_end_tests::resume::a_first_start_that_ended_between_its_bump_and_its_acquire_opens_and_serves_at_the_next_start",
             "host::first_end_tests::resume::a_first_start_that_ended_between_its_bump_and_its_acquire_opens_at_32_coverage_pages",
+            "host::first_end_tests::resume::a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that_read_with_no_parked_status",
             "host::first_end_tests::resume::a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusal_and_its_flip",
             "host::first_end_tests::resume::with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_the_requests_of_a_bare_restart",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",

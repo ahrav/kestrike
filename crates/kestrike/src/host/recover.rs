@@ -63,6 +63,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -554,14 +555,23 @@ where
             };
             if refused.check == Check::Unheld && resumes() {
                 let fresh = inputs::fresh(inputs);
-                let resumed = fresh.resume(client, plane, local, &mut fencer, refusals);
-                if let Ok(result) = resumed {
-                    recovery.start(RecoveryKind::Fresh, now_us);
-                    return result
-                        .map(|activated| activated_by(inputs, serving_clock(), activated))
-                        .map_err(|refused| {
-                            fresh_end(&refused, inputs.shard(), inputs.holder().volume)
-                        });
+                let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+                match fresh.resume(client, plane, local, &mut fencer, refusals) {
+                    Ok(result) => {
+                        recovery.start(RecoveryKind::Fresh, now_us);
+                        return result
+                            .map(|activated| activated_by(inputs, serving_clock(), activated))
+                            .map_err(|refused| fresh_end(&refused, shard, volume));
+                    }
+                    Err(Hold::Records(error) | Hold::Page(error)) if client.withdrawn() => {
+                        let check = fresh::Check::Records(error);
+                        return Err(fresh_end(
+                            &fresh::Refused { check, flip: None },
+                            shard,
+                            volume,
+                        ));
+                    }
+                    Err(_) => {}
                 }
             }
             let class = RecoveryRefusal::from(&refused);
