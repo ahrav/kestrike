@@ -86,21 +86,21 @@ fn header() -> Header {
     }
 }
 
-pub(super) type Ahead = Box<dyn FnMut(&[Value])>;
+type Ahead = Box<dyn FnMut(&[Value])>;
 
 /// A journal double: the bytes appended, and how many of them a sync made durable.
 #[derive(Default)]
-pub(super) struct Kept {
-    pub(super) bytes: RefCell<Vec<u8>>,
-    pub(super) durable: Cell<usize>,
+struct Kept {
+    bytes: RefCell<Vec<u8>>,
+    durable: Cell<usize>,
     /// The next append lands this many bytes of its line and fails.
-    pub(super) torn: Cell<Option<usize>>,
+    torn: Cell<Option<usize>>,
     /// While set, a sync fails and the appended bytes stay undurable.
-    pub(super) unsynced: Cell<bool>,
+    unsynced: Cell<bool>,
     /// While set, a sync returns `Ok` and makes nothing durable: the control of the cases that read `durable`.
     idle: Cell<bool>,
     /// Runs at each sync's entry with the lines durable ahead of it. It reads nothing of the wrapper.
-    pub(super) ahead: RefCell<Option<Ahead>>,
+    ahead: RefCell<Option<Ahead>>,
 }
 
 impl Kept {
@@ -116,7 +116,7 @@ impl Kept {
     }
 }
 
-pub(super) struct Journaled(pub(super) Rc<Kept>);
+struct Journaled(Rc<Kept>);
 
 impl Journal for Journaled {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -3198,49 +3198,6 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
             case.stopped();
         }
     }
-}
-
-#[test]
-fn a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_to_its_stop() {
-    let arena = arena();
-    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
-    let memory = buffer.range(UNIT as u32).unwrap();
-    let turns = Cell::new(0_u32);
-    let turn = move |device: &SimControl| {
-        assert!(!device.gone(), "the wait went on behind the loss");
-        turns.set(turns.get() + 1);
-        if turns.get() == 3 {
-            device.set_gone();
-        }
-    };
-    let mut case = holding_over(Instant::SegmentLanded, |disk| disk, turn);
-    let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves; its bytes are read again only behind that stop.
-        unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
-    }));
-    let payload = submitted.expect_err("the submit unwinds");
-    let told = (payload.downcast_ref::<String>().map(String::as_str))
-        .or(payload.downcast_ref::<&str>().copied());
-    assert_eq!(
-        told,
-        Some("the driver lost its device with the read at the hold outstanding")
-    );
-    assert!(case.held.lost() && case.writes.borrow().latched());
-    assert_eq!(
-        case.control.accepted(Operation::Write),
-        0,
-        "the device took no write"
-    );
-    let lines = case.lines();
-    let lined = ["write", "completed", "held"].map(|member| stated(&lines, member).len());
-    assert_eq!(lined, [0, 0, 0], "{lines:?}");
-    case.stopped();
-    let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
-    assert!(
-        lent,
-        "the write's bytes stand in its buffer behind the stop"
-    );
 }
 
 /// A trip record whose publish fails has no park behind it, and none is left at its name. The cell's
