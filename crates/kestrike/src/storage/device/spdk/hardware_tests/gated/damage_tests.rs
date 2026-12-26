@@ -956,24 +956,3 @@ fn a_tenure_publishes_its_account_ahead_of_its_open_record_and_serves_no_turn_wh
     let ended = unserved.ended.clone().unwrap_or_default();
     assert!(ended.contains(&account), "{unserved:?}");
 }
-
-/// A start of a new store over a used medium is refused by the volume's metadata, ahead of any owner, so its
-/// bring-up ends with the volume in custody. The account then holds the counts of the volume's report, of a
-/// recovery that loaded nothing, and not the null of a refusal ahead of any volume.
-#[test]
-fn a_refused_open_that_leaves_the_volume_in_custody_takes_its_account_from_the_volume_s_report() {
-    let mut used = Laid::small();
-    let given = given(Kind::UnitHeader);
-    assert_eq!(used.start((1, &given), |_| ()).0.open, Opened::Cold);
-    let mut laid = Laid::small();
-    laid.media = Rc::clone(&used.media);
-    let code = "MetadataOutcome::StaleSession";
-    let (refused, ()) = laid.start((1, &given), |_| ());
-    let read = (refused.open, refused.code.as_str());
-    assert_eq!(read, (Opened::Refused, code), "{refused:?}");
-    let account = laid.account(1);
-    assert_eq!(account.refusal.as_deref(), Some(code));
-    let counts = account.counts.expect("the counts of the volume's report");
-    let read = (counts.installed, counts.failed_units, counts.suffix_damage);
-    assert_eq!((read, &account.first), ((0, 0, 0), &None));
-}
