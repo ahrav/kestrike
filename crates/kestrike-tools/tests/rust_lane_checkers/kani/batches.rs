@@ -481,9 +481,11 @@ fn a_checkout_in_the_directory_the_kani_lane_removes_fails_the_lane_and_keeps_it
     made(&linked);
     symlink(&above, linked.join("kani-target")).expect("the link to the target is made");
     let linked = linked.display().to_string();
-    let rows: [(&[(&str, &str)], &std::path::Path, &str); 2] = [
-        (&[], &above, "kani-target.lock"),
-        (&[("RUNNER_TEMP", &linked)], &top, "kani-target/kani.lock"),
+    let plain: &[(&str, &str)] = &[];
+    let behind_the_link = [("RUNNER_TEMP", linked.as_str())];
+    let rows = [
+        (plain, &above, "kani-target.lock"),
+        (&behind_the_link[..], &top, "kani-target/kani.lock"),
     ];
     for (overrides, removed, lock) in rows {
         for compare in [false, true] {
