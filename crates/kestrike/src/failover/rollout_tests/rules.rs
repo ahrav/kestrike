@@ -579,7 +579,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 11] = [
+    let cases: [(&str, Spoil, Reason); 12] = [
         (
             "standby pair not enrolled",
             |world| world.unenrolled.push(shard(1)),
@@ -603,6 +603,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry with no reading of the record's standby",
             |world| world.unnamed.push((shard(1), None)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry that reads its volume detached",
+            |world| world.detached.push(shard(1)),
             Reason::Enrolling,
         ),
         (

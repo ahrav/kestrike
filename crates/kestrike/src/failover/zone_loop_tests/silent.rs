@@ -735,3 +735,33 @@ fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
     };
     assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
 }
+
+#[test]
+fn a_named_standby_whose_wait_entry_reads_its_volume_detached_reads_silent_past_the_bound() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    let [wait] = fixture.waits(3)[..] else {
+        panic!("one wait entry of host 3");
+    };
+    let blind = VolumeEntry {
+        readiness: Some(crate::storage::Readiness::Detached),
+        ..wait
+    };
+    fixture.stopped.insert((3, 1));
+    let mut read_at = |at: u64| {
+        for number in 1..=fixture.hosts {
+            let entries: &[VolumeEntry] = if number == 3 { &[blind] } else { &[] };
+            fixture.publish(number, entries);
+        }
+        let directory = Ok(fixture.directory());
+        let now_us = NAMED + at * 10 * S;
+        let tick = fixture.zone.tick(directory, &mut fixture.world, now_us);
+        read(&tick, 1)
+    };
+    for at in 0..=9 {
+        assert_eq!(read_at(at), (PROTECTED, 0, false), "{at}0 s");
+    }
+    for at in 10..=20 {
+        assert_eq!(read_at(at), (SILENT, 1, true), "{at}0 s");
+    }
+}

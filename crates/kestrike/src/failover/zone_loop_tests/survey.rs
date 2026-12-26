@@ -7138,6 +7138,52 @@ fn an_enrolled_slot_host_beside_a_named_standby_whose_attach_ended_is_designated
     assert!(held.steps.is_empty(), "{:?}", held.steps);
 }
 
+fn detached_entry(role: crate::failover::report::RecordedRole) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(OwnerPhase::Standby),
+        readiness: Some(crate::storage::Readiness::Detached),
+        ..role_entry(1, volume(1), role)
+    }
+}
+
+#[test]
+fn an_enrolled_slot_host_whose_report_reads_its_volume_detached_takes_no_designation() {
+    use crate::failover::report::RecordedRole;
+    let roads = [
+        ("a shard that names no standby", None),
+        ("a slot host beside a live named standby", Some(13)),
+    ];
+    for (road, standby) in roads {
+        let plan = |stated: VolumeEntry| {
+            let mut active = volume_record();
+            if let Some(standby) = standby {
+                live_attach(&mut active, standby, true);
+            }
+            live_attach(&mut active, 12, true);
+            let mut scene = Scene::new(vec![records(1, OWNER, standby, active)]);
+            scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+            scene.reports.get_mut(&12).unwrap().entries.push(stated);
+            scene.plan()
+        };
+        let designate = Step::Designate {
+            shard: shard(1),
+            host: host(12),
+            target: Target::of(&shard_record(1, OWNER, standby)),
+        };
+        assert_eq!(plan(wait_entry(1, volume(1))).steps, [designate], "{road}");
+        let enrolled = ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Enrolled,
+            host: host(12),
+        };
+        for role in [RecordedRole::Standby, RecordedRole::Unrecorded] {
+            let held = plan(detached_entry(role));
+            assert!(held.steps.is_empty(), "{road}, {role:?}: {:?}", held.steps);
+            assert_eq!(state_of(&held, 1).0, enrolled, "{road}, {role:?}");
+        }
+    }
+}
+
 #[test]
 fn a_bare_displaced_entry_that_choose_refuses_leaves_its_in_flight_unit_to_other_starts() {
     let one = bounds_with(|config| config.enroll_inflight_max = 1);

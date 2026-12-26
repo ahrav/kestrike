@@ -82,6 +82,7 @@ use crate::failover::report::{
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 use crate::net::ownership::Shard;
+use crate::storage::Readiness;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -396,8 +397,20 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+pub(crate) fn blind(entry: &VolumeEntry) -> bool {
+    entry.phase == Some(Phase::Standby) && entry.readiness == Some(Readiness::Detached)
+}
+
 pub(crate) fn waits(entry: &VolumeEntry) -> bool {
-    entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
+    entry.phase == Some(Phase::Standby)
+        && entry.role == Some(RecordedRole::Standby)
+        && !blind(entry)
+}
+
+pub(crate) fn blind_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
+    let stated =
+        |entry: &VolumeEntry| blind(entry) && (entry.shard, entry.volume) == (shard, volume);
+    report.is_some_and(|report| report.entries.iter().any(stated))
 }
 
 pub(crate) fn waits_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {

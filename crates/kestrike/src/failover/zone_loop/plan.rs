@@ -339,7 +339,9 @@ use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, HostEntry, ReconcilerProjection, ShardEntry,
 };
-use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run, waits_on};
+use crate::failover::zone_loop::evidence::{
+    HostEvidence, VolumeJudgement, blind_on, loss_run, waits_on,
+};
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
     debtor,
@@ -1490,8 +1492,11 @@ impl<'a> Zone<'a> {
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let named = (record.standby).is_some_and(|named| named != host);
-        let asked = named && records.active.enrolled(host).is_some();
-        !self.refuses(records, host) && (!asked || self.sealed_wait(records, host))
+        let paired = records.active.enrolled(host).is_some();
+        let asked = named && paired;
+        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
+        let blind = paired && blind_on(report, record.shard, record.active);
+        !self.refuses(records, host) && !blind && (!asked || self.sealed_wait(records, host))
     }
 
     fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {

@@ -153,6 +153,7 @@ pub(crate) struct World {
     pub(crate) misplaced: Vec<Shard>,
     /// Shards whose standby's entry reads this value for `named`, where the standby's wait publishes `Some(true)`.
     pub(crate) unnamed: Vec<(Shard, Option<bool>)>,
+    pub(crate) detached: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
@@ -272,6 +273,7 @@ impl World {
             unlisted: Vec::new(),
             misplaced: Vec::new(),
             unnamed: Vec::new(),
+            detached: Vec::new(),
             unread: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
@@ -319,6 +321,9 @@ impl World {
                 }
                 if let Some((_, named)) = self.unnamed.iter().find(|(of, _)| *of == record.shard) {
                     entry.named = *named;
+                }
+                if self.detached.contains(&record.shard) {
+                    entry.readiness = Some(crate::storage::Readiness::Detached);
                 }
                 entry
             });

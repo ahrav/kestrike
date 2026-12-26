@@ -14,7 +14,7 @@ use crate::storage::Readiness;
 use super::actuate::{Cell, census_of, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::S;
+use super::observe::{S, volume};
 use super::reclaim::release_named;
 
 /// The ticks in `attach_stuck_us` of the scenes here: 120 s at the fixture's tick of 10 s.
@@ -159,4 +159,45 @@ fn a_named_standby_that_reads_detached_fails_its_slot_at_the_bound_and_another_h
         assert!(cell.volume(1).enrolled(next).is_some());
         cell.clean();
     }
+}
+
+#[test]
+fn a_pair_enrolled_with_no_attachment_takes_no_designation_and_its_slot_moves_at_the_bound() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = STUCK_TICKS * 10 * S;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    let attaching = cell.planned(|step| matches!(step, Step::Attach { .. }));
+    let found = (attaching.plan().steps.iter()).find_map(|step| match *step {
+        Step::Attach { host, .. } => Some(host),
+        _ => None,
+    });
+    let blind = found.unwrap();
+    let id = instance(blind.get());
+    cell.fixture.world.attach(volume(1), id);
+    cell.enroll_listed();
+    cell.fixture.world.detach(volume(1), id);
+    assert!(cell.volume(1).enrolled(blind).is_some());
+    cell.now_us += 10 * S;
+    let designates = |survey: &Survey| {
+        let mut steps = survey.plan().steps.iter();
+        steps.any(|step| matches!(*step, Step::Designate { host, .. } if host == blind))
+    };
+    for tick in 0..=STUCK_TICKS {
+        let (survey, _) = round(&mut cell, &[blind]);
+        assert!(!designates(&survey), "tick {tick}");
+        let failed = survey.failed().contains(&(shard(1), blind));
+        assert!(!failed, "tick {tick}");
+        assert_eq!(cell.shard(1).standby, None, "tick {tick}");
+    }
+    let (failing, _) = round(&mut cell, &[blind]);
+    assert!(failing.failed().contains(&(shard(1), blind)));
+    for _ in 0..30 {
+        if cell.shard(1).standby.is_some() {
+            break;
+        }
+        round(&mut cell, &[blind]);
+    }
+    let named = cell.shard(1).standby.expect("another host takes the role");
+    assert_ne!(named, blind);
+    cell.clean();
 }
