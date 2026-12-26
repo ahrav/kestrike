@@ -66,6 +66,7 @@
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
+//!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -534,8 +535,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
-            // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
-            // later fill can reuse the units either omission frees.
+            // entry.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
                 out.omitted += 1;
@@ -554,6 +554,10 @@ pub(super) fn convert(job: Convert) -> Converted {
             {
                 out.omitted += 1;
                 continue;
+            }
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
             }
             if deadline == Err(Withheld::Expired) {
                 out.expired += 1;
@@ -1273,9 +1277,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(LoadRefusal::Entries | LoadRefusal::Units)
-                if load.refused_by_final_set() && suffix.missed > 0 =>
-            {
+            Err(LoadRefusal::Entries) if load.refused_by_final_set() && suffix.missed > 0 => {
                 Some((LoadRefusal::Unreadable, overlong))
             }
             Err(refusal) => Some((refusal, load.cause)),
@@ -1740,9 +1742,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
         let cpus = self.storage.recovery.cpus;
+        let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
+        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
+            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {
             routed[piece.destination] += piece.placed.len() + piece.late.len();

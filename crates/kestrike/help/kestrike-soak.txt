@@ -27,7 +27,7 @@ of `kestrike-bind` gives the build command that records the revision.
 The soak run:
 
   KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> \
-      KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for ebs> \
+      KESTRIKE_N_REG=<registrants, 1 to 4094> \
       KESTRIKE_N_RESV=2 \
       KESTRIKE_T_REPORT=<microseconds, 1 or more> \
       KESTRIKE_T_PA=<microseconds, 1 or more> \
@@ -41,14 +41,13 @@ The soak run:
 
 The soak run requires eight counts and times:
 
-  KESTRIKE_N_REG             a count of registrants from 1 to 32,766, so the
+  KESTRIKE_N_REG             a count of registrants from 1 to 4,094, so the
                              Extended Report of `64 + 64 * (N_REG + 1)`
-                             bytes fits one 2 MiB page. A Report is
-                             conclusive for a volume record's pairs when
-                             `N_REG >= 8`. The attach of an `ebs` volume
-                             also refuses a Report larger than the device's
-                             largest transfer, which is at most 262,144
-                             bytes, the Report of 4,094 registrants.
+                             bytes fits the driver's largest command of
+                             262,144 bytes. A Report is conclusive for a
+                             volume record's pairs when `N_REG >= 8`. The
+                             attach also refuses a Report larger than the
+                             largest transfer the device grants.
   KESTRIKE_N_RESV            a count of reservation commands, exactly 2.
   KESTRIKE_T_REPORT          the Report's deadline, 1 or more microseconds.
   KESTRIKE_T_PA              the deadline of a Register or an Acquire, 1 or
@@ -95,10 +94,18 @@ usable transfer selects. The check returns its refusals in this order:
 `Table(Geometry(..))`, `HeaderFit { .. }` for a largest transfer whose
 buffer is below the record chunk, `Departs { .. }`, then
 `Table(DepthExceedsDevice { .. })` for an effective queue depth below the
-selected shape's table. After a proven controller stop, `kestrike-soak`
-reports the refusal on a line that starts `kestrike-soak: attach shape: `
-and exits 2. A stop error takes precedence; an unproven stop parks the
-process.
+selected shape's table. `kestrike-soak` reports the refusal on a line that
+starts `kestrike-soak: attach shape: ` and exits 2 once the controller's
+stop is proven and the teardown behind it has ended inside its 30 seconds.
+The process parks, and returns no exit status, where the stop stays
+unproven and where that teardown passes its 30 seconds. A stop error takes
+the refusal's place. Ahead of that check, the controller attach of a volume
+whose ownership is by NVMe reservations refuses a device whose effective
+limits do not hold the reservation share: a queue that grants 2 commands or
+fewer, or a largest transfer below the Report's bytes. That refusal reads
+`kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2
+once the attach's rollback has disabled and detached the controller; where
+the rollback leaves the controller attached, the process parks.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
@@ -107,9 +114,11 @@ the owner lock, and the held directory's check, ahead of the mappings read
 and the soak store's open. Only recorded kinds the driver attaches pass the
 mappings check. Each run that bumps the shard record in the state
 directory's `soak-store` consumes one attempt, even when it fails later; a
-refusal ahead of the bump consumes none. That store stays with the bound
-volume for the volume's whole life; a store refusal exits 2 before any
-device access.
+refusal ahead of the bump consumes none. The bump follows the run's last
+attach and the controller's ready steps. That store stays with the bound
+volume for the volume's whole life; a refusal of the store's open exits 2
+before any device access, and a bump that fails ends the run behind the
+controller's stop.
 
 The operator verifies two premises before the first run, since the program
 checks neither. The state directory stands on persistent XFS or journaled
@@ -359,12 +368,15 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on
-NUMA node 0 for its DMA arena. DPDK's own allocations draw from the same
-hugepage pool. Larger buffers require additional hugepages
-when the arena exceeds 8 MiB. In IOMMU mode the arena's registration
-requires a memlock limit of at least the arena's extent, 8 MiB for four
-hugepages.
+The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at
+every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB
+each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
+allocations draw from the same hugepage pool. In IOMMU mode the arena's
+registration requires a memlock limit of at least the arena's extent,
+8 MiB for four hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
+running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
+user namespace has no such limit; the capability in a child user namespace
+keeps the soft limit.
 
 The device acceptance mode:
 
@@ -452,7 +464,10 @@ Exit status, each with what stands behind it:
      known to stand whole on standard output.
 
 A stop that stays unproven keeps the process parked with its mappings and
-outstanding commands held, so the run returns no exit status. Where the
+outstanding commands held, so the run returns no exit status. A proven stop
+can end the same way: the unregistration, the detach and the environment's
+finish run under one deadline of 30 seconds, and a teardown that passes it
+parks the process, which then returns no exit status either. Where the
 volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's

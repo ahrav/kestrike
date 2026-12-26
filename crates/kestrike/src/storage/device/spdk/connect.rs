@@ -209,6 +209,9 @@ pub fn admit_fresh(
     let mapped = authority.mapped();
     super::disk::single_entry(mapped, reach)?;
     super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if !super::checks::recorded_geometry(mapped) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
+    }
     if super::disk::address_attached(&mapped.bdf) {
         return Err(SpdkAttachError::AlreadyAttached);
     }

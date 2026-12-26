@@ -1,17 +1,20 @@
 //! ```text
-//! kestrike-inspect --image <path> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+//! kestrike-inspect format-set
+//! kestrike-inspect format-compare --present <file> --target <file>
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
-//! `bind_words::starts`. The image scan runs for every other command line.
+//! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
+//! The image scan runs for every other command line.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -26,10 +29,11 @@
 //! is refused. The usage behind a refused command line names the command
 //! words a first argument selects.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
-//! exactly. The image is only read. The scan writes to its standard output
-//! and its standard error as it goes and holds neither apart from the
-//! image, so a caller keeps both elsewhere: a stream that is the image is
-//! written over, the image's line ahead of the first read.
+//! exactly. The image is only read.
+//!
+//! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
+//! the opened image differs from the stated value, and when a file's length changes between its digest
+//! and the scan's end.
 //!
 //! The scan writes the image's line ahead of its first read. It writes the
 //! lines it holds at a reading of its clock that stands `LONGEST_HOLD` or
@@ -45,21 +49,25 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use kestrike::bind::Host;
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Image, Report, Window, inspect};
+use kestrike::storage::{
+    Crc32c, Image, Node, Opened, Report, Stated, Target, Window, Withheld, inspect, withheld,
+};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 2] = [
+const FORMATS: [Format; 3] = [
     Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::RecoveryBlock, Access::Reads),
     Format::Family(Family::Mappings, Access::Reads),
 ];
 
@@ -761,12 +769,12 @@ mod bind_words {
     const RECORD: &str =
         "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
 
-    fn refused(word: &str, sentence: &str) -> ExitCode {
+    pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
         ExitCode::from(2)
     }
 
-    fn options<const N: usize>(
+    pub(super) fn options<const N: usize>(
         names: [&str; N],
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<[Option<OsString>; N], String> {
@@ -789,7 +797,7 @@ mod bind_words {
         Ok(values)
     }
 
-    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+    pub(super) fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
         value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
     }
 
@@ -915,13 +923,116 @@ mod bind_words {
     }
 }
 
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
-  a first argument of clock-probe, clock-writer, bind-record or bind-starts runs that command in place of the scan
-  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+mod format_words {
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::ExitCode;
+
+    use kestrike::failover::report::BuildIdentity;
+    use kestrike::failover::rollout::compatible;
+    use kestrike::version::{self, Declared};
+
+    use super::bind_words::{options, refused};
+
+    const SET: &str = "give format-set
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  exit 0: the set is printed
+  exit 2: an argument, an executable that cannot be read or a set that cannot be written";
+
+    const COMPARE: &str = "give format-compare --present <file> --target <file>
+  each file holds one set as format-set prints it, and each row is read by its family's name
+  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+
+    fn put(word: &str, text: &str, status: u8) -> ExitCode {
+        let written = (io::stdout().as_fd().try_clone_to_owned())
+            .map(File::from)
+            .and_then(|mut out| out.write_all(text.as_bytes()));
+        match written {
+            Ok(()) => ExitCode::from(status),
+            Err(error) => refused(word, &format!("writing the answer: {error}")),
+        }
+    }
+
+    pub(super) fn set(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        if let Some(arg) = args.next() {
+            let sentence = format!("unknown argument {}; {SET}", arg.display());
+            return refused("format-set", &sentence);
+        }
+        match BuildIdentity::running().digest {
+            Some(digest) => put("format-set", &version::set_text(&digest), 0),
+            None => refused("format-set", "reading /proc/self/exe failed: no set"),
+        }
+    }
+
+    fn read(name: &str, path: &OsString) -> Result<Declared, String> {
+        let refusal = |cause: &dyn std::fmt::Display| format!("{name} {path:?}: {cause}");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|error| refusal(&error))?;
+        match file.metadata() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => return Err(refusal(&"not a regular file")),
+            Err(error) => return Err(refusal(&error)),
+        }
+        match Declared::text(file) {
+            Ok(Some(text)) => Declared::read(&text).map_err(|refused| refusal(&refused)),
+            Ok(None) => Err(refusal(&format_args!(
+                "longer than {} bytes",
+                version::SET_BYTES
+            ))),
+            Err(error) => Err(refusal(&error)),
+        }
+    }
+
+    pub(super) fn compare(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("format-compare", &sentence);
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [present, target] = match options(["--present", "--target"], args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {COMPARE}")),
+        };
+        let (Some(present), Some(target)) = (present, target) else {
+            return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let sets = read("--present", &present)
+            .and_then(|present| Ok((present, read("--target", &target)?)));
+        let (present, target) = match sets {
+            Ok(sets) => sets,
+            Err(sentence) => return refused(sentence),
+        };
+        match compatible(&present.set, &target.set) {
+            Ok(()) => put("format-compare", "compatible\n", 0),
+            Err(refusal) => put(
+                "format-compare",
+                &format!("incompatible refusal={refusal:?}\n"),
+                1,
+            ),
+        }
+    }
+}
+
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set or format-compare runs that command in place of the scan
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error";
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
 
 /// `refused` returns status 2 even when writing to stderr fails.
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
@@ -939,6 +1050,21 @@ fn usage(message: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let scanning = !matches!(
+        words.first().and_then(|word| word.to_str()),
+        Some(
+            "bind-record"
+                | "bind-starts"
+                | "clock-probe"
+                | "clock-writer"
+                | "format-compare"
+                | "format-set"
+        )
+    );
+    let image = match scanning.then(|| images(&words)).transpose() {
+        Ok(image) => image.flatten(),
+        Err(code) => return code,
+    };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
     }
@@ -957,12 +1083,129 @@ fn main() -> ExitCode {
             args.next();
             clock_probe::run(args)
         }
+        Some("format-compare") => {
+            args.next();
+            format_words::compare(args)
+        }
+        Some("format-set") => {
+            args.next();
+            format_words::set(args)
+        }
         Some("clock-writer") => {
             args.next();
             clock_writer::run(args)
         }
-        _ => scan(args),
+        _ => scan(args, image),
     }
+}
+
+struct Words {
+    range: Option<(u64, u64)>,
+    stated: Option<Stated>,
+}
+
+fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+    let names = ["--image", "--range", "--serial", "--sha256"];
+    let [_image, range, serial, sha256] = bind_words::options(names, args)?;
+    let range = match range {
+        None => None,
+        Some(value) => Some(
+            bind_words::text("--range", &value)?
+                .split_once(':')
+                .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                .ok_or("--range needs <start>:<end> byte offsets")?,
+        ),
+    };
+    let stated = match (serial, sha256) {
+        (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
+        (Some(serial), None) => {
+            let serial = serial.to_str().and_then(Stated::serial);
+            Some(serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?)
+        }
+        (None, Some(digest)) => {
+            let digest = digest.to_str().and_then(Stated::sha256);
+            Some(digest.ok_or("--sha256 needs 64 hexadecimal digits in lowercase")?)
+        }
+        (None, None) => None,
+    };
+    if range.is_some() && stated.as_ref().is_some_and(Stated::is_digest) {
+        return Err("--sha256 and --range are given together".to_owned());
+    }
+    Ok(Words { range, stated })
+}
+
+fn apart(named: &[(String, Target)]) -> Result<(), ExitCode> {
+    let reason = |name: &str, stream: io::Result<OwnedFd>| {
+        let node = stream
+            .and_then(|stream| File::from(stream).metadata())
+            .map(|stream| Node::of(&stream));
+        let held = |node| {
+            named
+                .iter()
+                .find_map(|(shown, target)| Some((shown, withheld(*target, node)?)))
+        };
+        match node.map(held) {
+            Ok(None) => None,
+            Ok(Some((shown, Withheld::Image))) => Some(format!(
+                "{name} is the image {shown}: the scan writes no line to its image"
+            )),
+            Ok(Some((shown, why))) => Some(format!(
+                "{name} {why} {shown}: the scan writes no line to it"
+            )),
+            Err(error) => Some(format!("{name}: {error}")),
+        }
+    };
+    let out = reason("standard output", io::stdout().as_fd().try_clone_to_owned());
+    let err = reason("standard error", io::stderr().as_fd().try_clone_to_owned());
+    if (out.is_some() || err.is_some()) && kestrike::soak::limits_as_errors().is_err() {
+        return Err(ExitCode::from(2));
+    }
+    match (out, err) {
+        (None, None) => return Ok(()),
+        (Some(out), None) => {
+            let _ = refused(format_args!("{out}"));
+        }
+        (None, Some(err)) => {
+            let _ = writeln!(io::stdout(), "kestrike-inspect: {err}");
+        }
+        (Some(_), Some(_)) => {}
+    }
+    Err(ExitCode::from(2))
+}
+
+type Read = Result<Opened, (&'static str, io::Error)>;
+
+fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
+    let (mut image, mut named) = (None, Vec::new());
+    for (at, word) in args.iter().enumerate() {
+        let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
+            continue;
+        };
+        let path = Path::new(path);
+        // `Debug` escapes the bytes a path holds that are not UTF-8, so the
+        // message names the path exactly.
+        let shown = format!("{path:?}");
+        // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
+        // the file-type check below refuses it. Reads of a regular file or a
+        // block device are unaffected by the flag.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let target = Target::of(match &file {
+            Ok(file) => file.metadata(),
+            Err(_) => std::fs::metadata(path),
+        });
+        named.push((shown.clone(), target));
+        if at % 2 == 0 && image.is_none() {
+            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
+                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
+            });
+            image = Some((shown, opened));
+        }
+    }
+    apart(&named)?;
+    Ok(image)
 }
 
 /// The image scan over `args`, the command line behind the program's name.
@@ -970,77 +1213,24 @@ fn main() -> ExitCode {
     clippy::disallowed_methods,
     reason = "the scan runs on an operator's host and on no simulated path: it reads the host's monotonic clock to bound how long it holds a line"
 )]
-fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let (mut image, mut range) = (None::<PathBuf>, None);
-    while let Some(arg) = args.next() {
-        let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
-        };
-        if !matches!(name, "--image" | "--range") {
-            return usage(&format!("unknown argument {name}"));
-        }
-        let Some(value) = args.next() else {
-            return usage(&format!("{name} needs a value"));
-        };
-        let text = || {
-            value
-                .to_str()
-                .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
-        };
-        // The scan reads one image over one range, so a second value is refused in the clock probe's words.
-        let twice = |message: String| usage(&message);
-        let parsed = match name {
-            "--image" => clock_probe::set(&mut image, name, PathBuf::from(&value)).map_err(twice),
-            "--range" => text().and_then(|text| {
-                match text
-                    .split_once(':')
-                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-                {
-                    Some(bounds) => clock_probe::set(&mut range, name, bounds).map_err(twice),
-                    None => Err(usage("--range needs <start>:<end> byte offsets")),
-                }
-            }),
-            _ => unreachable!("the name check above admits only these two"),
-        };
-        if let Err(code) = parsed {
-            return code;
-        }
-    }
-    let Some(path) = image else {
+    let words = match words(args) {
+        Ok(words) => words,
+        Err(message) => return usage(&message),
+    };
+    let Some((shown, opened)) = image else {
         return usage("--image is required");
     };
-    // `Debug` escapes the bytes a path holds that are not UTF-8, so the
-    // message names the path exactly.
-    let shown = format!("{path:?}");
-    // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
-    // the file-type check below refuses it. Reads of a regular file or a
-    // block device are unaffected by the flag.
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) => return refused(format_args!("opening {shown}: {error}")),
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err((step, error)) => return refused(format_args!("{step} {shown}: {error}")),
     };
-    match file.metadata().map(|meta| meta.file_type()) {
-        Ok(kind) if kind.is_file() || kind.is_block_device() => {}
-        Ok(_) => {
-            return refused(format_args!(
-                "sizing {shown}: not a regular file or block device"
-            ));
-        }
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    }
-    let len = match file.seek(SeekFrom::End(0)) {
-        Ok(len) => len,
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    };
-    let (start, end) = range.unwrap_or((0, len));
+    let len = opened.identity().bytes();
+    let (start, end) = words.range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
         Ok(window) => window,
         Err(error) => {
@@ -1049,24 +1239,47 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
+    let compared = match &words.stated {
+        None => "nothing compared".to_owned(),
+        Some(stated) => match opened.differs(stated) {
+            Ok(None) => format!("{stated} as stated"),
+            Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
+            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+        },
+    };
     let out = match standard_output() {
         Ok(out) => held(out),
         Err(error) => return refused(format_args!("standard output: {error}")),
     };
+    let changed = RefCell::new(None);
+    let closing = || match words.stated.as_ref().map(|_| opened.moved()) {
+        None | Some(Ok(None)) => Ok(()),
+        Some(Ok(Some(differs))) => {
+            let error = io::Error::other(differs.to_string());
+            changed.replace(Some(differs));
+            Err(("comparing".to_owned(), error))
+        }
+        Some(Err(error)) => Err(("reading".to_owned(), error)),
+    };
+    let identity = opened.identity();
     let start = Instant::now();
     // `out` lives to the end of this function. Behind an error the diagnostic so goes to standard error
     // first, and the drop of `out` then offers the lines it holds to standard output once more and drops
     // that write's error: an output that takes no byte holds no diagnostic back.
     match scanned(
-        &file,
+        opened.file(),
         window,
-        &format_args!("image {shown} ({len} bytes)"),
+        &format_args!("image {shown}: {identity}; {compared}"),
         &out,
         || start.elapsed(),
+        closing,
     ) {
         Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
-        Err((step, error)) => refused(format_args!("{step} {shown}: {error}")),
+        Err((step, error)) => match changed.take() {
+            Some(differs) => refused(format_args!("{shown}: {differs}")),
+            None => refused(format_args!("{step} {shown}: {error}")),
+        },
     }
 }
 
@@ -1179,12 +1392,12 @@ fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
 /// Scans `image` over `window` and writes through `out`, a buffer of [`held`], the line `first`, each
 /// finding's line and the report. `first` goes out ahead of the first read, each later line as [`Hold`] says
 /// ahead of a read or where [`HELD_BYTES`] of lines are held, and what is held behind the report with it.
-/// `elapsed` reads the scan's clock.
+/// `elapsed` reads the scan's clock, and `closing` judges the image behind the last read and ahead of the report.
 ///
 /// # Errors
 ///
 /// The error that ended the scan, behind the words that name its step in the scan's diagnostic: the write of
-/// the report, or the failed read with its length and its offset. The scan makes no read behind that error,
+/// the report, the failed read with its length and its offset, or what `closing` returns. The scan makes no read behind that error,
 /// and behind a failed read it writes no report. The lines it holds at the error stay in `out`: the caller
 /// writes its diagnostic and then drops `out`, which offers them to the output as far as it takes them.
 fn scanned<I: Image + ?Sized, W: Write>(
@@ -1193,6 +1406,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
     first: &dyn Display,
     out: &RefCell<BufWriter<W>>,
     elapsed: impl Fn() -> Duration,
+    closing: impl FnOnce() -> Result<(), (String, io::Error)>,
 ) -> Result<Report, (String, io::Error)> {
     let keep = |line: &dyn Display| writeln!(out.borrow_mut(), "{line}");
     let write = || out.borrow_mut().flush();
@@ -1203,19 +1417,21 @@ fn scanned<I: Image + ?Sized, W: Write>(
         hold: Hold::default(),
         failed: Cell::default(),
     };
-    keep(first)
+    let named = |error| {
+        // The scan's one other source of an error is a write of its lines.
+        let step = match watched.failed.get() {
+            Some((offset, len)) => format!("reading {len} bytes at {offset} of"),
+            None => "writing the report of".to_owned(),
+        };
+        (step, error)
+    };
+    let report = keep(first)
         .and_then(|()| write())
         .and_then(|()| inspect(&watched, window, Crc32c::detect(), |finding| keep(&finding)))
-        .and_then(|report| keep(&report).map(|()| report))
-        .and_then(|report| write().map(|()| report))
-        .map_err(|error| {
-            // The scan's one other source of an error is a write of its lines.
-            let step = match watched.failed.get() {
-                Some((offset, len)) => format!("reading {len} bytes at {offset} of"),
-                None => "writing the report of".to_owned(),
-            };
-            (step, error)
-        })
+        .map_err(named)?;
+    closing()?;
+    keep(&report).and_then(|()| write()).map_err(named)?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -2457,7 +2673,7 @@ mod scan_tests {
             readings.set(readings.get() + 1);
             clock.get()
         };
-        let ended = scanned(&image, window, &"image", &out, elapsed)
+        let ended = scanned(&image, window, &"image", &out, elapsed, || Ok(()))
             .map(|_| ())
             .map_err(|(step, error)| (step, error.kind()));
         let returned = String::from_utf8(written.borrow().clone()).unwrap();

@@ -88,21 +88,19 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
     assert_eq!(
-        oracles::UNSETTLED,
-        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+        oracles::UNRECOVERED,
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended"
     );
     assert_eq!(
-        planted.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 2".to_owned()),
+        oracles::degraded(&planted),
+        Some(Verdict::Fail(oracles::UNRECOVERED, "shard 2".to_owned())),
         "{}",
         planted.summary()
     );
-    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
     for (name, verdict) in planted.verdicts.named() {
-        match (name, planted.config.scenario.judges(name)) {
-            ("settle or blocker", _) => {}
-            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
-            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        match planted.config.scenario.judges(name) {
+            true => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            false => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
     assert_eq!(
