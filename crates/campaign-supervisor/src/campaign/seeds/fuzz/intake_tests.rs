@@ -8181,6 +8181,46 @@ fn a_stored_record_is_read_outside_the_record_lock_and_held_where_its_name_chang
     );
 }
 
+#[test]
+fn a_finding_that_changes_behind_each_reading_holds_its_repeat_at_the_third() {
+    session!(case, plan, worker, session);
+    let stored = recorded_at(&plan.root, "a claim");
+    let files = [("first-failure.claim", "a claim\n")];
+    let artifacts = left(&session, "w0", &files);
+    let (step, steps) = std::sync::mpsc::channel();
+    let (ack, acks) = std::sync::mpsc::channel();
+    let observe = move |_| {
+        step.send(()).unwrap();
+        acks.recv().unwrap()
+    };
+    let (held, changes) = std::thread::scope(|scope| {
+        let session = &session;
+        let changing = scope.spawn(move || {
+            let (mut locked, mut changes) = (false, 0);
+            while steps.recv().is_ok() {
+                let free = !std::mem::replace(&mut locked, session.filing.try_lock().is_err());
+                if free && locked && changes < 10 {
+                    let fresh = stored.join("fresh");
+                    std::fs::write(&fresh, whole("a claim").to_string()).unwrap();
+                    std::fs::rename(&fresh, stored.join("record.json")).unwrap();
+                    changes += 1;
+                }
+                ack.send(()).unwrap();
+            }
+            changes
+        });
+        let held = crate::store::fixture::observed(observe, || filed(session, &artifacts));
+        (held, changing.join().unwrap())
+    });
+    assert!(
+        matches!(&held, Err(Error::Held(text)) if text.contains("each of three readings")),
+        "{held:?}"
+    );
+    assert_eq!(changes, 3, "one change behind each reading");
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), ["first-failure.claim"]);
+}
+
 fn whole(key: &str) -> Value {
     json!({
         "key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run",

@@ -1909,7 +1909,10 @@ file of `corpus/` that matched the failing input is renamed to
 `intake-RUN-N.filed-DIGEST`, the SHA-256 of that input. What a killed run
 left in `corpus.intake/` is settled by those names at the
 next start, ahead of the corpus count, and at the next intake that
-removes a failing input. A directory carries a mark only under the whole
+removes a failing input. One scan bound covers the entries of
+`corpus.intake/` and of all its directories together. A start or an intake
+that passes it ends with exit 4, with the directories it had settled by
+then removed and the others in place. A directory carries a mark only under the whole
 name `intake-RUN-N`, `intake-RUN-N.new` or `intake-RUN-N.filed-DIGEST`
 with decimal numbers as the run writes them; a directory of any other
 name is read as unmarked. A file of a `.new` directory is removed, as the

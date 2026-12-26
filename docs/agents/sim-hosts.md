@@ -1017,7 +1017,7 @@ records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
 empty, or when its confirmation is `failed`. A list or cursor that cannot
 be read also starts one, so `campaign` names the fault. A symlink at the
-list's path starts none, since `campaign` reads it without a fault; the
+list's path starts none: `confirm` would end held at it, and the
 store pass names it under `upload_error` and keeps the root. Each poll made
 while no `confirm` runs
 considers the current root and one earlier root of this instance in
@@ -2461,7 +2461,8 @@ visible in `systemctl status`. The shell line itself fails with 1 or 2
 when a cgroup write fails; such an exit leaves no new `runs/N/`, and
 `journalctl -u campaign-fuzz` holds its message. After an exit 1 of the
 command, `alarm` stays set in that root: explain the miss first, then
-start a new root with the old corpus, as for a full key table below.
+start a new root with the old corpus, as for a root that counts the key
+`other` below.
 Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
@@ -2556,8 +2557,9 @@ no message of the command: `systemctl status` names the signal on its
 main process line, and the journal holds systemd's `Dependency failed`
 line. Save the status output before the next start replaces it.
 
-A root whose key table is full, or whose `alarm` is set, exits 4 at
-every start. As root, stop
+A root whose `fuzz.json` counts the key `other`, which the first failure
+past a full key table leaves, or whose `alarm` is set, exits 4 at every
+start. A root that holds 256 keys and no `other` still starts. As root, stop
 the unit with `systemctl disable --now campaign-fuzz.service`, so that
 a boot starts no run on a root without its corpus. After the move,
 start it with `systemctl start campaign-fuzz.service`, and enable it
