@@ -1102,7 +1102,15 @@ statements, and what does not:
   step 4 ended in an
   escalation, the services stay stopped, and their hand-back is `{escalation_owner}`'s. An item of step 3's
   Deviation that keeps the services stopped holds over this rule until
-  `{escalation_owner}` has ruled on it. A stopped service is handed back only where both of these are shown. First, the
+  `{escalation_owner}` has ruled on it. What this rule hands back is the use of the local controller: it shows
+  the controller on `nvme` on `{bind_host}` and this host's binds kept out, and nothing of the volume on
+  another host. A Multi-Attach volume can be served from another host under that host's reservation while this
+  host's attempt is abandoned, and no read of this host shows that owner gone. So the start of a service that
+  opens the volume is a second act, which needs, for each volume the service opens, what the deployment's
+  handoff of that volume asks: for a shard's planned move that is the runbook RB-handoff, and this runbook
+  names no proof and no procedure of its own for it. Where nobody vouches that no other host serves the
+  volume, the service stays stopped and the operator escalates to `{escalation_owner}`. A stopped service is
+  handed back only where that handoff stands and both of these are shown. First, the
   controller of every volume the service opens on `{bind_host}`, this attempt's volume among them, is on `nvme`
   by its driver link: for each such volume this step's first block, run in a root shell of its own with that
   volume's ID in the place of `{volume_id}`, prints what it prints for a volume on `nvme` and nothing else:
@@ -1113,19 +1121,27 @@ statements, and what does not:
   volume stands unread. Each block is a wait of its own, on the operator's clock, of `{bind_wait}` from its
   start to its return. Second, the agreement of every
   affected operator, in force through the hand-back: for each other owner on `{bind_host}` whose volume's
-  namespace the service opens, that owner's operator states that no bind of that owner stands between its
-  step 2 and the return of its step 3, and agrees to start no step 2 of that owner until this operator reports
-  the hand-back made or given up. A statement about one instant is not enough: a bind that owner starts or
+  namespace the service opens, that owner's operator states that nothing of that owner needs the service
+  stopped, and agrees to start no step 2 of that owner until this operator reports
+  the hand-back made or given up. Nothing of an owner needs the service stopped only where no bind of that
+  owner stands between its step 2 and the return of its step 3, no release of that owner runs, no step 4 of
+  that owner stands open, and no escalation of that owner holds the service or reserves its hand-back to
+  `{escalation_owner}`. A bind that has returned is no such clearance: a release can have put a controller
+  back on `nvme` and not have returned, and a release that passed its wait stands with its escalation. The
+  same holds for this owner's other attempts on the host. A statement about one instant is not
+  enough: a bind that owner starts or
   finishes behind its word and ahead of the service's start is the hazard itself. A look for a running
   `kestrike-bind` does not show it either: an operator who stands behind step 2's read has started no tool
   yet, and a service handed back then can open that owner's namespace behind the read that showed it unheld.
-  The hand-back keeps one order. Every agreement is in force, and no stop of step 3's Deviation and no pending
+  The hand-back keeps one order. Every agreement is in force, with each clearance it states, and no stop of
+  step 3's Deviation and no pending
   retry holds the service; then every block is run; then the service is started; then this operator reports
   the start to each operator that agreed, which discharges the agreements. Each agreement is a wait of
   its own, on the operator's clock, from the request to that operator's word. Where the volumes a service
   opens or their owners cannot be
-  named, where a block prints anything else than those lines or has not returned within `{bind_wait}` of its
-  start, where two blocks name one controller, where an agreement has not come within
+  named, where the handoff of a volume the service opens is not vouched for, where a block prints anything
+  else than those lines or has not returned within `{bind_wait}` of its
+  start, where two blocks name one controller, where an agreement or a clearance it states has not come within
   `{bind_wait}`, or where one cannot be kept until the service is started, the service stays stopped: start
   nothing, report to each operator that agreed that the hand-back is given up, and escalate to
   `{escalation_owner}` with each service, each volume's ID beside its block's lines, the agreements asked and
