@@ -102,11 +102,11 @@ enum Deadline {
 }
 
 /// `cells` counts the root and journal cells and the read cells. A warm read can use any free cell, so beside a warm
-/// source whose maintenance pool holds `warm_buffers` free buffers the read cells number at least
+/// source whose maintenance pool is configured with `warm_buffers` buffers the read cells number at least
 /// `min(READ_DEPTH, warm_buffers)` (WARM-DEPTH).
 pub(super) fn cells(metadata_commands: u32, warm_buffers: Option<u32>) -> usize {
     let reads = (metadata_commands as usize).saturating_sub(1).max(1);
-    let warm = warm_buffers.map_or(0, |free| (free as usize).min(READ_DEPTH));
+    let warm = warm_buffers.map_or(0, |count| (count as usize).min(READ_DEPTH));
     READS + reads.max(warm)
 }
 

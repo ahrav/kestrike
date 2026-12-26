@@ -1972,6 +1972,11 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+/// `start-form` labels both the install and commit patch sets.
+pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
+    (Some("start-form"), "start-form")
+}
+
 pub(crate) fn gated_returned(_code: &str) -> bool {
     false
 }

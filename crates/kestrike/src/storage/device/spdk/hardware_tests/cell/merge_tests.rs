@@ -2789,7 +2789,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 39] = [
+const RECORD_KEYS: [&str; 41] = [
     "form",
     "run",
     "cycle",
@@ -2800,6 +2800,8 @@ const RECORD_KEYS: [&str; 39] = [
     "executable_sha256",
     "tools_sha256",
     "rustc",
+    "install_patches",
+    "commit_patches",
     "load_source",
     "load_start",
     "load_end",
@@ -2908,8 +2910,11 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 32] = [
+    let typed: [(&str, Value); 35] = [
         ("rustc", 1.into()),
+        ("install_patches", 1.into()),
+        ("commit_patches", Value::Null),
+        ("commit_patches", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
         ("load_end", json!([])),
@@ -2957,6 +2962,8 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     }
     let mut pair = recorded(0, |record| {
         record["rustc"] = "another compiler".into();
+        record["install_patches"] = Value::Null;
+        record["commit_patches"] = "start-form".into();
         record["load_source"] = "elsewhere".into();
         (record["load_start"], record["load_end"]) = (Value::Null, Value::Null);
         record["io"] = json!({"depth": 8});
@@ -3466,7 +3473,7 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
             shape[*member] = (*value).into();
         }
         let shape: super::merge::Shaped = serde_json::from_value(shape).unwrap();
-        shape.charged()
+        shape.charged(super::shape::Arena::Cell)
     };
     assert_eq!(
         charged(&[]),
@@ -4010,7 +4017,7 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
     let shapes = [shape("a", 0), shape("b", 1)];
     let arenas = shapes.each_ref().map(|shape| {
         let read: super::merge::Shaped = serde_json::from_value(shape.clone()).unwrap();
-        read.charged().unwrap()
+        read.charged(super::shape::Arena::Cell).unwrap()
     });
     let pages = [(0, 2, 6), (1, 3, 7)].map(|(at, more, free)| {
         let arena = arenas[at];
@@ -6767,6 +6774,36 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     }
     let (exit, record) = unshaped.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    drop(unshaped);
+
+    use super::shape::Arena;
+    let stand = hugepaged(Some(64), measured.pools(), |_| Some(128));
+    let stand = stand.unwrap().unwrap()["arena"].as_u64().unwrap();
+    assert!(
+        stand < arena,
+        "the stand's arena, {stand}, and the cell's, {arena}"
+    );
+    let parsed: super::merge::Shaped = serde_json::from_value(shaped.clone()).unwrap();
+    let charges = [Arena::Cell, Arena::Stand].map(|arena| parsed.charged(arena));
+    assert_eq!(charges, [Ok(arena), Ok(stand)]);
+    let ran_over = ["io2", "ebs", "nvme", "hdd", "made"].map(Arena::of);
+    let cell = Arena::Cell;
+    assert_eq!(ran_over, [Arena::Stand, cell, cell, cell, cell]);
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &shaped);
+    for at in 0..2 {
+        recast(&mut pair, at, "kind", "io2".into());
+        set(&mut pair, at, "hugepages", with(stand));
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    for at in 0..2 {
+        set(&mut pair, at, "hugepages", with(arena));
+    }
+    let why = format!(
+        "cell-record holds hugepages of an arena of {arena} pages, and its shape's pools take {stand}"
+    );
+    assert_eq!(refused(&pair, None), unit_named(&pair, 0, &why));
 }
 
 #[test]

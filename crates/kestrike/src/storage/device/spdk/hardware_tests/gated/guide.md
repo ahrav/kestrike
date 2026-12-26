@@ -5,13 +5,20 @@ of the network-disk kind (`ebs` in the code), or the gate file of an exercise th
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
 states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
+Each exit of 2 that a gated case words, in this module or through the cell's commands, writes its reason as
+the first line of the error stream, `cell: ` and the reason, ahead of the usage text, and ends the stream
+with one line more, `cell: refused with 2: ` and the reason's first line. A reader of the stream's last line
+meets the reason there.
+
 ## What the cell must supply
 
-A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `wipe`, `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
-none and exits 0, so a step counts as run by what its case prints beside its exit status.
+none and exits 0, so a step counts as run by what its case prints beside its exit status. A start without
+`--ignored` runs none and exits 0 as well. Where the test harness cannot write to standard output ahead of
+the case, a pipe whose reader is gone among them, it runs none and exits 101.
 
 The gate file of the exercise `power-interruption`, which the cell holds outside this repository, lists the
 steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`, `!interrupt`, `!await`,
@@ -19,7 +26,8 @@ steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`
 takes the same place, behind the wipe and ahead of the first `start`, in a cycle of any exercise that starts
 the cache's own owner.
 
-- **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
+- **`wipe`** runs the case `storage::device::spdk::hardware_tests::gated::commands::wipe`, which removes every
+  entry of the state directory but its three lock files, `cell-lifecycle.lock`, `bind.lock` and `cell-node.lock`: the host-local record `authority`, the cache's other
   entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes`, `cell-trip` and
   `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
@@ -43,6 +51,23 @@ the cache's own owner.
   under its holder in the same way. No command of
   the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
+
+  The case reads `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CYCLE` and `KESTRIKE_CELL_LIMIT_S`.
+  It opens the state directory as `prepare` does, takes the lifecycle lock and then the owner lock, each
+  without waiting, and lists the active units of the run and cycle. It prints `wipe removed nothing: ` and
+  its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
+  unit is active or the units do not list, where a mappings record stands or its name does not read, where
+  the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
+  stands. Otherwise it removes each other entry, a directory with its tree and a link as the link itself,
+  syncs the directory, releases both locks, prints one line, `WIPED` and a JSON object of `removed`, the
+  count of entries, and `kept`, the three names, and exits 0. A custody mark of an earlier boot is removed
+  with the other entries. It exits 1 as well where a removal or the sync fails, with the entries behind that
+  one left, and where its line does not print. It exits 2 with the usage text for a word it cannot take, for
+  a caller that is not root or whose PID namespace does not read as the host's, and for a state directory
+  the cell's rule or the case's hold refuses, as `prepare` does. Taking the locks can create
+  `cell-lifecycle.lock` and `bind.lock`, which stay. The case reads the commands that take one of those two
+  locks and the units of its run's name: a command that holds neither and a unit of another name are the
+  cell's to establish, as the conditions above state them.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case is the one command that lays that record on a cell.
@@ -85,8 +110,10 @@ the cache's own owner.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
-  record does not read back and where its line does not print. Exit 1 rolls nothing back. Behind a line that
-  does not print the record is laid; behind a record that does not read back, and behind a write error, the
+  record does not read back and where its line does not print. A standard output that is closed is no such
+  case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
+  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
+  read back, and behind a write error, the
   entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
@@ -128,6 +155,9 @@ the cache's own owner.
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
+- **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
+  `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
+  them, and exits 0. A fill that ends with another status prints no such line.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a

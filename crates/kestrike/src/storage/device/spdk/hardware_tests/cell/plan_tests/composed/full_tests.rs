@@ -90,9 +90,11 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
         "a new key for each open row"
     );
     assert_eq!(composed.held(&sized_by(37)), Ok(()));
-    for new in [38, 17_860, 360_000] {
+    for new in [38, 17_860] {
         assert_eq!(composed.attached(&sized_by(new)), Ok(()), "{new} new keys");
     }
+    let refused = composed.attached(&sized_by(360_000)).unwrap_err();
+    assert!(refused.ends_with(": Envelope"), "{refused}");
     let refused = lesser.attached(&sized_by(17_860)).unwrap_err();
     assert!(refused.ends_with(": Envelope"), "{refused}");
 
@@ -128,7 +130,7 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
         planned((planner, &pools), &disk, of, &file, session_at(1, 0))
     };
     let envelope = warm(room.unwrap()).unwrap();
-    assert!(dry < envelope && envelope + history <= 1 << 29);
+    assert!(dry == envelope && envelope + history <= 1 << 29);
     assert!(
         lesser_room.unwrap() < dry,
         "the cell's budget refuses the dry charge"

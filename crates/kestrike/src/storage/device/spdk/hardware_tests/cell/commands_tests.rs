@@ -5042,14 +5042,27 @@ fn fill_and_check_each_read_the_workload_once_for_the_requests_and_the_record_s_
     let (pattern, _) = cell.exercise.loaded().unwrap();
     let mut asked = Classed(Vec::new());
     let before = SNAPSHOTS.get();
-    let exit = filled(
+    let mut out = Vec::new();
+    let exit = super::commands::filled_to(
         &cell.exercise,
         |exercise: &Exercise, _: &Pattern, _: &Opening| {
             std::fs::write(&exercise.workload, &second).unwrap();
             Ok::<_, String>(&mut asked)
         },
+        &mut out,
     );
     assert_eq!((exit, SNAPSHOTS.get() - before), (0, 1));
+    let acts = pattern.acts().len();
+    assert!(acts > 0 && asked.0.len() == acts, "{acts}");
+    let line = format!("\nFILLED {{\"acts\":{acts},\"session\":{OWN}}}\n");
+    assert_eq!(String::from_utf8(out).unwrap(), line);
+    let mut none = Vec::new();
+    let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Classed, String> {
+        panic!("a second fill of the cycle reaches no owner")
+    };
+    let second_fill = super::commands::filled_to(&cell.exercise, unreached, &mut none);
+    assert_eq!(second_fill, 2, "a fill beside a ledger that holds acts");
+    assert!(none.is_empty(), "a refused fill prints no line");
     assert_eq!(recorded(&cell), digest(first));
     let (other, _) = cell.exercise.loaded().unwrap();
     let told = |key: u64| pattern.class(key) != other.class(key);
@@ -6302,7 +6315,32 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
 }
 
 #[test]
+fn a_refusal_s_text_ends_with_the_first_line_of_its_reason() {
+    use super::commands::closed;
+    use super::exercise::USAGE;
+    let rows = [
+        ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
+        (
+            "KESTRIKE_CELL_KEYS: its rule\nand a second line",
+            "KESTRIKE_CELL_KEYS: its rule",
+        ),
+        ("", ""),
+    ];
+    for (why, reason) in rows {
+        let text = closed(why, USAGE);
+        let last = format!("cell: refused with 2: {reason}");
+        assert_eq!(text, format!("{why}\n{USAGE}\n{last}"), "{why:?}");
+        assert_eq!(text.lines().last(), Some(last.as_str()), "{why:?}");
+        assert_eq!(text.lines().next(), Some(reason), "{why:?}");
+    }
+    let source = include_str!("commands.rs");
+    let sent = "fn usage(why: &str) -> i32 {\n    told(format_args!(\"{}\", closed(why, USAGE)));\n    2\n}\n";
+    assert_eq!(source.matches(sent).count(), 1);
+}
+
+#[test]
 fn one_start_of_a_state_directory_holds_its_start_lock() {
+    use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -6313,6 +6351,44 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
     assert!(lifecycle(dir).is_ok());
     assert!(dir.join(LIFECYCLE).is_file());
     assert_eq!(super::exercise::last_start(dir).unwrap(), 0);
+
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+    let taken = || lifecycle(dir).map(drop).map_err(|error| error.kind());
+    let (name, aside) = (dir.join(LIFECYCLE), dir.join("aside"));
+    let ways: [(&str, &dyn Fn()); 3] = [
+        ("removed", &|| std::fs::remove_file(&name).unwrap()),
+        ("moved aside", &|| std::fs::rename(&name, &aside).unwrap()),
+        ("replaced", &|| {
+            std::fs::write(&aside, b"").unwrap();
+            std::fs::rename(&aside, &name).unwrap();
+        }),
+    ];
+    for (way, leave) in ways {
+        let held = lifecycle(dir).unwrap();
+        let first = std::fs::metadata(&name).unwrap().ino();
+        leave();
+        assert_eq!(taken(), busy, "{way}: a second command beside the holder");
+        let stands = std::fs::metadata(&name).unwrap();
+        assert!(stands.is_file() && stands.ino() != first, "{way}");
+        assert_eq!(taken(), busy, "{way}: a third command, over the new file");
+        drop(held);
+        assert_eq!(taken(), Ok(()), "{way}: behind the holder's end");
+        let _ = std::fs::remove_file(&aside);
+    }
+    let guard = std::fs::File::open(dir).unwrap();
+    guard.try_lock().unwrap();
+    let held = lifecycle(dir).expect("a directory whose own descriptor another holds by flock");
+    assert_eq!(taken(), busy);
+    drop((held, guard));
+    let taking = std::fs::File::open(&name).unwrap();
+    taking.try_lock().unwrap();
+    assert_eq!(
+        taken(),
+        busy,
+        "a lock file another descriptor holds by flock"
+    );
+    drop(taking);
+    assert_eq!(taken(), Ok(()));
 }
 
 #[test]
@@ -8889,7 +8965,8 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
     let reason = format!(
         "the state directory: QuotaExceeded; start reserves {START_RESERVE} of the scan's {SCAN_ENTRIES} entries"
     );
-    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n"));
+    let closing = format!("cell: refused with 2: {reason}");
+    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n{closing}\n"));
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
@@ -9023,10 +9100,16 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                 let text = std::fs::read_to_string(&written).unwrap();
                 let usage = super::exercise::USAGE;
                 assert!(text.starts_with("cell: "), "{case}: {text}");
-                assert!(text.ends_with(&format!("\n{usage}\n")), "{case}: {text}");
+                let reason = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("cell: "));
+                let closing = format!("cell: refused with 2: {}", reason.unwrap_or_default());
+                let ending = format!("\n{usage}\n{closing}\n");
+                assert!(text.ends_with(&ending), "{case}: {text}");
                 assert_eq!(
                     text.lines().count(),
-                    usage.lines().count() + 1,
+                    usage.lines().count() + 2,
                     "{case}: {text}"
                 );
             }
@@ -18523,7 +18606,9 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
     let rows = [
         (
             "unit",
-            format!("cell: the unit {active} is still active\n{USAGE}\n"),
+            format!(
+                "cell: the unit {active} is still active\n{USAGE}\ncell: refused with 2: the unit {active} is still active\n"
+            ),
             "2",
         ),
         (

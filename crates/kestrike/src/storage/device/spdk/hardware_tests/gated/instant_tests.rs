@@ -374,11 +374,23 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 .chain(Instant::ALL.map(|instant| instant.name().to_owned()))
                 .collect();
             let one_refusal = |who: &str, told: &str| {
-                let line = "KESTRIKE_CELL_INSTANT: it admits one of ";
+                let line = "cell: KESTRIKE_CELL_INSTANT: it admits one of ";
+                let closing = "cell: refused with 2: KESTRIKE_CELL_INSTANT: it admits one of ";
                 let usage = super::super::cell::exercise::USAGE;
-                for (what, text) in [("line", line), ("words", WORDS), ("usage", usage)] {
+                let texts = [
+                    ("line", line),
+                    ("closing line", closing),
+                    ("words", WORDS),
+                    ("usage", usage),
+                ];
+                for (what, text) in texts {
                     assert_eq!(told.matches(text).count(), 1, "{who}: the {what}: {told}");
                 }
+                let last = told.lines().last().unwrap_or_default();
+                assert!(
+                    told.starts_with(line) && last.starts_with(closing),
+                    "{who}: {told}"
+                );
                 for word in &admitted {
                     assert!(told.contains(word.as_str()), "{who}: {word}: {told}");
                 }
@@ -406,6 +418,31 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 assert_eq!(owned, Some(2), "{arm:?}: {told}");
                 assert!(log.borrow().is_empty(), "{arm:?}: no custody step");
                 one_refusal("the owner", &told);
+            }
+        },
+    );
+}
+
+/// Readers who see only the final line of a status-2 refusal get the first line of `why`.
+#[test]
+fn a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason",
+        std::time::Duration::from_secs(120),
+        || {
+            let usage = super::super::cell::exercise::USAGE;
+            let refusals = [
+                ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
+                (
+                    "KESTRIKE_CELL_INSTANCE: its rule\nthe case's inputs\non two lines",
+                    "KESTRIKE_CELL_INSTANCE: its rule",
+                ),
+            ];
+            for (why, reason) in refusals {
+                let (status, told) = heard(|| super::commands::usage(why));
+                assert_eq!(status, Some(2), "{told}");
+                let whole = format!("cell: {why}\n{usage}\ncell: refused with 2: {reason}\n");
+                assert_eq!(told, whole);
             }
         },
     );

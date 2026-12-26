@@ -12,15 +12,16 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
-    claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
-    finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
-    outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
-    read_label, read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, claim_kind, claimed,
+    cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
+    handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
+    persisted, persisted_by, pinned, placed, published, published_admitted, read_label,
+    read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
     shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
-    Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
+    Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_word,
+    stand_in, whole,
 };
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
@@ -4660,9 +4661,15 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
+    let upward = |state: &Path| {
+        format!(
+            "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+            state.display()
+        )
+    };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
-        let refused = refusal(&scratch.path().join(detour));
-        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{detour}");
+        let state = scratch.path().join(detour);
+        assert_eq!(refusal(&state), Some(upward(&state)), "{detour}");
     }
     assert_eq!(refusal(&scratch.path().join("absent/./plain//state")), None);
     let entries = std::fs::read_dir(scratch.path()).unwrap().count();
@@ -4675,7 +4682,10 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
     let spelled =
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
+    assert_eq!(
+        spelled,
+        Some(upward(&scratch.path().join("absent/../state")))
+    );
 }
 
 #[test]
@@ -4951,6 +4961,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
+        "super::shape::dry_checked(&plan.shape, Arena::Cell).map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
@@ -4977,6 +4988,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     assert!(!unsized_plan.contains("&plan") && !unsized_plan.contains("plan."));
     for (call, count) in [
         ("workload.sized(", 1),
+        ("dry_checked(", 1),
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),

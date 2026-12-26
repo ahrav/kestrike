@@ -8,7 +8,8 @@ use std::path::Path;
 use super::inputs::Workload;
 use super::owner::{ENGINE_BUDGET, Shape};
 use super::owner_tests::shape;
-use super::shape::{Arena, Record, charged, dry_checked};
+use super::shape::{Arena, Record, charged, dry_checked, stop_units};
+use super::shape_tests::enveloped;
 use crate::storage::PoolKind;
 use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, WINDOWS};
 use crate::storage::test_platform::TestPlatform;
@@ -60,7 +61,9 @@ fn the_cell_s_plan_sizes_its_warm_limits_and_maintenance_pool_for_the_table_s_de
     }
 }
 
-fn committed(root: &Path, workload: &str, record: Option<&str>) -> Shape {
+const CELL_KINDS: [&str; 4] = ["ebs", "hdd", "io2", "nvme"];
+
+fn committed(root: &Path, workload: &str, record: Option<&str>) -> (String, Shape) {
     let read = |path: &str| {
         std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
     };
@@ -71,17 +74,19 @@ fn committed(root: &Path, workload: &str, record: Option<&str>) -> Shape {
     (parsed.held(&shape)).unwrap_or_else(|error| panic!("{workload}: {error}"));
     shape.record = record
         .map(|path| Record::parse(&read(path)).unwrap_or_else(|error| panic!("{path}: {error}")));
-    shape
+    (parsed.kind, shape)
 }
 
 #[test]
 fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        eprintln!("skipped: the start tree holds no committed workload");
-        return;
-    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let targets = "verification/measurement/targets";
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        let held = std::fs::symlink_metadata(root.join(targets));
+        let absent = held.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        assert!(absent, "the start tree holds no {targets}");
+        return;
+    }
     let listed = std::fs::read_dir(root.join(targets)).expect("the targets directory");
     let mut files: Vec<String> = listed
         .map(|entry| {
@@ -110,9 +115,24 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         "a case of the composed module holds each composed workload file to its member's budget"
     );
     let targeted = targeted.into_iter().map(|path| (path, None));
+    let mut apart = Vec::new();
     for (workload, record) in std::iter::once(contract).chain(targeted) {
-        let shape = committed(&root, &workload, record);
+        let (kind, shape) = committed(&root, &workload, record);
         assert!(shape.guard().unwrap().is_some(), "{workload}: a warm guard");
+        if !CELL_KINDS.contains(&kind.as_str()) {
+            let stated =
+                "no command of the cell runs this kind, and the input check refuses its workload";
+            for arena in [Arena::Cell, Arena::Stand] {
+                let (units, charge) = enveloped(dry_checked(&shape, arena).err());
+                assert_eq!(units, stop_units(&shape).ok(), "{workload} over {arena:?}");
+                assert!(
+                    charge > ENGINE_BUDGET,
+                    "{workload} over {arena:?}: {stated}: {charge} bytes of {ENGINE_BUDGET} at {units:?} units"
+                );
+            }
+            apart.push((kind, shape.keys, stop_units(&shape)));
+            continue;
+        }
         let (_, warm, _) = shape.plan(true).unwrap();
         let limits = warm.volume().recovery;
         let reserved = limits.input_bytes + limits.output_bytes;
@@ -134,4 +154,10 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
             );
         }
     }
+    let served = ("io2-served".to_owned(), 890_000, Ok(21_709));
+    assert_eq!(
+        apart,
+        [served],
+        "the kinds that no command of the cell runs"
+    );
 }

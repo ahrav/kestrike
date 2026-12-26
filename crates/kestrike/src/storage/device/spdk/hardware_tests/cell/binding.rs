@@ -1951,6 +1951,10 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
+    (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {

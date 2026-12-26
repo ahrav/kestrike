@@ -1234,6 +1234,53 @@ fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() 
     assert_eq!(names(head), head != start, "binding.rs");
 }
 
+/// `binding.rs` isolates head-form references to the patch-set constants. In the start form, `patch_sets()` uses `"start-form"` as the sentinel for both the installed and committed patch sets.
+#[test]
+fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
+    let lacked = [
+        concat!("INSTALL", "_PATCHES"),
+        concat!("COMMIT", "_PATCHES"),
+    ];
+    let names = |text: &str| lacked.iter().any(|name| text.contains(name));
+    assert!(names(&format!("let built = spdk_sys::{};", lacked[1])));
+    assert!(!names("let sets = super::binding::patch_sets();"));
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["record.rs", "measure.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn patch_sets() -> ").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `patch_sets` | ").count(), 1);
+    assert_eq!(names(head), head != start, "binding.rs");
+    let word = "start-form";
+    let stated = format!("    (Some(\"{word}\"), \"{word}\")\n");
+    assert_eq!(start.matches(&stated).count(), 1, "binding_start.rs");
+    let digest = |set: &str| {
+        set.len() == 64 && (set.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    assert!(!digest(word));
+    let (installed, committed) = super::binding::patch_sets();
+    if head == start {
+        assert_eq!((installed, committed), (Some(word), word));
+    } else {
+        assert!(digest(committed), "{committed}");
+        assert!(installed.is_none_or(digest), "{installed:?}");
+    }
+}
+
 #[test]
 fn the_open_reason_and_the_coded_checks_are_named_in_the_binding_file_alone() {
     let lacked = [concat!("Open", "Reason"), concat!("Cod", "ed")];
@@ -1447,6 +1494,7 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const PATCHES: &str = "patches";
 const RETURNED: &str = "returned";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -1573,8 +1621,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 67] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`.
+const REPLACEMENTS: [(&str, &str, &str); 68] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2529,6 +2577,20 @@ const REPLACEMENTS: [(&str, &str, &str); 67] = [
         PEAK,
         concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
         concat!("    let _ = volume;\n", "    None\n"),
+    ),
+    (
+        PATCHES,
+        concat!(
+            "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
+            "    (spdk_sys::INSTALL",
+            "_PATCHES, spdk_sys::COMMIT",
+            "_PATCHES)\n",
+        ),
+        concat!(
+            "/// `start-form` labels both the install and commit patch sets.\n",
+            "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
+            "    (Some(\"start-form\"), \"start-form\")\n",
+        ),
     ),
     (
         RETURNED,

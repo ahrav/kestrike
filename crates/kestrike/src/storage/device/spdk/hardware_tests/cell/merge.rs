@@ -29,7 +29,7 @@ use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM, Overlap};
 use super::phases::PHASES;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
-use super::shape::{DRY_BACKING, Values, arena_pages, budgeted, granted};
+use super::shape::{Arena, DRY_BACKING, Values, arena_pages, budgeted, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::{Printed, built, sha256_of};
@@ -704,6 +704,9 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     tools_sha256: Option<String>,
     rustc: String,
+    #[serde(deserialize_with = "stated")]
+    install_patches: Option<String>,
+    commit_patches: String,
     load_source: String,
     #[serde(deserialize_with = "stated")]
     load_start: Option<String>,
@@ -921,8 +924,10 @@ impl Merged {
         };
         let shaped = match (&self.shape, &first.shape_sha256) {
             (None, None) => Some(None),
-            (Some(Keyed(shape)), Some(digest)) if shape.sha256 == *digest && shape.stated() => {
-                shape.charged().ok().map(Some)
+            (Some(Keyed(shape)), Some(digest))
+                if shape.sha256 == *digest && shape.stated(Arena::of(kind)) =>
+            {
+                shape.charged(Arena::of(kind)).ok().map(Some)
             }
             _ => None,
         };
@@ -1162,14 +1167,14 @@ impl Shaped {
         }
     }
 
-    fn stated(&self) -> bool {
-        hex(&self.sha256, 64) && self.formed()
+    fn stated(&self, arena: Arena) -> bool {
+        hex(&self.sha256, 64) && self.formed(arena)
     }
 
-    fn formed(&self) -> bool {
+    fn formed(&self, arena: Arena) -> bool {
         let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pooled = values.cell_pools().is_some_and(|pools| pools.is_ok());
+        let pooled = arena.pooled(&values).is_some_and(|pools| pools.is_ok());
         let granted = granted(IO_UNIT as u64, &values);
         let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
         let join = values.write_join;
@@ -1197,8 +1202,8 @@ impl Shaped {
             && joined
     }
 
-    pub(crate) fn charged(&self) -> Result<u64, String> {
-        let pools = match self.values().cell_pools() {
+    pub(crate) fn charged(&self, arena: Arena) -> Result<u64, String> {
+        let pools = match arena.pooled(&self.values()) {
             Some(Ok(pools)) => pools,
             Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
             None => return Err("the buffer pools: counts above 32 bits".to_owned()),
@@ -1256,7 +1261,7 @@ impl Record {
             .into_iter()
             .all(digest)
             && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
-            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated());
+            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)));
         held.then(|| header_line(&header, &self.run))
     }
 }
@@ -1295,7 +1300,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
-        Some(Keyed(shape)) => Some(shape.charged().map_err(past)?),
+        Some(Keyed(shape)) => Some(shape.charged(Arena::of(&read.kind)).map_err(past)?),
         None => None,
     };
     let Some(Keyed(generator)) = &read.generator else {

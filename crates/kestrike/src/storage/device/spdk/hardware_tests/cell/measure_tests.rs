@@ -10,18 +10,18 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    Checked, SHIPPED_INSTALL_RUN, Stopped, cell_checked, clock_us, concluded, finished, guarded,
-    load_figures, published, sealed, sealed_by, shed,
+    Checked, SHIPPED_INSTALL_RUN, Stopped, checked_over, clock_us, concluded, finished, guarded,
+    load_figures, patched, published, sealed, sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, identity, membered,
+    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity, membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
-use super::shape::TABLE_DEPTH;
+use super::shape::{Arena, TABLE_DEPTH};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
@@ -56,6 +56,15 @@ pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
 
 fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
+}
+
+const PATCH_SET: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
+
+/// Cell tests use `PATCH_SET` for both the install and commit patch sets.
+pub(crate) fn cell_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
+    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET))
 }
 
 /// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
@@ -869,6 +878,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         ("tools_sha256", &"f".repeat(64)),
         ("samples_sha256", &hashed),
         ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
+        ("commit_patches", super::binding::patch_sets().1),
         ("load_source", "/proc/loadavg"),
         ("load_start", "0.10 0.20 0.30"),
         ("load_end", "0.40 0.50 0.60"),
@@ -889,6 +899,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record.get("targets_sha256"), Some(&serde_json::Value::Null));
+    let installed = serde_json::json!(super::binding::patch_sets().0);
+    assert_eq!(record.get("install_patches"), Some(&installed));
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     let shares = (record.get("generator"), record.get("hugepages"));
     assert_eq!(shares, (Some(&made), Some(&shared)));
@@ -1933,7 +1945,14 @@ fn a_refused_input_is_named_before_any_effect() {
         let alone = [under, &[later][..]].concat();
         assert_eq!(first_of(&alone), named(later.0), "{later:?}");
         let both = [under, &[first, later][..]].concat();
-        assert_eq!(first_of(&both), named(first.0), "{first:?}");
+        let stepped = format!(
+            "KESTRIKE_CELL_STATE: {upward}: the state directory is a path with no .. component"
+        );
+        let refused = match first {
+            ("STATE", _) => Some(stepped),
+            _ => named(first.0),
+        };
+        assert_eq!(first_of(&both), refused, "{first:?}");
     }
     let walked = [
         "WC_MANIFEST",
@@ -1958,7 +1977,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
     let unwrapped = USAGE.replace('\n', " ");
     assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
-    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name):";
+    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name, the path and that rule):";
     let stated = super::inputs_tests::usage_words();
     assert_eq!(stated.matches(upward_clause).count(), 1);
     let crowded = WORKLOAD
@@ -2088,7 +2107,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     });
     assert!(!state.exists());
     let source = include_str!("measure.rs");
-    let from = source.find("\nfn checked_over(").unwrap() + 1;
+    let from = source.find("\npub(crate) fn checked_over(").unwrap() + 1;
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let opened = body.find(") -> Result<Checked, String> {\n").unwrap();
@@ -3705,7 +3724,7 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     assert_eq!(roomy, Ok(Some(figures)));
 
     let source = include_str!("measure.rs");
-    let body = &source[source.find("\nfn checked_over(").unwrap()..];
+    let body = &source[source.find("\npub(crate) fn checked_over(").unwrap()..];
     let shared = body
         .find("hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;")
         .unwrap();
@@ -3864,14 +3883,16 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
         "c".repeat(64),
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
+    let (installed, committed) = super::binding::patch_sets();
+    let installed = serde_json::json!(installed);
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -3882,6 +3903,96 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     let text = end.record.to_string();
     assert_eq!(text.matches(NONE_DRAINED).count(), 1, "{text}");
+}
+
+/// A sealed row requires the commit's native library, so `candidate` admission requires `install_patches` to match `commit_patches`. Other classes accept any patch-set pair, and each record states the pair it ran over.
+#[test]
+fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the_commit_s_is_refused()
+ {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let whole = super::inputs_tests::admitted(&scratch);
+    let state = scratch.path().join("state");
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, b"{}").unwrap();
+    let classed = |class: &str| {
+        let mut given = whole.clone();
+        given.insert("KESTRIKE_CELL_CLASS".to_owned(), class.to_owned());
+        if class == "candidate" {
+            let targets = targets.to_str().unwrap().to_owned();
+            given.insert("KESTRIKE_CELL_TARGETS".to_owned(), targets);
+        }
+        given
+    };
+    let other = "0f".repeat(32);
+    let refusal = |installed: &str| {
+        format!(
+            "KESTRIKE_CELL_CLASS: candidate asks for a sealed row, which a run takes over the commit's native library: the install states the patch set {installed} and the commit {PATCH_SET}"
+        )
+    };
+    let (other, word) = (other.as_str(), "start-form");
+    let rows = [
+        ("equal digests", (Some(PATCH_SET), PATCH_SET), None),
+        (
+            "another digest",
+            (Some(other), PATCH_SET),
+            Some(refusal(other)),
+        ),
+        ("no digest", (None, PATCH_SET), Some(refusal("none"))),
+        ("the start form's word", (Some(word), word), None),
+    ];
+    for (row, sets, refused) in rows {
+        let admitted = refused.map_or(Ok(()), Err);
+        let unbound = Err("bind: Posture".to_owned());
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let run = (&inputs, "made");
+        let end = ended_on(sets, run, unbound, released(), judge, provenance());
+        let text = end.record.to_string();
+        let installed = sets
+            .0
+            .map_or_else(|| "null".to_owned(), |set| format!("\"{set}\""));
+        let members = [
+            format!(r#","commit_patches":"{}","#, sets.1),
+            format!(r#","install_patches":{installed},"#),
+        ];
+        for member in &members {
+            let stated = text.matches(member.as_str()).count();
+            assert_eq!(stated, 1, "{row}: {member} in {text}");
+        }
+        assert_eq!(text.matches("_patches\"").count(), 2, "{row}: {text}");
+        for class in super::inputs::CLASSES {
+            let given = classed(class);
+            let var = |name: &str| given.get(name).cloned().map(Into::into);
+            let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets)).map(drop);
+            let expected = match class {
+                "candidate" => admitted.clone(),
+                _ => Ok(()),
+            };
+            assert_eq!(read, expected, "{row}: {class}");
+            assert_eq!(patched(class, sets), expected, "{row}: {class}");
+            assert!(!state.exists(), "{row}: {class}");
+        }
+    }
+    let built = super::binding::patch_sets();
+    let given = classed("candidate");
+    let var = |name: &str| given.get(name).cloned().map(Into::into);
+    let own = on_low_cpus(|| super::measure::cell_checked(&var)).map(drop);
+    assert_eq!(own, patched("candidate", built), "the cell's entry");
+    let stand = on_low_cpus(|| super::measure::checked(&var)).map(drop);
+    assert_eq!(stand, patched("candidate", built), "the stand's entry");
+    let handed = |source: &'static str| -> Vec<&'static str> {
+        let lines = source.lines().map(str::trim);
+        lines.filter(|line| line.contains("patch_sets()")).collect()
+    };
+    assert_eq!(
+        handed(include_str!("measure.rs")),
+        [
+            "checked_over(var, Arena::Cell, binding::patch_sets())",
+            "checked_over(var, Arena::Stand, binding::patch_sets())",
+        ]
+    );
+    let read = "let sets = super::binding::patch_sets();";
+    assert_eq!(handed(include_str!("record.rs")), [read, read]);
 }
 
 #[test]
@@ -4046,7 +4157,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_state_at_its_largest() {
+fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4083,12 +4194,19 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     };
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let refused = Err(long.clone());
-    let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, noted);
+    let sets = (Some(PATCH_SET), PATCH_SET);
+    let run = (&inputs, "made");
+    let end = ended_on(sets, run, Ok(&ran), refused, unstarted, noted);
     let counted = &end.record["gets_reported_from_draining"];
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
         assert_eq!(pair, (&u64::MAX.into(), &u64::MAX.into()), "{phase}");
     }
+    let stated = (
+        &end.record["install_patches"],
+        &end.record["commit_patches"],
+    );
+    assert_eq!(stated, (&PATCH_SET.into(), &PATCH_SET.into()));
     let cut = end.record["cut"].as_str().unwrap();
     assert!(long.starts_with(cut) && (255..=256).contains(&cut.len()));
     assert!(end.record["shape"].is_object());
@@ -4105,7 +4223,7 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     let amended = sealed_by(end, failing, || {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
-    assert!(line.len() <= 4096, "{}", line.len());
+    assert!(line.len() <= 4096 + 2 * PATCH_SET.len(), "{}", line.len());
 }
 
 #[test]

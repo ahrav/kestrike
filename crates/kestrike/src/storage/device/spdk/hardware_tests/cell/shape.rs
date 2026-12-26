@@ -13,7 +13,7 @@ use super::device::{limits, requested};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
-use crate::failover::records::{Layout, NamedCheckpoint};
+use crate::failover::records::{Layout, NamedCheckpoint, slot_units};
 use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
 use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -413,31 +413,26 @@ pub(crate) fn unbudgeted_arena(
         .map_err(|error| format!("arena: {error:?}"))
 }
 
-/// `warm_at` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
+/// `stopped` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
 const DRY_NONCE: u128 = 0;
 
-/// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
-///
-/// # Errors
-///
-/// `warm_at` propagates errors from `sourced` unchanged.
-pub(crate) fn warm_at(
-    layout: Layout,
-    units: u32,
-    authority: ServingAuthority,
-) -> Result<ServingAuthority, String> {
+/// A dry charge models the clean stop's checkpoint size as `slot_units(shape.keys)` units.
+pub(crate) fn stop_units(shape: &Shape) -> Result<u32, String> {
+    u32::try_from(slot_units(shape.keys)).map_err(|_| "keys: slot units".to_owned())
+}
+
+/// The checkpoint's session 0 precedes the `session_at(1, 0)` session that `charged` passes to [`planned`].
+fn stopped(units: u32) -> OwnerFile {
     let named = NamedCheckpoint {
         units,
         ..NamedCheckpoint::default()
     };
-    let file = OwnerFile {
+    OwnerFile {
         serial: String::new(),
         session: 0,
         captured: Captured { named, entries: 0 },
         nonce: DRY_NONCE,
-    };
-    let source = sourced(layout, &file, &authority)?;
-    Ok(warmed(authority, source))
+    }
 }
 
 pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
@@ -471,12 +466,29 @@ impl Arena {
             Self::Stand => shape.pools(),
         }
     }
+
+    pub(crate) fn pooled(self, values: &Values) -> Option<Result<ValidatedBufferConfig, String>> {
+        match self {
+            Self::Cell => values.cell_pools(),
+            #[cfg(test)]
+            Self::Stand => values.pools(),
+        }
+    }
+
+    pub(crate) fn of(kind: &str) -> Self {
+        #[cfg(test)]
+        if kind == "io2" {
+            return Self::Stand;
+        }
+        let _ = kind;
+        Self::Cell
+    }
 }
 
 /// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
-/// of the pools `arena` selects and a [`Dry`] driver. With a warm guard, the storage holds the warm plan's
-/// recovery limits and the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?`
-/// yields `None`, the storage holds the cold plan.
+/// of the pools `arena` selects and a [`Dry`] driver. With a warm guard, `charged` returns [`planned`]'s charge
+/// for a checkpoint of [`stop_units`] units. When `shape.guard()?` yields `None`, `charged` returns the cold
+/// attach charge from `Volume::attach_charge`.
 ///
 /// # Errors
 ///
@@ -487,15 +499,21 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let layout = shape.admitted()?;
     let pools = arena.pools(shape)?;
     budgeted(&pools)?;
-    let warm = shape.guard()?.is_some();
-    let storage = shape.storage(warm)?;
-    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits)?;
-    let mut authority = ServingAuthority::fixture_limits_under(limits, session_at(1, 0));
-    if warm {
-        authority = warm_at(layout, 1, authority)?;
+    let session = session_at(1, 0);
+    if shape.guard()?.is_some() {
+        let planner = Planner {
+            table_depth: values.table_depth,
+            tick: TICK,
+            budget: usize::MAX,
+        };
+        let file = stopped(stop_units(shape)?);
+        return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
+    let storage = shape.storage(false)?;
+    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;
+    let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,
         &arena,
@@ -508,18 +526,38 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     charged.map_err(|error| variant(&error))
 }
 
-/// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
-/// `ENGINE_BUDGET` bytes, the budget of each rig's attach.
+/// Admission requires the charge returned by `weighed` to be at most `ENGINE_BUDGET - MARGIN` bytes.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
 pub(crate) fn dry_checked(shape: &Shape, arena: Arena) -> Result<(), String> {
-    held(shape, ENGINE_BUDGET, arena)
+    let charge = weighed(shape, arena)?;
+    let admitted = ENGINE_BUDGET - MARGIN;
+    let Err(over) = EngineBudget::new(admitted).charge(charge) else {
+        return Ok(());
+    };
+    let code = variant(&AttachError::Envelope(over));
+    let warm = shape.guard().ok().flatten().and(stop_units(shape).ok());
+    let attach = warm.map_or_else(
+        || "the cold attach".to_owned(),
+        |units| format!("the warm attach behind a clean stop's checkpoint of {units} units"),
+    );
+    Err(format!(
+        "{REFUSED}: {code}: {attach} charges {charge} bytes, and the input check admits {admitted} of the attach budget's {ENGINE_BUDGET}"
+    ))
 }
 
+const MARGIN: usize = ENGINE_BUDGET.div_ceil(100);
+
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
+#[cfg(test)]
 pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
+    let charge = EngineBudget::new(budget).charge(weighed(shape, arena)?);
+    charge.map_err(|over| format!("{REFUSED}: {}", variant(&AttachError::Envelope(over))))
+}
+
+fn weighed(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
     if read_ops < shape.concurrency {
@@ -528,6 +566,5 @@ pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), Str
             "read_ops {read_ops} is below rates.concurrency {floor}"
         )));
     }
-    let charge = EngineBudget::new(budget).charge(charged(shape, arena).map_err(refused)?);
-    charge.map_err(|over| refused(variant(&AttachError::Envelope(over))))
+    charged(shape, arena).map_err(refused)
 }

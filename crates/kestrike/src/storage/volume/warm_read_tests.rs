@@ -2607,7 +2607,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
     for (pool, taken) in rows {
         let storage = sourced();
         let buffers = arena_maintaining(pool, 4096);
-        let _taken: Vec<_> = (0..taken)
+        let held: Vec<_> = (0..taken)
             .map(|_| buffers.acquire(PoolKind::Maintenance).expect("premise"))
             .collect();
         let maintenance = pool - taken;
@@ -2653,12 +2653,19 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         .unwrap()
         .envelope;
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
-        let cells = (maintenance as usize).min(READ_DEPTH) - 1;
+        let cells = (pool as usize).min(READ_DEPTH) - 1;
         let expected = charge(true);
         assert_eq!(
             expected - charge(false),
             envelope + cells * command,
             "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
+        );
+        drop(held);
+        assert_eq!(buffers.report(PoolKind::Maintenance).free, pool);
+        assert_eq!(
+            charge(true),
+            expected,
+            "the charge over {pool} buffers is one with {taken} of them taken and with none"
         );
         let attach = |limit: usize| {
             let (disk, control) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
@@ -2686,7 +2693,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         assert_eq!(
             volume.metadata.commands.len(),
             super::super::metadata::READS + 1 + cells,
-            "command cells over {maintenance} free buffers of {pool}"
+            "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);
         assert_eq!(charge(true), expected, "the estimate after attach");

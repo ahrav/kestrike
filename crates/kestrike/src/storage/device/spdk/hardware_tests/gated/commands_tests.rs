@@ -3319,6 +3319,123 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     }
 }
 
+struct Shown(Result<Vec<super::super::cell::units::Live>, String>);
+
+impl super::super::cell::units::Units for Shown {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        self.0.clone()
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        panic!("a wipe stops no unit: {unit}")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot()
+{
+    use super::super::cell::binding::OwnerLock;
+    use super::super::cell::commands::{BUSY, LIFECYCLE, lifecycle};
+    use super::super::cell::exercise::OWNER_LOCK;
+    use super::super::cell::measure::UNSTOPPED;
+    use super::super::cell::units::{Live, unit_name};
+    use super::commands::{unused, wiped};
+    let cycle = custody::Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    let mappings = std::fs::read(dir.join("mappings")).unwrap();
+    std::fs::remove_file(dir.join("mappings")).unwrap();
+    std::fs::write(dir.join("authority"), b"the local record").unwrap();
+    std::fs::write(dir.join("cell-writes"), b"a writes record").unwrap();
+    std::fs::create_dir(dir.join("soak-store")).unwrap();
+    std::fs::write(dir.join("soak-store/watermark"), b"7").unwrap();
+    let outside = cycle.root.join("workload.json");
+    std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+    drop(lifecycle(dir).unwrap());
+    drop(OwnerLock::acquire(dir).unwrap());
+    let held = std::fs::File::open(dir).unwrap();
+    let listing = || {
+        let mut entries: Vec<(String, Option<Vec<u8>>)> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let bytes = (entry.file_type().unwrap().is_file())
+                    .then(|| std::fs::read(entry.path()).unwrap());
+                (entry.file_name().to_string_lossy().into_owned(), bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let idle = || Shown(Ok(Vec::new()));
+    let boot = Some(FIRST_BOOT);
+    let refused = |units: &mut Shown, boot: Option<&str>| {
+        let before = listing();
+        let why = unused(&held, &base, units, boot).err();
+        let mut out = Vec::new();
+        assert_eq!(wiped(&held, &base, units, boot, &mut out), 1, "{why:?}");
+        assert!(out.is_empty(), "{why:?}: no line");
+        assert_eq!(listing(), before, "{why:?}: every entry left");
+        why.expect("a reason")
+    };
+
+    let owner = OwnerLock::acquire(dir).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("the owner lock: WouldBlock: "), "{why}");
+    drop(owner);
+
+    let unit = unit_name(&base, 1);
+    let live = Live {
+        unit: unit.clone(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let why = refused(&mut Shown(Ok(vec![live])), boot);
+    assert_eq!(
+        why,
+        format!("the unit {unit} in state active is still active")
+    );
+    let why = refused(&mut Shown(Err("systemctl answered 1".to_owned())), boot);
+    let unread = format!(
+        "the units of {}-{}- are unread: systemctl answered 1",
+        base.run, base.cycle
+    );
+    assert_eq!(why, unread);
+
+    let start = lifecycle(dir).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert_eq!(why, format!("the lifecycle lock is held: {BUSY}"));
+    drop(start);
+
+    std::fs::write(dir.join("mappings"), &mappings).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("a mappings record stands, "), "{why}");
+    std::fs::remove_file(dir.join("mappings")).unwrap();
+
+    std::fs::write(dir.join(UNSTOPPED), FIRST_BOOT).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("a custody mark stands: "), "{why}");
+    let why = refused(&mut idle(), None);
+    assert_eq!(why, "the host's boot id is unreadable");
+
+    std::fs::write(dir.join(UNSTOPPED), SECOND_BOOT).unwrap();
+    let before = listing().len();
+    let mut out = Vec::new();
+    assert_eq!(wiped(&held, &base, &mut idle(), boot, &mut out), 0);
+    let names: Vec<String> = listing().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, [OWNER_LOCK, LIFECYCLE]);
+    let line = format!(
+        "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
+        before - 2
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), line);
+    assert!(outside.is_file(), "a link's target stays");
+    drop(lifecycle(dir).unwrap());
+    drop(OwnerLock::acquire(dir).unwrap());
+}
+
 pub(super) struct Lingering {
     pub(super) ran: Vec<Vec<String>>,
     pub(super) stopped: Vec<String>,

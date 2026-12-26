@@ -9,8 +9,7 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure::cell_checked;
-use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -1273,9 +1272,17 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let unread = super::owner::overlap(&stepped, &device);
     assert_eq!(unread, Overlap::StateUnread(ErrorKind::InvalidInput));
     assert_eq!(read(&stepped), Ok((stepped.clone(), None)));
-    for state in [&stepped, &turned] {
+    let upward = format!(
+        "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+        stepped.display()
+    );
+    let rows = [
+        (&stepped, upward.as_str()),
+        (&turned, "KESTRIKE_CELL_STATE"),
+    ];
+    for (state, named) in rows {
         let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
-        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{state:?}");
+        assert_eq!(refused.as_deref(), Some(named), "{state:?}");
     }
     assert!(!scratch.path().join("missing").exists());
     let source = include_str!("inputs.rs");

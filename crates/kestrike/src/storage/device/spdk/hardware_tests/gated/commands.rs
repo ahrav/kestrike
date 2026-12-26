@@ -28,7 +28,7 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, unit_name};
+use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
@@ -51,7 +51,7 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 pub(super) fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    told(format_args!("{}", commands::closed(why, USAGE)));
     2
 }
 
@@ -1458,6 +1458,171 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
             1
         }
     }
+}
+
+/// A wipe preserves the lifecycle, owner, and node admission lock files.
+const KEPT: [&str; 3] = [
+    commands::LIFECYCLE,
+    super::super::cell::exercise::OWNER_LOCK,
+    reading::ADMISSION,
+];
+
+fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
+    let reader = Reader(var);
+    let (run, cycle) = (reader.run()?, reader.number("CYCLE")?);
+    let (state, unread) = reader.state(placed)?;
+    if let Some(kind) = unread {
+        return Err(format!("device-directory view {kind:?}"));
+    }
+    let limit_s = reader.limit_s()?;
+    Ok(Base {
+        run,
+        cycle,
+        limit_s,
+        ..super::authority::based(state)
+    })
+}
+
+fn emptied(dir: &Path) -> Result<usize, String> {
+    let unlisted =
+        |error: std::io::Error| format!("the state directory does not list: {:?}", error.kind());
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
+        let name = entry.file_name();
+        if KEPT.iter().any(|kept| name == *kept) {
+            continue;
+        }
+        let unremoved =
+            |error: std::io::Error| format!("{}: {:?}", name.to_string_lossy(), error.kind());
+        let tree = entry.file_type().map_err(unremoved)?.is_dir();
+        let path = dir.join(&name);
+        let gone = match tree {
+            true => std::fs::remove_dir_all(path),
+            false => std::fs::remove_file(path),
+        };
+        gone.map_err(unremoved)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+pub(crate) fn unused(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+) -> Result<(std::fs::File, OwnerLock), String> {
+    use super::super::cell::commands::{pinned, within};
+    use std::io::ErrorKind;
+    let dir = within(held);
+    let cycle = commands::lifecycle(&dir).map_err(|error| match error.kind() {
+        ErrorKind::WouldBlock => format!("the lifecycle lock is held: {}", commands::BUSY),
+        kind => format!("{}: {kind:?}", commands::LIFECYCLE),
+    })?;
+    let lock = OwnerLock::acquire(&pinned(held))
+        .map_err(|error| super::authority::unlocked(error.kind()))?;
+    let limit =
+        super::super::cell::tools::window(&mut clock_us, base.limit_s).ok_or("the clock")?;
+    let live = units
+        .active(&prefix(base), limit)
+        .map_err(|why| format!("the units of {} are unread: {why}", prefix(base)))?;
+    if !live.is_empty() {
+        return Err(format!("the unit {} is still active", shown(&live)));
+    }
+    match std::fs::symlink_metadata(dir.join("mappings")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(
+                "a mappings record stands, so the device of an earlier cycle is not confirmed handed \
+                 back: run the cell's stop until it ends with 0"
+                    .to_owned(),
+            );
+        }
+        Err(error) => return Err(format!("the mappings record is unread: {:?}", error.kind())),
+    }
+    let boot = boot.ok_or("the host's boot id is unreadable")?;
+    super::super::cell::measure::marked(&dir, boot)
+        .map_err(|why| format!("a custody mark stands: {why}"))?;
+    Ok((cycle, lock))
+}
+
+pub(crate) fn wiped(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+    out: &mut impl std::io::Write,
+) -> i32 {
+    let locks = match unused(held, base, units, boot) {
+        Ok(locks) => locks,
+        Err(why) => {
+            told(format_args!("wipe removed nothing: {why}"));
+            return 1;
+        }
+    };
+    let removed = emptied(&commands::within(held)).and_then(|removed| {
+        let synced = held.sync_all();
+        synced
+            .map(|()| removed)
+            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
+    });
+    drop(locks);
+    let removed = match removed {
+        Ok(removed) => removed,
+        Err(why) => {
+            told(format_args!(
+                "wipe stopped at an entry it could not remove: {why}"
+            ));
+            return 1;
+        }
+    };
+    let line = serde_json::json!({"removed": removed, "kept": KEPT});
+    match super::super::cell::measure::tagged(out, "WIPED", &line.to_string()) {
+        Ok(()) => 0,
+        Err(error) => {
+            told(format_args!(
+                "standard output: {:?}; the state directory is wiped",
+                error.kind()
+            ));
+            1
+        }
+    }
+}
+
+pub(crate) fn wipe_under<U: Units>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    units: impl FnOnce(&Base) -> U,
+    out: &mut impl std::io::Write,
+    placed: super::super::cell::inputs::Placed<'_>,
+) -> i32 {
+    let base = match wiped_of(var, placed) {
+        Ok(base) => base,
+        Err(why) => return usage(&why),
+    };
+    let held = super::super::cell::commands::ruled(&base, owner, caller)
+        .and_then(|()| super::authority::held_by(&base.state, owner, placed));
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let boot = caller.1.instance_and_boot().map(|(_, boot)| boot);
+    wiped(&held, &base, &mut units(&base), boot.as_deref(), out)
+}
+
+fn wipe_command(var: Var<'_>) -> i32 {
+    let host = Host::system();
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    let out = &mut super::super::cell::tools::Printed;
+    let placed = super::super::cell::inputs::placed;
+    wipe_under(var, (0, (own_euid(), &host)), units, out, &placed)
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory of this cell alone that no command, owner or unit of the cycle uses and that holds no mappings record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_LIMIT_S of the usage text; the exercise's step wipe runs it ahead of prepare"]
+fn wipe() {
+    commands::run(wipe_command);
 }
 
 #[test]
