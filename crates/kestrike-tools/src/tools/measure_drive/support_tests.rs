@@ -568,40 +568,45 @@ impl Client for Rig {
             let (request, admitted_us) = request.expect("the stand-in decides a request in flight");
             one.owner = owner(request.key);
             one.engine_us = engine(request.key).map(|behind| admitted_us + behind);
-            let change = self.changes.iter().find(|(named, _)| *named == request);
-            self.changed += usize::from(change.is_some());
-            match (change.map(|(_, change)| change), &mut one.decision) {
-                (None, _) => {}
-                (Some(Change::To(to)), decision) => *decision = to.clone(),
-                (Some(Change::Engine(at_us)), _) => one.engine_us = Some(*at_us),
-                (Some(Change::Hold(turns)), _) => {
-                    self.held.push((*turns, one));
-                    continue;
-                }
-                (Some(Change::Flip(at)), Decision::Hit { metadata, body }) => {
-                    if *at < metadata.len() {
-                        metadata[*at] ^= 1;
-                    } else {
-                        body[*at - metadata.len()] ^= 1;
+            // Each change a case names for the request applies, in the order the case gave them.
+            let changes = self.changes.iter().filter(|(named, _)| *named == request);
+            let changes: Vec<&Change> = changes.map(|(_, change)| change).collect();
+            self.changed += usize::from(!changes.is_empty());
+            let mut held = None;
+            for change in &changes {
+                match (change, &mut one.decision) {
+                    (Change::To(to), decision) => *decision = to.clone(),
+                    (Change::Engine(at_us), _) => one.engine_us = Some(*at_us),
+                    (Change::Hold(turns), _) => held = Some(*turns),
+                    (Change::Flip(at), Decision::Hit { metadata, body }) => {
+                        if *at < metadata.len() {
+                            metadata[*at] ^= 1;
+                        } else {
+                            body[*at - metadata.len()] ^= 1;
+                        }
                     }
+                    (Change::Short, Decision::Hit { body, .. }) => drop(body.pop()),
+                    (Change::Long, Decision::Hit { body, .. }) => body.push(0),
+                    (Change::ShortMetadata, Decision::Hit { metadata, .. }) => {
+                        assert!(metadata.pop().is_some(), "the hit holds metadata");
+                    }
+                    (Change::LongMetadata, Decision::Hit { metadata, body }) => {
+                        metadata.push(body[0]);
+                    }
+                    (Change::SplitEarly, Decision::Hit { metadata, body }) => {
+                        body.insert(0, metadata.pop().expect("the hit holds metadata"));
+                    }
+                    (Change::SplitLate, Decision::Hit { metadata, body }) => {
+                        metadata.push(body.remove(0));
+                    }
+                    (change, decision) => panic!("{change:?} meets {decision:?}"),
                 }
-                (Some(Change::Short), Decision::Hit { body, .. }) => drop(body.pop()),
-                (Some(Change::Long), Decision::Hit { body, .. }) => body.push(0),
-                (Some(Change::ShortMetadata), Decision::Hit { metadata, .. }) => {
-                    assert!(metadata.pop().is_some(), "the hit holds metadata");
-                }
-                (Some(Change::LongMetadata), Decision::Hit { metadata, body }) => {
-                    metadata.push(body[0]);
-                }
-                (Some(Change::SplitEarly), Decision::Hit { metadata, body }) => {
-                    body.insert(0, metadata.pop().expect("the hit holds metadata"));
-                }
-                (Some(Change::SplitLate), Decision::Hit { metadata, body }) => {
-                    metadata.push(body.remove(0));
-                }
-                (Some(change), decision) => panic!("{change:?} meets {decision:?}"),
             }
-            if change.is_some() {
+            if let Some(turns) = held {
+                self.held.push((turns, one));
+                continue;
+            }
+            if !changes.is_empty() {
                 self.changed_at = Some(self.calls);
             }
             decided.push(one);

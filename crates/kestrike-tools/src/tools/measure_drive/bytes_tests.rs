@@ -1,7 +1,8 @@
 //! In the steady and the saturation phase, one wrong byte, a short body or a long body of a hit
 //! ends the run with the rows that had ended, the failed line that names the phase,
-//! the key and the first differing offset, and no closing line, for a hit of each class of the
-//! plan, the class with no metadata among them. The control runs the driver
+//! the key and the first differing offset, and no closing line. In the steady phase a hit of each
+//! class of the plan, the class with no metadata among them, is held to each way the fixture
+//! makes a hit differ, and to the lower offset where it differs twice. The control runs the driver
 //! compiled beside a comparison that is a constant false and shows the check fire.
 
 use std::collections::BTreeSet;
@@ -125,17 +126,26 @@ fn each_difference_of_each_class_stops(case: &Case) {
             0 => differences_with_no_metadata(&asked).to_vec(),
             _ => differences(&asked).to_vec(),
         };
-        for (change, offset) in differ {
-            let mut rig = Rig::get(asked.key, case.steady_place(at), change.clone());
+        let once = differ
+            .into_iter()
+            .map(|(change, offset)| (vec![change], offset));
+        // A hit that differs twice stops the run at the lower of its two offsets: a wrong first
+        // byte of the body beside a wrong last byte, and beside a body one byte short.
+        let (first, last) = (Change::Flip(metadata), Change::Flip(metadata + body - 1));
+        let twice = [last, Change::Short].map(|second| (vec![first.clone(), second], metadata));
+        for (changes, offset) in once.chain(twice) {
+            let place = case.steady_place(at);
+            let named = |rig: Rig, change: &Change| rig.and_get(asked.key, place, change.clone());
+            let mut rig = changes.iter().fold(Rig::default(), named);
             let (file, ended) = case.run(&mut rig, drive);
-            assert_eq!(rig.changed, 1, "{change:?} of {asked:?}");
+            assert_eq!(rig.changed, 1, "{changes:?} of {asked:?}");
             let differs = Cause::Differs(offset as u64);
             let stopped = matches!(
                 ended,
                 Err(Stop::Failed { phase: Phase::Steady, key, cause })
                     if key == asked.key && cause == differs
             );
-            assert!(stopped, "{change:?} of {asked:?}: {ended:?}");
+            assert!(stopped, "{changes:?} of {asked:?}: {ended:?}");
             stops_at(&file, "steady", asked.key, offset);
         }
     }
