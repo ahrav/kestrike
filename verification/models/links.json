@@ -892,31 +892,28 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "02244a58303135b0ac430f26db1f7ecbb26cda9abde0c02ef0b8a755530da14a"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "a6a022de4ed2c2ff9e27100834c230741726d505b5571aed69241cb3968c1d17"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
-      "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks; the lost-volume form provisions only where its judgement was made beside the record's generation, owner and attempts."
+      "note": "`single_reach` is the decider's rule over the shard record that it read, and no step of this build calls it outside the tests; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks; the lost-volume form provisions only where its judgement was made beside the record's generation, owner and attempts."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
       "anchors": [
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
-        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"},
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
-      "note": "`superseded` computes the record of the next generation, which `flip::next_generation` bounds, with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names. The model leaves an owner that is at its open across `Succeed`, and that open can then draw under `g + 1` with no new attach; in the code such an open loses its bump or its exact-version label write and starts again. The states the carried open reaches are those a fresh attach of the same mount reaches behind the write, so the checked predicates read the same. Behind a successor write whose reply is unknown, `settle_successor` writes the read record back at the read's version; that write changes the store's version and no field of the record, and the model has no step for it: each step of the model that raises the version, `Draw`, `Commit` or `Succeed`, also changes the label or the generation, so the model check covers no interleaving with the write-back."
+      "note": "`superseded` computes the record of the next generation, which `flip::next_generation` bounds, with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names. The model leaves an owner that is at its open across `Succeed`, and that open can then draw under `g + 1` with no new attach; in the code such an open loses its bump or its exact-version label write and starts again. The states the carried open reaches are those a fresh attach of the same mount reaches behind the write, so the checked predicates read the same."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Lose",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "02244a58303135b0ac430f26db1f7ecbb26cda9abde0c02ef0b8a755530da14a"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn outrun(", "digest": "d48c002d801c6d0bae43449ef1a902297bd103fa043404a7d9860898d25cfe23"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn settle_successor(", "digest": "e9a3250d75cca4c2326bee9c2b9df18fadd630e62b3e0c490dfcc03615eacb3b"}
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"}
       ],
-      "note": "A successor write that fails its version condition returns `Refused(Condition)`, and `Reconciler::supersede` reads the record again and `outrun` applies the rule to the new read with no further write and no creation: it returns `Retained` where the rule retains, as on a successor's record or a bumped tenure's new binding, `Retry` where the rule still provisions and `Exhausted` where it holds. A successor write whose reply is unknown goes through `settle_successor`: its write-back of the read record at the read's version is a write the model has no step for, and a write-back that loses its condition over a record that is not the caller's successor ends in `outrun` as a lost write does. A write-back the store rejects or denies settles neither write, and the step returns the store's unknown. Where a write-back loses its condition and the shard read behind it returns no value, or bytes that decode as no record, the step returns the store's unknown as well; every other error of that read is returned as it is. Where the read record has no encoding in this build, as a record of format 7 has none, the step sends no write-back and reads the record again: a record that still equals the read returns the store's unknown, since the successor write can still commit over it, and a record that moved ends as a write-back that lost its condition does."
+      "note": "A successor write that fails its version condition returns `Refused(Condition)` and commits nothing. A write whose reply is unknown returns the store's unknown, and the write is not sent again: its caller reads the records again, where a committed write shows the next generation."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Done",
@@ -1070,7 +1067,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Land",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn flip(", "digest": "bf10fcca10f4e4b08c1395e26f724647f2bd4e03e1fdd65f9dca28994b01ce4f"}
+        {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn flip(", "digest": "9abf990b9d5de96a40292e14e4506e316a175d8d59ab261263aa672fa21f6805"}
       ],
       "note": "`Client::flip` is the shard commit, one conditional write at the read's version. The model applies it in its own step, at once or after any interleaving, as the store applies a parked write when it lands; a stale condition refuses."
     },
