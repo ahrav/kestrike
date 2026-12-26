@@ -1350,10 +1350,18 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         );
         refused(step, &state, &record, &rule);
         mode(&record, 0o644);
-        let unversioned = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
-        );
-        refused(step, &state, &record, &unversioned);
+        let told = |found: &str| {
+            format!(
+                "kestrike-client: mappings {}: {found}, this build reads 4; release the binding with the build that wrote the record, then bind again with this build\n",
+                record.display()
+            )
+        };
+        refused(step, &state, &record, &told("no format line at its start"));
+        for (text, found) in [("format=3\n", "format 3"), ("format=5\n", "format 5")] {
+            written(&record, text);
+            refused(step, &state, &record, &told(found));
+            assert_eq!(fs::read_to_string(&record).unwrap(), text, "{step}");
+        }
         let unformed = format!(
             "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );

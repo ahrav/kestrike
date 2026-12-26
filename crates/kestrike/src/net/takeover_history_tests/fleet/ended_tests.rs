@@ -140,6 +140,8 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
         "hold-device",
         "owner-attach-ended",
         "owner-stalled",
+        "producer-missing",
+        "shard-blocked",
         "shard-silent",
     ];
     for root in ROOTS {
@@ -150,15 +152,18 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let commands = if ends { ONE_REPORT } else { DONE };
                 let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
 
-                let row = armed(&Config::settle(root), case_of(form, Some((0, lead))));
-                let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
+                let detached = |cell| Case {
+                    rerun: Some(hosts::HELD_RERUN_ROUNDS),
+                    ..case_of(form, Some((cell, lead)))
+                };
                 let alarms = [&narrow[..], page].concat();
+                let row = armed(&Config::settle(root), detached(0));
+                let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
                 judge(&row, &[(1, 1004, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
 
-                let row = armed(&Config::settle(root), case_of(form, Some((3, lead))));
+                let row = armed(&Config::settle(root), detached(3));
                 let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
-                let alarms = [&narrow[..], page].concat();
                 judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
             }

@@ -683,6 +683,15 @@ impl Tracked for VolumeRecord {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
     }
 
+    fn observe(
+        &self,
+        _key: Key,
+        version: Version,
+        mark: &mut Watermark,
+    ) -> Result<bool, Regression> {
+        mark.observe_volume(self.volume, version).map(|()| false)
+    }
+
     /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
     #[cfg(test)]
     fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
@@ -834,7 +843,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// The log's reload error; a log that holds no watermark reports `NotFound`.
     pub fn open(store: S, mut log: L) -> io::Result<Self> {
-        let mark = log.reload()?;
+        let mark = log.reload()?.without_volume_marks();
         Ok(Self {
             store,
             log,
@@ -915,6 +924,30 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             (read, raised)
         });
         self.settle_one(read)
+    }
+
+    /// Reads `key` as [`Client::read`] does and calls `admits` on the record after the watermark check and
+    /// before the log write. The client withdraws with [`Alarm::Log`] while `admits` runs because any mark
+    /// the read raised exists in memory alone (WATERMARK). If `admits` returns `Err(e)`, the client remains
+    /// withdrawn with that alarm, and the call returns `Ok(Err(e))`.
+    ///
+    /// # Errors
+    ///
+    /// `read_one` can return a `StoreError` before `admits` runs. After `admits` succeeds, `settle_one` can
+    /// return a `StoreError` while recording a raised watermark.
+    pub(crate) fn read_where<R: Tracked, E>(
+        &mut self,
+        key: Key,
+        admits: impl FnOnce(&R) -> Result<(), E>,
+    ) -> Result<Result<Read<R>, E>, StoreError> {
+        let (read, raised) = self.read_one(key)?;
+        let alarm = self.alarm;
+        self.withdraw(Alarm::Log);
+        if let Err(refused) = admits(read.value()) {
+            return Ok(Err(refused));
+        }
+        self.alarm = alarm;
+        self.settle_one(Ok((read, raised))).map(Ok)
     }
 
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
@@ -1544,7 +1577,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 return Err(StoreError::Unknown);
             }
         };
-        let reused = self.mark.held(key).is_some_and(|held| version <= held);
+        let reused = self.mark.reuses(key, version);
         let expected = match write {
             Write::Create(_) => Some(Version::FIRST),
             Write::Exact { expect, .. } => expect.next(),
@@ -1666,5 +1699,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_mark_tests;
 #[cfg(test)]
 mod volume_memo_tests;

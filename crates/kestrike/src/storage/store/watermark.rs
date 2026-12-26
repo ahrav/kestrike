@@ -5,7 +5,13 @@
 //! every value it reads or commits, except the pages `Client::create_shard` creates, which the reconciler never
 //! reads or writes again. A later result at a lower version, with a lower `(g, E)` or fence, or at an
 //! equal version with a different one is evidence of a lost, rolled-back or doubly won write or of a stale read;
-//! [`Regression`] names it, and the client refuses, withdraws and alarms. Volume records have no watermark entry.
+//! on a [`Regression`] the client refuses the result, withdraws and alarms.
+//!
+//! The watermark keeps each volume record's highest read or committed version in memory for the life of the open
+//! client. A later result of that record below its mark is a [`Regression::Value`],
+//! as for a shard record. The file holds the marks of shard records and pages: a log keeps, returns and compares
+//! those, and a clone carries those. Each open starts with empty volume marks. The client's first read or commit
+//! of a volume record sets that record's mark.
 //!
 //! The encoding this build writes, format 2, is a 64-byte header and a table of 64-byte slots. Each slot holds one
 //! mark or the free marker and closes with a digest of its index and bytes; the marks fill a prefix of the table.
@@ -45,7 +51,7 @@ use super::{Key, Version};
 use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head,
+    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, VolumeId, head,
     put_checkpoint,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -167,7 +173,29 @@ struct Mark {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
+    /// The highest version of each volume record the client has read or committed since opening.
+    volumes: Volumes,
 }
+
+/// The volume marks of one open client, keyed by volume.
+#[derive(Debug, Default)]
+struct Volumes(BTreeMap<VolumeId, Version>);
+
+/// A clone of `Volumes` is empty, so a watermark that a log keeps or returns carries the durable marks alone.
+impl Clone for Volumes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// Every two `Volumes` values are equal, so [`Watermark`] equality compares the durable marks alone.
+impl PartialEq for Volumes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Volumes {}
 
 #[derive(Debug, Default)]
 struct Presence(Option<Seen>);
@@ -263,7 +291,8 @@ pub trait WatermarkLog {
 
 impl Watermark {
     /// Checks a result of `key` at `version` holding `value` and raises the mark to it, returning whether the mark
-    /// changed. A volume key has no entry, so its result checks nothing.
+    /// changed. The durable marks cover shard records and pages; [`Watermark::observe_volume`] checks a volume
+    /// record, and a result of any other key passes with `Ok(false)`.
     pub(super) fn observe(&mut self, key: Key, at: (Version, Value)) -> Result<bool, Regression> {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
@@ -295,6 +324,37 @@ impl Watermark {
             version < held.version || value < held.value || reused
         });
         (!regressed).then_some(()).ok_or(Regression::Value(key))
+    }
+
+    /// Refuses a result of `volume`'s record at a `version` below the highest version this watermark observed for
+    /// that record, and sets the volume's mark to `version` otherwise. A result at the marked version passes with
+    /// any bytes.
+    pub(super) fn observe_volume(
+        &mut self,
+        volume: VolumeId,
+        version: Version,
+    ) -> Result<(), Regression> {
+        let held = self.volumes.0.entry(volume).or_insert(version);
+        if version < *held {
+            return Err(Regression::Value(Key::Volume(volume)));
+        }
+        *held = version;
+        Ok(())
+    }
+
+    pub(super) fn without_volume_marks(self) -> Self {
+        Self {
+            volumes: Volumes::default(),
+            ..self
+        }
+    }
+
+    pub(super) fn reuses(&self, key: &Key, version: Version) -> bool {
+        let held = match key {
+            Key::Volume(volume) => self.volumes.0.get(volume).copied(),
+            key => self.held(key),
+        };
+        held.is_some_and(|held| version <= held)
     }
 
     /// Refuses an absent record of `key` when the watermark holds a mark for it: shard records and pages are never
@@ -921,6 +981,7 @@ impl FileLog {
     /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
     /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
+    /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
@@ -1074,6 +1135,15 @@ impl FileLog {
 
     pub(crate) fn pinned(&self) -> io::Result<File> {
         self.dir.placed(&self.name)
+    }
+
+    /// `seed` installs [`Watermark::default`] if the log name is available. An existing entry under the name
+    /// keeps its bytes, and `seed` returns an error.
+    pub(crate) fn seed(&mut self) -> io::Result<()> {
+        self.table = None;
+        let mark = Watermark::default();
+        let bytes = mark.encoded(mark.doubled());
+        crate::bind::Mappings::create_bytes_in(&self.dir, &self.name, &bytes)
     }
 
     /// The log's load of `pinned`, the entry [`pinned`](Self::pinned) returned, with no sweep and no write:

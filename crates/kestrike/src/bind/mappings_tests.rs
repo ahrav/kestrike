@@ -1976,7 +1976,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
     let forms: [(&str, Write, Write); 2] = [
         (
             "by its path",
-            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN),
+            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN).map(drop),
             |dir| Mappings::write_bytes(&dir.join("record"), WRITTEN),
         ),
         (
@@ -2143,7 +2143,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                 // the changed mask.
                 let earlier = unsafe { libc::umask(mask) };
                 let created = [
-                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
+                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN).map(drop),
                     Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
                 ];
                 let plain = fs::OpenOptions::new()
@@ -2486,7 +2486,7 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
     fs::remove_file(&staging).unwrap();
 
     set(Seam::Unlink(libc::EROFS));
-    let created = Mappings::create_bytes(&path, WRITTEN);
+    let created = Mappings::create_bytes(&path, WRITTEN).map(drop);
     assert_eq!(taken(), (None, None), "a taken name: the unlink");
     let created = created.map_err(|error| cause(&error));
     assert_eq!(created, Err((None, None, true)));
@@ -2612,4 +2612,74 @@ fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_recor
     written.unwrap();
     assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
     assert_eq!(left, (Some(b"the written record".to_vec()), false));
+}
+
+#[test]
+fn a_number_field_reads_in_its_one_decimal_spelling_and_a_value_holds_no_equals_sign() {
+    const U32: (&str, &str) = ("4294967295", "4294967296");
+    const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+    let dir = scratch("one-form");
+    let path = dir.join("mappings");
+    let mut owner = sample(Some("nvme"));
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let read = |text: String| {
+        fs::write(&path, text).unwrap();
+        Mappings::read(&path)
+    };
+    let number = |record: &Mappings, key: &str| {
+        let (nvme, eni) = (record.nvme.as_ref().unwrap(), record.eni.as_ref().unwrap());
+        match key {
+            "nvme.nsid" => u64::from(nvme.nsid),
+            "nvme.sector_size" => u64::from(nvme.sector_size),
+            "nvme.capacity" => nvme.capacity,
+            "eni.device_number" => u64::from(eni.eni.device_number),
+            "eni.network_card" => u64::from(eni.eni.network_card),
+            _ => u64::from(eni.net.mtu.get()),
+        }
+    };
+    let rows = [
+        ("nvme.nsid", "1", U32),
+        ("nvme.sector_size", "512", U32),
+        ("nvme.capacity", "68719476736", U64),
+        ("eni.device_number", "1", U32),
+        ("eni.network_card", "0", U32),
+        ("eni.mtu", "9001", U32),
+    ];
+    for (key, written, (greatest, above)) in rows {
+        let line = format!("{key}={written}\n");
+        let with = |value: &str| read(replaced_once(&good, &line, &format!("{key}={value}\n")));
+        let plus = format!("+{written}");
+        let padded = format!("00{written}");
+        for value in [plus.as_str(), padded.as_str(), above] {
+            assert!(
+                matches!(with(value), Err(MappingsError::Format(field)) if field == key),
+                "{key}={value}"
+            );
+        }
+        let taken = with(greatest).map(|record| number(&record, key));
+        assert_eq!(taken.ok(), greatest.parse().ok(), "{key}={greatest}");
+        let zero = with("0").map(|record| number(&record, key));
+        match key {
+            "eni.mtu" => assert!(
+                matches!(zero, Err(MappingsError::Format("eni.mtu"))),
+                "{zero:?}"
+            ),
+            _ => assert_eq!(zero.ok(), Some(0), "{key}=0"),
+        }
+    }
+    for line in good.lines() {
+        let (key, _) = line.split_once('=').unwrap();
+        if key == "format" {
+            continue;
+        }
+        let text = replaced_once(&good, &format!("{line}\n"), &format!("{line}=1\n"));
+        assert!(
+            matches!(read(text), Err(MappingsError::Format(field)) if field == key),
+            "{line}=1"
+        );
+    }
+    assert_eq!(read(good).ok(), Some(owner), "the written record");
+    fs::remove_dir_all(dir).unwrap();
 }

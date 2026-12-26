@@ -49,10 +49,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::behind_open::Opened;
+use super::canonical_number;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -128,14 +129,6 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
         io::ErrorKind::InvalidInput,
         format!("the record name {name:?} ends in {suffix:?}, {reserved}"),
     ))
-}
-
-/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
-/// accepts the spelling.
-pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
-    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
-    (spelled && number.to_string().as_bytes() == digits).then_some(number)
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
@@ -583,6 +576,13 @@ pub enum MappingsError {
     Boot,
 }
 
+/// [`Mappings::read_told`] distinguishes format mismatches from other read errors.
+#[derive(Debug)]
+pub(crate) enum Undecoded {
+    OtherFormat(String),
+    Fault(MappingsError),
+}
+
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
@@ -908,6 +908,10 @@ fn parse<T: std::str::FromStr>(field: Field<'_>) -> Result<T, MappingsError> {
         .map_err(|_| MappingsError::Format(field.0))
 }
 
+fn number<T: std::str::FromStr + ToString>(field: Field<'_>) -> Result<T, MappingsError> {
+    canonical_number(given(field)?.as_bytes()).ok_or(MappingsError::Format(field.0))
+}
+
 /// The field's value when `valid` accepts it; `Format` naming the field
 /// when `valid` refuses it.
 fn checked(field: Field<'_>, valid: fn(&str) -> bool) -> Result<String, MappingsError> {
@@ -1192,6 +1196,7 @@ impl Mappings {
     /// Beside the errors of [`write_kept`](Self::write_kept), the change of mode's among them, the error of the
     /// read behind that change, and `PermissionDenied` where the mode does not read back as 0600, as on a file
     /// system that takes no mode. Each leaves the record's name as it stood, with nothing staged.
+    #[cfg(test)]
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         Self::kept(path, bytes, true, None)
     }
@@ -1779,6 +1784,34 @@ impl Mappings {
         Self::decoded(bytes)
     }
 
+    pub(crate) fn read_told(
+        name: &OsStr,
+        pin: &File,
+        path: &Path,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, Undecoded> {
+        let fault = |error| Undecoded::Fault(MappingsError::Io(error));
+        let file = reopened_regular(name, pin, false).map_err(fault)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept)
+            .map_err(fault)?;
+        let text = std::str::from_utf8(&bytes).unwrap_or_default();
+        let first = text.lines().next().unwrap_or_default();
+        let digits = first.strip_prefix("format=").map(str::as_bytes);
+        let found = match digits.map(canonical_number::<u32>) {
+            Some(Some(number)) => format!("format {number}"),
+            Some(None) => "a format line that names no number".to_owned(),
+            None => "no format line at its start".to_owned(),
+        };
+        let read = Self::decoded(bytes).map(|(record, _)| record);
+        read.map_err(|error| match error {
+            MappingsError::Version => Undecoded::OtherFormat(format!(
+                "mappings {}: {found}, this build reads {FORMAT}; release the binding with the build that wrote the record, then bind again with this build",
+                path.display()
+            )),
+            error => Undecoded::Fault(error),
+        })
+    }
+
     /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
     /// `Format` errors, with one exception: it takes the ENI's address, the ENI's MAC and each next hop by
     /// structure alone, under any address that parses, any six-byte MAC and any repeat of a peer address. The
@@ -1806,7 +1839,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1889,7 +1933,7 @@ impl Mappings {
                 .iter()
                 .position(|field| *field == key)
                 .ok_or(MappingsError::Format("key"))?;
-            if values[index].replace(value).is_some() {
+            if value.contains('=') || values[index].replace(value).is_some() {
                 return Err(MappingsError::Format(keys[index]));
             }
         }
@@ -1910,9 +1954,9 @@ impl Mappings {
             Some(NvmeBinding {
                 volume: owned(volume)?,
                 bdf: checked(bdf, canonical_bdf)?,
-                nsid: parse(nsid)?,
-                sector_size: parse(sector_size)?,
-                capacity: parse(capacity)?,
+                nsid: number(nsid)?,
+                sector_size: number(sector_size)?,
+                capacity: number(capacity)?,
                 original_driver: checked(original_driver, driver_name)?,
                 original_override: optional(original_override)?,
                 kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
@@ -1960,7 +2004,7 @@ impl Mappings {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;
-            let mtu = parse::<NonZeroU32>(mtu)?;
+            let mtu = number::<NonZeroU32>(mtu)?;
             let up = match given(up)? {
                 "1" => true,
                 "0" => false,
@@ -1980,8 +2024,8 @@ impl Mappings {
                         .ok_or(MappingsError::Format(ipv4.0))?,
                     subnet: owned(subnet)?,
                     cidr,
-                    device_number: parse(device_number)?,
-                    network_card: parse(network_card)?,
+                    device_number: number(device_number)?,
+                    network_card: number(network_card)?,
                     netdev: owned(netdev)?,
                     bdf: checked(bdf, canonical_bdf)?,
                 },
