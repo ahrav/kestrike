@@ -32,13 +32,13 @@
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
@@ -245,7 +245,7 @@ where
 /// reports one line for each source in it (READ-FAULT).
 fn run<X, F, I, V, C>(
     service: &Service,
-    state: &File,
+    state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,

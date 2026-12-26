@@ -4600,7 +4600,7 @@
   {"case": "a_committed_start_refuses_an_input_that_a_link_at_a_name_the_service_writes_leads_to",
    "document": "crates/kestrike-reconciler/src/state.rs",
    "region": [{"written": true}],
-   "count": {"for looked in [entry.symlink_metadata(), entry.metadata()] {": 1,
+   "count": {"for looked in [held.link_metadata(entry), held.target_metadata(entry)] {": 1,
              "Err(error) => return Err(StateError::Entry(name.to_owned(), error)),": 1,
              "\"the entry `{name}` could not be compared with the input files: {error}\"": 1}},
   {"case": "a_committed_start_refuses_an_input_that_a_link_at_a_name_the_service_writes_leads_to",

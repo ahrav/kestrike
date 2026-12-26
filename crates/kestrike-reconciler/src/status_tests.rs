@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
@@ -28,6 +30,7 @@ use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
 use crate::part::view;
+use crate::state::tests::{covered, in_a_mount_namespace};
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -967,12 +970,13 @@ fn every_state_is_named_by_its_variant() {
     }
 }
 
-fn open(path: &Path) -> File {
-    OpenOptions::new()
+fn open(path: &Path) -> HeldDirectory {
+    let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(path)
-        .unwrap()
+        .unwrap();
+    HeldDirectory::duplicate(directory.as_fd()).unwrap()
 }
 
 fn tick_of(path: &Path) -> Value {
@@ -1068,6 +1072,89 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
             sealed.as_bytes()
         );
     }
+}
+
+/// `files` panics if `directory` contains a subdirectory.
+fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+    let names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    names
+        .map(|name| {
+            let bytes = fs::read(directory.join(&name)).unwrap();
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-publish");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+    }
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1"));
+    let document = b"{\n  \"tick\": 1\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), document),
+                (SEALED.to_owned(), b"sealed-1".to_vec())
+            ]),
+            BTreeMap::new()
+        ),
+        "(a publish with a seal, the held directory's files, the files of the directory the descriptor's \
+         path leads to)"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-unlink");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join(".status.json.staged"), b"a stage a run left").unwrap();
+        fs::write(path.join(SEALED), b"sealed-0").unwrap();
+    }
+    let kept = files(&decoy);
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 2 }), None);
+    let document = b"{\n  \"tick\": 2\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (Ok(()), BTreeMap::from([(JSON.to_owned(), document)]), kept),
+        "(a publish with no seal over a left stage and an earlier seal, the held directory's files, the \
+         files of the directory the descriptor's path leads to)"
+    );
+    println!("body ran {ID}");
 }
 
 /// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
