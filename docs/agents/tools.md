@@ -708,25 +708,34 @@ prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
-The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
-the frozen name and SHA-256 of its JSON. The frozen listing holds a null `trace` for 176 directed
-reach twins, the 26 of the suffix family's runs and 150 of 30 other families, which declare their
-recipe's length plus one: for each of them the test requires that length and compares the digest of
-the case's JSON with a null `trace`. The family
-CLI tests replay recorded outputs and refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
-checks the frozen writer blob ID and the row counts.
+The case `the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_module` of
+`crates/kestrike-tools/src/quint_check/listing_tests.rs` holds the listing to the dispatch: each case in
+its order with its declaration's fields, the input texts the dispatch gives and a join case's module.
+`crates/kestrike-tools/tests/quint_cases.rs` holds the built tool's three forms to the names of the
+registry and to each other. A family's recording holds the fields, argv and input texts of the cases
+it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
+lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
+`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
+in no recording either, and its family's test file holds it. The family CLI tests replay recorded
+outputs and refusals. The loss writer's recording test in
+`crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
+counts.
 
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
-declares beyond the rows of the recorded documents: its family, its name, the case the runner
-lists directly ahead of it, the outcome the registry states for it and its shard. A change that
-declares a case adds its row there and leaves the recorded documents as they are. The name order
-of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
-`compare` and the listing tests read the runner's listing with the added cases taken out, and the
-registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
-outcome and shard. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence
-that holds a result of every case the runner lists, each added case among them, under the
-checkout's registry; the step `trees` of the lane's install holds the installed tree to the
-checkout's `quint.install`.
+declares beyond the rows of the recorded documents: its family, its name and the case the runner
+lists directly ahead of it. A change that declares a case adds its row there and leaves the recorded
+documents as they are. The name order of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds
+each added case to that place, and `registered_names_and_outcomes_match_the_tree_pin` of that file
+holds every case's outcome to the registry. `compare` reads the runner's listing with the added cases
+taken out. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence that holds a
+result of every case the runner lists, each added case among them, under the checkout's registry; the
+step `trees` of the lane's install holds the installed tree to the checkout's `quint.install`.
+A case of a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists takes no row of
+`added_cases.json`. Its change raises the family's `cases` in that list, adds to `models` each model file
+that the family's cases begin to read, and quotes the case's name in
+`crates/kestrike-tools/tests/quint_<family>_cli.rs`, which names no recording. `names_tests.rs` holds the
+count and the models to the runner, and `each_family_of_the_run_table_has_one_command_level_replay` of
+`crates/kestrike-tools/tests/quint_starts/mod.rs` holds the quoted names.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
@@ -760,8 +769,7 @@ recordings of join, prefix and preserve keep their pinned models and are read by
 A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
 `over.paths` lists taken from the commit `over.commit`. Most such headers list eight paths, the check
 programs and models of the suffix, preserve, watermark and join families as the cold fallback's cases
-state them; `run_recorded.json`, `join_cli_recorded.json` and `preserve_cli_recorded.json` list
-models alone. A header's
+state them; `join_cli_recorded.json` and `preserve_cli_recorded.json` list models alone. A header's
 `over.changed` lists each of those paths whose text the recording took changed from the second
 commit's: the watermark check program and the watermark model, which hold the changes that the
 watermark family's cases and `quint/watermark.qnt` took behind that commit.
@@ -770,34 +778,29 @@ program's text, one line of the program a string of `lines`. The lines, each wit
 it, are the text of the blob that the document's `recorded.blob` names, and `recorded.over` names the
 second commit and that commit's blob of the program. `watermark_recorded.json` names the program's
 blob and the model's in `blobs`.
-`frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads `over.blobs` of the
-sweep recording: it gives the changed text's blob for a path that recording's `over.changed` lists and
-the second commit's blob for the other paths of `over.paths`, and for every other path the blob of
-the header's `commit`. Where only some rows were taken from the overlay, the
-header names them beside `over.command`, the recorder's command for them, and the other rows keep
-their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
-the two family CLI recordings, `over.properties` names the models whose property rows
-`view_recorded.json` took again, and `over.controls` names the control rows that
-`registry_recorded.json` took again. The header of `registry_recorded.json` names the registry in
-`blobs` at the blob of the header's `commit`, where its recorder ran, and
-`the_head_names_its_commit_and_that_commit_s_blob_of_the_registry` of
-`crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
-`over.controls` and of `written` restate entries of the checkout's registry, which
-`each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
-registry leaves that blob as it is.
+Each row of `crates/kestrike-tools/src/quint_check/frozen_sources.json` is a blob that the header of a
+recording names; a header can name a blob that the table lacks. `frozen_blob` of
+`crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads the table: it gives
+the changed text's blob for a path that the document's `over.changed` lists and the second commit's
+blob for the other paths of `over.paths`. For `quint/loss.qnt` and `quint/watchdog.qnt`, each of
+which changed behind the document's `commit`, it gives the changed model's blob, which
+`loss_recorded.json` and `watchdog_recorded.json` name, and for every other path the blob of
+`commit`. Where only some rows were taken from the overlay, the header names them beside
+`over.command`, the recorder's command for them, and the other rows keep their first recording:
+`over.rows` counts them in the two family CLI recordings.
 
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. In `judge_quint/view_recorded.json` and `quint_check/run_recorded.json`
-the header's `again` is a list of such objects, one for each set of rows the recording took over a
-later tree, the set taken first standing first, and each member named here reads for each object
-of the list. The tenure model whose takeover fences every host other than the
-successor and its 21 replay traces were laid this way under the 500 tenure rows of
-`sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
-`traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
-`tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
-`the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
+document that holds its text. In `quint_check/traces_recorded.json`,
+`quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
+`quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
+`again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
+member named here reads for each object of the list. The tenure model whose takeover fences every host
+other than the successor and its 21 replay traces were laid this way under the tenure rows of
+`traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
+`the-workers-option` and `the-tenure-family-runs-a-case` of
+`tests/quint_check_command_recorded.json` took the model alone.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`.
@@ -812,14 +815,14 @@ the copy's blob where a row depends on the copy, and the rows that hold that fam
 `quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
 program prints a head without `over`. The header states its invocation over the overlay in
 `command`, as numbered steps: a checkout of the base that `commit` names; the paths of `over.paths`
-with the blob of each, which `over.blobs` names as the sweep recording does; the check of the tree
+with the blob of each, which `over.blobs` names as `frozen_sources.json` does; the check of the tree
 the rows come from; the recorder's start; and the step that lays `over` into the head the recorder
 printed, which `over.step` names. The runner's recorder starts on a commit of the overlay tree, where
 its own check of a clean checkout passes, and the last step sets `commit` back to the base. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`. It compares `over` with `over` of
-the sweep recording, and the replay compares the SHA-256 of the program its header holds with a
+`frozen_sources.json`, and the replay compares the SHA-256 of the program its header holds with a
 constant of its module.
 
 The cases of `crates/kestrike-tools/tests/judge_quint_words/` start the words `judge`, `pins`,
@@ -873,10 +876,6 @@ is a `Refusal` that names the case. In both files a `Refusal` discards all cases
 builder. Where a root's prefix length plus its turns overflows `usize`, `handoff_cases` of
 `crates/kestrike-tools/src/quint_check/tenure/handoff.rs` returns a `Refusal` naming the case; a sum of
 `usize::MAX` is a bound, and its case's depth is one more.
-
-`every_recorded_document_names_the_blob_of_the_script` of `crates/kestrike-tools/src/judge_quint/run_tests.rs`
-holds `view_recorded.json` field by field to its runner blob and its two commits, where each other
-recording of that directory names the blob of the deleted script scripts/judge-quint.py under `blobs`.
 
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
@@ -966,8 +965,10 @@ models; `blocked-cases`, the registry's blocked mapping with the registry's dige
 digest of the model text read. The judge reads the roster from the Rust case declarations.
 When judging a result, it reads that case's inputs and derives its command, constants and log
 verdict from the same runner. A join case resolves properties within its
-projection module. The recorded view tests compare commands, input digests, constants, verdicts
-and properties with the frozen reference.
+projection module. `crates/kestrike-tools/src/judge_quint/view_tests.rs` holds the command, the instance
+and the constants of a typecheck, of a TLC case and of a replay to rows written by hand, and the facts or
+the refusal of a log to its text. `crates/kestrike-tools/tests/judge_quint_words/properties.rs` holds the
+property names of each model to its row of `MODELS`.
 The reproducer's script left the tree behind its self-test and the hardware lane's script, and the
 tool `reproduce-test` is the one implementation of the reproducer's command. The case
 `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of
@@ -1068,7 +1069,13 @@ Their tests compare each run's name and recipe with the frozen rows. A change to
 or order fails the comparison. `crates/kestrike-tools/tests/fixture_writers.rs` compares the traces
 each writer produces with the committed traces. The recordings preserve the source values and
 provenance of the reference runner. When the witness declarations of grace, lookup, reclaim,
-register or report change, check and refresh that family's names recording against the model.
+register or report change, the runner's `<family>-reach-<witness>` cases change with them. Give each
+new case its entry in `tests` and `cases` of `verification/quint/expected.json` and take out the
+entry of each case that left; `crates/kestrike-tools/src/quint_check/names_tests.rs` fails until the
+registry and the runner agree. For grace and reclaim make the same change in the `tests` of the
+family's record in `verification/obligations.json`. Leave the family's recording as it is: its
+comparison passes over the reach declarations while the model's blob differs from the recorded one, and
+still holds each reach row's argv, the names of its input texts and the digest of its `case.qnt`.
 
 The fill and put writers take their shared recipes from their family declarations in
 `crates/kestrike-tools/src/quint_check/fill.rs` and `crates/kestrike-tools/src/quint_check/put.rs`.
