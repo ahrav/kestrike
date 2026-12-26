@@ -27,10 +27,10 @@ use super::super::record::{
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Holder(u16);
+pub(crate) struct Holder(u16);
 
 impl Holder {
-    pub fn new(id: u16) -> Option<Self> {
+    pub(crate) fn new(id: u16) -> Option<Self> {
         (id != u16::MAX).then_some(Self(id))
     }
 

@@ -1359,16 +1359,16 @@ pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AttachError, Basis, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal,
-    Grant, Holder, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, OpenReason, PhaseReport,
-    RECOVERY_PHASES, RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus,
-    RecoveryLimits, RecoveryPhase, RecoveryReport, TickConfig, TickReport, Transition,
-    ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport,
-    VolumeWatermarks, WriteProgress,
+    Grant, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, OpenReason, PhaseReport, RECOVERY_PHASES,
+    RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits,
+    RecoveryPhase, RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk,
+    VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks,
+    WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{JoinedRefusal, KeyRead};
+pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
