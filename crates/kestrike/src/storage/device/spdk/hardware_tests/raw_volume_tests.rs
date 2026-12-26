@@ -4378,6 +4378,9 @@ fn paged_rig<'d, 'a>(
 /// returns its receipt. A reading published with that receipt is a publication the case did not ask: it
 /// answers that request and no request of the case. A case publishes such readings in the order of their
 /// receipts, and with a receipt taken ahead of the case's own request while the case's command stands.
+/// A case calls `unasked` only while no request of its own stands unconsumed: the consumption takes every
+/// request that stands, so it would take the case's as well, and a reading published with that receipt
+/// would end the case's request though the driver submitted no command for it.
 fn unasked(other: &StatisticsHandle) -> StatisticsReceipt {
     other.request();
     let taken = other.0.take_request();
