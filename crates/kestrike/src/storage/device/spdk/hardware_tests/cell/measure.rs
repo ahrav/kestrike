@@ -596,7 +596,7 @@ pub(crate) trait Steps: Reads {
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured>;
 
-    /// `release` restores the device of `serial` and removes its record, and checks the standing record against `whole` when given. `left` bounds the wait of a kind that reads the device's identity behind its own kernel-driver bind.
+    /// `release` checks the record for `serial` against `whole` when supplied, restores the device, and removes the record. `left` bounds the wait for device identity after a release binds the kernel driver. For `nvme` and `hdd`, `release` checks any absolute deadline in `left` before the first write and each subsequent control write. It rejects the write if the clock is unreadable or reads at or past the deadline.
     fn release(
         &self,
         serial: &str,
@@ -632,10 +632,10 @@ impl ReleaseBudget for ReadDeadline<'_> {
     }
 }
 
-/// `Ahead` returns true while the caller's clock is before its deadline. A release checks `Ahead` before its first driver control write and again before restoring the saved override after binding.
+/// `Ahead` returns true while the caller's clock precedes its deadline. An `nvme` or `hdd` release checks `Ahead` before each write to a driver control file or `driver_override`. When restoring the saved override requires an identity read, the release also checks `Ahead` on each poll and after the read. An absolute deadline in `Left` takes precedence over `Ahead`.
 pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
 
-/// `NO_END` permits release writes regardless of the caller's clock.
+/// `NO_END` is the `Ahead` that always returns true. An absolute deadline in `Left` takes precedence over it.
 pub(crate) const NO_END: Ahead<'static> = &|| true;
 
 /// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
