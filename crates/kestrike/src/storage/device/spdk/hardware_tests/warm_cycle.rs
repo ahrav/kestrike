@@ -64,8 +64,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     ) -> RigVolume<'s, 'a, Self::Disk> {
         let (registration, disk) =
             start_under(self.lock, self.env, self.arena, CONFIG, dma(self.fault));
-        self.registration = Some(registration);
-        Volume::attach(
+        let attach = Volume::attach(
             storage,
             self.arena,
             disk,
@@ -74,9 +73,10 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
             8,
             TICK,
             &mut EngineBudget::new(1 << 25),
-        )
-        .map_err(|(error, _)| error)
-        .unwrap()
+        );
+        let (registration, volume) = super::volume_of(attach, registration);
+        self.registration = Some(registration);
+        volume
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
