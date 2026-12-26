@@ -14,23 +14,26 @@
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; an
 //! owner that drains under a follower; and a reader whose parked GETs fill
-//! its request share.
+//! two of the peer's four request slots while two draining records occupy the
+//! other two.
 
+use crate::net::datagram::PeerId;
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
 use crate::net::owner::{DrainStage, OwnerConfig, OwnerReport};
 use crate::net::owner_tenure_tests::token;
-use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key};
+use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{ActivatedEpoch, Tenure};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, request, scene, scene_with};
+use crate::net::put_tests::{Scene, request};
 use crate::net::serve::ServeConfig;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
 use crate::storage::{Crc32c, RefusalReason, SubmitRefusal};
 
-use super::{NAME, finish_upload, get, open_upload, parked, uploaded};
+use super::reads::pending_reads;
+use super::{NAME, finish_upload, get, open_upload, parked, scene, scene_with, uploaded};
 
 /// Microseconds of the scene's clock one turn takes.
 const TURN_US: u64 = 100;
@@ -438,7 +441,7 @@ fn the_owners_rule() {
         },
         ..OWNER
     };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
         let _open = open_upload(&mut scene);
         let at = own_request(&mut scene);
         for frame in 0..4 {
@@ -501,7 +504,7 @@ fn the_owners_rule() {
             sent.len() == 1 && answers(&sent[0], at),
             "a GET frame behind the drop draws its answer: {sent:?}"
         );
-        let hit = request(3, 1);
+        let hit = request(0, 1);
         for frame in 0..2 {
             let get = scene.get(1, hit, 1);
             scene.inject(1, &get);
@@ -793,11 +796,26 @@ fn a_slow_ring() {
         },
         ..OWNER
     };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
         let _open = open_upload(&mut scene);
         settle(&mut scene);
         let before = scene.owner.report();
-        let gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+        let first = get(&mut scene, 1, WAIT_US);
+        let template = scene.template_id(1);
+        assert!(
+            scene.clients[1].retire(template),
+            "premise: the scene's own GET ended"
+        );
+        let gets = [first, get(&mut scene, 1, WAIT_US)];
+        let slots = gets.map(|id| {
+            let wire = scene.clients[1].get_wire(id).expect("a live request");
+            crate::net::requests::RequestId::from_wire(wire).slot()
+        });
+        assert_eq!(
+            slots,
+            [1, 0],
+            "premise: the first GET took wire slot 1 beside the scene's own GET, and the second the slot that GET left"
+        );
         let fetch = client_config(1).fetch;
         let capped = fetch.retry_us << 3;
         let mut wire = Wire::default();
@@ -940,7 +958,7 @@ const PACED: OwnerConfig = OwnerConfig {
         burst: 1,
         ..OWNER.serve
     },
-    ..OWNER
+    ..FOUR_SLOTS
 };
 
 /// Settles the scene and returns the wire ID under which a case injects
@@ -958,7 +976,7 @@ fn own_request(scene: &mut Scene<'_, '_>) -> u64 {
         (Some(Outcome::Missing), 1),
         "premise: client 1's own GET ended behind one resend, the last frame it sends"
     );
-    let at = request(2, 1);
+    let at = request(1, 1);
     let _ = scene.get(1, at, NAME);
     let _ = scene.sent(1);
     at
@@ -1186,9 +1204,11 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
 }
 
 /// A parked GET keeps its place in its peer's request share until it has
-/// ended and drained. Two GETs of client 1 park behind the open upload and
-/// fill its share of two requests, and they wait on past their ladder's
-/// end, where a GET with no answer ended as silent and gave up its place.
+/// ended and drained. Client 1's two GETs park behind the open upload.
+/// The owner counts both parked GETs against the peer's four-request
+/// share even after their ladder ends. The peer cancels two more GETs
+/// while the device holds both reads, so the two draining records fill
+/// the remaining two places of the share.
 /// The peer's next GET, of a key whose object the owner holds, is then
 /// refused `RequestPressure` by the owner within ten turns, far inside its
 /// deadline, and counts as a refusal at the peer's share, while the parked
@@ -1201,13 +1221,20 @@ fn a_full_share() {
         let (put, object) = open_upload(&mut scene);
         let gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
         super::drive(&mut scene, 10);
-        assert_eq!(
-            (parked(&scene), OWNER.peer_requests),
-            (2, 2),
-            "premise: client 1's two parked GETs fill its share of two requests"
-        );
+        assert_eq!(parked(&scene), 2, "premise: client 1's two GETs parked");
         let ladder = ladder_us(&client_config(1).fetch);
         super::drive(&mut scene, (ladder + ladder / 10) / TURN_US);
+        for _ in 0..2 {
+            a_read_left_draining(&mut scene);
+        }
+        assert_eq!(
+            (
+                scene.owner.peer_census(PeerId(1)).draining,
+                FOUR_SLOTS.peer_requests
+            ),
+            (2, 4),
+            "premise: two draining records stand beside client 1's GETs in its share of four requests"
+        );
         let refusals = scene.owner.serve_report().refused_pressure.peer;
         let asked = scene.turn * TURN_US;
         let next = super::get_of(&mut scene, 1, 1, WAIT_US);
@@ -1276,6 +1303,43 @@ fn a_full_share() {
             object.len()
         );
     });
+}
+
+/// The device holds the read through cancellation and retirement, so the
+/// ended request's record drains in the peer's share until the read returns.
+fn a_read_left_draining(scene: &mut Scene<'_, '_>) {
+    let before = pending_reads(&scene.control).len();
+    let id = super::get_of(scene, 1, 1, WAIT_US);
+    let mut held = false;
+    for _ in 0..40 {
+        scene.turn_then(
+            &mut [
+                (Actor::Client(0), &mut |clients, _, now| {
+                    let _ = clients[0].poll(now);
+                }),
+                (Actor::Client(1), &mut |clients, _, now| {
+                    let _ = clients[1].poll(now);
+                }),
+            ],
+            &mut |control, _| {
+                let reads = pending_reads(control);
+                for token in &reads {
+                    let _ = control.try_hold(*token);
+                }
+                held = reads.len() > before;
+            },
+        );
+        if held {
+            break;
+        }
+    }
+    assert!(held, "premise: the device holds the GET's read");
+    scene.clients[1].cancel(id);
+    super::drive(scene, 8);
+    assert!(
+        scene.clients[1].retire(id),
+        "premise: the cancelled GET retires"
+    );
 }
 
 #[test]

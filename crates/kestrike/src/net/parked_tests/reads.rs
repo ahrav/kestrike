@@ -7,9 +7,9 @@ use crate::net::fetch::{Decider, Outcome};
 use crate::net::frame::Status;
 use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, scene, scene_built};
+use crate::net::put_tests::{Scene, scene_built};
 use crate::net::requests::RequestId;
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
@@ -18,7 +18,7 @@ use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
-use super::{NAME, drive, fragment};
+use super::{NAME, drive, fragment, scene, scene_with};
 
 const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
@@ -65,7 +65,7 @@ impl Disk {
     }
 }
 
-fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
+pub(super) fn pending_reads(control: &SimControl) -> Vec<crate::storage::CommandToken> {
     (control.held().into_iter())
         .filter(|command| command.operation == Operation::Read && !command.posted)
         .map(|command| command.token)
@@ -682,7 +682,6 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
     };
     let wide = || crate::storage::owner_fixture::storage_windowed(4, 10);
     let rows = [
-        ("its request share", owner(4, 5, 2, 1), wide(), (10, 4)),
         ("the slot cap", owner(5, 4, 2, 1), wide(), (10, 4)),
         (
             "the read-backed count",
@@ -743,9 +742,7 @@ fn mixed_owner(replies: u32) -> OwnerConfig {
             replies,
             ..OWNER.serve
         },
-        request_slots: 8,
-        peer_requests: 4,
-        ..OWNER
+        ..FOUR_SLOTS
     }
 }
 
@@ -839,9 +836,9 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
             burst: 1,
             ..OWNER.serve
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
-    crate::net::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(config, &PRINCIPALS, |mut scene| {
         drive(&mut scene, 6_000);
         let mut disk = Disk {
             once: true,

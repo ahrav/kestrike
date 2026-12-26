@@ -12,10 +12,10 @@ use super::fetch::Outcome;
 use super::frame::{Kind, Status};
 use super::link::Faults;
 use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::parked::{End, FollowConfig, PLANT, Plant, failure_status};
 use super::put::fill_failure;
-use super::put_tests::{Scene, request, scene, scene_with};
+use super::put_tests::{Scene, request, scene_over};
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
@@ -25,6 +25,19 @@ mod reads;
 
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;
+
+/// A session holds up to four requests at once: the scene's own GET, an
+/// upload and the GETs parked behind it.
+pub(super) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_with(FOUR_SLOTS, put, body);
+}
+
+/// The volume holds eight read operation records; `config` sets the
+/// request-slot count.
+pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    scene_over(storage, config, put, body);
+}
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {
     let start = index as usize * FRAGMENT;
@@ -177,7 +190,7 @@ fn the_largest_wake_allowance_parks_and_wakes_a_get() {
             wake: u32::MAX,
             ..OWNER.follow
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
@@ -326,7 +339,7 @@ fn negative_control_a_parked_slot_released_before_its_detach_fails_the_census() 
             wake: 1,
             ..OWNER.follow
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
@@ -370,7 +383,10 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
         },
     ];
     for (at, follow) in caps.into_iter().enumerate() {
-        let config = OwnerConfig { follow, ..OWNER };
+        let config = OwnerConfig {
+            follow,
+            ..FOUR_SLOTS
+        };
         scene_with(config, &PRINCIPALS, |mut scene| {
             let (put, object) = open_upload(&mut scene);
             let first = get(&mut scene, 1, 30_000_000);
@@ -591,7 +607,7 @@ fn a_retired_session_detaches_its_followers_and_a_stale_get_changes_nothing() {
 fn joins_off_answer_a_missing_get_at_once() {
     let config = OwnerConfig {
         follow: FollowConfig::OFF,
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
@@ -648,7 +664,7 @@ fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
 /// device untouched so the drain holds.
 #[test]
 fn a_parked_get_admits_inside_the_get_reserve_while_puts_saturate_their_caps() {
-    scene(&PRINCIPALS, |mut scene| {
+    super::put_tests::scene(&PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let other = payload(2 * FRAGMENT, 63);
         let (at, serial) = super::put_tests::ready_upload(&mut scene, &other);
@@ -664,16 +680,18 @@ fn a_parked_get_admits_inside_the_get_reserve_while_puts_saturate_their_caps() {
         assert_eq!(occupancy.live, OWNER.put.puts, "the global PUT cap is full");
         assert_eq!(occupancy.peers, [1, 1], "each peer's PUT cap is full");
         assert_eq!(scene.owner.census().draining, 1, "peer 1's PUT drains");
-        let over = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
+        // The cancelled PUT's wire slot is free for a later generation while its record drains.
+        let over_at = request(1, 2);
+        let over = scene.frame(1, Kind::PutBegin, over_at, 7, |_| {});
         scene.inject(1, &over);
-        let get_at = request(3, 1);
+        let get_at = request(0, 2);
         let header = scene.get(1, get_at, NAME);
         scene.inject(1, &header);
         scene.polls(2);
         let refused: Vec<_> = scene
             .replies(1)
             .iter()
-            .filter(|reply| reply.request == request(2, 1))
+            .filter(|reply| reply.request == over_at)
             .filter_map(super::put_tests::error)
             .collect();
         assert!(refused.contains(&Status::RequestPressure), "{refused:?}");
@@ -825,8 +843,16 @@ fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
         ..OWNER
     };
     let mut counted = None;
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    super::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
+        drive(&mut scene, 40);
+        for peer in 0..2 {
+            let template = scene.template_id(peer);
+            assert!(
+                scene.clients[peer].retire(template),
+                "premise: the scene's own GET ended"
+            );
+        }
         let open = |scene: &mut Scene<'_, '_>| {
             [
                 (1, get(scene, 1, 30_000_000)),
@@ -1028,18 +1054,15 @@ fn an_ended_request_owes_a_visit_to_its_entry_alone() {
 fn a_departure_owes_visits_to_its_fills_followers_alone() {
     const LOCAL: u8 = 7;
     let config = OwnerConfig {
-        request_slots: 8,
-        peer_requests: 4,
         follow: FollowConfig {
             followers: 6,
             fill_followers: 4,
             peer_followers: 4,
             wake: 1,
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
-    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+    scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let local = crate::storage::owner_fixture::reserve(scene.storage, &key(LOCAL), 0, FRAGMENT)
             .expect("a local fill");
