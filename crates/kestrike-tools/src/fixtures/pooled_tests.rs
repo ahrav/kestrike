@@ -1657,7 +1657,7 @@ fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     record_signals(Some(Duration::ZERO)).expect("the writer records its signals");
-    raise(libc::SIGHUP);
+    raise(libc::SIGTERM);
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let factory = move || {
@@ -1674,7 +1674,7 @@ fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
         Err(format!(
             "the writer took signal {}; the start stayed out behind its cut; its permit is \
              taken, so it starts no Quint",
-            libc::SIGHUP
+            libc::SIGTERM
         )),
         "{outcome:?}"
     );
