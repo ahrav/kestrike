@@ -80,7 +80,7 @@ pub(crate) fn reset() {
 }
 
 /// The machines that started since the last [`reset`].
-pub(super) fn starts() -> u32 {
+pub(crate) fn starts() -> u32 {
     STARTS.with(Cell::get)
 }
 

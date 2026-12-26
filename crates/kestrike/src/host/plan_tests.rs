@@ -33,7 +33,7 @@ use crate::host::recover_tests::{self, fresh_own, inputs, reached_over};
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
-use crate::host::{Exit, HostGate};
+use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::SOURCE_PORTS;
 use crate::net::link::{Faults, LinkEnd, network};
@@ -922,6 +922,8 @@ struct Round<'r, 'm> {
     clients: &'r mut [Client<'m, LinkEnd<'m>>],
     storage: &'r Storage<TestPlatform>,
     control: &'r SimControl,
+    /// The device ticks once every `pace` rounds, and `pace` is nonzero.
+    pace: &'r Cell<u64>,
     stop: &'r AtomicBool,
     /// The entries the bring-up's warm load installed at its commit, read ahead of the tenure's first poll; none
     /// for a cold start.
@@ -1155,6 +1157,7 @@ fn tenure(
         duties
     });
     let stop = AtomicBool::new(false);
+    let pace = Cell::new(1_u64);
     let served = inline(|| {
         serve(
             &gate,
@@ -1169,6 +1172,7 @@ fn tenure(
                     clients: &mut clients,
                     storage: &storage,
                     control: &control,
+                    pace: &pace,
                     stop: &stop,
                     installed,
                 });
@@ -1178,7 +1182,9 @@ fn tenure(
                 for client in &mut clients {
                     client.poll(now);
                 }
-                control.tick(64);
+                if turn.get() % pace.get() == 0 {
+                    control.tick(64);
+                }
                 now
             },
             |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
@@ -1202,8 +1208,19 @@ type Upload = Option<(RequestId, bool, bool)>;
 fn put<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     upload: &mut Upload,
-    (key, version): ([u8; 32], u64),
+    named: ([u8; 32], u64),
     object: &[u8],
+    now: u64,
+) -> (Option<UploadOutcome>, bool) {
+    put_for(client, upload, named, (object, 60_000), now)
+}
+
+/// Advances one round of [`put`]; the PREPARE requests an object lifetime of `ttl_ms` milliseconds.
+fn put_for<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    upload: &mut Upload,
+    (key, version): ([u8; 32], u64),
+    (object, ttl_ms): (&[u8], u32),
     now: u64,
 ) -> (Option<UploadOutcome>, bool) {
     match *upload {
@@ -1218,7 +1235,7 @@ fn put<'m>(
                 *upload = None;
                 return (Some(outcome), false);
             } else if !prepared {
-                let prepared = client.prepare(id, 0, object.len() as u32, 60_000);
+                let prepared = client.prepare(id, 0, object.len() as u32, ttl_ms);
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), false));
                 return (None, prepared.is_ok());
@@ -1944,4 +1961,74 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
         assert!(ends.len() > 100, "{}", ends.len());
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
     }
+}
+
+/// The plan's 10 s cap ends the first roll before its pass finishes, and the next roll takes that pass's
+/// checkpoint. The first checkpoint covers all 5,200 resident entries, and the slowed device answers a command in
+/// 40 ms, so a pass of 128 units lasts 10.24 s.
+#[test]
+fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
+    use crate::failover::planned::ExitKind;
+    use crate::failover::report::Resume;
+    use crate::failover::takeover::tests::designate;
+    use crate::host::duties::roll_tests::{reset, resumed_reason, started_kind, starts};
+
+    const RESIDENTS: u64 = 5_200;
+    const CHANGES: u64 = 995;
+    const SLOW: u64 = 400;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 5_400,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), config.periods);
+    let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
+    assert_eq!(cap_us, Some(10_000_000));
+    assert_eq!(256 * SLOW * ROUND_US, 10_240_000);
+    assert_eq!(delta_blocks(&plan.layout()) - SUFFIX.margin, CHANGES);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Host::new(9));
+    reset();
+    let key = |n: u64| {
+        let mut key = [0x4B_u8; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key
+    };
+    let object = vec![0x5A_u8; 512];
+    let (mut upload, mut published) = (None, 0_u64);
+    let (mut first, mut rounds, mut resumed) = (None, 0_u64, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        resumed = resumed.or(resumed_reason());
+        if starts() > 0 {
+            round.pace.set(SLOW);
+        }
+        if published == RESIDENTS && first.is_none() {
+            let record = (rounds % 100 == 0).then(|| volume.shard());
+            let open = record.filter(|record| !record.ancestry.as_slice().is_empty());
+            first = open.and_then(|record| record.checkpoint);
+            return;
+        }
+        if published == RESIDENTS + CHANGES {
+            return;
+        }
+        let named = (key(published % RESIDENTS), published / RESIDENTS);
+        let client = &mut round.clients[0];
+        match put_for(client, &mut upload, named, (&object, 600_000), round.now).0 {
+            None => {}
+            Some(UploadOutcome::Published) => published += 1,
+            Some(other) => panic!("a PUT ended {other:?} behind {published} publications"),
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    assert_eq!(resumed, Some(Resume::Deadline), "the first roll's end");
+    let last = Some(ExitKind::Roll { publish: false });
+    assert_eq!((starts(), started_kind()), (2, last), "the rolls");
+    let passes = [first, volume.shard().checkpoint];
+    let passes = passes.map(|named| named.map(|named| (named.capture, named.units)));
+    assert_eq!(passes, [Some((1, 128)), Some((2, 128))], "the checkpoints");
 }
