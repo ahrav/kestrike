@@ -108,6 +108,8 @@ mod following;
 #[cfg(test)]
 mod following_tests;
 #[cfg(test)]
+mod format_clear_tests;
+#[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;

@@ -1,5 +1,7 @@
 //! These tests check which record supplies each key after restart on reused shard media.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::*;
 use crate::failover::records::ROOT_UNITS;
 
@@ -25,7 +27,7 @@ fn lab() -> Config {
 fn filled(
     plan: &Plan,
     bytes: u64,
-    volume: &Volume,
+    (role, volume): (Role, &Volume),
     (tag, version): (u8, u64),
     keys: &[u8],
 ) -> Volume {
@@ -58,8 +60,11 @@ fn filled(
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let (_, warm) = tenure(plan, bytes, (Role::Fresh, volume), (1, true), script);
-    assert!(!warm, "a fresh tenure loads no checkpoint");
+    let (_, warm) = tenure(plan, bytes, (role, volume), (1, true), script);
+    assert!(
+        !warm,
+        "a tenure of a record that names no checkpoint loads none"
+    );
     cut.expect("the power was cut behind the last PUT")
 }
 
@@ -96,24 +101,47 @@ struct Served {
 }
 
 fn history(clear: impl FnOnce(&Plan, &Volume)) -> Served {
+    let second: Vec<u8> = (31..=40).rev().collect();
+    history_of(40, &second, clear, false)
+}
+
+/// `history_of` returns what the second record serves after restart for keys `1..=first`. The first record publishes those keys at version 0. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. When `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
+fn history_of(
+    first: u8,
+    second: &[u8],
+    clear: impl FnOnce(&Plan, &Volume),
+    refused: bool,
+) -> Served {
     let config = lab();
     let plan = planned(&config).expect("the lab configuration plans");
     let bytes = config.volume_bytes;
-    let first: Vec<u8> = (1..=40).collect();
-    let second: Vec<u8> = (31..=40).rev().collect();
-    let written = filled(
-        &plan,
-        bytes,
-        &Volume::fresh(&plan, bytes),
-        (FIRST, 0),
-        &first,
-    );
+    let first: Vec<u8> = (1..=first).collect();
+    let fresh = Volume::fresh(&plan, bytes);
+    let written = filled(&plan, bytes, (Role::Fresh, &fresh), (FIRST, 0), &first);
     clear(&plan, &written);
     let again = Volume {
         media: Rc::clone(&written.media),
         ..Volume::fresh(&plan, bytes)
     };
-    let cut = filled(&plan, bytes, &again, (SECOND, LATER), &second);
+    let role = if refused {
+        let prefix =
+            usize::try_from(plan.layout().units).expect("the prefix fits memory") * IO_UNIT;
+        let before = again.media.borrow()[..prefix].to_vec();
+        let idle = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
+        let start =
+            AssertUnwindSafe(|| tenure(&plan, bytes, (Role::Fresh, &again), (1, true), idle));
+        let held = catch_unwind(start).expect_err("the first start over standing roots serves");
+        let held = held.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(held.starts_with("the bring-up ended Held"), "{held}");
+        assert!(
+            again.media.borrow()[..prefix] == before[..],
+            "the held start wrote the prefix"
+        );
+        Role::Restart
+    } else {
+        Role::Fresh
+    };
+    let cut = filled(&plan, bytes, (role, &again), (SECOND, LATER), second);
     let served = read_back(&plan, bytes, &cut, &first);
     assert_eq!(served.len(), first.len());
     let mut counts = Served {
@@ -159,15 +187,43 @@ fn a_second_record_over_media_whose_roots_and_delta_region_were_zeroed_serves_it
     assert_eq!(served, OWN_ALONE);
 }
 
+/// The first format zeros the delta region before its RESET, so replay serves only the ten keys the second record published at [`LATER`].
 #[test]
 fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_the_first_record() {
     let served = history(|_, volume| zero(volume, 0..ROOT_UNITS));
-    println!("the second record's restart served {served:?}");
-    if std::env::var_os("KESTRIKE_OUTSIDE_USED_MEDIA").is_some() {
+    assert_eq!(
+        served, OWN_ALONE,
+        "the restart served the first record's objects under keys the second record never stored, or in \
+         place of objects the second record published at a later version"
+    );
+}
+
+/// The test clears units `0..256` between records. The first format zeros the delta region before its RESET, so replay serves only keys `11..=60` at [`LATER`].
+#[test]
+fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_objects_alone() {
+    let second: Vec<u8> = (11..=60).rev().collect();
+    let megabyte = |plan: &Plan, volume: &Volume| {
+        let layout = plan.layout();
+        let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            served, OWN_ALONE,
-            "the restart served the first record's objects under keys the second record never stored, or in \
-             place of objects the second record published at a later version"
+            cleared, 43,
+            "the megabyte ends inside the first record's sixty blocks"
         );
-    }
+        zero(volume, 0..256);
+    };
+    let served = history_of(60, &second, megabyte, false);
+    let own = Served {
+        own: 50,
+        earlier: 0,
+        replaced: 0,
+    };
+    assert_eq!(served, own);
+}
+
+/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys.
+#[test]
+fn a_second_record_over_untouched_media_is_held_once_and_then_serves_its_own_objects_alone() {
+    let second: Vec<u8> = (31..=40).rev().collect();
+    let served = history_of(40, &second, |_, _| {}, true);
+    assert_eq!(served, OWN_ALONE);
 }
