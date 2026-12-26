@@ -1813,7 +1813,8 @@
         "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open",
         "host::duties::capture_tests::a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open",
         "host::duties::capture_tests::a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open",
-        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open"
+        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_open"
       ],
       "controls": [
         {
