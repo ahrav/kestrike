@@ -25,6 +25,7 @@ use crate::failover::records::{ShardRecord, attachment_key};
 use crate::host::Exit;
 use crate::host::fencer::KEEPS_COMMAND;
 use crate::soak::{FAULT, Fault, STORE_DIR};
+use crate::storage::cache::INTERPOSE_AFTER_ISSUE;
 use crate::storage::device::sim::SimDisk;
 use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -839,6 +840,10 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 ///
 /// One more served tenure ends where the rig's stop unwinds with the driver in its hands. No stop is counted, and the cut
 /// reads unproven in words where the caller would see the unwind and no word of the driver.
+///
+/// A last tenure ends in its bring-up. The attach has taken the driver, and the bring-up unwinds at its next step, the
+/// issue of the storage's facade, with the volume that holds the driver in its hands. The rig stops no driver and
+/// contains once, and the cut reads unproven where the caller would see the unwind and the rig no word of the driver.
 #[test]
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
     let shape = shape();
@@ -891,5 +896,14 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
     let unwound = Cut::unproven("serve: Stopped; stop the rig's stop unwound");
     assert_eq!(ended, Err(unwound));
+    assert_eq!((rig.stops, rig.contained), (0, 1));
+
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &shape);
+    INTERPOSE_AFTER_ISSUE.set(Some(|_| panic!("a planted issue of the facade")));
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
+    assert_eq!(ended, Err(Cut::unproven("the bring-up unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 }
