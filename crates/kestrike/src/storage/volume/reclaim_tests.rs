@@ -610,7 +610,14 @@ fn a_poll_that_does_not_continue_preempts_and_drops_nothing() {
             .iter()
             .any(|entry| entry.pair == ended_pair(1))
     );
-    let retire = Retirement::new(holder.volume, Role::Active, target, Trigger::Events).unwrap();
+    let retire = Retirement::new(
+        serving().shard,
+        holder.volume,
+        Role::Active,
+        target,
+        Trigger::Events,
+    )
+    .unwrap();
     let gate = StandbyGate::qualified();
     let before = registry.borrow().log.len();
     for verdict in [
