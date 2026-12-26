@@ -1868,29 +1868,42 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.metadata_outcome()
     }
 
-    /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
-    /// beside it: the cause the load recorded, the class of the clock's reason beside the cause `Clock`, the
-    /// retention account once the load's stage recorded one, and the attach's completed reads. A load refused with
-    /// the cause `Clock` records its reason: the warm load gives that cause only for the verdicts `ClockReason::of`
-    /// names, a malformed pair reading `Saved` and an expired one being left out, so the class stands beside that
-    /// cause. [`Self::report_entry_at`] takes the refusal,
-    /// the cause and the class from this value, so the owner's entry and the final entry of a bring-up held on the
-    /// refusal agree.
+    /// What the tenure reports of a warm load, for an attach whose metadata outcome is
+    /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
+    /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal beside
+    /// them, the warm report's cause where it names one, and the class of the clock's reason beside the cause
+    /// `Clock`. A load refused with the cause `Clock` records its reason: the warm load gives that cause only for
+    /// the verdicts `ClockReason::of` names, a malformed pair reading `Saved` and an expired one being left out,
+    /// so the class stands beside that cause. A `Collided` or `MetadataFailed` attach reports no refusal, no cause
+    /// and no class, and reports the load only once its account is decided, by its stage or by its commit, so a
+    /// load that failed ahead of its stage reports nothing.
+    /// [`Self::report_entry_at`] reads the same values, so the owner's entry and the final entry of a bring-up held
+    /// on the load agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
-        let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
-        else {
-            return None;
-        };
+        use crate::storage::MetadataOutcome;
+        let outcome = self.volume.metadata_outcome();
+        let retention = self.retention();
         let warm = self.volume.recovery_report().warm;
-        debug_assert!(
-            warm.cause != Some(crate::storage::LoadCause::Clock) || warm.reason.is_some(),
-            "a load refused with the cause `Clock` records its reason"
-        );
+        let (refusal, cause, class) = match outcome {
+            MetadataOutcome::Unloadable(refusal) => {
+                debug_assert!(
+                    warm.cause != Some(crate::storage::LoadCause::Clock) || warm.reason.is_some(),
+                    "a load refused with the cause `Clock` records its reason"
+                );
+                let class = warm.reason.map(crate::failover::report::ClockClass::from);
+                (Some(refusal), warm.cause, class)
+            }
+            MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {
+                (None, None, None)
+            }
+            _ => return None,
+        };
         Some(crate::failover::report::RefusedLoad {
+            metadata: crate::failover::report::Metadata::from(&outcome),
             refusal,
-            cause: warm.cause,
-            class: warm.reason.map(crate::failover::report::ClockClass::from),
-            retention: self.retention(),
+            cause,
+            class,
+            retention,
             served: self.volume.counters().complete,
         })
     }
@@ -2482,10 +2495,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
     /// quarantine gauge, the owed publication as `publication_due`, the roll flags, and the `spent` flag, which the
     /// entry copies directly; a quarantine gauge whose count exceeds its limit reads unavailable.
-    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
-    /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
-    /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
-    /// (`RecoveryStatus::fallen_back_behind`).
+    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
+    /// report's cause where it names one. An attach that opened cold reports the refusal and cause of the recovery
+    /// status's cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and
+    /// owner (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -2523,7 +2536,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
         // `Limit` and holds on every other (`decide` in `host::fallback`).
         let (load_refusal, load_cause, clock_class) = match self.refused_load() {
-            Some(load) => (Some(load.refusal), load.cause, load.class),
+            Some(load) => (load.refusal, load.cause, load.class),
             None => (
                 fell_back.map(|fell_back| fell_back.refusal),
                 fell_back.map(|fell_back| fell_back.cause),

@@ -1557,8 +1557,6 @@ impl Captured {
     }
 }
 
-/// A serves the warm volume under a capture policy whose time ceiling is one millisecond, so a pass is due once
-/// none is in flight and a millisecond has passed since the last one started, and answers no request.
 /// Each round C's agent turns first, over the heartbeats A's agent sent the round before, and A's agent then turns
 /// over A's status of the round, so a window C's detector closes is read before A's next heartbeat reaches it. The
 /// watch starts at the first heartbeat of A's agent whose status was built with an ended command of a capture pass
@@ -1587,11 +1585,13 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
             // newest status A's agent turned over counted an ended command of a pass.
             let mut pass = None;
             let mut counted = false;
+            let mut changed = 0;
             let (mut beating, mut watching) = (false, false);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |a: &mut TestOwner<'_>, now| {
                     let exit = duties.turn(a, now);
+                    super::duties::capture_tests::change_behind(&duties, a, &mut changed);
                     let report = a.volume_report();
                     let payload = report.reads_done
                         + report.reads_failed

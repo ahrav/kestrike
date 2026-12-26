@@ -97,12 +97,11 @@
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. A pass is due 60 seconds behind the last pass's start, whether or not the
-//! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
+//! tenure publishes four at the most. The capture policy has a 60-second ceiling. A pass is also due when the
+//! suffix requests publication or a roll requests a pass; the policy
 //! holds a pass to the storage's slot count and its side list to the entries the index admits. A pass that writes
 //! a unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
-//! write spends none. An idle tenure that owes no publication at its open therefore spends its slots in four
-//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix opens
+//! write spends none. A fresh tenure's suffix opens
 //! behind its first publication, so a restart ahead of that opens cold, with none of the tenure's objects, and a
 //! change that lands inside its first pass ends that pass unpublished: ahead of the pass's first unit write it
 //! spends no slot, which puts the first publication at the second ceiling and, under a steady load, the refused
@@ -302,8 +301,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
 /// not named before, so the count bounds a tenure's publications.
 const SLOTS: u64 = 4;
-/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass is due this long behind the last
-/// pass's start, whether or not the tenure changed anything since.
+/// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;

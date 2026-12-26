@@ -122,6 +122,48 @@
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
 //! include prefix is normalized away during selection.
 //!
+//! # CPU check
+//!
+//! For an AArch64 Linux target the build compiles `native/cpu.c` for the base
+//! architecture and links its object whole into each executable and shared
+//! library that links the archives. The object's entry is in
+//! `.init_array.00100`. The archives' constructor priorities start at 101, so
+//! the entry runs first. It compares the kernel's `AT_HWCAP` word with the
+//! features the install requires:
+//!
+//! - the features DPDK lists for its core, `RTE_COMPILE_TIME_CPUFLAGS` of the
+//!   installed `rte_build_config.h`;
+//! - FEAT_LSE (`atomics`) for all three supported cores;
+//! - FEAT_LRCPC2 (`ilrcpc`) for `neoverse-v1` and `neoverse-v2`.
+//!
+//! `native/cpu.c` supports the cores `neoverse-n1`, `neoverse-v1` and
+//! `neoverse-v2`, which it reads from `RTE_MACHINE` of the installed header,
+//! and a static assertion fails its compile for any other value. DPDK's
+//! `generic` platform sets `RTE_MACHINE` to `armv8a`. The static assertion
+//! rejects `armv8a` when compiling `native/cpu.c`. For `neoverse-v1` and
+//! `neoverse-v2`, the cores of the two AArch64 install records, the required
+//! features are `asimd`, `crc32`, `atomics`, `sve` and `ilrcpc`, in the
+//! kernel's `/proc/cpuinfo` names. For `neoverse-n1`, the core of Graviton2,
+//! the required features are `asimd`, `crc32` and `atomics`.
+//!
+//! The check compares these features alone. SPDK's own sources compile for
+//! `-march=native`, so an install built on a newer core than its flags name,
+//! or by a later compiler, can hold instructions of another feature.
+//! Executing an instruction that requires an unavailable feature raises
+//! `SIGILL`.
+//!
+//! On a CPU that lacks a required feature the process writes one
+//! line to standard error and calls `_exit` with status 126, before `main` or
+//! inside the `dlopen` that loads the library:
+//!
+//! ```text
+//! <program>: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU
+//! ```
+//!
+//! Graviton2's `Features` line holds neither `sve` nor `ilrcpc`, so the check
+//! refuses a build for `neoverse-v1` or `neoverse-v2` there. The check treats
+//! a feature as unavailable when the kernel omits its `AT_HWCAP` bit.
+//!
 //! # Address-sanitized install
 //!
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
@@ -288,6 +330,9 @@ pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
+mod cpu_tests;
 
 #[cfg(test)]
 mod layout_table {

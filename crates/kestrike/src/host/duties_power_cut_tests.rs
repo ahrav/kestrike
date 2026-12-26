@@ -283,6 +283,7 @@ struct Shape {
     least: usize,
     flush_ns: Option<u64>,
     window: Option<(usize, u64)>,
+    closing: bool,
 }
 
 impl Shape {
@@ -301,6 +302,7 @@ const PLAIN: Shape = Shape {
     least: 0,
     flush_ns: None,
     window: None,
+    closing: false,
 };
 
 const GROWN: Shape = Shape {
@@ -775,7 +777,11 @@ fn tenure(
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                    ended.set(!mutating && idle);
+                    let closed = !shape.closing
+                        || duties.roll_due()
+                        || published(&duties) > 0
+                            && (storage.with_suffix(|log| log.empty_from(record.cut))).unwrap_or(false);
+                    ended.set(!mutating && idle && closed);
                     exit
                 },
             );
@@ -1706,7 +1712,13 @@ fn sweep(
             }
             (base, held, Start::Owner)
         }
-        true => sealed_base(over, prior, shape, &mut choices, &mut reached.fills)?,
+        true => {
+            let ahead = Shape {
+                closing: false,
+                ..shape
+            };
+            sealed_base(over, prior, ahead, &mut choices, &mut reached.fills)?
+        }
     };
     let whole = tenure(
         from(&base),
@@ -3247,6 +3259,16 @@ const COVERING: Shape = Shape {
     ..PLAIN
 };
 
+const CLOSING: Shape = Shape {
+    closing: true,
+    ..PLAIN
+};
+
+const CLOSING_TWO_UNITS: Shape = Shape {
+    closing: true,
+    ..TWO_UNITS
+};
+
 struct SingleReach {
     plain: Swept,
     wide: Swept,
@@ -3262,10 +3284,10 @@ fn single_reach(kind: Kind, seed: u64) -> Result<SingleReach, String> {
             .map_err(|failure| format!("seed {seed} {name}: {failure}"))
     };
     Ok(SingleReach {
-        plain: swept("plain", 1, PLAIN, Base::Single(kind))?,
-        wide: swept("two-unit", 1, TWO_UNITS, Base::Single(kind))?,
+        plain: swept("plain", 1, CLOSING, Base::Single(kind))?,
+        wide: swept("two-unit", 1, CLOSING_TWO_UNITS, Base::Single(kind))?,
         covered: swept("covered", 0, COVERING, Base::Single(kind))?,
-        cold: swept("cold", 0, PLAIN, Base::Blank(kind))?,
+        cold: swept("cold", 0, CLOSING, Base::Blank(kind))?,
         chained: inline(|| chain(seed, 8, PLAIN, 40, Base::Single(kind))),
     })
 }
@@ -3377,11 +3399,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 27 short of the ledger and 20 over a durable floor;",
+        " 27 short of the ledger and 59 over a durable floor;",
         " 76 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
+        " 73 ahead of the first named checkpoint and 64 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 8c0174cc57fe3578",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3396,11 +3418,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 12 over a durable floor;",
+        " 14 short of the ledger and 43 over a durable floor;",
         " 18 that changed payload bytes under a waiting two-unit write;",
         " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
+        " 46 ahead of the first named checkpoint and 47 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 530046295b5cfc2e",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
