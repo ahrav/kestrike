@@ -126,7 +126,8 @@ VARIABLES
     pkAt,      \* the attempt each loop's shard commit in flight was sent for
     pkLost,    \* ghost: that commit was sent while its loop read the spare's host lost
     flipAt,    \* ghost: the attempt the committed flip was sent for, or None
-    flipLost   \* ghost: the committed flip was sent while its loop read the spare's host lost
+    flipLost,  \* ghost: the committed flip was sent while its loop read the spare's host lost
+    behind     \* ghost: each fence's witness read follows a detach of a later tick than its survey
 
 store == << flipped, rheld, hback, dent, ends >>
 world == << now, att, leaving, relisted, seen, open, relists, restarts, confirmed >>
@@ -134,7 +135,7 @@ binder == << bph, bcur, bdcur, bby >>
 ghosts == << alarmed, heldSend, fwith, early >>
 loop == << pc, done, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 commits == << pkOn, pkCur, pkEarly >>
-next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, late >>
+next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, late, behind >>
 vars == << store, world, binder, ghosts, loop, commits, next >>
 
 TypeOK ==
@@ -164,6 +165,7 @@ TypeOK ==
     /\ slost \in [Loops -> BOOLEAN] /\ abandoned \in 0..Abandons
     /\ pkAt \in [Loops -> 0..Abandons] /\ pkLost \in [Loops -> BOOLEAN]
     /\ flipAt \in None..Abandons /\ flipLost \in BOOLEAN
+    /\ behind \in [Loops -> BOOLEAN]
 
 \* The displaced owner's entry is bound on the displaced record and its
 \* instance is detached, the receipt records the spare as created and
@@ -192,6 +194,7 @@ Init ==
     /\ slost = [l \in Loops |-> FALSE] /\ abandoned = 0
     /\ pkAt = [l \in Loops |-> 0] /\ pkLost = [l \in Loops |-> FALSE]
     /\ flipAt = None /\ flipLost = FALSE
+    /\ behind = [l \in Loops |-> FALSE]
 
 \* A shard commit is in flight at a current read, so it can still land.
 Parked == \E l \in Loops : pkOn[l] /\ pkCur[l]
@@ -266,6 +269,10 @@ Rebarred(l) ==
 At(l) == now - late[l]
 
 Settled(l) == kept[l] \in Nat /\ At(l) >= kept[l] + Settle
+
+\* The time of the last detach any loop sent is later than the time of the
+\* survey loop `l`'s step belongs to.
+Behind(l) == dmax > At(l)
 
 \* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
 \* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
@@ -346,7 +353,7 @@ Witness(l) ==
     /\ pc[l] = "look" /\ (confirmed \/ own[l])
     /\ IF flipped \/ rheld
        THEN /\ Ended(l, FALSE)
-            /\ UNCHANGED << cur, rcur, went, origin, kept >>
+            /\ UNCHANGED << cur, rcur, went, origin, kept, behind >>
        ELSE LET renew == held[l] /\ (~cur[l] \/ ~rcur[l] \/ went[l] # dent)
                 moved == held[l] /\ ~cur[l]
             IN /\ pc' = [pc EXCEPT ![l] = "read"]
@@ -355,9 +362,11 @@ Witness(l) ==
                /\ went' = [went EXCEPT ![l] = dent]
                /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(origin[l], At(l) + Floor) ELSE origin[l]]
                /\ kept' = [kept EXCEPT ![l] = IF moved /\ Pends = 1 THEN Pending ELSE IF renew THEN None ELSE kept[l]]
+               /\ behind' = [behind EXCEPT ![l] = IF held[l] /\ ~moved THEN behind[l] ELSE Behind(l)]
                /\ UNCHANGED << done, alarmed, lst >>
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
-    /\ UNCHANGED << held, sent, due, past, dmax, own, commits, next >>
+    /\ UNCHANGED << held, sent, due, past, dmax, own, commits >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, late >>
 
 \* The bound entries a wait's barrier tests a listing against: the fence's
 \* stored witness while the loop holds a fence (`ZoneLoop::fence_sighted`),
@@ -556,7 +565,7 @@ Detach(l) ==
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
     /\ UNCHANGED << bph, bdcur, bby, fwith, early >>
     /\ UNCHANGED << held, went, origin, kept, sent, due, past, dmax, own, pkOn, pkEarly >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, behind >>
 
 \* A barrier of the fence step refused at a version that moved since the
 \* step's witness. That witness's read can precede the listing, so a commit
@@ -671,7 +680,7 @@ Flip(l) ==
        ELSE /\ UNCHANGED << bdcur, commits, pkAt, pkLost >>
             /\ Ended(l, TRUE)
     /\ UNCHANGED << store, world, bph, bcur, bby, heldSend, fwith, early >>
-    /\ UNCHANGED << slost, abandoned, flipAt, flipLost, spast, late >>
+    /\ UNCHANGED << slost, abandoned, flipAt, flipLost, spast, late, behind >>
     /\ UNCHANGED << cur, rcur, went, origin, kept, sent, due, past, dmax, own >>
 
 \* The store applies a shard commit in flight (`Client::flip`): it commits
@@ -692,7 +701,7 @@ Land(l) ==
        ELSE UNCHANGED << flipped, fwith, early, cur, pkCur, bcur, flipAt, flipLost >>
     /\ UNCHANGED << rheld, hback, dent, ends, world, bph, bdcur, bby, alarmed, heldSend >>
     /\ UNCHANGED << pc, done, held, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
-    /\ UNCHANGED << slost, abandoned, spast, late >>
+    /\ UNCHANGED << slost, abandoned, spast, late, behind >>
 
 \* `Reconciler::record_standby` of a peer: its reads of the displaced
 \* record and of the shard record, which still names the displaced volume.
@@ -825,7 +834,7 @@ Restart(l) ==
     /\ spast' = [spast EXCEPT ![l] = FALSE]
     /\ UNCHANGED << store, now, att, leaving, relisted, seen, open, relists, confirmed >>
     /\ UNCHANGED << binder, ghosts, pc, done, dmax, lst, commits >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late, behind >>
 
 \* The bound of `FENCE_PERIODS` settle periods passes for a held fence.
 Elapse(l) ==
@@ -842,7 +851,7 @@ Age(l) ==
     /\ Alarms = 1 /\ ~spast[l] /\ ~flipped /\ ~rheld
     /\ spast' = [spast EXCEPT ![l] = TRUE]
     /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late, behind >>
 
 \* The survey of a loop reads the named spare's attaching host lost
 \* (`HostEvidence::Lost`), apart from what the other loops read; the next
@@ -851,7 +860,7 @@ SpareLost(l) ==
     /\ Abandons = 1 /\ abandoned < Abandons /\ pc[l] = "idle" /\ ~slost[l] /\ ~flipped /\ ~rheld
     /\ slost' = [slost EXCEPT ![l] = TRUE]
     /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
-    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost, spast, late >>
+    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost, spast, late, behind >>
 
 \* The loops whose fence the abandon keeps across the attempt: none.
 Carried(l) == {}
@@ -884,7 +893,7 @@ Abandon(l) ==
             /\ Ended(l, FALSE)
             /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
             /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early, dmax >>
-            /\ UNCHANGED << pkOn, pkEarly, pkAt, pkLost, flipAt, flipLost, late >>
+            /\ UNCHANGED << pkOn, pkEarly, pkAt, pkLost, flipAt, flipLost, late, behind >>
 
 \* The next tick, once every loop has surveyed, the attach's admission has
 \* followed the binder's write-back and an admitted attach has a tick left to
@@ -902,7 +911,7 @@ Tick ==
     /\ done' = [l \in Loops |-> FALSE]
     /\ UNCHANGED << store, att, leaving, relisted, seen, open, relists, restarts, confirmed >>
     /\ late' = [l \in Loops |-> IF done[l] THEN 0 ELSE late[l] + now' - now]
-    /\ UNCHANGED << binder, ghosts, commits, slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
+    /\ UNCHANGED << binder, ghosts, commits, slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, behind >>
     /\ UNCHANGED << pc, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 
 Next ==

@@ -21,7 +21,8 @@ use crate::hit_gate::run_support::{
     counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again, top,
+    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
+    repeated, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
@@ -2460,6 +2461,47 @@ fn judged_to(dir: &Path, campaign: &str) -> (Vec<OsString>, PathBuf) {
 }
 
 #[test]
+fn a_campaign_that_repeats_a_key_is_refused_by_the_key_s_name_and_no_receipt_is_written() {
+    let arranged = Arranged::of(row("a scheduled campaign without receipts"));
+    let campaign = arranged.scratch.0.join("campaign.json");
+    let receipt = arranged.scratch.0.join("receipt.json");
+    let sound = fs::read_to_string(&campaign).expect("the campaign reads");
+    let judged = |text: &str| {
+        placed_again(&campaign, text.as_bytes());
+        arranged.under(|args| {
+            let mut args = args.to_vec();
+            args.extend([OsString::from("--output"), receipt.clone().into_os_string()]);
+            ran_under(&top(), &args, arranged.dir())
+        })
+    };
+    let parsed = json::parse_unique(&sound).expect("the sound campaign holds each key once");
+    for (text, key) in repeated(&parsed) {
+        let refusal = format!(
+            "hit-gate: refused: campaign {{dir}}/campaign.json repeats the object key {key}\n"
+        );
+        assert_eq!(
+            judged(&text),
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: refusal,
+            },
+            "{text}"
+        );
+        assert!(!receipt.exists(), "{text}");
+    }
+    let found = judged(&sound);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (1, "", "")
+    );
+    let written = fs::read_to_string(&receipt).expect("the receipt reads");
+    let written = json::parse_unique(&written).expect("the receipt is JSON");
+    let digest = python::hexdigest(sound.as_bytes());
+    assert_eq!(*at(members(&written), "campaign_sha256"), text(&digest));
+}
+
+#[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let scratch = scratch("hit-gate-unfit-read");
     let dir = scratch.0.to_str().expect("UTF-8").to_owned();
@@ -2485,15 +2527,18 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     );
     assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
     assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
-    let passed = ran_under(&top(), &args, &dir);
+    let whole = ran_under(&top(), &args, &dir);
     assert_eq!(
-        (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (1, "", "")
+        whole,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: campaign {dir}/campaign.json repeats the object key 'runs'\n"
+                .to_owned(),
+        },
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
     );
-    let written = fs::read_to_string(&output).expect("the receipt reads");
-    let receipt = json::parse_unique(&written).expect("the receipt is JSON");
-    let digest = python::hexdigest(campaign.as_bytes());
-    assert_eq!(*at(members(&receipt), "campaign_sha256"), text(&digest));
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
     assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
 }
 

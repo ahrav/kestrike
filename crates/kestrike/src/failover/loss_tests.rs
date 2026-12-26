@@ -553,6 +553,7 @@ pub(crate) mod single_reach {
     pub(crate) fn observed(record: &ShardRecord, judgement: VolumeJudgement) -> ShardRecords {
         ShardRecords {
             record: *record,
+            receipt_version: None,
             active: crate::failover::records::VolumeRecord {
                 volume: record.active,
                 ..crate::failover::fresh::tests::volume_record()
