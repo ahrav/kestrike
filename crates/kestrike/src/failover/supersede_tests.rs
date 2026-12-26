@@ -1807,6 +1807,102 @@ fn a_latch_over_a_marked_receipt_writes_nothing() {
 }
 
 #[test]
+fn an_abandon_beside_another_impaired_volume_holds_the_next_attempt_until_a_release() {
+    let gate = StandbyGate::qualified();
+    let (one, two) = (successor("vol-0c"), successor("vol-0d"));
+    let made_of = receipt_of(1, layout(), Phase::Created(one.volume));
+    for reach in REACHES {
+        let store = world(reach);
+        put_volume(&store, made(one, VolumeState::Fresh));
+        put_receipt(&store, made_of.clone());
+        let mut steps = reconciler(&store);
+        let retired = steps.retire_created(&gate, &made_of).unwrap();
+        let next = steps.abandon(&gate, shard(), &made_of, &retired, 1);
+        let opened = Receipt {
+            attempt: 2,
+            phase: Phase::Open,
+            held: true,
+            ..made_of.clone()
+        };
+        assert_eq!(next.unwrap().value(), &opened, "{reach:?}");
+        let before = all_commits(&store);
+        let disks = [one, two];
+        let zone = zone(&store, &disks);
+        let held = steps.create_replacement(&gate, shard(), 0, &mut Pick(&zone));
+        assert_eq!(held.map(drop), Err(ReconcileError::Held), "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+        let release = super::reconcile::OperatorRelease::diagnosed();
+        steps.release_hold(&release, made_of.request).unwrap();
+        let beside = steps.create_replacement(&gate, shard(), 1, &mut Pick(&zone));
+        assert_eq!(beside.unwrap().value().volume, two.volume, "{reach:?}");
+    }
+}
+
+fn parked_retirement(store: &Shared, disk: Disk, observed: Option<&Receipt>) {
+    let armed = store.clone();
+    let hook = hooked(
+        store,
+        Key::Volume(disk.volume),
+        Point::BeforeWrite,
+        move || armed.schedule(Arm::Hold),
+    );
+    let mut steps = over(hook);
+    let sent = match observed {
+        Some(receipt) => steps.retire_created(&StandbyGate::qualified(), receipt),
+        None => steps.retire(shard(), disk.volume),
+    };
+    assert_eq!(sent, Err(StoreError::Unknown.into()));
+}
+
+fn landing(store: &Shared, disk: Disk) -> crate::storage::store::sim::Hook {
+    let parked = store.clone();
+    hooked(
+        store,
+        Key::Volume(disk.volume),
+        Point::BeforeWrite,
+        move || {
+            let landed = parked.release();
+            assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+        },
+    )
+}
+
+#[test]
+fn a_retirement_that_lands_ahead_of_the_volume_fence_ends_the_step_ahead_of_its_shard_write() {
+    let told = told(Story::Abandon, Reach::Instance);
+    let one = told.disks[0];
+    let receipt = receipt_at(&told.store, shard()).unwrap();
+    parked_retirement(&told.store, one, Some(&receipt));
+    let before = stored(&told.store);
+    let moved = over(landing(&told.store, one)).supersede(&StandbyGate::qualified(), shard());
+    assert_eq!(moved, condition());
+    assert_eq!(stored(&told.store), before, "no shard write is sent");
+    let left = volume_now(&told.store, one.volume);
+    assert_eq!(left.state, VolumeState::Retired);
+    finish(&told.zone(), told.from);
+    settled(&told.zone(), told.from + 1, "the next attempt");
+}
+
+#[test]
+fn a_create_whose_disk_a_late_sweep_retires_picks_another_disk() {
+    let (one, two) = (successor("vol-0c"), successor("vol-0d"));
+    let store = world(Reach::Instance);
+    let from = record().generation.get();
+    put_volume(&store, made(one, VolumeState::Provisioning));
+    parked_retirement(&store, one, None);
+    let disks = [one, two];
+    let zone = zone(&store, &disks);
+    let evidence = lost(&shard_at(&store, shard()));
+    let ended = run(&mut over(landing(&store, one)), &zone, Some(&evidence));
+    assert_eq!(ended, Err(ReconcileError::Conflict));
+    let receipt = receipt_at(&store, shard()).unwrap();
+    assert_eq!((receipt.attempt, receipt.phase), (1, Phase::Issued));
+    finish(&zone, from);
+    assert_eq!(stored(&store).1.active, two.volume);
+    settled(&zone, from + 1, "the disk that the sweep left");
+}
+
+#[test]
 fn a_build_whose_mark_writer_is_held_claims_nothing_and_reads_nothing() {
     let store = world(Reach::Instance);
     let evidence = lost(&shard_at(&store, shard()));
