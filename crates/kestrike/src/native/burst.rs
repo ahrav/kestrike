@@ -292,7 +292,7 @@ pub struct BurstReport {
     pub ring_full: u64,
     /// Datagrams the device's prepare refused.
     pub prepare_refused: u64,
-    /// Chains the device may hold after an uncertain post, each counted in its send's returned prefix as taken from the caller and kept off every free stack until a proven stop settles it as `quarantine_returned` or `quarantine_released`.
+    /// Chains the device may hold after an uncertain post, counted at the post, each counted in its send's returned prefix as taken from the caller. A chain's record stays pending until a proven stop settles it as `quarantine_returned` or `quarantine_released`, also where the device returned the chain's buffers ahead of that stop.
     pub quarantined: u64,
     /// Quarantined chains a proven stop found the device returned through the pools' ops.
     pub quarantine_returned: u64,

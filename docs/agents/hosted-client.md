@@ -437,7 +437,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 
 An object with no byte is a hit: it ends `Complete` with zero bytes, both lengths zero and no allocation, and never `Missing`. A partial get gives no byte.
 
-A frame that the port set aside as one its device may have taken is reported to the driver as taken. So an invalidate whose INVALIDATE met such a post is admitted and is not offered again: it ends as a sent invalidate does, by the owner's reply or at its deadline where none comes, and `OwnerUnavailable` is not its outcome.
+A frame that the port set aside as one its device may have taken is reported to the driver as taken. So an invalidate whose INVALIDATE met such a post is admitted and is not offered again and, where still pending, expires when a turn, a take or a wait observes its deadline; `OwnerUnavailable` is not its outcome.
 
 Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` and status 3 is `Contended`. Outcome 7 is `Pressure` and status 7 is `RequestPressure`. Outcome 9 `OwnerUnavailable` says no send was reported taken, and status 19 `OwnerUnavailable` is a reason of a failed request. Outcome 10 `Expired` is the caller's deadline, and status 2 `Expired` is an object whose life has passed.
 

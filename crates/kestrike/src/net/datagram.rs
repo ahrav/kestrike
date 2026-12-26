@@ -24,10 +24,11 @@
 //! - A send copies the header and every [`Payload::Inline`] piece before it
 //!   returns. For a [`Payload::Retained`] piece it takes a device reference
 //!   to the source buffer's incarnation before publishing the datagram, and
-//!   returns that reference only once the device read the bytes; a datagram
-//!   it did not take holds no reference once the call returns. The caller
-//!   may drop its own handle at once: the buffer stays off the free stack
-//!   until the last reference returns.
+//!   that reference lasts until the device returns it or a proven stop of
+//!   the device establishes that it can be released locally; a datagram the
+//!   transport did not take holds no reference once the call returns. The
+//!   caller may drop its own handle at once: the buffer stays off the free
+//!   stack until the last reference returns.
 //!
 //! Every transport implements this one contract; the in-memory test link is one implementation.
 
