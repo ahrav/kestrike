@@ -28,6 +28,7 @@ mod steady;
 mod tape;
 
 pub use client::{Admission, Bound, Client, Counters, Decided, Decision, POLL_TURNS, Poll, Port};
+#[cfg(target_os = "linux")]
 pub(crate) use command::printed;
 pub use command::run;
 pub use driver::{Stop, drive};
