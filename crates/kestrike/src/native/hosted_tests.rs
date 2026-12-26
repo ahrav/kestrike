@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
@@ -2100,6 +2100,36 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
         "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
     ];
     assert_eq!(facts, expected);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A `serve` whose recovery worker cannot start publishes no ready record:
+/// the burst stage's own check refuses the start ahead of its body, so its
+/// ready step does not run, the release runs to its end behind the port's
+/// proven stop, nothing asks for containment, and the end record names the
+/// burst as the stage that failed.
+///
+/// The case rejects a start that takes a watch with no worker: it comes
+/// up, publishes the ready record and runs its ready step.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_recovery_worker_cannot_start_publishes_no_ready_and_fails_at_its_burst() {
+    let state = scratch("no-recovery-worker");
+    let counts = no_share(free(10), free(6), free(10));
+    let script = (None, Some(Plant::NoRecoveryWorker));
+    let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+    assert!(
+        !state.join("ready").exists(),
+        "a refused start publishes no ready record"
+    );
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(failed_and_held(&state), ["Burst", "none", "false"]);
+    assert_eq!(value(&record(&state, "end"), "ready"), "false");
+    let stopped = (shown.function, shown.clears, shown.contained);
+    assert_eq!(stopped, (Some(QUIET), 0, 0), "the port's own stop alone");
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -4572,6 +4602,176 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
     };
     assert_eq!(within(Duration::MAX, job), None);
     assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+}
+
+const TERMINAL: &str = "native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer";
+const SHOWN: Duration = Duration::from_secs(10);
+const LINE: &str = "a line from a background group\n";
+const WRITER_STOPPED: i32 = 21;
+const PREMISE_FAILED: i32 = 22;
+const WRITER_OVERDUE: i32 = 23;
+const WRITER_FAILED: i32 = 24;
+const LINE_UNSHOWN: i32 = 25;
+
+fn plainly_written(mut terminal: File) -> i32 {
+    i32::from(terminal.write_all(LINE.as_bytes()).is_err())
+}
+
+fn written_by_the_helper(terminal: File) -> i32 {
+    let written = within(SHOWN, move || {
+        let mut terminal = terminal;
+        terminal.write_all(LINE.as_bytes())
+    });
+    i32::from(!matches!(written, Some(Ok(()))))
+}
+
+fn on_standard_error(terminal: &File) -> bool {
+    // SAFETY: `terminal` is an open descriptor, and `dup2` repoints descriptor 2 of the calling process alone.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) == 2 }
+}
+
+fn written_by_the_park(terminal: File) -> i32 {
+    use crate::storage::device::connect::{HELD, hold};
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    // SAFETY: `_exit` takes its status by value and ends the calling process.
+    HELD.set(Some(Box::new(|_| unsafe { libc::_exit(0) })));
+    hold(LINE.trim_end())
+}
+
+fn written_by_the_echo(terminal: File) -> i32 {
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    super::env::echo(LINE);
+    0
+}
+
+type BackgroundWriter = fn(File) -> i32;
+
+fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 {
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
+    // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
+    let (master, terminal) = unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let led = libc::setsid() != -1
+            && libc::signal(libc::SIGHUP, libc::SIG_IGN) != libc::SIG_ERR
+            && master >= 0
+            && libc::grantpt(master) == 0
+            && libc::unlockpt(master) == 0
+            && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+            && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let terminal = if led {
+            libc::open(name.as_ptr(), libc::O_RDWR)
+        } else {
+            -1
+        };
+        let mut modes = std::mem::zeroed::<libc::termios>();
+        let stops = terminal >= 0 && libc::tcgetattr(terminal, &mut modes) == 0 && {
+            modes.c_lflag |= libc::TOSTOP;
+            libc::tcsetattr(terminal, libc::TCSANOW, &modes) == 0
+        };
+        if !stops || libc::tcgetpgrp(terminal) != libc::getpgrp() {
+            return PREMISE_FAILED;
+        }
+        (File::from_raw_fd(master), File::from_raw_fd(terminal))
+    };
+    // SAFETY: the child calls `write` only if `armed` and passes either branch's status to `_exit`.
+    let writer = unsafe { libc::fork() };
+    if writer == 0 {
+        // SAFETY: `sigemptyset` initializes `set` ahead of `sigaddset` and `pthread_sigmask`, which read it, and a
+        // null old mask is valid.
+        let armed = unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::setpgid(0, 0) == 0
+                && libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGTTOU) == 0
+                && libc::signal(libc::SIGTTOU, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        let status = if armed {
+            write(terminal)
+        } else {
+            PREMISE_FAILED
+        };
+        // SAFETY: `_exit` takes its status by value and ends the calling process.
+        unsafe { libc::_exit(status) }
+    }
+    if writer < 0 {
+        return PREMISE_FAILED;
+    }
+    let until = Instant::now() + SHOWN;
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a writable `c_int`, and `writer` is this process's unreaped child.
+        let waited = unsafe { libc::waitpid(writer, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        let stopped = waited == writer && libc::WIFSTOPPED(status);
+        if waited == writer && !stopped {
+            break;
+        }
+        if waited == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if waited >= 0 {
+            // SAFETY: `writer` is positive and names this process's unreaped child.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut status, 0);
+            }
+        }
+        return if stopped {
+            WRITER_STOPPED
+        } else {
+            WRITER_OVERDUE
+        };
+    }
+    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return WRITER_FAILED;
+    }
+    let (mut master, until, mut seen) = (master, Instant::now() + SHOWN, Vec::new());
+    loop {
+        let mut part = [0; 4096];
+        if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+            seen.extend_from_slice(&part[..taken]);
+        }
+        if String::from_utf8_lossy(&seen).replace("\r\n", "\n") == shown {
+            return 0;
+        }
+        if Instant::now() >= until {
+            return LINE_UNSHOWN;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer() {
+    crate::exact_child::run(TERMINAL, DEADLINE, || {
+        let notice = format!(
+            "kestrike: {}; custody stays held until the host is contained\n",
+            LINE.trim_end()
+        );
+        let rows: [(&str, BackgroundWriter, &str, i32); 4] = [
+            ("a plain write", plainly_written, LINE, WRITER_STOPPED),
+            ("the lines' helper", written_by_the_helper, LINE, 0),
+            ("the park's notice", written_by_the_park, &notice, 0),
+            ("the native log's echo", written_by_the_echo, LINE, 0),
+        ];
+        for (writer, write, shown, ends) in rows {
+            let until = Instant::now() + 3 * SHOWN;
+            let led = || written_from_a_background_group(write, shown);
+            let ended = crate::bind::configfs_pin_tests::in_a_copy_by(until, led);
+            assert_eq!(
+                ended, ends,
+                "{writer}: status 21 is a writer that SIGTTOU stopped, 22 a failed premise of the terminal, of \
+                 the group or of the signal, 23 a writer past its bound, 24 a writer that ended otherwise than \
+                 at 0, 25 a terminal that shows other bytes than the writer's line"
+            );
+        }
+    });
 }
 
 /// Whether `reached` became true inside [`DEADLINE`], asked once a

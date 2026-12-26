@@ -1266,14 +1266,18 @@ pub fn held_status(
     })
 }
 
-/// The final status of an incarnation whose bring-up held on a warm load that ended refused (HELD-LOAD), for the
-/// volume of `holder` and the run `run`: phase `Held` with no tenure, `target` the `(g, owner, E)` of the tenure the
-/// incarnation's own sequence acquired, the exit label `held`, and the entry [`VolumeEntry::held_load`] names. The
-/// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
-/// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// The final status of an incarnation whose bring-up held on a warm load that ended `unloadable`, `collided` or
+/// `metadata-failed` (HELD-LOAD), for the volume of `holder` and the run `run`: phase `Held` with no tenure,
+/// `target` the `(g, owner, E)` of the tenure the incarnation's own sequence acquired, the exit label `held`, and
+/// the entry [`VolumeEntry::held_load`] names. The entry's tenure is the `(g, 2E)` of that tenure's session, and it
+/// carries the ending's label, the refusal of an unloadable load with its cause where the warm report names one,
+/// neither for the other two, the retention account of `load`, a served count of zero and the recovery part
+/// `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a target at `E = 0`, and a
-/// `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
+/// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
+/// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
+/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
@@ -1298,8 +1302,8 @@ pub fn held_load_status(
         tenure: Some(held_tenure(target)?),
         phase: Some(Phase::Held),
         ended: Some(Exited::Held),
-        metadata: Some(Metadata::Unloadable),
-        load_refusal: Some(load.refusal),
+        metadata: Some(load.metadata),
+        load_refusal: load.refusal,
         load_cause: load.cause,
         clock_class: load.class,
         retention: load.retention,

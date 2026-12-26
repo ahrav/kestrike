@@ -209,19 +209,32 @@ fn wide() -> Bounds {
 /// A survey state of shard 1 and its owner's accepted entries, beside the class they give.
 type ServingClass = (ShardState, Vec<(Host, VolumeEntry)>, Class);
 
-/// The table of serving classes, under a live owner whose report is fresh.
-fn serving_classes() -> [ServingClass; 7] {
+/// The table of serving classes, under a live owner whose report is fresh. The final entry of a bring-up held on a
+/// `collided` or a `metadata-failed` load reads `blocked`, as every entry of a held phase does: a builder that read
+/// it as no entry of its process would class the shard `silent`.
+fn serving_classes() -> [ServingClass; 9] {
+    use crate::failover::report::tests::held_unrefused;
     let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
     let recovering = owner_entry(1, |e| {
         e.serving = None;
         e.phase = Some(Phase::Recovering);
     });
     let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let unrefused = |ending: Metadata| {
+        let (host, serving) = owner_entry(1, |_| {});
+        (host, held_unrefused(&serving, ending))
+    };
+    let (collided, failed) = (
+        unrefused(Metadata::Collided),
+        unrefused(Metadata::MetadataFailed),
+    );
     let serving = owner_entry(1, |_| {});
     [
         (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
         (ShardState::Protected, vec![recovering], Class::Recovering),
         (ShardState::Protected, vec![held], Class::Blocked),
+        (ShardState::Protected, vec![collided], Class::Blocked),
+        (ShardState::Protected, vec![failed], Class::Blocked),
         (ShardState::Protected, vec![], Class::Silent),
         (ShardState::Initial, vec![], Class::Fresh),
         (ShardState::ReplacementHeld, vec![], Class::Cold),
