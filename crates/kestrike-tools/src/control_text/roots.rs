@@ -135,37 +135,51 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
     Ok(file)
 }
 
-fn sibling(path: &Path, under: &Path) -> io::Result<String> {
-    sibling_with(path, under, || {})
+fn sibling(path: &Path, under: &Path, read: &mut u64) -> io::Result<String> {
+    sibling_with(path, under, read, || {})
 }
 
 /// The text of the sibling file at `path` of the package at `under`, as [`sibling_text`]
 /// reads the file that [`included`] opens, with `step` called between the hold and the
-/// status.
+/// status. The bytes read are added to `read`.
 ///
 /// # Errors
 ///
 /// The errors of [`included`] and of [`sibling_text`]: why the file is not read.
-pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<String> {
-    sibling_text(included(path, under, step)?)
+pub(super) fn sibling_with(
+    path: &Path,
+    under: &Path,
+    read: &mut u64,
+    step: impl FnOnce(),
+) -> io::Result<String> {
+    sibling_text(included(path, under, step)?, read)
 }
 
 /// `sibling_text` returns the text of the regular file `file` with its own line ends and one
-/// leading U+FEFF dropped.
+/// leading U+FEFF dropped. It adds the count of the bytes it reads to `read`, ahead of its
+/// answer on them, so a caller charges a file it refuses for its encoding as one it takes.
+/// The file's length is the one its status gives: a file above [`LIMIT`] is not read.
 ///
 /// # Errors
 ///
 /// The system's error for a failed status, read or close, and the reader's words for an
 /// entry that is no regular file, for more than [`LIMIT`] bytes and for bytes outside UTF-8.
-pub(super) fn sibling_text(mut file: File) -> io::Result<String> {
-    if !file.metadata()?.is_file() {
+pub(super) fn sibling_text(mut file: File, read: &mut u64) -> io::Result<String> {
+    let entry = file.metadata()?;
+    if !entry.is_file() {
         return Err(worded("the entry is no regular file"));
     }
+    let over = || worded(&format!("the file holds more than {LIMIT} bytes"));
+    if entry.len() > LIMIT {
+        return Err(over());
+    }
     let mut bytes = Vec::new();
-    let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
-    close(file).and(read)?;
+    // A file that grew behind its status is read to one byte above the limit at most.
+    let taken = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
+    *read = read.saturating_add(bytes.len() as u64);
+    close(file).and(taken)?;
     if bytes.len() as u64 > LIMIT {
-        return Err(worded(&format!("the file holds more than {LIMIT} bytes")));
+        return Err(over());
     }
     let text = std::str::from_utf8(&bytes);
     let text = text.map_err(|_| worded("the file holds bytes outside UTF-8"))?;
@@ -520,7 +534,9 @@ impl Siblings {
     /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
     /// bytes outside UTF-8. The first
     /// call for a name opens the file, behind a call of `opened` with its path, and charges
-    /// its bytes; every later call gives the same answer and opens nothing.
+    /// the bytes it reads, those of a file it then leaves as written for its encoding among
+    /// them; a file above the limit is not read and costs nothing. Every later call gives the
+    /// same answer and opens nothing.
     ///
     /// # Errors
     ///
@@ -539,19 +555,18 @@ impl Siblings {
         }
         let file = self.source.join(name);
         opened(&file);
-        let found = match sibling(&file, &self.package) {
+        // Every byte read is charged, ahead of the answer on the file's text.
+        let found = sibling(&file, &self.package, &mut self.charged);
+        if self.charged > LIMIT {
+            let words =
+                format!("the root includes sibling files of more than {LIMIT} bytes in all");
+            return Err(generated::too_large(&self.root, words));
+        }
+        let found = match found {
             Ok(body) => Some(body),
             Err(reason) if self.strict => return Err(self.unspliced(&file, &reason)),
             Err(_) => None,
         };
-        if let Some(body) = &found {
-            self.charged = self.charged.saturating_add(body.len() as u64);
-            if self.charged > LIMIT {
-                let words =
-                    format!("the root includes sibling files of more than {LIMIT} bytes in all");
-                return Err(generated::too_large(&self.root, words));
-            }
-        }
         if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
             return Err(run_on(&file));
         }

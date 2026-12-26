@@ -116,22 +116,27 @@ fn a_directory_or_a_fifo_at_the_open_is_no_source_after_a_file_takes_its_path() 
 }
 
 #[test]
-fn sibling_descriptors_check_the_type_and_consume_at_most_one_excess_byte() {
+fn sibling_descriptors_check_the_type_and_read_no_byte_of_a_file_above_the_limit() {
     let scratch = Scratch::new("sibling-read");
     let path = scratch.0.join("regular");
     let file = File::create_new(&path).unwrap();
+    let mut read = 0;
     assert_eq!(
-        sibling_text(File::open(&path).unwrap()).ok().as_deref(),
+        sibling_text(File::open(&path).unwrap(), &mut read)
+            .ok()
+            .as_deref(),
         Some("")
     );
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(writer);
-    assert_eq!(sibling_text(File::from(OwnedFd::from(reader))).ok(), None);
+    let socket = File::from(OwnedFd::from(reader));
+    assert_eq!(sibling_text(socket, &mut read).ok(), None);
     let limit = 8 << 20;
     file.set_len(limit + 2).unwrap();
     let mut reader = File::open(&path).unwrap();
-    assert_eq!(sibling_text(reader.try_clone().unwrap()).ok(), None);
-    assert_eq!(reader.stream_position().unwrap(), limit + 1);
+    let over = sibling_text(reader.try_clone().unwrap(), &mut read);
+    assert_eq!(over.ok(), None);
+    assert_eq!((reader.stream_position().unwrap(), read), (0, 0));
 }
 
 #[test]
@@ -386,21 +391,25 @@ fn an_include_whose_held_name_is_removed_is_left_as_written_under_a_package_name
     let removed = || fs::remove_file(&outside).unwrap();
 
     fs::write(&outside, "body").unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}).ok(), None);
-    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, || {}).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
 
     fs::write(&outside, "body").unwrap();
     fs::hard_link(&outside, scratch.0.join("second")).unwrap();
-    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
 
     let inside = source.join("inside");
     fs::write(&inside, "body").unwrap();
     assert_eq!(
-        sibling_with(&inside, &package, || {}).ok().as_deref(),
+        sibling_with(&inside, &package, &mut 0, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
     assert_eq!(
-        sibling_with(&inside, &package, || fs::remove_file(&inside).unwrap()).ok(),
+        sibling_with(&inside, &package, &mut 0, || fs::remove_file(&inside)
+            .unwrap())
+        .ok(),
         None
     );
 }
@@ -926,7 +935,9 @@ fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_sp
             }
         };
         assert_eq!(
-            sibling_with(&inside, &package, respelled).ok().as_deref(),
+            sibling_with(&inside, &package, &mut 0, respelled)
+                .ok()
+                .as_deref(),
             Some("body"),
             "a directory at the caller's spelling: {taken}"
         );
@@ -947,14 +958,14 @@ fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is
     fs::write(other.join("src/outside"), "body").unwrap();
     let part = source.join("part");
     symlink(other.join("src/outside"), &part).unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, || {}).ok(), None);
     let replaced = || {
         fs::rename(&package, scratch.0.join("kept")).unwrap();
         fs::rename(&other, &package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, replaced).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, replaced).ok(), None);
     assert_eq!(
-        sibling_with(&package.join("src/outside"), &package, || {})
+        sibling_with(&package.join("src/outside"), &package, &mut 0, || {})
             .ok()
             .as_deref(),
         Some("body")
@@ -980,9 +991,9 @@ fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_
         fs::remove_dir(&source).unwrap();
         fs::remove_dir(&package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
+    assert_eq!(sibling_with(&part, &package, &mut 0, removed).ok(), None);
     assert_eq!(
-        sibling_with(&named.join("outside"), &named, || {})
+        sibling_with(&named.join("outside"), &named, &mut 0, || {})
             .ok()
             .as_deref(),
         Some("body")
@@ -1039,7 +1050,7 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
         .err()
         .and_then(std::io::Error::raw_os_error);
     drop(opened);
-    let read = sibling_with(&inside, &package, || {}).ok();
+    let read = sibling_with(&inside, &package, &mut 0, || {}).ok();
     soft_descriptor_limit(replaced);
     assert_eq!(fits, [true, true, true, true, false]);
     assert_eq!(fifth, Some(libc::EMFILE));
@@ -1136,4 +1147,34 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
         let (_, reason) = kinds.iter().find(|(name, _)| name == kind).unwrap();
         assert!(told.contains(reason), "{kind}: {told}");
     }
+}
+
+/// Every byte a splice reads from a sibling file is charged to its root, ahead of the
+/// answer on the file's text: a sibling left as written for its encoding costs its bytes as
+/// one that is spliced does. Two siblings outside UTF-8 whose bytes pass the limit of a root
+/// with its includes in all refuse the walk over a package's roots with the root's path,
+/// where one such sibling is left as written.
+#[test]
+fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding() {
+    let scratch = Scratch::new("sibling-read-charge");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let limit: usize = 8 << 20;
+    let outside = vec![0xff_u8; limit / 2 + 1];
+    fs::write(source.join("first.rs"), &outside).unwrap();
+    let mut read = 0;
+    let refused = sibling_text(File::open(source.join("first.rs")).unwrap(), &mut read);
+    let words = refused.unwrap_err().to_string();
+    assert_eq!(words, "the file holds bytes outside UTF-8");
+    assert_eq!(read, outside.len() as u64);
+    let one = "include!(\"first.rs\");\n";
+    fs::write(source.join("lib.rs"), one).unwrap();
+    assert_eq!(crate_roots(&package).unwrap(), [("lib.rs", one.to_owned())]);
+    fs::write(source.join("second.rs"), &outside).unwrap();
+    let two = format!("{one}include!(\"second.rs\");\n");
+    fs::write(source.join("lib.rs"), &two).unwrap();
+    let refused = crate_roots(&package).unwrap_err();
+    assert_eq!(refused.path(), source.join("lib.rs"));
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
 }
