@@ -2649,7 +2649,7 @@ fn converted_under(
     clock: (ClockContract, (Option<u64>, Reading)),
 ) -> super::Converted {
     let chunks = vec![Chunk::holding(&printed(storage, entries))];
-    super::convert(conversion_of(storage, volume, chunks, covered, clock))
+    super::convert::<false>(conversion_of(storage, volume, chunks, covered, clock))
 }
 
 #[test]
@@ -3857,7 +3857,7 @@ fn measured(
     let bytes = super::warm_bytes(&one, payload_units, split(storage), &job.coverage).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
-    let converted = super::convert(job);
+    let converted = super::convert::<false>(job);
     let (pairs, collided) =
         super::destination_pairs(std::slice::from_ref(&converted), (&routing, &groups), 0);
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
@@ -4054,28 +4054,184 @@ fn a_bare_drop_of_a_panic_payload_that_panics_unwinds_out_of_spread() {
     );
 }
 
-/// A conversion stops at its first refusal: an entry of two extents in the first chunk refuses `Unrestorable`, the
-/// job consumes that chunk alone, and nothing of the second chunk joins its places or pairs.
 #[test]
-fn a_conversion_stops_at_its_first_refusal_and_consumes_no_later_chunk() {
+fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit};
+    type Edit = fn(&mut CaptureEntry);
+    let two_extents: Edit =
+        |entry| (entry.extents).push(super::ExtentLocator::new(4000, 1).unwrap().bits());
+    let stepped: Edit = |entry| entry.deadline_ns = u64::MAX / 2;
+    let outside: Edit =
+        |entry| entry.extents = vec![super::ExtentLocator::new(4096, 1).unwrap().bits()];
+    let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
+    let unrestorable = LoadRefusal::Unrestorable;
+    type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>, usize);
+    type Case<'a> = (&'a str, &'a [(usize, Edit)], Ended);
+    let cases: [Case<'_>; 6] = [
+        (
+            "an entry that drops alone",
+            &[(0, two_extents)],
+            (unrestorable, Some(Limit), None, 2),
+        ),
+        (
+            "a withheld pair behind an entry that drops",
+            &[(0, two_extents), (5, stepped)],
+            (unrestorable, Some(Clock), backward, 2),
+        ),
+        (
+            "an extent past the payload behind an entry that drops",
+            &[(0, two_extents), (5, outside)],
+            (LoadRefusal::Bounds, None, None, 2),
+        ),
+        (
+            "a withheld pair in the first chunk ahead of an entry that drops",
+            &[(1, stepped), (5, two_extents)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair in the first chunk behind an entry that drops",
+            &[(0, two_extents), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "an extent past the payload in the first chunk",
+            &[(1, outside)],
+            (LoadRefusal::Bounds, None, None, 1),
+        ),
+    ];
     let (store, entries, _) = written_in(many, 1);
     relaunch_in(many, &store, &[], whole(&entries), |storage, volume, _| {
+        for (name, edits, ended) in cases {
+            let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
+            let mut held = planted(&entries[0], 8, false, prints);
+            for (at, edit) in edits {
+                edit(&mut held[*at].0);
+            }
+            let (converted, _, _, _) = measured(storage, volume, &held);
+            let refusal = converted.refusal;
+            assert_eq!(
+                (
+                    refusal,
+                    converted.cause,
+                    converted.reason,
+                    converted.chunks.len()
+                ),
+                (
+                    Some(MetadataOutcome::Unloadable(ended.0)),
+                    ended.1,
+                    ended.2,
+                    ended.3
+                ),
+                "{name}: the refusal, its cause, its clock reason and the chunks consumed"
+            );
+        }
         let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
-        let mut held = planted(&entries[0], 8, false, prints);
-        let second = super::ExtentLocator::new(4000, 1).unwrap().bits();
-        held[0].0.extents.push(second);
+        let held = planted(&entries[0], 8, false, prints);
         let (converted, _, _, _) = measured(storage, volume, &held);
         assert_eq!(
-            converted.refusal,
-            Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable))
+            (converted.refusal, converted.placed.len()),
+            (None, 8),
+            "control: the eight entries as planted restore"
         );
-        assert_eq!(
-            converted.chunks.len(),
-            1,
-            "the second chunk is not consumed"
-        );
-        assert!(converted.placed.is_empty() && converted.late.is_empty());
     });
+}
+
+#[test]
+fn a_piece_that_holds_decides_a_load_whichever_of_its_pieces_lands_first() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::report::RecoveryPhase;
+    type Edit = fn(&mut CaptureEntry);
+    let sound: Edit = |_| {};
+    let malformed: Edit = |entry| entry.lifetime_ms = 0;
+    let two_extents: Edit = |entry| entry.extents.push(entry.extents[0]);
+    let stepped: Edit = |entry| entry.deadline_ns = u64::MAX / 2;
+    let long_tail: Edit = |entry| entry.tail = super::IO_UNIT as u16;
+    let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
+    let unrestorable = LoadRefusal::Unrestorable;
+    type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>);
+    type Case = (&'static str, [Edit; 2], Ended, (u64, usize));
+    let cases: [Case; 7] = [
+        (
+            "a withheld pair lands ahead of a malformed pair",
+            [malformed, stepped],
+            (unrestorable, Some(Clock), backward),
+            (2, 2),
+        ),
+        (
+            "a withheld pair lands behind a malformed pair",
+            [stepped, malformed],
+            (unrestorable, Some(Clock), backward),
+            (3, 1),
+        ),
+        (
+            "a tail of a whole unit lands behind a malformed pair",
+            [long_tail, malformed],
+            (LoadRefusal::Bounds, None, None),
+            (3, 1),
+        ),
+        (
+            "a malformed pair lands ahead of a sound entry",
+            [sound, malformed],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+        (
+            "a malformed pair lands behind a sound entry",
+            [malformed, sound],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+        (
+            "two extents land ahead of a malformed pair",
+            [malformed, two_extents],
+            (unrestorable, Some(Limit), None),
+            (3, 0),
+        ),
+        (
+            "two extents land behind a malformed pair",
+            [two_extents, malformed],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+    ];
+    let (store, entries, _) = written(2);
+    for (name, edits, ended, (adopted, out)) in cases {
+        let mut load = entries.clone();
+        for (entry, edit) in load.iter_mut().zip(edits) {
+            edit(entry);
+        }
+        relaunch(
+            &store,
+            |storage, _| {
+                let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                for (destination, held) in printed(storage, &load).into_iter().enumerate() {
+                    shards[destination].push(Chunk::holding(&[held]));
+                }
+                SlotLoad::handed(shards)
+            },
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = MetadataOutcome::Unloadable(ended.0);
+                refused(storage, volume, control, (outcome, before));
+                let recovery = volume.recovery_record();
+                assert_eq!(
+                    (recovery.warm.cause, recovery.warm.reason),
+                    (ended.1, ended.2),
+                    "{name}"
+                );
+                let warm = volume.metadata.warm.as_ref().expect("a staged load");
+                assert_eq!(
+                    (
+                        recovery.phase(RecoveryPhase::Adoption).operations,
+                        warm.converting
+                    ),
+                    (adopted, out),
+                    "{name}: the terminals adopted, of three pieces, and the pieces not folded at the end"
+                );
+            },
+        );
+    }
 }
 
 /// A destination of 2,049 entries that descend by slot and whose fingerprints share one publication group holds every
@@ -4356,7 +4512,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         crate::instrument::reset_peak();
         let mut converted = Vec::with_capacity(pieces.len());
         for (destination, chunks) in pieces {
-            converted.push(super::convert(super::Convert {
+            converted.push(super::convert::<false>(super::Convert {
                 destination,
                 chunks,
                 split,
@@ -4426,7 +4582,7 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
         let coverage = std::sync::Arc::new(fenced(&[]));
         let mut consumed = 0;
         for (destination, chunks) in pieces {
-            let converted = super::convert(super::Convert {
+            let converted = super::convert::<false>(super::Convert {
                 destination,
                 chunks,
                 split: super::Split {
