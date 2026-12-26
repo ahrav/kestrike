@@ -908,12 +908,12 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 ///
 /// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
 /// creating any directory. Every other error carries a [`StateDirRefusal`],
-/// which identifies the refused path. A failed path check returns a
-/// `PermissionDenied` error with the [`PathFault`] of that check; a failed
-/// directory creation returns an error of the creation error's kind that
-/// holds the creation error.
-/// For a failed path check, the message states the rule's owner, write-bit
-/// and file system type requirements for the failing component.
+/// which identifies the refused path. A path that fails a rule returns a
+/// `PermissionDenied` error with the [`PathFault`] of that rule, and its
+/// message states the rule's owner, write-bit and file system type
+/// requirements for the failing component. A failed directory creation
+/// returns an error of the creation error's kind that holds the creation
+/// error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
