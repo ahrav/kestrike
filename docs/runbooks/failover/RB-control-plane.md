@@ -399,7 +399,11 @@
     line's `(step: <step>)` names the part where it holds one: make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
     times each, with EC2's endpoint `ec2.{region}.amazonaws.com` in the place of the store's, escalate to
-    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. Change no resolver
+    `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`. A line that reads
+    `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
+    lookup helpers, held by lookups that have not returned, refused the lookup
+    ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to
+    `{escalation_owner}` alone, with the line. Change no resolver
     file and no trust store under this runbook. In every other case escalate to `{escalation_owner}` with the
     line. A status of 500 or above, with or without a code and other than `RequestLimitExceeded`, is a
     server fault of EC2 and goes to `{escalation_provider}` or to `{escalation_owner}` by the CLI listing, as

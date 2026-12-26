@@ -4143,6 +4143,8 @@
    "region": [{"step": "2", "field": "Deviation"}],
    "in": ["Where the CLI listing passes and the line reads `failed at Connect`, the call ended on `{reconciler_host}` ahead of its first request byte",
           "with EC2's endpoint `ec2.{region}.amazonaws.com` in the place of the store's, escalate to `{escalation_network}` with the line and both readings, and tell `{escalation_owner}`.",
+          "A line that reads `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its lookup helpers, held by lookups that have not returned, refused the lookup",
+          "so escalate it to `{escalation_owner}` alone, with the line.",
           "Change no resolver file and no trust store under this runbook. In every other case escalate to `{escalation_owner}` with the line."]},
   {"case": "a_committed_failed_open_of_the_store_table_goes_to_the_store_runbook_s_branch_and_a_listing_s_connect_fault_to_the_host_s_two_reads",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
