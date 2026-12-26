@@ -1103,7 +1103,7 @@ statements, and what does not:
   first is an attempt that is abandoned. An attempt is abandoned only
   where no `kestrike-bind` command of it runs: none was started, or the one that was started returned with the
   controller on `nvme`. The second is an attempt that step 4 ended with a release that printed `released` and
-  exited 0 within its wait, and with no escalation: the two proofs below hold for it as they stand. Where
+  exited 0 within its wait, and with no escalation: the handoff and the two proofs below hold for it as they stand. Where
   step 4 ended in an
   escalation, the services stay stopped, and their hand-back is `{escalation_owner}`'s. An item of step 3's
   Deviation that keeps the services stopped holds over this rule until
@@ -1138,7 +1138,8 @@ statements, and what does not:
   finishes behind its word and ahead of the service's start is the hazard itself. A look for a running
   `kestrike-bind` does not show it either: an operator who stands behind step 2's read has started no tool
   yet, and a service handed back then can open that owner's namespace behind the read that showed it unheld.
-  The hand-back keeps one order. Every agreement is in force, with each clearance it states, and no stop of
+  The hand-back keeps one order. Every agreement is in force, with each clearance it states, the handoff of
+  each volume the service opens is vouched, and no stop of
   step 3's Deviation and no pending
   retry holds the service; then every block is run; then the service is started; then this operator reports
   the start to each operator that agreed, which discharges the agreements. Each agreement is a wait of
@@ -2479,7 +2480,8 @@ What the read does not see:
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
 - **Action:** read the owner's lines at once, and at the same minute ask the owner's operator for the
-  confirmation and the account below: the step has one clock, which runs from the print of the refusal, and
+  confirmation and the account below and to hold new starts of the owner from that request: the step has one
+  clock, which runs from the print of the refusal, and
   the words are asked beside the reads and not behind them. A custody notice in the lines ends the step at
   once, by the Deviation's first clause, with what is in hand: no second read is waited for, and the record
   reads `not taken, custody notice` in the place of each read that was not made. Behind a first read that
@@ -2562,8 +2564,10 @@ What the read does not see:
   unregistration or detach has ended abruptly. An escalation of custody that stands open from an earlier
   invocation carries forward and bars the release. The account names as well what starts the owner, a
   unit's supervisor and a launcher among them; and that no owner of the shard is started on `{bind_host}`, by
-  a supervisor either, from the account until this operator reports the release returned or the step ended
-  with none. An earlier invocation whose custody is not shown ended, as a parked invocation that was killed,
+  a supervisor either, from this operator's request at entry until this operator reports the release returned
+  or the step ended
+  with none: a start between the refusal's print and that request is an invocation of the account. An earlier
+  invocation whose custody is not shown ended, as a parked invocation that was killed,
   a launcher that
   is not accounted for and a hold on new starts that cannot be kept are each a veto on the release.
   A release needs step 3's verified result for this binding as well: on the present boot
@@ -2608,7 +2612,8 @@ What the read does not see:
   behind the print: the first read, the second read and the read of the processes complete, and the
   confirmation and the account given. A bound that is missed, a read started ahead of its due time and a
   print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
-  and on a word that did not come. The hold on new starts that the account states stays in force through the
+  and on a word that did not come. The hold on new starts, which the request at entry asks for, stays in
+  force through the
   release's return, whatever the clock reads. The release has a wait of its own: `{bind_wait}` from the start
   of its
   command to its confirmed return.
@@ -2635,7 +2640,8 @@ What the read does not see:
     Leave the bind and every process as they are, run no release, start no new bind, and escalate to
     `{escalation_owner}` with what is in hand.
   - No custody notice and no owner process, and a refusal other than `ExtendedReportUnsupported` and those
-    whose item of step 3's Deviation sends its release here: this step makes no release for it. Escalate to
+    whose item of step 3's Deviation sends its release here: this step makes no release for it. Leave the
+    bind and every process as they are, start no new bind, and escalate to
     `{escalation_owner}` with the owner's lines; a line of `kestrike-soak` that names its own act is followed
     as its section states (The soak's inputs, refusals and verdict).
   - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
@@ -2706,8 +2712,8 @@ What the read does not see:
   returned the controller to `nvme`, a new bind from step 1 returns it to `vfio-pci`; the release returns
   nothing that a process lost to a miss of the bind. No end of this step starts a service. Behind a release
   that printed `released` and exited 0 within its wait, where this step escalated nothing, step 1's Rollback
-  hands the services back, by its two
-  proofs; behind every escalation of this step they stay stopped, and their hand-back is
+  hands the services back, by its rule;
+  behind every escalation of this step they stay stopped, and their hand-back is
   `{escalation_owner}`'s.
 - **Evidence:** the refusal's line and the time of its print, from which the step's waits run; the invocation
   the owner's operator named, with its PID and its start time; the owner's lines at each read that was made,
