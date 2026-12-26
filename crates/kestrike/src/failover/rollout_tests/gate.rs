@@ -826,24 +826,32 @@ fn a_measure_build_declares_writes_of_the_sealed_root_and_a_product_build_the_at
     );
 }
 
-fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
-    let form_0 = with_row(current, Family::CheckpointUnit, Versions::one(0));
-    let version = crate::storage::CHECKPOINT_READ_FORM + 1;
+fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet, FormatSet) {
+    let forms = Family::CheckpointUnit;
+    let form_0 = with_row(current, forms, Versions::one(0));
+    let both_forms = Versions {
+        reads: (0, crate::storage::CHECKPOINT_READ_FORM),
+        writes: (0, 0),
+    };
+    let version = crate::storage::CHECKPOINT_KEYED_VERSION;
     let writer = Versions {
         reads: (0, version),
         writes: (version, version),
     };
-    (form_0, with_row(current, Family::CheckpointUnit, writer))
+    (
+        form_0,
+        with_row(current, forms, both_forms),
+        with_row(current, forms, writer),
+    )
 }
 
 #[test]
-fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_of_family_version_2_is_not()
- {
+fn a_reader_of_checkpoint_version_2_is_admitted_beside_each_earlier_build_and_beside_its_writer() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
-    let (form_0, writer) = checkpoint_builds(current);
+    assert_eq!((versions.reads, versions.writes), ((0, 2), (0, 0)));
+    let (form_0, both_forms, writer) = checkpoint_builds(current);
     for (what, present, target, expected) in [
         ("this build over a build of form 0", form_0, current, Ok(())),
         (
@@ -853,15 +861,39 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writ
             Ok(()),
         ),
         (
+            "this build over a reader of both forms",
+            both_forms,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to a reader of both forms",
+            current,
+            both_forms,
+            Ok(()),
+        ),
+        (
             "a writer of family version 2 over this build",
             current,
             writer,
-            Err(FormatRefusal::PresentReads(forms)),
+            Ok(()),
         ),
         (
             "a writer of family version 2 rolled back to this build",
             writer,
             current,
+            Ok(()),
+        ),
+        (
+            "a writer of family version 2 over a reader of both forms",
+            both_forms,
+            writer,
+            Err(FormatRefusal::PresentReads(forms)),
+        ),
+        (
+            "a writer of family version 2 rolled back to a reader of both forms",
+            writer,
+            both_forms,
             Err(FormatRefusal::TargetReads(forms)),
         ),
         (
@@ -885,7 +917,7 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writ
 fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 1));
+    assert_eq!(current.versions(forms).reads, (0, 2));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -952,41 +984,81 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
-fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
+fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_each_earlier_build_and_beside_the_writer_of_version_2()
  {
     let current = FormatSet::current();
-    let (form_0, writer) = checkpoint_builds(current);
+    let (form_0, both_forms, writer) = checkpoint_builds(current);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
-        ("onto this build", onto, form_0, current, ok),
-        ("back from this build", back, current, form_0, ok),
         (
-            "onto a writer of family version 2 over a build of form 0",
+            "onto this build over a build of form 0",
+            onto,
+            form_0,
+            current,
+            ok,
+        ),
+        (
+            "back from this build to a build of form 0",
+            back,
+            current,
+            form_0,
+            ok,
+        ),
+        (
+            "onto this build over a reader of both forms",
+            onto,
+            both_forms,
+            current,
+            ok,
+        ),
+        (
+            "back from this build to a reader of both forms",
+            back,
+            current,
+            both_forms,
+            ok,
+        ),
+        (
+            "onto a writer of version 2 over this build",
+            onto,
+            current,
+            writer,
+            ok,
+        ),
+        (
+            "back from a writer of version 2 to this build",
+            back,
+            writer,
+            current,
+            ok,
+        ),
+        (
+            "onto a writer of version 2 over a reader of both forms",
+            onto,
+            both_forms,
+            writer,
+            no,
+        ),
+        (
+            "back from a writer of version 2 to a reader of both forms",
+            back,
+            writer,
+            both_forms,
+            no,
+        ),
+        (
+            "onto a writer of version 2 over a build of form 0",
             onto,
             form_0,
             writer,
             no,
         ),
         (
-            "back from a writer of family version 2 to a build of form 0",
+            "back from a writer of version 2 to a build of form 0",
             back,
             writer,
             form_0,
-            no,
-        ),
-        (
-            "onto a writer of family version 2 over this build",
-            onto,
-            current,
-            writer,
-            no,
-        ),
-        (
-            "back from a writer of family version 2 to this build",
-            back,
-            writer,
-            current,
             no,
         ),
     ] {
@@ -1044,7 +1116,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::CheckpointUnit,
-            one(crate::storage::CHECKPOINT_WRITTEN_FORM),
+            one(crate::storage::CHECKPOINT_WRITTEN_VERSION),
         ),
         (
             Family::Watermark,
@@ -1074,7 +1146,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord => (range.0, records::WIDE_SINGLE_REACH_VERSION.into()),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())

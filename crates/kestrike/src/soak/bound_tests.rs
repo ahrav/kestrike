@@ -882,6 +882,30 @@ fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_w
 }
 
 #[test]
+fn the_soak_s_composition_gives_each_index_shard_room_for_every_pool_slot() {
+    const ROOM: &str = "a shard whose visible limit is below the pool's slot count can refuse the warm load of a \
+                        checkpoint that states no index key pair: the row SHARD-ROOM of \
+                        docs/storage-assumptions.md states the bound";
+    let storage = storage(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
+        .expect("the smoke storage");
+    let slots = storage
+        .pool_report()
+        .expect("a live pool")
+        .descriptor
+        .slot_count;
+    let geometry = storage.index_geometry().expect("an indexed storage");
+    assert!(!geometry.enabled().is_empty(), "an enabled shard");
+    for enabled in geometry.enabled() {
+        let visible = geometry.shards()[enabled.shard.0].visible;
+        assert!(
+            visible >= slots,
+            "shard {} holds {visible} keys of {slots} slots: {ROOM}",
+            enabled.shard.0
+        );
+    }
+}
+
+#[test]
 fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
     let config = SoakConfig {
         capacity: usize::MAX / 2,

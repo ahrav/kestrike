@@ -419,6 +419,15 @@ fn slot_load(
                 adopt(helpers, &mut reader);
             }
         }
+        while reader.waits() && helpers.reserve(window) {
+            match reader.resume() {
+                Some(job) => _ = helpers.dispatch(window, Job::Slot(job)),
+                None => helpers.unreserve(window),
+            }
+            if threaded {
+                adopt(helpers, &mut reader);
+            }
+        }
         while helpers.reserve(guard) {
             let Some(job) = reader.decode().work() else {
                 helpers.unreserve(guard);

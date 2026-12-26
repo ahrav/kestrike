@@ -37,8 +37,8 @@ use crate::failover::records::Reach;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
-    TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,
-    staged_single_reach,
+    TRUSTED, staged_fresh, staged_made_on, staged_over_on, staged_reading_on, staged_restart_as,
+    staged_restart_as_on, staged_single_reach,
 };
 use crate::storage::device::BlockWrite;
 use crate::storage::device::Operation;
@@ -263,6 +263,27 @@ fn registry_of(start: &Start) -> Control {
 
 fn plain_storage() -> Storage<TestPlatform> {
     crate::storage::warm_sim::storage(1)
+}
+
+type Make = fn() -> Storage<TestPlatform>;
+
+thread_local! {
+    static MADE: Cell<Option<(Make, Make)>> = const { Cell::new(None) };
+}
+
+fn made<R>((tenure, restart): (Make, Make), stated: bool, body: impl FnOnce() -> R) -> R {
+    use crate::storage::warm_sim::STATES_PAIR;
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            MADE.set(None);
+            STATES_PAIR.set(false);
+        }
+    }
+    let _cleared = Cleared;
+    MADE.set(Some((tenure, restart)));
+    STATES_PAIR.set(stated);
+    body()
 }
 
 fn storage_of(wide: bool) -> fn() -> Storage<TestPlatform> {
@@ -823,9 +844,14 @@ fn tenure(
             }))
         }
         match (acquire, shape.wide()) {
-            (Start::Owner, false) => {
-                staged_restart_as(identity, (volume, registry), |stage| served(stage, run))
-            }
+            (Start::Owner, false) => match MADE.get() {
+                Some((make, _)) => {
+                    staged_restart_as_on(identity, (volume, registry), make, |stage| {
+                        served(stage, run)
+                    })
+                }
+                None => staged_restart_as(identity, (volume, registry), |stage| served(stage, run)),
+            },
             (Start::Owner, true) => staged_over_on(
                 volume,
                 registry,
@@ -1067,7 +1093,10 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
                 crate::storage::warm_sim::wide_storage,
                 read_keys,
             ),
-            (Start::Owner, false) => staged_reading_on(volume, registry, TRUSTED, probed),
+            (Start::Owner, false) => match MADE.get() {
+                Some((_, make)) => staged_made_on(volume, registry, make, probed),
+                None => staged_reading_on(volume, registry, TRUSTED, probed),
+            },
             (Start::Fresh | Start::Table(..), _) => {
                 staged_over_on(volume, registry, plain_storage, read_keys)
             }
@@ -1104,7 +1133,13 @@ fn taken_over(store: &Shared, media: &Media) -> Opened {
     let volume = (store.clone(), media.clone());
     let ran = crate::sim::unwind::caught(|| {
         take_over(&registry, media, store);
-        replaying(|| staged_restart_as(Identity::standby(), (volume, registry), read_keys))
+        replaying(|| match MADE.get() {
+            Some((_, make)) => {
+                let world = (volume, registry);
+                staged_restart_as_on(Identity::standby(), world, make, read_keys)
+            }
+            None => staged_restart_as(Identity::standby(), (volume, registry), read_keys),
+        })
     });
     ran.unwrap_or_else(Opened::Panicked)
 }
@@ -3653,6 +3688,124 @@ fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_n
     assert!(cuts.cold.rows.iter().any(|row| emptied(&row)), "premise");
     let line = cuts.line(20).map(|(line, _)| line);
     assert!(line.is_ok(), "{line:?}");
+}
+
+fn tight() -> Storage<TestPlatform> {
+    crate::storage::warm_sim::storage_of(64, [6, 6])
+}
+
+fn tight_under(k0: u64, k1: u64) -> Storage<TestPlatform> {
+    let mut storage = tight();
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
+    storage
+}
+
+fn tight_rekeyed() -> Storage<TestPlatform> {
+    tight_under(0x9e37_79b9_7f4a_7c03, 0x0000_1600_0000_2563)
+}
+
+fn tight_third() -> Storage<TestPlatform> {
+    tight_under(0x1234_5678_9abc_def1, 0x0fed_cba9_8765_4321)
+}
+
+fn warm_cuts(swept: &Swept) -> usize {
+    let warm = |row: &&Row| row.named && !row.dropped && row.prefix.is_some();
+    swept.rows.iter().filter(warm).count()
+}
+
+const HELD: [&str; 2] = [
+    "OPENS: the restart ended short of Live",
+    "FELL: the fallback of the refused restart answered Held(Cause) after LoadRefusal::Limits",
+];
+
+fn held_cuts(swept: &Swept) -> usize {
+    swept.rows.iter().filter(|row| row.marks == HELD).count()
+}
+
+fn tight_sweep(shape: Shape) -> Swept {
+    swept(6, 0, 1, shape, Base::Warm)
+}
+
+#[test]
+fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
+    let same = made((tight, tight), true, || tight_sweep(PLAIN));
+    unmarked("one pair", &same);
+    assert_eq!((warm_cuts(&same), same.cuts), (31, 31), "one pair");
+    let rekeyed = made((tight, tight_rekeyed), true, || tight_sweep(PLAIN));
+    unmarked("another pair", &rekeyed);
+    assert_eq!(
+        (warm_cuts(&rekeyed), rekeyed.cuts),
+        (31, 31),
+        "another pair"
+    );
+}
+
+#[test]
+fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a_third_pair_opens_warm()
+ {
+    let returned = made((tight_rekeyed, tight_third), true, || tight_sweep(PLAIN));
+    unmarked("a third pair", &returned);
+    assert_eq!((warm_cuts(&returned), returned.cuts), (31, 31));
+    let publications = "publications 1";
+    assert!(
+        returned.lines[0].contains(publications),
+        "premise: the tenure captured again: {}",
+        returned.lines[0]
+    );
+}
+
+#[test]
+fn a_takeover_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
+    let shape = Shape {
+        takeover: true,
+        ..PLAIN
+    };
+    let taken = made((tight, tight_rekeyed), true, || tight_sweep(shape));
+    unmarked("the standby's pair", &taken);
+    assert_eq!((warm_cuts(&taken), taken.cuts), (31, 31));
+}
+
+#[test]
+fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_where_a_shard_overfills()
+ {
+    let unstated = made((tight, tight_rekeyed), false, || tight_sweep(PLAIN));
+    let failure = failure_of("no stated pair", &unstated);
+    let holds = held_cuts(&unstated);
+    assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
+    assert_eq!(
+        (holds, unstated.marked, warm_cuts(&unstated), unstated.cuts),
+        (13, 13, 18, 31),
+        "{failure}"
+    );
+}
+
+#[test]
+fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard_overfills() {
+    use crate::storage::RECOVERY_OWN_PAIR;
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            RECOVERY_OWN_PAIR.set(false);
+        }
+    }
+    let own = made((tight, tight_rekeyed), true, || {
+        let _cleared = Cleared;
+        RECOVERY_OWN_PAIR.set(true);
+        tight_sweep(PLAIN)
+    });
+    assert!(!RECOVERY_OWN_PAIR.get(), "the plant is cleared");
+    let failure = failure_of("own pair", &own);
+    let marks = [
+        "OPENS: the restart ended short of Live",
+        "FELL: the fallback of the refused restart answered Held(Cause) after LoadRefusal::Limits",
+    ];
+    assert_eq!(marks, HELD);
+    assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
+    assert_eq!(
+        (held_cuts(&own), own.marked, warm_cuts(&own), own.cuts),
+        (13, 13, 18, 31),
+        "{failure}"
+    );
 }
 
 #[path = "duties_replacement_tests.rs"]

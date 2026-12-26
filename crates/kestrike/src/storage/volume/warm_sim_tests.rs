@@ -264,6 +264,7 @@ thread_local! {
     /// [`storage_shaped`] copies this thread's `WRITE_JOIN` value into `volume.write_join` at construction.
     pub(crate) static WRITE_JOIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static MARKS: std::cell::Cell<Option<(u64, usize, u64)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static STATES_PAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`storage_with`] over `payload_units` payload units and two index shards that hold `shards` keys, under the
@@ -533,6 +534,9 @@ fn tenure_on(
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
     cut.save(Vec::new());
+    if STATES_PAIR.get() {
+        cut.key(storage.index_key_pair().expect("an indexed storage"));
+    }
     let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
     let encode = super::super::checkpoint::Encode {
         reservation,

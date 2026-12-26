@@ -598,10 +598,19 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 6] = [
+const UNIT_0: [Change; 8] = [
     ("form 2", |payload| payload[20] = 2),
     ("a form word above 1", |payload| payload[23] = 1),
-    ("a byte after the form", |payload| payload.push(1)),
+    ("a key pair word above 1", |payload| payload.push(2)),
+    ("a byte after a zero key pair word", |payload| {
+        payload.resize(32, 0);
+        payload.push(1);
+    }),
+    ("a byte after the key pair", |payload| {
+        payload.push(1);
+        payload.resize(48, 0);
+        payload.push(1);
+    }),
     ("rows that need more units", |payload| set(payload, 0, 163)),
     ("rows that span fewer units", |payload| {
         set(payload, 0, 41);
@@ -661,6 +670,35 @@ fn a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold()
             "{write:?}"
         );
         assert!(cold(&load), "{write:?}: {load:?}");
+    }
+}
+
+#[test]
+fn a_compact_slot_whose_unit_0_states_a_key_pair_routes_every_entry_under_that_pair() {
+    use super::key_pair_tests::{hasher_of, routed_by, writer};
+    for write in BOTH {
+        let entries = one_tenure(82, sized);
+        let plan = fixed(write, entries.len(), SHAPE);
+        let [k0, k1] = writer().words();
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                payload.extend_from_slice(&1u64.to_le_bytes());
+                payload.extend_from_slice(&k0.to_le_bytes());
+                payload.extend_from_slice(&k1.to_le_bytes());
+            }
+        });
+        let load = slot.load();
+        assert_eq!(load.damage, None, "{write:?}");
+        assert_eq!(
+            (load.pair, load.verdict),
+            (Some(writer()), Ok(())),
+            "{write:?}"
+        );
+        assert_eq!(
+            routed_by(&load, &hasher_of(writer())),
+            canonical(entries),
+            "{write:?}"
+        );
     }
 }
 

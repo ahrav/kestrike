@@ -1,5 +1,5 @@
 //! Full-key hashing: one pair of SipHash keys, drawn once at initialization
-//! from `std`'s `RandomState` and held immutably as the initial SipHash
+//! from `std`'s `RandomState` and held as the initial SipHash
 //! state, derives a shard route, a base bucket, a 16-bit tag and a 64-bit
 //! fingerprint for every complete 32-byte key from one pass.
 //!
@@ -63,19 +63,10 @@
 //! which the first state built on a thread fills from the kernel random
 //! source; the pair is two keyed outputs of that state, so it is
 //! unpredictable without the state's own keys, which `std` never exposes.
-//! After that, deriving is arithmetic on the state words: it allocates
-//! nothing, takes no lock and reads no thread-local. The state and its
-//! outputs are never persisted or used as identity, and `Debug` does not
-//! print them; a cloned hasher gives identical routing within one process,
-//! and each process draws its own pair. All fields come from one pass, so a
-//! recovery of the key exposes every field together. Every derivation costs
-//! [`HASH_CHARGE`]. [`KeyHasher::route`] charges it before the pass, so a
-//! zero budget hashes nothing; [`KeyHasher::route_unpaid`] leaves the charge
-//! to the caller that uses the route, so a batch can hash first and pay at
-//! its budget decision.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::bucket::Bucket;
 use super::geometry::{ShardIndex, ValidatedIndex};
@@ -106,25 +97,48 @@ pub(super) const MESSAGE_BYTES: usize = std::mem::size_of::<Key>();
 const ROUTE_BITS: u32 = 57;
 
 /// The SipHash key pair.
-#[derive(Clone, Copy)]
-struct Keys {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyPair {
     k0: u64,
     k1: u64,
+}
+
+impl fmt::Debug for KeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyPair(..)")
+    }
 }
 
 /// The four SipHash state words.
 pub(super) type State = [u64; 4];
 
-impl Keys {
+/// The SipHash constants in state-word order. Each initial state word is
+/// the XOR of a key word and its constant.
+const CONSTANTS: State = [
+    0x736f6d6570736575,
+    0x646f72616e646f6d,
+    0x6c7967656e657261,
+    0x7465646279746573,
+];
+
+impl KeyPair {
+    pub(crate) fn new(k0: u64, k1: u64) -> Self {
+        Self { k0, k1 }
+    }
+
+    pub(crate) fn words(self) -> [u64; 2] {
+        [self.k0, self.k1]
+    }
+
     /// The initial state every pass starts from: the pair xored with the
     /// SipHash constants. Held instead of the pair so a derivation loads
     /// four words rather than rebuilding four 64-bit constants.
     fn initial_state(self) -> State {
         [
-            self.k0 ^ 0x736f6d6570736575,
-            self.k1 ^ 0x646f72616e646f6d,
-            self.k0 ^ 0x6c7967656e657261,
-            self.k1 ^ 0x7465646279746573,
+            self.k0 ^ CONSTANTS[0],
+            self.k1 ^ CONSTANTS[1],
+            self.k0 ^ CONSTANTS[2],
+            self.k1 ^ CONSTANTS[3],
         ]
     }
 }
@@ -275,14 +289,24 @@ thread_local! {
     pub(crate) static DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The engine's keyed hash state. Drawn once and never reseeded; a clone
-/// routes identically.
-#[derive(Clone)]
+/// The engine's keyed hash state: the initial SipHash state in four atomic
+/// words.
 pub struct KeyHasher {
-    initial: State,
+    initial: [AtomicU64; 4],
     lanes: Lanes,
     #[cfg(test)]
     seam: Option<Seam>,
+}
+
+impl Clone for KeyHasher {
+    fn clone(&self) -> Self {
+        Self {
+            initial: self.state().map(AtomicU64::new),
+            lanes: self.lanes,
+            #[cfg(test)]
+            seam: self.seam,
+        }
+    }
 }
 
 impl fmt::Debug for KeyHasher {
@@ -302,15 +326,15 @@ impl KeyHasher {
             reason = "mixed and cluster worlds replace these keys through sim::entropy::key_pair; the recovery world and the long-run recorded upload keep host keys, and whether their results depend on them is unverified"
         )]
         let state = RandomState::new();
-        Self::with_keys(Keys {
+        Self::keyed(KeyPair {
             k0: state.hash_one(0u8),
             k1: state.hash_one(1u8),
         })
     }
 
-    fn with_keys(keys: Keys) -> Self {
+    pub(crate) fn keyed(keys: KeyPair) -> Self {
         Self {
-            initial: keys.initial_state(),
+            initial: keys.initial_state().map(AtomicU64::new),
             lanes: Lanes::detect(),
             #[cfg(test)]
             seam: None,
@@ -321,7 +345,33 @@ impl KeyHasher {
     /// test fixes every route the keyed rounds give.
     #[cfg(test)]
     pub(crate) fn with_key_pair(k0: u64, k1: u64) -> Self {
-        Self::with_keys(Keys { k0, k1 })
+        Self::keyed(KeyPair { k0, k1 })
+    }
+
+    #[inline(always)]
+    fn state(&self) -> State {
+        let [v0, v1, v2, v3] = &self.initial;
+        [
+            v0.load(Ordering::Relaxed),
+            v1.load(Ordering::Relaxed),
+            v2.load(Ordering::Relaxed),
+            v3.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// `key_pair` recovers the pair by XORing the first two state words
+    /// with their respective SipHash constants.
+    pub(crate) fn key_pair(&self) -> KeyPair {
+        let [v0, v1, ..] = self.state();
+        KeyPair::new(v0 ^ CONSTANTS[0], v1 ^ CONSTANTS[1])
+    }
+
+    /// `rekey` installs the initial state for the checkpoint's key pair.
+    pub(crate) fn rekey(&self, pair: KeyPair) {
+        let words = pair.initial_state();
+        for (held, word) in self.initial.iter().zip(words) {
+            held.store(word, Ordering::Relaxed);
+        }
     }
 
     /// A hasher whose pass is `seam` instead of the keyed rounds. The keys
@@ -352,7 +402,7 @@ impl KeyHasher {
         if let Some(seam) = self.seam {
             return seam(key);
         }
-        siphash13(self.initial, key)
+        siphash13(self.state(), key)
     }
 
     /// Derives `key`'s shard, base bucket, fingerprint and tag against
@@ -396,9 +446,7 @@ impl KeyHasher {
     /// [`route_prefetching`](Self::route_prefetching) of a key whose pass
     /// already ran against `index`, from the `fingerprint` that earlier
     /// route returned: the same route, charge and hint, without repeating
-    /// the pass. `index`'s enabled shards are fixed when it is validated and
-    /// the hasher's keys never change, so the earlier route stays the key's
-    /// route for as long as both live.
+    /// the pass. For the same validated `index`, the earlier route remains valid while the hasher's keys stay fixed.
     ///
     /// # Errors
     ///
@@ -482,7 +530,7 @@ impl KeyHasher {
             }
             return;
         }
-        self.lanes.siphash13(&self.initial, keys, words);
+        self.lanes.siphash13(&self.state(), keys, words);
     }
 
     /// Keys the multi-key pass hashes together on this CPU: [`LANES`] when
@@ -675,6 +723,37 @@ pub(super) mod tests {
 
     fn budget() -> WorkBudget {
         WorkBudget::new(8)
+    }
+
+    #[test]
+    fn a_rekeyed_hasher_routes_as_a_hasher_built_under_the_same_pair() {
+        let pair = KeyPair::new(0x0051_a7ed, 0x0ddb_a110);
+        let index = geometry(&[16, 16, 16]);
+        let (rekeyed, keyed) = (KeyHasher::seeded(), KeyHasher::keyed(pair));
+        assert_ne!(rekeyed.key_pair(), pair, "premise");
+        rekeyed.rekey(pair);
+        assert_eq!((rekeyed.key_pair(), keyed.key_pair()), (pair, pair));
+        for n in 0..=u8::MAX {
+            let key = [n; 32];
+            assert_eq!(
+                rekeyed.route_unpaid(&key, &index, Prefetch::NONE),
+                keyed.route_unpaid(&key, &index, Prefetch::NONE),
+                "key {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clone_keeps_its_pair_when_its_original_takes_another() {
+        let pair = KeyPair::new(0x0051_a7ed, 0x0ddb_a110);
+        let original = KeyHasher::with_key_pair(1, 2);
+        let clone = original.clone();
+        original.rekey(pair);
+        assert_eq!(
+            (original.key_pair(), clone.key_pair()),
+            (pair, KeyPair::new(1, 2))
+        );
+        assert_eq!(format!("{pair:?}"), "KeyPair(..)");
     }
 
     /// The route the module documentation describes, spelled out from the
@@ -926,7 +1005,7 @@ pub(super) mod tests {
             (0x8000_0000_0000_0001, 0x0123_4567_89ab_cdef),
         ];
         for (k0, k1) in pairs {
-            let hasher = KeyHasher::with_keys(Keys { k0, k1 });
+            let hasher = KeyHasher::keyed(KeyPair { k0, k1 });
             for key in &keys {
                 let word = hasher.pass(key);
                 assert_eq!(

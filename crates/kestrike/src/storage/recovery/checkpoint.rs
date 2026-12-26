@@ -35,7 +35,7 @@
 //! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
 //! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
-//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, then zeros.
+//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form.
 //! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
 //!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
@@ -64,7 +64,7 @@
 use crate::failover::records::{
     ENTRY_BYTES, Layout, Suffix, UNIT_ENTRIES, UNIT_OVERHEAD, slot_units,
 };
-use crate::index::{Key, KeyHasher, LANES, reduce};
+use crate::index::{Key, KeyHasher, KeyPair, LANES, reduce};
 use crate::net::ownership::Shard;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -237,6 +237,18 @@ impl Counts {
         ]
     }
 }
+
+const FORM_AT: usize = 20;
+
+const KEYED_AT: usize = 24;
+
+const PAIR_AT: usize = 32;
+
+const PAIR_END: usize = PAIR_AT + 16;
+
+pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
+
+pub(crate) const WRITTEN_VERSION: u32 = WRITTEN_FORM;
 
 pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 
@@ -455,6 +467,10 @@ pub(crate) trait Members {
         &self,
         each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
     ) -> Result<(), EncodeRefusal>;
+
+    fn pair(&self) -> Option<KeyPair> {
+        None
+    }
 }
 
 impl Members for [CaptureEntry] {
@@ -493,6 +509,7 @@ pub struct Cut {
     counted: Counted,
     /// The bytes the chunks reserved, those kept empty included.
     chunked: usize,
+    pair: Option<KeyPair>,
 }
 
 impl Cut {
@@ -594,7 +611,12 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
+        self.pair = None;
         std::mem::take(&mut self.saved)
+    }
+
+    pub(crate) fn key(&mut self, pair: KeyPair) {
+        self.pair = Some(pair);
     }
 
     /// Frees the chunks behind those in use, so a cut recycled after a whole walk keeps what that walk filled.
@@ -653,6 +675,10 @@ impl Members for Cut {
             }
         }
         self.saved.members(each)
+    }
+
+    fn pair(&self) -> Option<KeyPair> {
+        self.pair
     }
 }
 
@@ -753,7 +779,15 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    seal(0, &mut out[0], 20);
+    let mut written = FORM_AT;
+    if let Some([k0, k1]) = members.pair().map(KeyPair::words) {
+        first[start + FORM_AT..start + KEYED_AT].fill(0);
+        first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&1u64.to_le_bytes());
+        first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
+        first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
+        written = PAIR_END;
+    }
+    seal(0, &mut out[0], written);
     let last = out.len() - 1;
     if last > 0 {
         seal(last, &mut out[last], rows_end(filled));
@@ -1288,6 +1322,7 @@ pub struct SlotLoad {
     /// The slot's whole entries the decode found on its intact units, before the suffix.
     pub slot_found: u64,
     pub disputed_units: u32,
+    pub(crate) pair: Option<KeyPair>,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1308,6 +1343,7 @@ impl SlotLoad {
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
+            pair: None,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
     }
@@ -1385,6 +1421,7 @@ thread_local! {
     /// Counts the suffix replay passes that replay jobs ran on this thread.
     pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static KEEP_DISPUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OWN_PAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -1783,6 +1820,7 @@ struct Context {
     limits: LoadLimits,
     checked: Result<(RecordPricer, u64), LoadRefusal>,
     hasher: KeyHasher,
+    routing: std::sync::OnceLock<Option<KeyHasher>>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -1814,6 +1852,7 @@ struct Tally {
     /// A compact data unit passed every check of its form.
     compact: bool,
     top: Option<u32>,
+    pair: Option<KeyPair>,
 }
 
 impl Tally {
@@ -1834,6 +1873,7 @@ impl Tally {
         }
         self.compact |= later.compact;
         self.top = later.top.or(self.top);
+        self.pair = self.pair.or(later.pair);
     }
 
     /// Units arrive in ascending order, so the first unit recorded for each `Form` is the lowest.
@@ -2011,8 +2051,21 @@ pub struct Replayed {
     patch: Arc<Patch>,
     report: SuffixReport,
     chunks: Vec<Chunk>,
+    unrouted: Option<Vec<CaptureEntry>>,
     units: u64,
     firsts: Reads,
+}
+
+#[derive(Debug)]
+pub struct RouteJob {
+    context: Arc<Context>,
+    live: Vec<CaptureEntry>,
+}
+
+#[derive(Debug)]
+pub struct RoutedLive {
+    context: Arc<Context>,
+    chunks: Vec<Chunk>,
 }
 
 /// A job of one slot decode. It owns what it writes and shares only the decode's immutable context and patches, so
@@ -2023,6 +2076,7 @@ pub enum Work {
     Window(Box<Window>),
     Dest(Box<DestJob>),
     Replay(Box<ReplayJob>),
+    Route(Box<RouteJob>),
 }
 
 /// A finished [`Work`], which [`SlotDecode::landed`] adopts.
@@ -2032,6 +2086,7 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
+    Routed(Box<RoutedLive>),
 }
 
 impl Done {
@@ -2078,6 +2133,12 @@ pub fn run(work: Work) -> Done {
             Done::Dest(job)
         }
         Work::Replay(job) => Done::Replay(Box::new(job.replay())),
+        Work::Route(job) => {
+            let RouteJob { context, live } = *job;
+            let router = context.router().unwrap_or(&context.hasher);
+            let chunks = context.routed(router, &live);
+            Done::Routed(Box::new(RoutedLive { context, chunks }))
+        }
     }
 }
 
@@ -2120,21 +2181,19 @@ impl ReplayJob {
         let judged = self.judged(&report, &checked);
         let mut firsts = self.blocks;
         firsts.retain(|read, _| judged.contains(read));
-        let mut units = 0u64;
-        let mut chunks: Vec<Entries> = (0..context.destinations)
-            .map(|_| Entries::default())
-            .collect();
-        for entry in live {
-            units = units.saturating_add(units_of(&entry.extents, &context.limits));
-            let (print, dest) = context.route(&entry.key);
-            chunks[dest].push(&entry, print);
-        }
-        let chunks = chunks.into_iter().map(Chunk::of).collect();
+        let units = (live.iter()).fold(0u64, |units, entry| {
+            units.saturating_add(units_of(&entry.extents, &context.limits))
+        });
+        let (chunks, unrouted) = match context.router() {
+            Some(router) => (context.routed(router, &live), None),
+            None => (Vec::new(), Some(live)),
+        };
         Replayed {
             context,
             patch: Arc::new(patch),
             report,
             chunks,
+            unrouted,
             units,
             firsts,
         }
@@ -2288,8 +2347,14 @@ impl Window {
         }
         // The destination of the entry the latest opening row opened, which takes the rows up to the next opener.
         let mut dest = None;
+        let router = context.router();
+        if router.is_none() {
+            rows.clear();
+            units.iter_mut().for_each(|unit| *unit = None);
+        }
+        let router = router.unwrap_or(&context.hasher);
         for row in &mut rows {
-            context.check(row, &mut tally, &mut routed);
+            context.check(router, row, &mut tally, &mut routed);
             dest = if row.index == 0 { Some(row.dest) } else { dest };
             if let Some(dest) = dest {
                 routed[dest as usize].rows += 1;
@@ -2431,6 +2496,9 @@ pub struct SlotDecode {
     /// A helper failed a job, or the allocator refused a guard's bitmaps, a window's chunks, a destination's room or a
     /// seal's scratch.
     helper_failed: bool,
+    settled: bool,
+    pair: Option<KeyPair>,
+    routing: bool,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
     spares: Vec<Vec<u8>>,
@@ -2486,6 +2554,7 @@ impl SlotDecode {
             limits,
             checked: checked(limits),
             hasher,
+            routing: std::sync::OnceLock::new(),
             destinations,
             slots,
             units: payload,
@@ -2536,6 +2605,9 @@ impl SlotDecode {
             reads: 0,
             replayed: None,
             helper_failed: false,
+            settled: false,
+            pair: None,
+            routing: false,
             spares: Vec::new(),
             rest: None,
             stitched: 0,
@@ -2660,6 +2732,15 @@ impl SlotDecode {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         let second = self.take_issued(Reread::Units { first, count });
+        if !self.settled {
+            let stated = (bytes.get(..UNIT_LEN).filter(|_| first == 0))
+                .map(|unit| self.context.stated(unit));
+            match stated {
+                Some(Ok(pair)) => self.settle(pair),
+                Some(Err(_)) if !second => {}
+                _ => self.settle(None),
+            }
+        }
         Work::Window(Box::new(Window {
             context: Arc::clone(&self.context),
             first,
@@ -2671,6 +2752,25 @@ impl SlotDecode {
             confirms: self.confirming.get(&first).filter(|_| second).cloned(),
             undecoded: Vec::new(),
         }))
+    }
+
+    pub fn settled(&self) -> bool {
+        self.settled || self.helper_failed
+    }
+
+    pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {
+        let pair = self.context.stated(unit).ok().flatten();
+        #[cfg(test)]
+        let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
+        pair
+    }
+
+    fn settle(&mut self, pair: Option<KeyPair>) {
+        #[cfg(test)]
+        let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
+        let stated = pair.map(KeyHasher::keyed);
+        let _ = self.context.routing.set(stated);
+        (self.settled, self.pair) = (true, pair);
     }
 
     fn take_issued(&mut self, reread: Reread) -> bool {
@@ -2733,6 +2833,14 @@ impl SlotDecode {
             && let Some(replay) = self.replay.take()
         {
             return Some(Work::Replay(replay));
+        }
+        if self.settled
+            && let Some(live) =
+                (self.replayed.as_mut()).and_then(|replayed| replayed.unrouted.take())
+        {
+            self.routing = true;
+            let context = Arc::clone(&self.context);
+            return Some(Work::Route(Box::new(RouteJob { context, live })));
         }
         let stitched = self.next >= self.context.named && self.rest.is_none();
         let patch = (self.replayed.as_ref())
@@ -2807,7 +2915,17 @@ impl SlotDecode {
                 let again = self.firsts.iter();
                 let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
                 self.rereads.extend(again);
+                if (replayed.unrouted.as_ref()).is_some_and(Vec::is_empty) {
+                    replayed.unrouted = None;
+                    replayed.chunks = self.context.routed(&self.context.hasher, &[]);
+                }
                 self.replayed = Some(replayed);
+            }
+            Done::Routed(routed) if ours(&routed.context) => {
+                if let Some(replayed) = &mut self.replayed {
+                    replayed.chunks = routed.chunks;
+                }
+                self.routing = false;
             }
             _ => {}
         }
@@ -2954,8 +3072,14 @@ impl SlotDecode {
     pub fn done(&self) -> bool {
         let sealed =
             (self.homes.iter()).all(|home| home.as_ref().is_some_and(|guard| guard.sealed));
+        let routed = (self.replayed.as_ref())
+            .is_none_or(|replayed| replayed.unrouted.is_none() && !self.routing);
         self.helper_failed
-            || (self.next >= self.context.named && self.rest.is_none() && sealed && self.left == 0)
+            || (self.next >= self.context.named
+                && self.rest.is_none()
+                && sealed
+                && self.left == 0
+                && routed)
     }
 }
 
@@ -3026,9 +3150,18 @@ impl Context {
                     rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
                 }
             };
-            let counted = recorded == named && entries <= rows && !nonzero(&payload[24..]);
-            let form = Form::of(u32::from_le_bytes(payload[20..24].try_into().unwrap()))
-                .filter(|form| counted && spans(form));
+            let pair = match u64_at(KEYED_AT) {
+                0 if !nonzero(&payload[KEYED_AT..]) => Some(None),
+                1 if !nonzero(&payload[PAIR_END..]) => {
+                    Some(Some(KeyPair::new(u64_at(PAIR_AT), u64_at(PAIR_AT + 8))))
+                }
+                _ => None,
+            };
+            let counted = recorded == named && entries <= rows && pair.is_some();
+            let form = Form::of(u32::from_le_bytes(
+                payload[FORM_AT..KEYED_AT].try_into().unwrap(),
+            ))
+            .filter(|form| counted && spans(form));
             let Some(form) = form else {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
@@ -3038,6 +3171,7 @@ impl Context {
                 });
             };
             tally.counts = Some((rows, entries));
+            tally.pair = pair.flatten();
             tally.form(form, 0);
             Ok(0)
         } else {
@@ -3097,21 +3231,40 @@ impl Context {
         }
     }
 
-    /// The routing fingerprint of `key` and its destination.
-    fn route(&self, key: &Key) -> (u64, usize) {
+    fn router(&self) -> Option<&KeyHasher> {
+        let stated = self.routing.get()?;
+        Some(stated.as_ref().unwrap_or(&self.hasher))
+    }
+
+    fn routed(&self, router: &KeyHasher, live: &[CaptureEntry]) -> Vec<Chunk> {
+        let mut chunks: Vec<Entries> = (0..self.destinations).map(|_| Entries::default()).collect();
+        for entry in live {
+            let (print, dest) = self.route(router, &entry.key);
+            chunks[dest].push(entry, print);
+        }
+        chunks.into_iter().map(Chunk::of).collect()
+    }
+
+    /// `route` returns the fingerprint that `router` gives `key` and the destination of that fingerprint.
+    fn route(&self, router: &KeyHasher, key: &Key) -> (u64, usize) {
         let mut words = [0; LANES];
-        self.hasher
-            .fingerprints(std::slice::from_ref(key), &mut words);
+        router.fingerprints(std::slice::from_ref(key), &mut words);
         (words[0], reduce(words[0], self.destinations))
+    }
+
+    fn stated(&self, unit: &[u8]) -> Result<Option<KeyPair>, UnitDamage> {
+        let mut tally = Tally::default();
+        self.unit(self.write, 0, unit, &mut tally, (&mut Vec::new(), 0..0))?;
+        Ok(tally.pair)
     }
 
     /// Adds `row`'s checks that need no other row to `tally`, routes an opening row's key into `row.print` and
     /// `row.dest`, counts it as its destination's opener, and routes its slot and in-bounds extent to their destinations'
     /// `facts`.
-    fn check(&self, row: &mut Row, tally: &mut Tally, facts: &mut [Routed]) {
+    fn check(&self, router: &KeyHasher, row: &mut Row, tally: &mut Tally, facts: &mut [Routed]) {
         if row.index == 0 {
             tally.shape |= !entry_in_bounds(usize::from(row.count), row.tail);
-            let (print, dest) = self.route(&row.key);
+            let (print, dest) = self.route(router, &row.key);
             (row.print, row.dest) = (print, dest as u32);
             facts[dest].openers += 1;
             let slot = row.slot() as u64;
@@ -3307,6 +3460,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,
+            pair: self.pair,
             patch,
         })
     }

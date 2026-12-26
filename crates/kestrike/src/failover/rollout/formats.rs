@@ -63,9 +63,9 @@ pub enum Family {
 
 const CHECKPOINT_READS: (u32, u32) = (
     crate::storage::CHECKPOINT_LEAST_READ_FORM,
-    crate::storage::CHECKPOINT_READ_FORM,
+    crate::storage::CHECKPOINT_KEYED_VERSION,
 );
-const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
+const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_VERSION;
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
     "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"

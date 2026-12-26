@@ -38,11 +38,17 @@ impl Inline for SlotReader {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]) {
         let job = self.completed(range, bytes.to_vec());
         settle(self.decode(), job);
+        while let Some(job) = self.resume() {
+            settle(self.decode(), Some(job));
+        }
     }
 
     fn fail_read(&mut self, range: DeviceRange) {
         let job = self.failed(range);
         settle(self.decode(), job);
+        while let Some(job) = self.resume() {
+            settle(self.decode(), Some(job));
+        }
     }
 
     fn load(self) -> SlotLoad {
@@ -411,6 +417,7 @@ fn drive(
             ));
         }
         loop {
+            jobs.extend(std::iter::from_fn(|| reader.resume()));
             jobs.extend(std::iter::from_fn(|| reader.decode().work()));
             let at = pick(jobs.len() + 1);
             if jobs.is_empty() || (at == jobs.len() && !flight.is_empty()) {
@@ -5611,8 +5618,11 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
     }
     let replay = reader.decode().work().expect("every suffix block landed");
     assert!(matches!(replay, Work::Replay(_)));
+    let head = flight.remove(0);
+    let job = reader.completed(head, read(head)).expect("a slot read");
+    reader.decode().landed(run(job));
     let lagging = flight[0];
-    let mut slot_reads = flight.len();
+    let mut slot_reads = flight.len() + 1;
     loop {
         while let Some(range) = reader.next_read() {
             assert!(range.start() < delta, "the replay requested no read");

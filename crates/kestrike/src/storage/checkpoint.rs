@@ -1494,6 +1494,7 @@ pub struct SlotReader {
     bytes: usize,
     runs: Vec<(u64, u64)>,
     blocks: Vec<(DeviceRange, u64)>,
+    waiting: Vec<(u32, u32, Vec<u8>)>,
 }
 
 impl SlotReader {
@@ -1651,6 +1652,7 @@ impl SlotReader {
             bytes,
             runs,
             blocks: Vec::new(),
+            waiting: Vec::new(),
         })
     }
 
@@ -1750,8 +1752,6 @@ impl SlotReader {
     /// read's bytes go to the decode's replay, and a slot read's into its window's decode job. A unit the buffer does
     /// not hold whole counts as unread. The buffer holds at most one window, as the reader's estimate counts it; a
     /// caller copies the read into `SlotDecode::spare`'s buffer.
-    /// A slot read returns its window's job; a suffix read returns `None`, and a caller that reserved a helper job for
-    /// the read releases that reservation.
     #[must_use]
     pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Option<Work> {
         debug_assert!(
@@ -1771,6 +1771,33 @@ impl SlotReader {
         };
         self.flight.swap_remove(flight);
         let first = ((at - self.start) / IO_UNIT as u64) as u32;
+        if first != 0 && !self.decode.settled() {
+            self.waiting.push((first, count, bytes));
+            return None;
+        }
+        Some(self.decode.window(first, count, bytes))
+    }
+
+    pub fn waits(&self) -> bool {
+        self.decode.settled() && !self.waiting.is_empty()
+    }
+
+    pub(crate) fn stated_in(
+        &self,
+        range: DeviceRange,
+        bytes: &[u8],
+    ) -> Option<crate::index::KeyPair> {
+        let unsettled = range.start() == self.start && !self.decode.settled();
+        let unit = bytes.get(..IO_UNIT).filter(|_| unsettled)?;
+        self.decode.stated(unit)
+    }
+
+    #[must_use]
+    pub fn resume(&mut self) -> Option<Work> {
+        if !self.decode.settled() {
+            return None;
+        }
+        let (first, count, bytes) = self.waiting.pop()?;
         Some(self.decode.window(first, count, bytes))
     }
 
@@ -1828,6 +1855,9 @@ impl SlotReader {
     }
 }
 
+#[cfg(test)]
+#[path = "checkpoint_key_pair_tests.rs"]
+mod key_pair_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;
