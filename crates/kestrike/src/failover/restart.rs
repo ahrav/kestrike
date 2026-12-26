@@ -98,8 +98,9 @@
 //!   of [`Check::SuffixOnly`]), and so does a checkpoint the volume record's layout cannot hold ([`Check::Named`]),
 //!   since none of the three carries a recovery hint alone; a page cap below the encoded empty page refuses
 //!   [`Check::Coverage`] as step 9's fencing would. Behind them the record is held to the successor rule against
-//!   the committed record ([`Record::succeeds`]): another page count, page cap, namespace or reach, an earlier
-//!   checkpoint or cut, and suffixes that do not extend the committed ones refuse as the arm's failed reread
+//!   the committed record ([`Record::succeeds`]): another page count, page cap or reach, a checkpoint or a cut the
+//!   rule does not admit behind the committed ones, and suffixes that do not extend the committed ones refuse as
+//!   the arm's failed reread
 //!   ([`Lineage::Reread`] of `StoreError::Successor` with the rule broken). The standby is set aside, since the
 //!   reconciler's designation names one at the bumped tenure, and the rule reads no spare. A record with several
 //!   defects refuses by the first check in that order. Each refusal holds with the bumped target

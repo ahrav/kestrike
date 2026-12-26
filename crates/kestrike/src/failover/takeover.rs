@@ -141,7 +141,8 @@
 //!   `completable` refuse `Named` for a checkpoint the volume record's layout cannot hold and `Coverage` for a
 //!   page cap below the encoded empty page. Behind them the record is held to the successor rule against the
 //!   committed record ([`Record::succeeds`](crate::failover::records::Record::succeeds)): another page count,
-//!   page cap, namespace or reach, an earlier checkpoint or cut, and suffixes that do not extend the committed
+//!   page cap or reach, a checkpoint or a cut the rule does not admit behind the committed ones, and suffixes that
+//!   do not extend the committed
 //!   ones refuse `Records` with `StoreError::Successor` and the rule broken. The standby is set aside, since the
 //!   reconciler's designation names one at this tenure behind the compare-and-swap (STANDBY-WRITERS), and the
 //!   rule reads no spare. Each refusal names the own tenure as the recovery hint, with no page fenced and no warm
