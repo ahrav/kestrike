@@ -1750,7 +1750,11 @@ pub(crate) fn acted(
     book.room(act.op, act.key, act.version, session)?;
     let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
     if reply.replied != Replied::Acked {
-        return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
+        let status = call.refused_as().unwrap_or("no status");
+        return Err(format!(
+            "the owner answered {:?} ({status}) to {act:?}",
+            reply.replied
+        ));
     }
     pinned(Some(session), &reply)?;
     book.append(act.op, act.key, act.version, reply.session)?;
