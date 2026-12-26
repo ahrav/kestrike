@@ -131,7 +131,8 @@ use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
     LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX,
-    Taken, Trusted, UNCONFIRMED_PREFIX, check_record_name, identity_reach, sweep,
+    Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach, sweep,
+    walked_state_dir_outside_proc,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -417,12 +418,9 @@ fn placed(
     if check_record_name(name).is_err() {
         return Err(Unplaced::Staging(place));
     }
-    let walked = Trusted::read(user).map(|trusted| trusted.walk_outside_proc(above, procs));
-    let above = match walked {
-        Ok(Ok(walked)) => walked.path,
-        Ok(Err(refused)) => return Err(Unplaced::Above(place, refused.path)),
-        Err(_) => return Err(Unplaced::Above(place, above.to_owned())),
-    };
+    let above = walked_state_dir_outside_proc(above, user, procs)
+        .map_err(|refused| Unplaced::Above(place, refused))?
+        .path;
     // The walk ended at a directory it held. The record writer opens the walk's path as a directory, so a
     // path that leads to none by then holds no file to write.
     if !std::fs::metadata(&above).is_ok_and(|above| above.is_dir()) {
@@ -716,13 +714,9 @@ impl Provision {
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
-        let walked =
-            Trusted::read(user).map(|trusted| trusted.walk_outside_proc(&config.state, &procs));
-        let canonical = match walked {
-            Ok(Ok(walked)) => walked.path,
-            Ok(Err(refused)) => return Err(Unplaced::State(refused.path)),
-            Err(_) => return Err(Unplaced::State(config.state.clone())),
-        };
+        let canonical = walked_state_dir_outside_proc(&config.state, user, &procs)
+            .map_err(Unplaced::State)?
+            .path;
         // Both directories are read once, here, and held from here on: while a descriptor stands, the device
         // and inode numbers of its directory are given to no other, so the pair the lock is compared with
         // names the admitted state directory alone, and the pair a reset compares the store's name with

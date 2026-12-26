@@ -156,6 +156,10 @@ fn component(name: &OsStr) -> io::Result<CString> {
 /// `opened_at` tolerates eight consecutive `EINTR` results and returns `Interrupted` on the ninth.
 pub(crate) const OPEN_RETRIES: u32 = 8;
 
+/// The directory of the calling thread's descriptor entries, which [`HeldDirectory::anchored`] names a held
+/// directory under.
+const ANCHOR: &str = "/proc/thread-self/fd";
+
 impl HeldDirectory {
     /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
     /// mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
@@ -210,7 +214,7 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// The error of the descriptor's metadata read, and `ENOTDIR` for a descriptor of no directory.
-    pub(crate) fn of(pinned: File) -> io::Result<Self> {
+    pub(super) fn of(pinned: File) -> io::Result<Self> {
         match pinned.metadata()?.is_dir() {
             true => Ok(Self(pinned)),
             false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
@@ -236,7 +240,17 @@ impl HeldDirectory {
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under
     /// `/proc/thread-self/fd` and holds the descriptor at the same number.
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
-        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+        Path::new(ANCHOR).join(self.0.as_raw_fd().to_string())
+    }
+
+    /// Whether `path` has exactly the form [`anchored`](Self::anchored) gives: the entry of one descriptor of
+    /// the calling thread, [`ANCHOR`] with one name of decimal digits behind it. The kernel leads such an
+    /// entry to the descriptor's own directory, and no user's link or directory stands on the way.
+    pub(crate) fn anchors(path: &Path) -> bool {
+        let number = path.strip_prefix(ANCHOR).ok().and_then(Path::to_str);
+        number.is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+        })
     }
 
     /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.

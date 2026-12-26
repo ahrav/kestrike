@@ -478,7 +478,7 @@ pub use binder::{
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, Walked};
+pub(crate) use binder::{Trusted, VFIO, Walked, walked_state_dir, walked_state_dir_outside_proc};
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};

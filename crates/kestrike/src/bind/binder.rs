@@ -16,6 +16,17 @@
 //! when a given other owner's record names one of the devices, before it
 //! restores anything.
 //!
+//! THE JUDGED PARENTS: the state-directory rule ([`private_state_dir`],
+//! [`prepare_state_dir`], `Trusted::walk`) is one walk from `/` down that
+//! opens each entry on the way to a state directory as one name in the
+//! directory it stands in, judges the entry on that descriptor before it
+//! steps through it, and hands its caller the directory it ends at, held.
+//! The object a caller opens in that directory is one whose parents the
+//! rule judged, whatever the path names by then. A caller that takes no
+//! descriptor from the walk and opens the path by name relies on the rule's
+//! outcome instead: only root and the expected owner can change a name on
+//! the way.
+//!
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
 //! it decoded under the owner lock, taken in the call that decoded them, and
@@ -418,11 +429,27 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// without the links the walk followed to it; and `state_dir` itself where
 /// `owner` is the overflow user ID or that ID cannot be read.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
+    walked_state_dir(state_dir, owner).map(drop)
+}
+
+/// The rule's walk of `state_dir` for `owner`, [`Trusted::walk`]: the directory the walk ends at, held,
+/// with its link-free path, and for a refusal the path [`private_state_dir`] returns.
+pub(crate) fn walked_state_dir(state_dir: &Path, owner: u32) -> Result<Walked, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    match trusted.walk(state_dir) {
-        Ok(_) => Ok(()),
-        Err(refused) => Err(refused.path),
-    }
+    let walked = trusted.walk(state_dir);
+    walked.map_err(|refused| refused.path)
+}
+
+/// [`walked_state_dir`] through [`Trusted::walk_outside_proc`], which also refuses, by its path, the path
+/// as given and each entry the walk reads at or below `/proc` or a mount point in `proc_mounts`.
+pub(crate) fn walked_state_dir_outside_proc(
+    state_dir: &Path,
+    owner: u32,
+    proc_mounts: &[PathBuf],
+) -> Result<Walked, PathBuf> {
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    let walked = trusted.walk_outside_proc(state_dir, proc_mounts);
+    walked.map_err(|refused| refused.path)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -478,7 +505,8 @@ impl Trusted {
     /// cannot be read, a link past the kernel's count, and a working
     /// directory whose path cannot be read or leads to another directory.
     pub(crate) fn walk(self, path: &Path) -> Result<Walked, Untrusted> {
-        self.walked(path, None, false).map_err(Untrusted::from)
+        let walked = self.walked(path, None, false);
+        walked.map_err(Untrusted::of_standing)
     }
 
     /// [`walk`](Self::walk), refusing as `Proc` the path as given, and each
@@ -492,7 +520,7 @@ impl Trusted {
         proc_mounts: &[PathBuf],
     ) -> Result<Walked, Untrusted> {
         let walked = self.walked(path, Some(proc_mounts), false);
-        walked.map_err(Untrusted::from)
+        walked.map_err(Untrusted::of_standing)
     }
 
     /// The walk of `path` that [`walk`](Self::walk), [`walk_outside_proc`](Self::walk_outside_proc) and
@@ -516,7 +544,7 @@ impl Trusted {
         if path.as_os_str().is_empty() {
             return Err(refused(PathFault::Unresolved));
         }
-        Walk::from_root(self, proc_mounts, makes)?.ended(path)
+        Walk::from_root(self, proc_mounts)?.ended(path, makes)
     }
 
     /// Judges an entry a walk reached at `level` by `kind` and `meta`, the readings of one descriptor that
@@ -606,18 +634,10 @@ impl Untrusted {
             fault,
         }
     }
-}
 
-impl From<Untrusted> for StateDirRefusal {
-    fn from(refused: Untrusted) -> Self {
-        Self::new(refused.path, StateDirFault::Untrusted(refused.fault))
-    }
-}
-
-impl From<StateDirRefusal> for Untrusted {
-    /// The refusal of a walk that makes no level, which stops at an entry it refuses alone. A level that
-    /// could not be made reads as one that could not be opened.
-    fn from(refusal: StateDirRefusal) -> Self {
+    /// The refusal of a walk that makes no level. Such a walk stops at an entry it refuses alone, and none
+    /// of its stops is a level it could not make; that one reads here as an entry it could not open.
+    fn of_standing(refusal: StateDirRefusal) -> Self {
         let fault = match refusal.fault {
             StateDirFault::Untrusted(fault) => fault,
             StateDirFault::Create(_) => PathFault::Unread,
@@ -626,6 +646,12 @@ impl From<StateDirRefusal> for Untrusted {
             path: refusal.path,
             fault,
         }
+    }
+}
+
+impl From<Untrusted> for StateDirRefusal {
+    fn from(refused: Untrusted) -> Self {
+        Self::new(refused.path, StateDirFault::Untrusted(refused.fault))
     }
 }
 
@@ -720,18 +746,24 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
 enum Step {
     Root,
     Up,
-    Name(OsString),
-    /// The end of a link's text: the steps a walk takes ahead of this one
-    /// are that link's.
-    LinkEnd,
+    /// One name. `made` where the walk makes the level it finds absent there: a level of the path
+    /// [`prepare_state_dir`] was given, and no level that a link's text or the working directory's path
+    /// names.
+    Name {
+        name: OsString,
+        made: bool,
+    },
 }
 
-/// Pushes the steps of `path` onto `pending`, its first step last.
-fn push_steps(pending: &mut Vec<Step>, path: &Path) {
+/// Pushes the steps of `path` onto `pending`, its first step last, each name with `made`.
+fn push_steps(pending: &mut Vec<Step>, path: &Path, made: bool) {
     let steps = path.components().rev().filter_map(|part| match part {
         Component::RootDir => Some(Step::Root),
         Component::ParentDir => Some(Step::Up),
-        Component::Normal(name) => Some(Step::Name(name.to_owned())),
+        Component::Normal(name) => Some(Step::Name {
+            name: name.to_owned(),
+            made,
+        }),
         Component::CurDir | Component::Prefix(_) => None,
     });
     pending.extend(steps);
@@ -757,17 +789,12 @@ struct Walk<'a> {
     /// The mount points of the `proc` file systems a walk of
     /// [`Trusted::walk_outside_proc`] refuses by path.
     proc_mounts: Option<&'a [PathBuf]>,
-    /// Whether the walk makes a level of the path it finds absent, as the
-    /// walk of [`prepare_state_dir`] does.
-    makes: bool,
     /// The judged directory the walk stands in.
     standing: HeldDirectory,
     /// The path the walk took from `/` to `standing`, which names no link.
     place: PathBuf,
     pending: Vec<Step>,
     links: u32,
-    /// How many links' texts the pending steps stand inside.
-    linked: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -775,17 +802,14 @@ impl<'a> Walk<'a> {
     fn from_root(
         trusted: Trusted,
         proc_mounts: Option<&'a [PathBuf]>,
-        makes: bool,
     ) -> Result<Self, StateDirRefusal> {
         Ok(Self {
             trusted,
             proc_mounts,
-            makes,
             standing: Self::root(trusted, proc_mounts)?,
             place: PathBuf::from("/"),
             pending: Vec::new(),
             links: 0,
-            linked: 0,
         })
     }
 
@@ -802,26 +826,26 @@ impl<'a> Walk<'a> {
         HeldDirectory::of(pinned).map_err(|_| refused(PathFault::Unread))
     }
 
-    /// Walks `path` and returns the directory the walk ends in.
-    fn ended(mut self, path: &Path) -> Result<Walked, StateDirRefusal> {
+    /// Walks `path` and returns the directory the walk ends in. Under `makes` the walk makes each level of
+    /// `path` it finds absent.
+    fn ended(mut self, path: &Path, makes: bool) -> Result<Walked, StateDirRefusal> {
         if path.is_relative() {
             // The working directory is held first, and the walk of its path must end at it: a path that
             // leads to another directory by then names another chain than the one `path` goes on from.
             let unresolved = || Untrusted::at(path, PathFault::Unresolved);
-            let here = HeldDirectory::open(Path::new(".")).map_err(|_| unresolved())?;
+            let here = opened_path(Path::new("."), libc::O_PATH | libc::O_DIRECTORY, 0);
+            let here = here.and_then(HeldDirectory::of).map_err(|_| unresolved())?;
             let named = std::env::current_dir().map_err(|_| unresolved())?;
             if !named.is_absolute() {
                 return Err(unresolved().into());
             }
-            let makes = std::mem::replace(&mut self.makes, false);
-            self.take(&named)?;
-            self.makes = makes;
+            self.take(&named, false)?;
             let stands = self.standing.metadata();
             if !stands.and_then(|stands| here.is(&stands)).unwrap_or(false) {
                 return Err(unresolved().into());
             }
         }
-        self.take(path)?;
+        self.take(path, makes)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("walkEnd");
         Ok(Walked {
@@ -830,18 +854,19 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// Takes the steps of `path` from where the walk stands.
-    fn take(&mut self, path: &Path) -> Result<(), StateDirRefusal> {
-        push_steps(&mut self.pending, path);
+    /// Takes the steps of `path` from where the walk stands, each of its names with `made`.
+    fn take(&mut self, path: &Path, made: bool) -> Result<(), StateDirRefusal> {
+        push_steps(&mut self.pending, path, made);
         while let Some(step) = self.pending.pop() {
             match step {
+                // A walk that stands in `/` has judged it.
+                Step::Root if self.place.parent().is_none() => {}
                 Step::Root => {
                     self.standing = Self::root(self.trusted, self.proc_mounts)?;
                     self.place = PathBuf::from("/");
                 }
                 Step::Up => self.up()?,
-                Step::LinkEnd => self.linked -= 1,
-                Step::Name(name) => self.enter(name)?,
+                Step::Name { name, made } => self.enter(name, made)?,
             }
         }
         Ok(())
@@ -863,18 +888,15 @@ impl<'a> Walk<'a> {
     }
 
     /// Takes one name from where the walk stands: pins the entry, judges it, and then steps into a
-    /// directory or queues a link's text.
-    fn enter(&mut self, name: OsString) -> Result<(), StateDirRefusal> {
+    /// directory or queues a link's text. Under `made` it makes the entry where none stands.
+    fn enter(&mut self, name: OsString, made: bool) -> Result<(), StateDirRefusal> {
         let level = self.place.join(&name);
         let refused = |fault| Untrusted::at(&level, fault);
         if in_proc(self.proc_mounts, &level) {
             return Err(refused(PathFault::Proc).into());
         }
         let pinned = match self.standing.entry(&name, PIN, 0) {
-            // A level of the path itself is made; one that a link's text names is not.
-            Err(absent)
-                if absent.kind() == io::ErrorKind::NotFound && self.makes && self.linked == 0 =>
-            {
+            Err(absent) if made && absent.kind() == io::ErrorKind::NotFound => {
                 made_below(&self.standing, &name).map_err(|error| {
                     StateDirRefusal::new(level.clone(), StateDirFault::Create(error))
                 })?;
@@ -886,18 +908,17 @@ impl<'a> Walk<'a> {
         let kind = file_system_type(pinned.as_fd());
         let meta = self.trusted.judged(kind, pinned.metadata(), &level)?;
         if meta.file_type().is_symlink() {
+            // The kernel follows at most this many links in one resolution.
             self.links += 1;
-            let text = link_text(&pinned).ok();
-            let Some(text) = text.filter(|_| self.links <= LINKS_FOLLOWED) else {
+            if self.links > LINKS_FOLLOWED {
                 return Err(refused(PathFault::Unresolved).into());
-            };
-            self.pending.push(Step::LinkEnd);
-            push_steps(&mut self.pending, &text);
-            self.linked += 1;
+            }
+            let text = link_text(&pinned).map_err(|_| refused(PathFault::Unresolved))?;
+            push_steps(&mut self.pending, &text, false);
             return Ok(());
         }
         if !meta.is_dir() {
-            return Err(self.no_directory(level));
+            return Err(self.no_directory(level, made));
         }
         let entered = HeldDirectory::of(pinned);
         self.standing = entered.map_err(|_| refused(PathFault::Unread))?;
@@ -905,18 +926,18 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// The refusal of `level`, an admitted entry that is neither a directory nor a link. A walk that makes
-    /// the path's levels refuses as the making of a directory there does: `EEXIST` at the path's last
-    /// level, `ENOTDIR` at the level it would make next. Every other walk opens no directory at it.
-    fn no_directory(&self, level: PathBuf) -> StateDirRefusal {
+    /// The refusal of `level`, an admitted entry that is neither a directory nor a link. Where the walk
+    /// would have made `level`, it refuses as the making of a directory there does: `EEXIST` at the path's
+    /// last level, `ENOTDIR` at the level it would make next. Every other walk opens no directory at it.
+    fn no_directory(&self, level: PathBuf, made: bool) -> StateDirRefusal {
         let unmade = |level, errno| {
             let error = io::Error::from_raw_os_error(errno);
             StateDirRefusal::new(level, StateDirFault::Create(error))
         };
         match self.pending.last() {
-            None if self.makes => unmade(level, libc::EEXIST),
-            Some(Step::Name(next)) if self.makes && self.linked == 0 => {
-                unmade(level.join(next), libc::ENOTDIR)
+            None if made => unmade(level, libc::EEXIST),
+            Some(Step::Name { name, made: true }) if made => {
+                unmade(level.join(name), libc::ENOTDIR)
             }
             _ => Untrusted::at(&level, PathFault::Unread).into(),
         }
@@ -959,7 +980,8 @@ fn made_below(above: &HeldDirectory, name: &OsStr) -> io::Result<()> {
 /// For a failed path check, the message states the rule's owner, write-bit
 /// and file system type requirements for the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    let walked = Trusted::read(owner)?.walked(state_dir, None, true);
+    let makes = true;
+    let walked = Trusted::read(owner)?.walked(state_dir, None, makes);
     walked.map(drop).map_err(io::Error::from)
 }
 

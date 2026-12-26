@@ -7829,7 +7829,8 @@ fn the_rule_reads_the_calling_thread_s_user() {
 
 /// The one spelling the directory check does not walk as given is the entry of a descriptor of the calling
 /// thread, `/proc/thread-self/fd/<n>`: for it the check walks the lock's saved canonical path. Each neighbor of
-/// that form is walked as given and refused at `/proc`, though all but the last lead to the locked directory.
+/// that form is walked as given and refused at `/proc`, though all but the last two lead to the locked
+/// directory.
 #[test]
 fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk() {
     use std::os::fd::AsRawFd;
@@ -7853,6 +7854,7 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
         format!("/proc/thread-self/fd/{above}/{name}"),
         format!("/proc/thread-self/fd/{inner}/.."),
         format!("/proc/thread-self/fd/{held}x"),
+        "/proc/thread-self/fd".to_owned(),
     ];
     let reaches = |spelling: &String| {
         let reached = fs::metadata(spelling).map(|entry| (entry.dev(), entry.ino()));
@@ -7861,8 +7863,8 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
     };
     assert_eq!(
         spellings.each_ref().map(reaches),
-        [true, true, true, true, true, false],
-        "the premise: each spelling but the last leads to the locked directory"
+        [true, true, true, true, true, false, false],
+        "the premise: each spelling but the last two leads to the locked directory"
     );
     let mut lock = std::mem::replace(&mut setup.lock, OwnerLock::acquire(&setup.root).unwrap());
     let mut checked = Vec::new();
@@ -7875,10 +7877,18 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
     let refused = Err(AdmissionError::StateDirectory);
     assert_eq!(
         checked,
-        [Ok(owner), refused, refused, refused, refused, refused],
+        [
+            Ok(owner),
+            refused,
+            refused,
+            refused,
+            refused,
+            refused,
+            refused
+        ],
         "the check of a lock given by the entry of a descriptor of the calling thread, by the same entry \
          under /proc/self and under the process's id, with a further name behind the number, with `..` \
-         behind it, and with a letter in the number"
+         behind it, with a letter in the number, and with no number"
     );
 }
 

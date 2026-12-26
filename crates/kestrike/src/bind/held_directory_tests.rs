@@ -1041,3 +1041,29 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
         "(the entry, a write open, a data open of the entry, each reader's answer)"
     );
 }
+
+/// `link_text` reads the text of the link its descriptor pins, whatever link stands at the name by then, and
+/// refuses a descriptor that holds no link.
+#[test]
+fn a_link_s_text_is_read_from_the_descriptor_that_pins_the_link() {
+    use super::held_directory::link_text;
+    let dir = scratch("link-text");
+    std::os::unix::fs::symlink("some/where", dir.join("link")).unwrap();
+    fs::create_dir(dir.join("below")).unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let pin = |name: &str| {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        held.entry(OsStr::new(name), flags, 0).unwrap()
+    };
+    let link = pin("link");
+    fs::remove_file(dir.join("link")).unwrap();
+    std::os::unix::fs::symlink("another/place", dir.join("link")).unwrap();
+    let read = link_text(&link).map_err(|error| error.kind());
+    let no_link = link_text(&pin("below")).is_err();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (read, no_link),
+        (Ok(std::path::PathBuf::from("some/where")), true),
+        "(the text of the pinned link behind another link put at its name, a directory's descriptor refused)"
+    );
+}

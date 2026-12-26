@@ -28,7 +28,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, Misplaced, Trusted, named_volatile, overflow_uid, reopened_regular};
+use crate::bind::{
+    Mappings, Misplaced, named_volatile, overflow_uid, reopened_regular, walked_state_dir,
+};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -99,11 +101,9 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
-    let above = match Trusted::read(user).map(|trusted| trusted.walk(above)) {
-        Ok(Ok(walked)) => walked.directory,
-        Ok(Err(refused)) => return Err(FileError::Above(refused.path)),
-        Err(_) => return Err(FileError::Above(above.to_owned())),
-    };
+    let above = walked_state_dir(above, user)
+        .map_err(FileError::Above)?
+        .directory;
     // A path that ends in `..` names a directory and no regular file.
     let name = path.file_name().ok_or(FileError::Kind)?;
     // An `O_PATH` open holds the name's entry and runs no open of it, a device's driver least of all; on a
@@ -113,15 +113,15 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .map_err(|_| FileError::Open)?;
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
+    if kind.is_symlink() {
+        return Err(FileError::Link);
+    }
     // A path that goes on behind its last name, as `file/` and `file/.` do, asks for a directory there.
     if !path.as_os_str().as_bytes().ends_with(name.as_bytes()) {
         return Err(match kind.is_dir() {
             true => FileError::Kind,
             false => FileError::Open,
         });
-    }
-    if kind.is_symlink() {
-        return Err(FileError::Link);
     }
     if !kind.is_file() {
         return Err(FileError::Kind);

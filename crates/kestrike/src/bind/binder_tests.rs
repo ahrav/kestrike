@@ -3771,19 +3771,15 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// The rule's walk of `state` for `owner` through [`Trusted::walk`](super::binder::Trusted::walk): the path of
-/// the entry it refuses, and `state` itself where the overflow user ID cannot be read.
+/// The rule's walk of `state` for `owner` through `walked_state_dir`: the path of the entry it refuses, and
+/// `state` itself where the overflow user ID cannot be read.
 fn walked(state: &Path, owner: u32) -> Result<(), std::path::PathBuf> {
-    let trusted = super::binder::Trusted::read(owner).map_err(|_| state.to_owned())?;
-    let walked = trusted.walk(state);
-    walked.map(drop).map_err(|refused| refused.path)
+    super::binder::walked_state_dir(state, owner).map(drop)
 }
 
-/// [`walked`] through `Trusted::walk_outside_proc`, with a mount table that names no `proc` mount.
+/// [`walked`] through `walked_state_dir_outside_proc`, with a mount table that names no `proc` mount.
 fn walked_outside_proc(state: &Path, owner: u32) -> Result<(), std::path::PathBuf> {
-    let trusted = super::binder::Trusted::read(owner).map_err(|_| state.to_owned())?;
-    let walked = trusted.walk_outside_proc(state, &[]);
-    walked.map(drop).map_err(|refused| refused.path)
+    super::binder::walked_state_dir_outside_proc(state, owner, &[]).map(drop)
 }
 
 pub(super) fn private_base() -> std::path::PathBuf {
@@ -8315,5 +8311,163 @@ fn the_rule_refuses_a_caller_whose_user_reads_as_the_overflow_user_id() {
         judged(caller),
         (Err(slash.to_owned()), Err(io::ErrorKind::PermissionDenied)),
         "(private_state_dir, prepare_state_dir) of root's / for a caller whose user is the overflow user ID"
+    );
+}
+
+/// A relative path is walked from the working directory, whose own path the walk takes from `/` and judges.
+/// On a thread with a working directory of its own: the walk of `state` ends at the working directory's
+/// `state`, a preparation makes its levels in the working directory, and with the working directory open to
+/// others the rule refuses `state` at the working directory. A walk that took a relative path from `/`, or
+/// judged nothing above it, would give none of the three.
+#[test]
+fn a_relative_path_is_walked_from_the_working_directory() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let scratch = private_scratch("relative");
+    let base = scratch.path().join("base");
+    let state = base.join("state");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state)
+        .unwrap();
+    let owner = euid();
+    let seen = std::sync::Mutex::new(None);
+    super::fixture::in_own_working_directory(|| {
+        std::env::set_current_dir(&base).unwrap();
+        let relative = Path::new("state");
+        let walked = super::binder::walked_state_dir(relative, owner).map(|walked| walked.path);
+        let made = prepare_state_dir(Path::new("made/deeper"), owner).map_err(|error| error.kind());
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o777)).unwrap();
+        let shared = private_state_dir(relative, owner);
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        *seen.lock().unwrap() = Some((walked, made, shared));
+    });
+    assert_eq!(
+        (
+            seen.into_inner().unwrap(),
+            base.join("made/deeper").is_dir()
+        ),
+        (Some((Ok(state), Ok(()), Err(base.clone()))), true),
+        "((the walk's path of `state`, the preparation of `made/deeper`, the rule over `state` with the \
+         working directory open to others), the prepared directory stands in the working directory)"
+    );
+}
+
+/// A `..` behind a link steps to the parent of the directory the link leads to, as the kernel's resolution
+/// does, and not to the directory that holds the link: the walk of `a/link/../state`, with `a/link` leading
+/// to `t/deep`, ends at `t/state`, and the rule judges `t`, which the path's text does not name.
+#[test]
+fn a_step_up_behind_a_link_leaves_the_directory_the_link_leads_to() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let scratch = private_scratch("up");
+    let root = scratch.path();
+    for made in ["a/state", "t/deep", "t/state"] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(root.join(made))
+            .unwrap();
+    }
+    symlink(root.join("t/deep"), root.join("a/link")).unwrap();
+    let owner = euid();
+    let spelled = root.join("a/link/../state");
+    let walked = super::binder::walked_state_dir(&spelled, owner).map(|walked| walked.path);
+    fs::set_permissions(root.join("t"), fs::Permissions::from_mode(0o777)).unwrap();
+    let shared = private_state_dir(&spelled, owner);
+    fs::set_permissions(root.join("t"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (fs::canonicalize(&spelled).ok(), walked, shared),
+        (
+            Some(root.join("t/state")),
+            Ok(root.join("t/state")),
+            Err(root.join("t"))
+        ),
+        "(the kernel's resolution of the path, the walk's path, the rule with the link's parent open to \
+         others)"
+    );
+}
+
+/// A preparation makes the levels of the path it was given, in the directory the walk stands in, and makes no
+/// level that a link's text names: through a link that leads to no entry it refuses that entry as unread and
+/// leaves it absent, and behind a link to a directory it makes the path's next level in that directory.
+#[test]
+fn a_preparation_makes_the_path_s_own_levels_and_none_that_a_link_s_text_names() {
+    use super::binder::{PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("linked-levels");
+    let root = scratch.path();
+    let owner = euid();
+    symlink(root.join("absent"), root.join("dangling")).unwrap();
+    let error = prepare_state_dir(&root.join("dangling/run"), owner).unwrap_err();
+    let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+    let unread = matches!(refusal.fault(), StateDirFault::Untrusted(PathFault::Unread));
+    let absent = fs::symlink_metadata(root.join("absent")).map(drop);
+    assert_eq!(
+        (
+            error.kind(),
+            refusal.path(),
+            unread,
+            absent.map_err(|error| error.kind())
+        ),
+        (
+            io::ErrorKind::PermissionDenied,
+            root.join("absent").as_path(),
+            true,
+            Err(io::ErrorKind::NotFound)
+        ),
+        "(the preparation through a link that leads to no entry, the entry it names, as unread, the link's \
+         target behind it)"
+    );
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.join("target"))
+        .unwrap();
+    symlink(root.join("target"), root.join("good")).unwrap();
+    let made = prepare_state_dir(&root.join("good/new"), owner).map_err(|error| error.kind());
+    assert_eq!(
+        (made, root.join("target/new").is_dir()),
+        (Ok(()), true),
+        "(the preparation of a level behind a link to a directory, the level standing in that directory)"
+    );
+}
+
+/// The walk follows 40 links in one resolution, the kernel's own count, and refuses the 41st at that link. The
+/// link leads to its own directory, so every one of them is the walk's to count and the walk stands where it
+/// stood.
+#[test]
+fn the_walk_follows_as_many_links_as_the_kernel_and_refuses_the_next() {
+    use super::binder::PathFault;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("links");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    symlink(".", base.join("l")).unwrap();
+    let through = |links: usize| {
+        let mut spelled = base.clone();
+        spelled.extend(std::iter::repeat_n("l", links));
+        spelled
+    };
+    let kernel = |links: usize| {
+        fs::metadata(through(links))
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    assert_eq!(
+        (kernel(40), kernel(41)),
+        (Ok(()), Err(Some(libc::ELOOP))),
+        "the premise: the kernel follows 40 links in one resolution and refuses the 41st"
+    );
+    let trusted = super::binder::Trusted::read(euid()).unwrap();
+    let walked = |links: usize| match trusted.walk(&through(links)) {
+        Ok(walked) => Ok(walked.path),
+        Err(refused) => Err((refused.path, refused.fault)),
+    };
+    assert_eq!(
+        (walked(40), walked(41)),
+        (
+            Ok(base.clone()),
+            Err((base.join("l"), PathFault::Unresolved))
+        ),
+        "(the walk through 40 links, the walk through 41)"
     );
 }

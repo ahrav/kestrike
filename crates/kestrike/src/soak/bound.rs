@@ -9,7 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted, authority_directory, shell_word,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory, shell_word,
+    walked_state_dir_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -1243,14 +1244,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         .proc_mounts()
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
     let walked =
-        Trusted::read(owner)
-            .map_err(|_| state.to_owned())
-            .and_then(
-                |trusted| match trusted.walk_outside_proc(state, &proc_mounts) {
-                    Ok(walked) => Ok(walked.path),
-                    Err(refused) => Err(refused.path),
-                },
-            );
+        walked_state_dir_outside_proc(state, owner, &proc_mounts).map(|walked| walked.path);
     let state = walked.map_err(|component| {
         if component.starts_with("/proc") {
             return format!(

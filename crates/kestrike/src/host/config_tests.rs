@@ -841,6 +841,17 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&link), refused(FileError::Link));
     assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
+    // A path that goes on behind the file's name asks for a directory there, and one behind a link's name
+    // names the link: neither loads the file.
+    for past in ["/", "/."] {
+        let spelled = |path: &Path| {
+            let mut spelled = path.as_os_str().to_owned();
+            spelled.push(past);
+            PathBuf::from(spelled)
+        };
+        assert_eq!(load(&spelled(&valid)), refused(FileError::Open), "{past}");
+        assert_eq!(load(&spelled(&link)), refused(FileError::Link), "{past}");
+    }
     let fifo = scratch.path("fifo.conf");
     let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let name = named(&fifo);

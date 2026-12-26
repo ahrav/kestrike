@@ -200,9 +200,10 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// The walk holds the directory it ends at, and the type, owner and mode judged are that descriptor's.
 /// [`volatile`] checks the walk's path, which names no link, against `/run` and `/var/run` by path prefix and
-/// directory identity. Behind the walk, the path's own last entry, read without following a link, must be the
-/// directory the walk ended at, by device and inode: a link there, and another directory put there behind the
-/// walk, are refused. That reading compares an identity and judges no owner or mode.
+/// directory identity. Behind the walk, the entry `state_dir` names, read as `lstat` reads it, must be the
+/// directory the walk ended at, by device and inode: a link the path ends at, and another directory put there
+/// behind the walk, are refused. A path that goes on behind a link's name, as `link/` does, names the link's
+/// directory and passes. That reading compares an identity and judges no owner or mode.
 ///
 /// # Errors
 ///
@@ -219,9 +220,8 @@ fn hold_name(record: &LocalRecord) -> String {
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
     let refused = |_| AdmissionError::StateDirectory;
     let (owner, walked) = admitted_directory(state_dir)?;
-    let held = walked.directory.metadata().map_err(refused)?;
     let named = fs::symlink_metadata(state_dir).map_err(refused)?;
-    if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+    if !walked.directory.is(&named).map_err(refused)? {
         return Err(AdmissionError::StateDirectory);
     }
     durable_type(walked.directory.file_system_type())?;
@@ -268,15 +268,6 @@ pub(super) fn admitted_directory(state_dir: &Path) -> Result<(u32, Walked), Admi
     }
     durable(volatile(&walked.path))?;
     Ok((owner, walked))
-}
-
-/// Whether `path` is the entry of one descriptor of the calling thread, `/proc/thread-self/fd/<n>`. The kernel
-/// leads that entry to the descriptor's own directory, and no user's link or directory stands on the way.
-fn descriptor_entry(path: &Path) -> bool {
-    let number = path.strip_prefix("/proc/thread-self/fd").ok();
-    number.and_then(Path::to_str).is_some_and(|number| {
-        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
-    })
 }
 
 /// The directories whose contents a reboot discards.
@@ -589,11 +580,13 @@ impl OwnerLock {
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type from the held descriptor, walks the path the lock was given by
     /// ([`named`](Self::named)), links as written, and requires the walk to end at the directory the lock
-    /// holds, by device and inode: the walk holds the directory it ends at, so the owner and mode it judged
-    /// there are the held directory's, and the check reads nothing by name between its walk and that
-    /// comparison. A lock given through the entry of a descriptor of the calling thread
-    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchored`] gives) was given by no path of the
-    /// file system; for it the check walks the canonical path the acquisition saved. The locality and durability checks use the same file system type reading. A failed read
+    /// holds, by device and inode. The walk holds the directory it ends at, so the owner and mode it judged
+    /// there are the held directory's, and the comparison is of that descriptor with the lock's: it resolves
+    /// no name. A lock given through the entry of a descriptor of the calling thread
+    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchored`] gives, which
+    /// [`HeldDirectory::anchors`] tells) was given by no path of the file system; for it the check walks the
+    /// canonical path the acquisition saved. The locality and durability checks use the same file system
+    /// type reading. A failed read
     /// or a type that `local_fs::local` rejects yields `StateDirectory` before the durability check. These
     /// checks establish the directory and path conditions only at the time of the reads. The lock's record
     /// reads, writes and removals that follow the check resolve their names in the held directory, whatever
@@ -615,15 +608,14 @@ impl OwnerLock {
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
-        let spelled = match descriptor_entry(self.named()) {
+        let spelled = match HeldDirectory::anchors(self.named()) {
             true => self.state_dir(),
             false => self.named(),
         };
         let (owner, walked) = admitted_directory(spelled)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
-        let reached = walked.directory.metadata().map_err(refused)?;
-        if (reached.dev(), reached.ino()) != (held.dev(), held.ino()) {
+        if !walked.directory.is(&held).map_err(refused)? {
             return Err(AdmissionError::StateDirectory);
         }
         durable_type(Ok(kind))?;
