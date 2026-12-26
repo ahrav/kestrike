@@ -5199,6 +5199,8 @@
             "net::takeover_history_tests::fleet::driven::a_tenure_whose_report_shows_a_foreign_holder_withdraws_and_requests_a_flip",
             "net::takeover_history_tests::fleet::driven::a_workload_step_whose_hold_removes_no_entry_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet",
+            "net::takeover_history_tests::fleet::driven::a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_attach_ended",
+            "net::takeover_history_tests::fleet::driven::a_withdrawn_exit_is_the_fence_s_where_its_turn_met_the_owner_s_attach_ended",
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_reads_rule",

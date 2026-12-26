@@ -4777,7 +4777,7 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
                     .copied(),
                 closed: (tenure.g, tenure.a),
                 roll_due: false,
-                fenced: false,
+                fenced: None,
             },
         ));
     });
@@ -4947,7 +4947,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: Some(0),
         closed,
         roll_due: false,
-        fenced: false,
+        fenced: None,
     };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
@@ -5020,28 +5020,57 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         report.credit()
     };
     assert_eq!(held(true, &holder, own(earlier)), Verdict::Pass);
-    let fenced = |exit: &crate::host::Exit| {
+    let boot = host_loss.shards[0].recoveries[0].tenure;
+    let (_, versions) = &host_loss.evidence.histories[0];
+    let named = versions
+        .iter()
+        .find(|version| (version.generation.get(), u64::from(version.attempts) * 2) == own(boot))
+        .expect("a version that names the boot tenure");
+    let mut volumes = host_loss.evidence.volume_histories.iter();
+    let (_, history) = volumes
+        .find(|(volume, _)| *volume == named.active)
+        .expect("the history of the shard's volume record");
+    let ended = |(_, record): &&(u64, VolumeRecord)| {
+        let entry = record.latest_entry(named.owner);
+        entry.is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    };
+    let look = history.iter().find(ended);
+    let look = look.expect("the fence's end of the owner's attach").0;
+    let attached = history.iter().find(|version| !ended(version));
+    let attached = attached.expect("the owner's live attach").0;
+    let left = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
+    let fenced = |exit: &crate::host::Exit, look: Option<u64>, named: (u64, u64)| {
         let mut report = host_loss.clone();
         let records = super::ExitRecords {
-            fenced: true,
-            ..seen(own(earlier), false, own(earlier))
+            fenced: look,
+            ..seen(named, false, own(boot))
         };
-        report
-            .duties
-            .exits
-            .push((1, earlier, exit.clone(), records));
+        report.duties.exits.push((1, boot, exit.clone(), records));
         report.credit()
     };
     assert_eq!(
-        fenced(&holder),
+        fenced(&holder, Some(look), own(boot)),
         Verdict::Pass,
         "a fenced tenure's recorded-holder exit"
     );
     assert_eq!(
-        fenced(&unwound).rule(),
-        Some(hosts::DUTY_EXIT),
-        "a fenced tenure's unwind"
+        fenced(&left, Some(look), own(boot)),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal"
     );
+    for (exit, look, named) in [
+        (&unwound, Some(look), own(boot)),
+        (&holder, Some(attached), own(boot)),
+        (&left, Some(attached), own(boot)),
+        (&holder, None, own(boot)),
+        (&holder, Some(look), later),
+    ] {
+        assert_eq!(
+            fenced(exit, look, named).rule(),
+            Some(hosts::DUTY_EXIT),
+            "{exit:?} {look:?} {named:?}"
+        );
+    }
     assert_eq!(
         held(false, &holder, own(earlier)).rule(),
         Some(hosts::DUTY_EXIT)
@@ -5058,7 +5087,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: None,
         closed: later,
         roll_due: false,
-        fenced: false,
+        fenced: None,
     };
     unnamed.duties.exits.push((1, earlier, deposed, records));
     assert_eq!(
@@ -5255,7 +5284,7 @@ fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
             version: None,
             closed,
             roll_due: false,
-            fenced: false,
+            fenced: None,
         };
         let holder = Exit::Rerun(Rerun::RecordedHolder);
         let mut report = host_loss.clone();
@@ -7596,7 +7625,7 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         version: Some(stored[met]),
         closed: (4, 2),
         roll_due: true,
-        fenced: false,
+        fenced: None,
     };
     let planned = Exit::Rerun(Rerun::Planned);
     assert_eq!(

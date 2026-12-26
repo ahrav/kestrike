@@ -1063,7 +1063,7 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
                 let at_exit = stored(&fleet.fleet);
                 if seen {
                     serving.exit_seen = Some(serving.records_seen());
-                    assert_eq!(serving.exit_seen.map(|(_, other, _)| other), Some(false));
+                    assert_eq!(serving.exit_seen.map(|(_, other, ..)| other), Some(false));
                 }
                 fleet.record_later_attempt(2);
                 assert!(stored(&fleet.fleet) > at_exit, "a write behind the exit");
@@ -1099,6 +1099,64 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
         },
     );
     assert_eq!(deposed, None);
+}
+
+fn exit_judged(exit: crate::host::Exit, ended_first: bool, moved: bool) -> Option<&'static str> {
+    driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            if ended_first {
+                fleet.fleet.end_owner_entry(2);
+            }
+            serving.duty_exit = Some(exit);
+            serving.exit_seen = Some(serving.records_seen());
+            if !ended_first {
+                fleet.fleet.end_owner_entry(2);
+            }
+            if moved {
+                fleet.record_later_attempt(2);
+            }
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+        },
+    )
+}
+
+#[test]
+fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_attach_ended() {
+    let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
+    assert_eq!(exit_judged(holder.clone(), true, false), None);
+    assert_eq!(
+        exit_judged(holder.clone(), false, false),
+        Some(hosts::DUTY_EXIT),
+        "an end of the attach behind the exit's turn"
+    );
+    assert_eq!(
+        exit_judged(holder, true, true),
+        None,
+        "a later attempt ahead of the close"
+    );
+}
+
+#[test]
+fn a_withdrawn_exit_is_the_fence_s_where_its_turn_met_the_owner_s_attach_ended() {
+    use crate::host::{Exit, Rerun};
+    let withdrawn = || Exit::Rerun(Rerun::Withdrawn);
+    assert_eq!(exit_judged(withdrawn(), true, false), None);
+    assert_eq!(
+        exit_judged(withdrawn(), false, false),
+        Some(hosts::DUTY_EXIT),
+        "an end of the attach behind the exit's turn"
+    );
+    assert_eq!(
+        exit_judged(Exit::Rerun(Rerun::Unwound), true, false),
+        Some(hosts::DUTY_EXIT),
+        "an exit the fence does not cause"
+    );
 }
 
 /// A tenure's serving duties are built as a deployed owner's are, under a capture policy, and the duties of a cell
