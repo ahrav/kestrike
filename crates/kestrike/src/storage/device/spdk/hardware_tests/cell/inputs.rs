@@ -138,7 +138,9 @@ a shape those checks refuse (a table_depth below 8, or above the 192 commands th
 I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
 command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+charge that leaves under one hundredth of the 2^28 bytes of a tenure's attach budget (Envelope, with the
+charge, the bytes the check admits, the budget and the units of the checkpoint that a warm attach is charged
+over). A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
 of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
@@ -146,8 +148,12 @@ charge computes for the plan at the workload's population over the heap arena an
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
-Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
+Where the shape has a warm guard the input check charges the warm attach of the restart: the attach behind a
+clean stop whose checkpoint holds one unit and one more for each 41 keys of the plan, rounded up, the units a
+clean stop writes for that many objects of one extent each. The check runs once more behind the bind, on the
+plan sized for the tape, whose keys hold the tape's new keys, and a refusal there ends the run ahead of its
+first open with exit 1 and its cut. The clean stop charges the checkpoint it wrote, by the function the input
+check charges with, ahead of the restart, against the attach budget of
 2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
@@ -202,7 +208,7 @@ directory's owner lock holds one user of the device from the line's read through
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after
 another and none that overlap. A tenure on another host revokes nothing here, and a medium and line rolled back
 together, or a line restored from a copy, lie outside the claim. Read behind the bind: the keys the tape adds, at the
-plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
+plan's sizing, the sized plan's dry charge and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a
 grant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for
 its writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live

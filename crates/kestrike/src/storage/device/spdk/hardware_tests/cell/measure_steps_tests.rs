@@ -4933,6 +4933,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
+        "super::shape::dry_checked(&plan.shape, Arena::Cell).map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
@@ -4959,6 +4960,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     assert!(!unsized_plan.contains("&plan") && !unsized_plan.contains("plan."));
     for (call, count) in [
         ("workload.sized(", 1),
+        ("dry_checked(", 1),
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),

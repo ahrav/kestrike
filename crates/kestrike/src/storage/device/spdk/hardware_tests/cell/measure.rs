@@ -3020,6 +3020,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
+                super::shape::dry_checked(&plan.shape, Arena::Cell).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),

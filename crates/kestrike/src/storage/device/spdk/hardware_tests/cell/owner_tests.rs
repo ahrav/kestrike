@@ -10094,6 +10094,37 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     );
 }
 
+#[test]
+fn the_input_check_charges_a_shape_as_the_clean_stop_of_its_keys_does() {
+    use super::shape::{Arena, Dry, REFUSED, charged, held, stop_units};
+    let heap = || TestPlatform::heap(4096);
+    let shape = broad();
+    let layout = shape.admitted().unwrap();
+    let limits = super::device::limits().unwrap();
+    let rows = [
+        (Arena::Cell, shape.cell_arena(heap())),
+        (Arena::Stand, shape.arena(heap())),
+    ];
+    let charges = rows.map(|(arena, pools)| {
+        let (file, live) = attach_held(&pools);
+        let units = file.captured.named.units;
+        assert_eq!(Ok(units), stop_units(&shape), "{arena:?}");
+        assert!(units > 1, "{arena:?}: {file:?}");
+        let rig = Sim::new(&pools, shape.bytes);
+        let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
+        let stop = owner::enveloped(&rig, &dry, (&shape, layout), &file);
+        let stop = stop.unwrap().expect("a warm guard");
+        assert_eq!(charged(&shape, arena), Ok(stop), "{arena:?}");
+        assert_eq!(held(&shape, stop, arena), Ok(()), "{arena:?}");
+        let over = Err(format!("{REFUSED}: Envelope"));
+        assert_eq!(held(&shape, stop - 1, arena), over, "{arena:?}");
+        assert!(live <= stop, "{arena:?}: {live} {stop}");
+        stop
+    });
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    assert_eq!(charges[1] < charges[0], head_form, "{charges:?}");
+}
+
 fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let reference = Scratch::new();
     let mut rig = Sim::new(arena, broad().bytes);
@@ -10130,16 +10161,11 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     single.captured.named.units = 1;
     let mut rig = Sim::new(arena, broad().bytes);
     let one = charge_of(&mut rig, &single).unwrap();
-    let dry = super::shape::charged(&broad(), super::shape::Arena::Cell).unwrap();
-    assert!(one < charge && dry < charge, "{one} {dry} {charge}");
+    assert!(one < charge, "{one} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(arena, broad().bytes);
-    assert_eq!(
-        super::shape::held(&broad(), charge - 1, super::shape::Arena::Cell),
-        Ok(())
-    );
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
     let storages = Storages::default();
