@@ -722,7 +722,7 @@ pub(super) fn records(
             era: ERA,
             instance: Some(holder.instance),
         }],
-        shard: None,
+        shard: Some(shard),
     };
     (record, volume)
 }
