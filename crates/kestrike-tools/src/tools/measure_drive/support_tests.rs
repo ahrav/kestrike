@@ -325,8 +325,8 @@ pub(super) const CALLS: usize = 100_000;
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
 /// writes to a writer that moves no clock. [`Rig::flying_in`] and [`Rig::gets_in`] read those
-/// records against a span of a file's stamps, and refuse a rig whose clock a writer or a read of
-/// its counters moved.
+/// records against a span of a file's stamps, and refuse a rig whose clock a writer, a read of
+/// its counters or an offer moved.
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -352,6 +352,13 @@ pub(super) struct Rig {
     /// Each admitted call in the order of admission: its operation, its key and the count of
     /// requests the rig held admitted directly behind its admission, itself among them.
     pub(super) admissions: Vec<(Call, u64, usize)>,
+    /// The sample clock at each admitted call, in the order of admission: the rig's clock less
+    /// its origin as the call began, which is the reading a driver takes ahead of the call.
+    pub(super) called_us: Vec<u64>,
+    /// The microseconds one offer takes on the rig's clock, whatever the rig answers it.
+    pub(super) offer_us: u64,
+    /// The microseconds the driver's offers have added to the rig's clock.
+    offered_us: u64,
     /// The microseconds one read of the rig's counters takes on its clock.
     pub(super) bound_us: u64,
     /// Each read of the rig's counters: the phase and the bound the driver named, the rig's
@@ -412,12 +419,13 @@ impl Rig {
 
     /// Refuses to read the rig's records against a file's stamps where the two stand on two
     /// clocks: the records stand on the stand-in's clock, which is a run's sample clock only
-    /// where neither a [`Slow`] writer nor a read of the rig's counters moved the rig's clock.
+    /// where neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moved the
+    /// rig's clock.
     fn on_the_sample_clock(&self) {
-        let moved_us = self.written_us.get() + self.read_us;
+        let moved_us = self.written_us.get() + self.read_us + self.offered_us;
         assert_eq!(
             moved_us, 0,
-            "the rig's records stand on the stand-in's clock, which a writer or a read of the counters left {moved_us} us behind the sample clock"
+            "the rig's records stand on the stand-in's clock, which a writer, a read of the counters or an offer left {moved_us} us behind the sample clock"
         );
     }
 
@@ -464,14 +472,18 @@ impl Rig {
         );
     }
 
-    /// The rig's clock: the stand-in's behind the rig's origin, and what a [`Slow`] writer and
-    /// the reads of the rig's counters have added to it.
+    /// The rig's clock: the stand-in's behind the rig's origin, and what a [`Slow`] writer, the
+    /// reads of the rig's counters and the driver's offers have added to it.
     fn clock_us(&self) -> u64 {
-        ORIGIN_US + self.inner.now_us() + self.written_us.get() + self.read_us
+        let added_us = self.written_us.get() + self.read_us + self.offered_us;
+        ORIGIN_US + self.inner.now_us() + added_us
     }
 
     fn admitted(&mut self, token: u64, call: Call, key: u64) -> Admission {
         self.spend();
+        // The clock a driver reads ahead of this call; the offer's own time stands behind it.
+        let called_us = self.clock_us();
+        self.offered_us += self.offer_us;
         let now_us = self.inner.now_us();
         if self.busy_us.contains(&now_us) {
             self.busy.push((now_us, call, key));
@@ -487,11 +499,12 @@ impl Rig {
         // A token names one request among those the stand-in has yet to decide and those whose
         // decisions the rig holds back.
         let held = self.held.iter().any(|(_, one)| one.token == token);
-        let shared = self.named.insert(token, (named, self.clock_us()));
+        let shared = self.named.insert(token, (named, called_us));
         let shared = shared.is_some() || held;
         assert!(!shared, "two requests in flight share token {token}");
         let held = self.named.len() + self.held.len();
         self.admissions.push((call, key, held));
+        self.called_us.push(called_us - ORIGIN_US);
         Admission::Admitted
     }
 }

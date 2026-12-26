@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, content};
+use super::support_tests::{
+    CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, Sample, content,
+};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -299,6 +301,28 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
         let stamps = (fill.intended_us, fill.attempted_us, fill.start_us);
         let offered = (get.intended_us, decided_us, decided_us);
         assert_eq!(stamps, offered, "{}", fill.line);
+    }
+    // On a clock that each offer moves by a microsecond, the pass at the long turn's end still
+    // admits the three, and each GET holds the sample clock as its own call began, which the
+    // rig recorded: the three stand a microsecond apart, and none holds the pass's reading.
+    let mut costly = Rig::default();
+    (costly.long_us, costly.offer_us) = (long_us.clone(), 1);
+    let file = case.closes(&mut costly);
+    let admitted = costly
+        .gets
+        .iter()
+        .filter(|(at_us, _)| *at_us == long_us.end);
+    let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
+    let three = &case.steady[first..first + 3];
+    let keys: Vec<u64> = three.iter().map(|asked| asked.key).collect();
+    assert_eq!(admitted, keys);
+    let gets = &file.steady_gets()[first..first + 3];
+    let called = |row: &&Sample| costly.called_us[row.order as usize];
+    let called: Vec<u64> = gets.iter().map(called).collect();
+    assert_eq!(called, [called[0], called[0] + 1, called[0] + 2]);
+    for (row, called_us) in gets.iter().zip(called) {
+        let stamps = (row.attempted_us, row.start_us);
+        assert_eq!(stamps, (called_us, called_us), "{}", row.line);
     }
 }
 

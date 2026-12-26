@@ -77,6 +77,16 @@ fn control_the_rig_s_gets_are_not_read_in_a_span_of_a_file_whose_bounds_moved_th
     rig.gets_in(&(0..TURN_US));
 }
 
+/// An offer that takes time moves the sample clock past the stand-in's as well.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_turns_are_not_read_in_a_span_of_a_file_whose_offers_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.offer_us = 1;
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    rig.flying_in(&(0..TURN_US));
+}
+
 /// The file of a run that closed, less each line `dropped` takes.
 fn without(dropped: impl Fn(&str) -> bool) -> String {
     let file = Case::new().closes(&mut Rig::default());
