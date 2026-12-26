@@ -220,7 +220,7 @@ impl Source {
             .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
-            .map_err(|error| printable(&format!("{program}: {error}")))?;
+            .map_err(|error| unspawned(program, &error))?;
         if !running.start(&child) {
             stop(child, false, running);
             return Err(printable(&format!("`{}` was stopped", self.describe())));
@@ -529,6 +529,20 @@ fn oversize(limits: Limits) -> String {
         limits.max_bytes,
         bytes(limits.max_bytes)
     )
+}
+
+/// The message of a command whose `program` did not start. It says that a
+/// program was to start, since `campaign: No such file or directory` reads
+/// as a campaign that is missing. A `program` with no `/` is a name the
+/// spawn looks up in the directories of `PATH`, and the message says that
+/// too, so a reader knows that no path was tried as it stands.
+fn unspawned(program: &str, error: &std::io::Error) -> String {
+    let lookup = if program.contains('/') {
+        ""
+    } else {
+        ", a name looked up on PATH"
+    };
+    printable(&format!("cannot start `{program}`{lookup}: {error}"))
 }
 
 /// `text` trimmed, with each control character other than newline and tab
@@ -892,6 +906,30 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(!alive(&pid));
         std::fs::remove_file(pid).unwrap();
+    }
+
+    /// `campaign: No such file or directory` reads as a campaign that is
+    /// missing. The message of a program that did not start says that a
+    /// program was to start and, for a name with no `/`, that the name was
+    /// looked up on `PATH`.
+    #[test]
+    fn a_program_that_does_not_start_is_named_as_a_program_with_the_lookup_of_a_bare_name() {
+        for (program, message) in [
+            (
+                "campaign-monitor-no-such-program",
+                "cannot start `campaign-monitor-no-such-program`, a name looked up on PATH: \
+                 No such file or directory (os error 2)",
+            ),
+            (
+                "/nonexistent/campaign",
+                "cannot start `/nonexistent/campaign`: No such file or directory (os error 2)",
+            ),
+        ] {
+            let error = Source::local(program, "/state")
+                .fetch(Limits::default())
+                .unwrap_err();
+            assert_eq!(error, message);
+        }
     }
 
     #[test]
