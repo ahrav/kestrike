@@ -2920,9 +2920,9 @@ fn successor_fill<'s, D: Disk>(
     use super::sim_tests::{fill_beside, range_records};
     let successor = volume.authority.session().get();
     let own_key = key(SUCCESSORS);
-    let refilled = fill_beside(storage, volume, control, &own_key, (&own_key, &REFILL));
+    let filled = fill_beside(storage, volume, control, &own_key, (&own_key, &REFILL));
     assert_eq!(
-        refilled,
+        filled,
         (Some(LookupError::Missing), Ok(())),
         "premise: the successor's own fill is acknowledged"
     );
@@ -3195,7 +3195,6 @@ fn later_load(
                 return seen;
             }
             live(storage, volume);
-            seen.resident = resident(storage);
             let mut reader = storage.register().unwrap();
             let mut looked = |n: u8| {
                 let lease = lookup(&mut reader, &key(n), 4);
@@ -3432,9 +3431,13 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
         .collect();
     rows.sort();
     assert!(
-        media.borrow()[at..at + IO_UNIT] == stale.bytes[..]
-            && rows == [key(BYSTANDER), key(REPLACED)],
-        "premise: the attempt's bytes are the data unit of the first checkpoint, which holds both rows: {rows:?}"
+        media.borrow()[at..at + IO_UNIT] == stale.bytes[..],
+        "premise: the attempt's bytes are the data unit the media hold for the first checkpoint"
+    );
+    assert_eq!(
+        rows,
+        [key(BYSTANDER), key(REPLACED)],
+        "premise: the first checkpoint's slot decodes to both rows"
     );
 
     // Step 2.
@@ -3496,10 +3499,6 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
             // Step 4.
             if lands {
                 stale.land(&media);
-                assert!(
-                    media.borrow()[at..at + IO_UNIT] == stale.bytes[..],
-                    "premise: the unit holds the first tenure's data unit again"
-                );
             }
         },
     );

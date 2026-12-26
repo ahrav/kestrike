@@ -362,7 +362,7 @@ pub(crate) enum ScriptReason {
     Operation(CommandToken),
     /// The device's persistence profile qualifies the write's range, and the fault would land part of it or report success over changed media.
     Qualified(CommandToken),
-    /// The fault reports a status over a write's moved bytes that classifies as success for the command's length, which no fault is.
+    /// The fault moves every byte of the write and its status classifies as success for the command's length, which is the command's ordinary completion.
     Success(CommandToken),
 }
 
