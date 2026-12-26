@@ -1,8 +1,10 @@
 //! [`Gate`] admits planned restarts and transfers per `(host, shard)` and moves its zone between [`State`]s.
 //!
 //! - CAPS: every admission leaves the flight, its hosts and its transfers, within both caps of [`Bounds`], and
-//!   [`room`] refuses while the flight already stands above a cap. A reported exit the gate did not admit counts its
-//!   host in flight and counts as a transfer, since a report does not name an exit's kind.
+//!   [`room`] refuses while the flight already stands above a cap.
+//!   For each exit that [`in_progress`] returns and no row of the gate admitted, the gate counts the host in flight.
+//!   The gate charges each such exit as one transfer, whatever kind of exit the host runs.
+//!   For a moved exit, [`in_progress`] returns `None`, so the exit contributes zero hosts and zero transfers to the flight.
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
@@ -90,6 +92,10 @@
 //!   `HostMoved`, and an `Abandon` of an action that is no longer unverified. It refuses every other command
 //!   with [`Reason::Inventory`]. [`Gate::deliverable`] reads both bounds on the view it is given, so a view past
 //!   one that no tick read delivers nothing.
+//!   [`Gate::parted`] marks the wave of a record lapsed, and the next install clears the mark.
+//!   On a lapsed wave, [`Gate::start_head`] treats a repeat of the installed `Start` as a new command.
+//!   On a lapsed wave, [`Gate::start_head`] accepts a `Rollback` with the installed release and authorization as a copy.
+//!   A refused tick therefore answers the installed `Start` of a lapsed wave [`Reason::Inventory`].
 //! - COMPLETE: a wave's install fixes the wave's membership ([`Gate::members_of`]). A shard is a member when its
 //!   owner is a listed host of the wave's color. The install reads the owner from the tick's record of the shard,
 //!   or from the shard's baseline when the tick holds no record of the shard. A renewed authorization of the
@@ -483,7 +489,7 @@ pub enum Reason {
     HostCap,
     /// The flight holds as many transfers as the handoff cap, or more.
     HandoffCap,
-    /// The host's last admission is younger than the spacing bound.
+    /// The host's last admission or the gate's `seeded` timestamp falls within the spacing bound.
     Spacing,
     /// The release's canary, its first action in the zone or the retry that replaced it, lacks full evidence or was
     /// abandoned.
@@ -931,8 +937,7 @@ impl<'a> Observation<'a> {
     }
 }
 
-/// The hosts in flight and the transfers in flight: the gate's unreleased transfers and each reported exit the gate
-/// did not admit.
+/// `transfers` counts the gate's own transfers in flight and each exit in progress ([`in_progress`]) outside its rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flight {
     pub hosts: Vec<Host>,
@@ -1421,6 +1426,7 @@ pub struct Gate {
 /// a refusal; or the color's position in the release's order, for the install to go on from.
 /// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate keeps
 /// for that release id and wave color, [`Gate::start_head`] decides `Accepted`.
+/// On a lapsed wave [`Gate::start_head`] decides a copy of the installed `Start` as a new command: an install or a refusal.
 enum Head {
     Decided(Decision),
     Install(usize),
@@ -4302,7 +4308,7 @@ impl Gate {
     }
 
     /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
-    /// standing move of the host or of its transfer's target, an exit or a roll the host's report shows, another
+    /// standing move of the host or its transfer target, an exit in progress or an active roll in the host's report, another
     /// unreleased action on the host or on its transfer's target ([`Gate::busy`] holds the order of these), the
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
