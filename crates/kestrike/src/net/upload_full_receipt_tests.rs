@@ -121,7 +121,7 @@ fn reply(
 
 /// One tick and one poll at `now_us`: the kinds of the frames the poll staged.
 fn turn(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u64) -> Vec<Kind> {
-    core.tick(requests, now_us);
+    core.tick(requests, now_us, &0);
     let mut kinds = Vec::new();
     core.poll(requests, now_us, 8, |_, header| {
         kinds.push(header.kind);

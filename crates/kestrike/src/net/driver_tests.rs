@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod ended;
 mod full_volume;
 mod invalidates;
 mod occupied;

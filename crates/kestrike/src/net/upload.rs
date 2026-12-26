@@ -55,7 +55,7 @@ use crate::storage::{
     Buffer, CacheVersion, Crc32c, EngineBudget, SourceRange, source_frees, source_writable,
 };
 
-use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
+use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Header, Kind, Status};
@@ -65,6 +65,11 @@ use super::requests::RequestId;
 use super::serve::header;
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
+
+const PARKED: u8 = 1;
+const ARMED: u8 = 2;
+const REFUSED: u8 = 1;
+const SETTLED: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -219,6 +224,18 @@ impl Upload {
         }
     }
 
+    fn left(&self) -> Left {
+        Left {
+            peer: self.peer,
+            epoch: self.epoch,
+            wire: self.wire,
+            key: self.key,
+            serial: self.serial,
+            status: Status::Cancelled,
+            operation: Operation::Put,
+        }
+    }
+
     fn uncertain(&self) -> UploadOutcome {
         if self.handed {
             UploadOutcome::Unknown
@@ -360,7 +377,7 @@ impl<'a> SourceSlot<'a> {
 /// The client's uploads: their timers, due frames and source slots.
 ///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
-/// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets `parked` until a later release frees it.
+/// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets the `PARKED` bit of `pending` until a later release frees it.
 /// - `timers` holds, by table slot, the time `tick` next acts on each undecided upload, and no timer elsewhere.
 /// - `marked` names every upload with a control frame due, and `data` every upload that may hold a due fragment below its grant.
 pub struct UploadCore<'a> {
@@ -386,8 +403,8 @@ pub struct UploadCore<'a> {
     data_cursor: u32,
     /// Scratch for [`data`](Self::data): the table slots of the uploads that staged a fragment in its last pass.
     runnable: Box<[u16]>,
-    /// `parked` marks that some upload may retain slots pending release, because of device references or staged frames; `tick` retries the release until all such slots are reclaimed.
-    parked: bool,
+    /// The `PARKED` bit in `pending` signals that device references or staged frames may keep upload slots from being reclaimed. `tick` retries release until it reclaims those slots.
+    pending: u8,
     /// RESULT frames an upload accepted and decided on.
     #[cfg(test)]
     results: u64,
@@ -446,7 +463,7 @@ impl<'a> UploadCore<'a> {
             cursor: 0,
             data_cursor: 0,
             runnable: vec![0; table as usize].into_boxed_slice(),
-            parked: false,
+            pending: 0,
             #[cfg(test)]
             results: 0,
         })
@@ -638,7 +655,7 @@ impl<'a> UploadCore<'a> {
     ) -> Result<usize, SupplyRefused> {
         self.check_pair(requests);
         // Events free every slot no device reads once its upload no longer needs it, so only a parked slot can still be freed here.
-        if self.free.is_none() && self.parked {
+        if self.free.is_none() && self.pending & PARKED != 0 {
             self.reclaim(requests);
         }
         let Self { slots, free, .. } = self;
@@ -757,7 +774,7 @@ impl<'a> UploadCore<'a> {
             upload.decide(UploadOutcome::NotStarted);
         }
         self.timers.set(usize::from(slot), upload.timer());
-        self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+        self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
     }
 
     /// Lets `close` release an upload whose outcome is `Unknown`; false for any other outcome.
@@ -833,7 +850,8 @@ impl<'a> UploadCore<'a> {
     pub fn close(&mut self, requests: &mut ClientRequests<'_>, id: RequestId) -> bool {
         self.check_pair(requests);
         let decided = requests.upload_mut(id).is_some_and(|upload| {
-            self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+            self.pending |=
+                PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
             upload.known() && upload.first.is_none()
         });
         let released = decided && requests.release(id);
@@ -851,7 +869,7 @@ impl<'a> UploadCore<'a> {
                 parked |= Self::release(&mut self.slots, &mut self.free, upload);
             }
         }
-        self.parked = parked;
+        self.pending = self.pending & !PARKED | (PARKED * u8::from(parked));
     }
 
     /// The lowest due fragment of `upload` below its grant, with its slot, moving the cursor past fragments the receipt passed.
@@ -983,7 +1001,7 @@ impl<'a> UploadCore<'a> {
             // The frames this turn staged before the refusal still read the upload's slots, so their release waits for the next tick.
             upload.decide(upload.uncertain());
             self.timers.set(usize::from(slot), upload.timer());
-            self.parked |= upload.first.is_some();
+            self.pending |= PARKED * u8::from(upload.first.is_some());
             return false;
         }
         self.slots[at as usize].due = false;
@@ -1032,11 +1050,14 @@ impl<'a> UploadCore<'a> {
                     || header.allocation == upload.serial
             })
         else {
+            if matches!(header.kind, Kind::PutResult | Kind::PutError) {
+                requests.settle(session, header);
+            }
             return false;
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
-        let mut refused = false;
+        let mut after = u8::from(settled) * SETTLED;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
                 return false;
@@ -1118,7 +1139,7 @@ impl<'a> UploadCore<'a> {
                 Some(_) if phase != Phase::Begin && header.allocation == 0 => return false,
                 Some(status) => {
                     upload.decide(UploadOutcome::Failed(status));
-                    refused = status == Status::RequestPressure;
+                    after |= u8::from(status == Status::RequestPressure) * REFUSED;
                 }
                 None => return false,
             },
@@ -1135,20 +1156,38 @@ impl<'a> UploadCore<'a> {
             self.marked.set(id.slot());
         }
         if upload.first.is_some() {
-            self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+            self.pending |=
+                PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
         }
         self.mark_data(id.slot(), upload);
-        if refused {
-            requests.mark_refused(session.peer, header.request);
+        if after != 0 {
+            self.follow(requests, session, header, after);
         }
         true
     }
 
+    #[cold]
+    fn follow(
+        &mut self,
+        requests: &mut ClientRequests<'_>,
+        session: Admitted,
+        header: &Header,
+        after: u8,
+    ) {
+        if after & REFUSED != 0 {
+            requests.mark_refused(session.peer, header.request);
+            requests.refused(session.peer);
+        }
+        if after & SETTLED != 0 {
+            requests.settle(session, header);
+        }
+    }
+
     /// Decides each upload whose deadline or retries ran out, makes due each one whose retry timer fired, and frees the source slots each upload no longer needs.
     #[inline]
-    pub fn tick(&mut self, requests: &mut ClientRequests<'_>, now_us: u64) {
+    pub fn tick(&mut self, requests: &mut ClientRequests<'_>, now_us: u64, accepted: &u32) {
         self.check_pair(requests);
-        if self.timers.floor().is_none_or(|floor| now_us < floor) && !self.parked {
+        if self.timers.floor().is_none_or(|floor| now_us < floor) && self.pending == 0 {
             debug_assert!(
                 self.uploads(requests)
                     .all(|upload| upload.timer().is_none_or(|at| at > now_us)
@@ -1168,11 +1207,11 @@ impl<'a> UploadCore<'a> {
             );
             return;
         }
-        self.scan(requests, now_us);
+        self.scan(requests, now_us, accepted);
     }
 
     /// Acts on every upload whose timer is due, retries parked releases, and refolds the floor.
-    fn scan(&mut self, requests: &mut ClientRequests<'_>, now_us: u64) {
+    fn scan(&mut self, requests: &mut ClientRequests<'_>, now_us: u64, accepted: &u32) {
         let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
         let end = requests.table().high_water() as usize;
         let mut from = 0;
@@ -1185,12 +1224,14 @@ impl<'a> UploadCore<'a> {
                 self.timers.set(slot, None);
                 continue;
             };
+            let mut left = None;
             if now_us >= upload.deadline_us {
                 upload.decide(upload.uncertain());
             } else if upload.waits() && !upload.due && now_us >= upload.retry_us {
                 // `sends` counts the first send too, so the upload ends once it exceeds the resend budget.
                 if upload.sends > u64::from(attempts) {
                     upload.decide(upload.uncertain());
+                    left = upload.handed.then(|| upload.left());
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
@@ -1211,12 +1252,21 @@ impl<'a> UploadCore<'a> {
                 }
             }
             if !upload.undecided() {
-                self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+                self.pending |=
+                    PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
             }
             self.timers.set(slot, upload.timer());
+            if let Some(left) = left {
+                requests.leave(left);
+                self.pending |= ARMED;
+            }
         }
-        if self.parked {
+        if self.pending & PARKED != 0 {
             self.reclaim(requests);
+        }
+        if self.pending & ARMED != 0 && *accepted != 0 {
+            self.pending &= !ARMED;
+            requests.heard();
         }
         self.timers.fold(end);
     }
@@ -1235,11 +1285,12 @@ impl<'a> UploadCore<'a> {
     fn end(&mut self, slot: u16, upload: &mut Upload) {
         upload.decide(upload.uncertain());
         self.timers.set(usize::from(slot), upload.timer());
-        self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+        self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
     }
 
     pub fn end_session(&mut self, requests: &mut ClientRequests<'_>, epoch: u64) {
         self.check_pair(requests);
+        self.pending &= !ARMED;
         for at in 0..self.live.len() {
             let slot = self.live[at];
             if let Some((_, upload)) = requests

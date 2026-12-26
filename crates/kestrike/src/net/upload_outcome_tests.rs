@@ -254,7 +254,7 @@ fn with_upload(
 ) {
     with_admitted(|core, requests, id| {
         if reached == Reached::NotStarted {
-            core.tick(requests, 2 * DEADLINE_US);
+            core.tick(requests, 2 * DEADLINE_US, &0);
         } else {
             prepare(core, requests, id);
             let decision = match reached {

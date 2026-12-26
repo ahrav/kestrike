@@ -750,7 +750,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.receive_batch(now_us, report);
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
-        self.upload.tick(&mut self.requests, now_us);
+        self.upload
+            .tick(&mut self.requests, now_us, &report.accepted);
         self.bootstrap_tick(now_us);
         // A send sequence that ran out during the turn's sends deleted its session from the session table, so the session's requests end as a replaced session's do.
         if let Some(epoch) = self.send_batch(now_us, report) {

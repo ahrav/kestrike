@@ -131,7 +131,7 @@ fn run(begin: Begin, end: End) -> Result<Seen, String> {
 
     let after_us = match end {
         End::Deadline => {
-            core.tick(&mut requests, DEADLINE_US);
+            core.tick(&mut requests, DEADLINE_US, &0);
             DEADLINE_US + 1
         }
         End::Cancel => {

@@ -2,11 +2,14 @@
 
 use crate::storage::EngineBudget;
 
-use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure};
+use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
+use super::frame::{Header, Kind, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestCensus, RequestId, RequestPressure, RequestTable};
+use super::serve::header;
+use super::session::{Admitted, Caps};
 
 struct Record {
     operation: Operation,
@@ -431,5 +434,152 @@ fn a_taken_marked_wire_slot_clears_every_refusal_mark_of_its_peer_alone() {
         next(&mut requests, kept).2,
         70,
         "an unmarked slot taken by this peer and a marked slot taken by another left this peer's mark"
+    );
+}
+
+const SESSION: Admitted = Admitted {
+    peer: PeerId(0),
+    epoch: 3,
+    caps: Caps {
+        slots: 4,
+        window: 4,
+    },
+};
+
+fn left(peer: u16, wire: u64, operation: Operation) -> Left {
+    Left {
+        peer: PeerId(peer),
+        epoch: SESSION.epoch,
+        wire,
+        key: [7; 32],
+        serial: 0,
+        status: Status::Cancelled,
+        operation,
+    }
+}
+
+fn start(wire: u64) -> Header {
+    header(Kind::Start, wire, [7; 32])
+}
+
+#[test]
+fn a_wire_slot_keeps_the_identity_of_the_last_request_ended_on_it_and_a_frame_of_that_identity_alone_draws_its_cancel()
+ {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(4, 2, 4));
+    let (first, second) = (2 << 48 | 5, 2 << 48 | 9);
+    let get = left(0, first, Operation::Get);
+    requests.leave(get);
+    let other_peer = Admitted {
+        peer: PeerId(1),
+        ..SESSION
+    };
+    let other_session = Admitted {
+        epoch: 4,
+        ..SESSION
+    };
+    let other_key = header(Kind::Start, first, [8; 32]);
+    for (session, frame) in [
+        (other_peer, start(first)),
+        (other_session, start(first)),
+        (SESSION, other_key),
+        (SESSION, start(second)),
+        (SESSION, start(3 << 48 | 5)),
+    ] {
+        requests.answer(session, &frame);
+        assert!(!requests.left_due(), "{session:?} {:#x}", frame.request);
+    }
+    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &start(first));
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(get), None)
+    );
+
+    requests.answer(SESSION, &start(first));
+    let later = left(0, second, Operation::Get);
+    requests.leave(later);
+    assert!(
+        !requests.left_due(),
+        "a replaced identity's CANCEL is dropped"
+    );
+    requests.answer(SESSION, &start(first));
+    assert!(!requests.left_due(), "a frame of the replaced identity");
+    requests.answer(SESSION, &start(second));
+    requests.unsend_left(first);
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(later), None)
+    );
+    requests.unsend_left(second);
+    assert_eq!(
+        requests.take_left(),
+        Some(later),
+        "a CANCEL put back is due again"
+    );
+
+    for outside in [
+        left(0, 4 << 48 | 1, Operation::Get),
+        left(2, 1, Operation::Get),
+    ] {
+        requests.leave(outside);
+        requests.answer(SESSION, &start(outside.wire));
+        assert!(
+            !requests.left_due(),
+            "an identity outside the wire slots is not kept"
+        );
+    }
+    requests.answer(SESSION, &start(second));
+    requests.forget_left();
+    requests.answer(SESSION, &start(second));
+    assert_eq!(requests.take_left(), None, "a forgotten identity");
+}
+
+#[test]
+fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refused_put_of_its_peer()
+{
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(4, 2, 4));
+    let put = left(1, 1 << 48 | 6, Operation::Put);
+    requests.leave(put);
+    requests.answer(
+        Admitted {
+            peer: PeerId(1),
+            ..SESSION
+        },
+        &start(put.wire),
+    );
+    requests.refused(PeerId(0));
+    assert!(
+        !requests.left_due(),
+        "a START and another peer's refused PUT draw no PUT CANCEL"
+    );
+    requests.heard();
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(put), None)
+    );
+    requests.heard();
+    assert!(
+        !requests.left_due(),
+        "one PUT CANCEL for the datagrams the client accepts"
+    );
+    requests.refused(PeerId(1));
+    assert_eq!(requests.take_left(), Some(put));
+    let get = left(1, 1 << 48 | 8, Operation::Get);
+    requests.leave(get);
+    requests.refused(PeerId(1));
+    requests.heard();
+    assert!(!requests.left_due(), "a GET's identity took the wire slot");
+}
+
+#[test]
+fn the_namespace_charges_an_identity_of_64_bytes_for_each_wire_slot() {
+    let table = RequestTable::<Record>::new(8, 2, 4);
+    let wire_slot = size_of::<u16>() + 64;
+    let words = 5 * size_of::<u64>();
+    assert_eq!(
+        ClientNamespace::charge(&table),
+        Some(2 * (4 * wire_slot + words))
     );
 }
