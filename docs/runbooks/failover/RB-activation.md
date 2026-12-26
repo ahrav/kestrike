@@ -206,7 +206,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Step 11 | 954 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
-| Step 11's format sets | Step 11 | 1132 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
+| Step 11's format sets | Step 11 | 1116 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
 | Step 11's reconciler builds | Step 11 | 957 | the read of each zone's reconciler build and the set it declares |
 | Step 11's reconciler builds | Step 11 | 1023 | the read of the reconciler's running build, its executables and their sets |
