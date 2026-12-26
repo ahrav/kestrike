@@ -19,13 +19,18 @@
 //!   takeover or a restart ages out before it counts.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
-//! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost, with a flag.
-//!   A failed volume listing carries the lost count and sets the flag when the shard's records name the kept volume
-//!   as active and its health is unjudged. When the volume listing is complete, the flag is set and the listing shows
-//!   the kept active volume in state `error`, an impaired or unjudged health result for that volume counts as lost
-//!   and clears the shard's entry. A judgement
-//!   that reads the volume lost keeps the entry with its flag clear. A tick that could not read the shard keeps
-//!   the entry unchanged.
+//! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
+//!   shard's records name the kept volume active, it counts as lost on a tick whose volume listing failed and left
+//!   its health unjudged, and on a tick whose complete listing shows it in state `error` with an impaired or
+//!   unjudged health. Each tick that counts the volume lost keeps the entry, and every other tick that reads the
+//!   shard drops it. A tick that cannot read the shard keeps the entry while its volume listing failed or shows
+//!   the kept volume in state `error`. A complete listing that omits the volume or lists it in another state
+//!   clears the entry.
+//! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked` counts in [`ZonePart::owners_lost_unfenced`] where
+//!   the tick's verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)`
+//!   that [`Builder::page_zero`] took for the shard. Such a shard counts in
+//!   [`ZonePart::owners_lost_unfenced_replaced`] too where its active volume's record names the shard and its
+//!   receipt reads created for the record's generation and names the active volume.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
 //!   served shard, served and past its target), per stale host and shard the loop time it was first observed
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
@@ -50,6 +55,7 @@ use crate::failover::records::{
 use crate::failover::report::{
     Hold, HostReport, MAX_LEN as MAX_REPORT, Members, Metadata, Phase, ReportError, VolumeEntry,
 };
+use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
@@ -85,9 +91,8 @@ pub struct Memory {
     /// The run list the last tick replaced. The next builder empties it and fills it with its own runs, so a tick
     /// whose runs fit the list's capacity allocates nothing for them.
     spare: Vec<(Shard, u64)>,
-    /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether a tick whose volume
-    /// listing failed has read the shard since.
-    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
+    lost: BTreeMap<Shard, VolumeId>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
     standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
@@ -203,8 +208,10 @@ pub struct Builder<'a> {
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
-    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    lost: BTreeMap<Shard, VolumeId>,
     errored: BTreeSet<VolumeId>,
+    /// UNFENCED-LOST: per shard, the `(g, owner, E)` that [`Builder::page_zero`] took for it.
+    page_zero: BTreeMap<Shard, Target>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
     highest: Option<Highest>,
@@ -289,6 +296,19 @@ fn standby(
     }
 }
 
+/// UNFENCED-LOST counts the active volume as a replacement when its record names the shard and a created receipt
+/// for the shard record's generation names the active volume.
+fn replaced(records: &ShardRecords) -> bool {
+    let record = &records.record;
+    let active = &records.active;
+    let named = active.volume == record.active && active.shard == Some(record.shard);
+    let created = records.receipt.as_ref().is_some_and(|receipt| {
+        receipt.request.generation == record.generation
+            && receipt.phase.volume() == Some(record.active)
+    });
+    named && created
+}
+
 impl<'a> Builder<'a> {
     /// A builder of `zone`'s part for tick `zone_status.tick` on `clock`, with the survey's zone-wide status, every
     /// host of the zone beside whether its last report advance is older than the fresh window or absent (`silent`),
@@ -357,6 +377,7 @@ impl<'a> Builder<'a> {
             enrolling,
             lost: BTreeMap::new(),
             errored: BTreeSet::new(),
+            page_zero: BTreeMap::new(),
             rows: Vec::new(),
             highest: None,
             pairs_used: 0,
@@ -372,6 +393,12 @@ impl<'a> Builder<'a> {
     /// volume as lost on a complete listing only when the volume is among them.
     pub fn errored(&mut self, volumes: impl IntoIterator<Item = VolumeId>) {
         self.errored = volumes.into_iter().collect();
+    }
+
+    /// `page_zero` supplies each shard's `(g, owner, E)` target. At `E > 0`, UNFENCED-LOST requires a matching
+    /// target to count the shard.
+    pub fn page_zero(&mut self, readings: BTreeMap<Shard, Target>) {
+        self.page_zero = readings;
     }
 
     /// One host of the zone: a host the directory does not retire counts in the silent gauge's population, and a
@@ -468,15 +495,26 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&kept) = self.memory.lost.get(&status.shard) {
-                self.lost.insert(status.shard, kept);
+            if let Some(&volume) = self.memory.lost.get(&status.shard)
+                && (!self.part.flags.volumes || self.errored.contains(&volume))
+            {
+                self.lost.insert(status.shard, volume);
             }
             return class;
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
+        let unfenced = matches!(class, Class::Fresh | Class::Blocked)
+            && lost(record.owner)
+            && self.unfenced(status.shard, record);
         if let Some(need) = need_of(records, lost) {
             count_one(&mut self.part.needs[need_at(need)]);
+        }
+        if unfenced {
+            count_one(&mut self.part.owners_lost_unfenced);
+            if replaced(records) {
+                count_one(&mut self.part.owners_lost_unfenced_replaced);
+            }
         }
         if let Some(receipt) = records.receipt.as_ref()
             && receipt.request.generation > record.generation
@@ -516,26 +554,28 @@ impl<'a> Builder<'a> {
         class
     }
 
+    fn unfenced(&self, shard: Shard, record: &ShardRecord) -> bool {
+        record.attempts == 0 || self.page_zero.get(&shard) == Some(&Target::of(record))
+    }
+
     /// LOST-CARRIED for one read shard: the health its active volume counts under on this tick.
     fn carried(&mut self, shard: Shard, records: &ShardRecords) -> Option<Health> {
         let read = records.judgement.health;
         let volume = records.record.active;
-        let kept = self.memory.lost.get(&shard).filter(|kept| kept.0 == volume);
-        let failed = kept.map(|kept| kept.1);
+        let kept = self.memory.lost.get(&shard) == Some(&volume);
         let listed = self.part.flags.volumes;
         let errored = self.errored.contains(&volume);
-        let (health, keep) = match (read, failed) {
-            (Some(Health::Lost), _) => (read, Some(false)),
-            (None, Some(_)) if !listed => (Some(Health::Lost), Some(true)),
-            (None | Some(Health::Impaired), Some(true)) if listed && errored => {
-                (Some(Health::Lost), None)
-            }
-            _ => (read, None),
+        let lost = match read {
+            Some(Health::Lost) => true,
+            None if !listed => kept,
+            None | Some(Health::Impaired) if listed && errored => kept,
+            _ => false,
         };
-        if let Some(failed) = keep {
-            self.lost.insert(shard, (volume, failed));
+        if !lost {
+            return read;
         }
-        health
+        self.lost.insert(shard, volume);
+        Some(Health::Lost)
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the

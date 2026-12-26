@@ -19,6 +19,22 @@
 {"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero"},
 {"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor"},
 {"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero"},
+{"family": "tenure", "name": "tenure-run-readyWaitsOutDecidedPreempt", "after": "tenure-reach-witnessEndedPreemptMovesHolder"},
+{"family": "tenure", "name": "tenure-run-readyWaitsOutDecidedPreempt-reached", "after": "tenure-run-readyWaitsOutDecidedPreempt"},
+{"family": "tenure", "name": "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt", "after": "tenure-run-readyWaitsOutDecidedPreempt-reached"},
+{"family": "tenure", "name": "tenure-run-restartBehindLandedPreemptReachesFb", "after": "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt"},
+{"family": "tenure", "name": "tenure-run-restartBehindLandedPreemptReachesFb-reached", "after": "tenure-run-restartBehindLandedPreemptReachesFb"},
+{"family": "tenure", "name": "tenure-mutant-reclaim-no-wait-on-decided-preempt", "after": "tenure-run-restartBehindLandedPreemptReachesFb-reached"},
+{"family": "tenure", "name": "tenure-mutant-reclaim-landing-ignores-issuer", "after": "tenure-mutant-reclaim-no-wait-on-decided-preempt"},
+{"family": "tenure", "name": "tenure-run-takeoverRegisterWaitsOutDecidedPreempt", "after": "tenure-mutant-reclaim-landing-ignores-issuer"},
+{"family": "tenure", "name": "tenure-run-takeoverRegisterWaitsOutDecidedPreempt-reached", "after": "tenure-run-takeoverRegisterWaitsOutDecidedPreempt"},
+{"family": "tenure", "name": "tenure-mutant-reclaim-takeover-register-ignores-decided-preempt", "after": "tenure-run-takeoverRegisterWaitsOutDecidedPreempt-reached"},
+{"family": "tenure", "name": "tenure-run-armRegisterWaitsOutDecidedPreempt", "after": "tenure-mutant-reclaim-takeover-register-ignores-decided-preempt"},
+{"family": "tenure", "name": "tenure-run-armRegisterWaitsOutDecidedPreempt-reached", "after": "tenure-run-armRegisterWaitsOutDecidedPreempt"},
+{"family": "tenure", "name": "tenure-mutant-reclaim-arm-register-ignores-decided-preempt", "after": "tenure-run-armRegisterWaitsOutDecidedPreempt-reached"},
+{"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt", "after": "tenure-mutant-reclaim-arm-register-ignores-decided-preempt"},
+{"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt", "after": "tenure-reclaim-afterDecidedPreempt"},
+{"family": "tenure", "name": "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision", "after": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt"},
 {"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value"}
 ]
 }

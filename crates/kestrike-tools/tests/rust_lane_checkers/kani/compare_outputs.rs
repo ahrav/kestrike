@@ -310,6 +310,66 @@ fn a_link_made_at_an_output_name_while_the_comparison_lane_runs_is_not_written_t
 }
 
 #[test]
+fn a_first_arm_whose_supervisor_refuses_ahead_of_the_start_records_125_and_is_judged_alone() {
+    let fixture = Comparison::new();
+    let real = crate::pre_push_checks::push::which("bash");
+    executable(
+        &fixture.lane.bin().join("bash"),
+        &format!(
+            "#!{}\n\
+             if [ \"${{1:-}} ${{2:-}} ${{3:-}}\" = 'scripts/tool.sh judge-kani arguments' ]; then\n\
+             \x20 ln -s \"$STUB_KEPT\" \"$STUB_LINK\" || exit 97\nfi\n\
+             exec {} \"$@\"\n",
+            real.display(),
+            quoted(&real)
+        ),
+    );
+    let (kept, end) = (
+        fixture.lane.path("outside.txt"),
+        fixture.evidence.join("compare-without.end"),
+    );
+    written(&kept, format!("{KEPT}\n"));
+    let calls = fixture.lane.path("cargo-calls.txt");
+    let step = fixture.run(
+        "compared\n",
+        &[
+            ("STUB_LINK", end.as_os_str()),
+            ("STUB_KEPT", kept.as_os_str()),
+            ("STUB_ENV", calls.as_os_str()),
+        ],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        read_file(&fixture.evidence.join("compare-without.exit")),
+        "125\n",
+        "{step:?}"
+    );
+    assert!(
+        fs::symlink_metadata(&end).is_ok_and(|entry| entry.file_type().is_symlink()),
+        "the supervisor made an end file at the link's name"
+    );
+    assert_eq!(read_file(&kept), format!("{KEPT}\n"));
+    assert!(
+        absent(&calls) || !read_file(&calls).contains(" kani -p kestrike "),
+        "the first arm's command started"
+    );
+    assert_eq!(
+        names(&fixture.evidence, "compare-with.", ""),
+        Vec::<String>::new(),
+        "the lane started the second arm"
+    );
+    assert!(absent(&fixture.evidence.join("compare-without.json")));
+    assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "2\n");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert!(
+        failure.starts_with(
+            "the comparison refused: judge-kani: the run without the cbmc arguments exited 125;"
+        ),
+        "{failure}"
+    );
+}
+
+#[test]
 fn a_fifo_made_at_a_log_name_while_the_comparison_lane_runs_ends_the_lane_at_its_refusal() {
     for (name, failure, arms) in [
         ("compare-with.txt", UNSTARTED, 1),

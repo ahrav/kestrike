@@ -309,12 +309,23 @@ Pull requests and pushes to `main` run, in dependency order:
    has a record of that job cite a test of one of the four adds the test's
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
    missing name of each of the four.
+   A test that a record of that job cites and that one required target of
+   another crate lists, as the tools crate's `tools` target lists a case
+   of its own, is that target's test. The selector's declaration leaves it
+   out of the list of the target that names the job and refuses the
+   inventory where a second required target lists the test as well, and
+   `bash scripts/tool.sh verify-receipts admit` looks the test up in the
+   sources of the target that lists it. A change that has a record of
+   that job cite such a test adds the test's name to that target's entry
+   of the inventory and to `LISTED_BY_ANOTHER_CRATE` in
+   `crates/kestrike-tools/src/selector/other_crate_tests.rs`, which a case
+   of the selector's library holds to the tests the declaration left out.
 
    Check and clippy link no test binary, so the lane's eight build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
    `--test net_unit`, with `--test failover_unit`, with `--test
-   storage_unit`, with `--test cell_unit`, with `--lib` and eight `--exclude` options, with
-   `--lib` and six, and with
+   storage_unit`, with `--test cell_unit`, with `--lib` and nine `--exclude` options, with
+   `--lib` and seven, and with
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
@@ -1422,15 +1433,24 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
-  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
-  for batch N. The tool `lane-supervise` writes the end file, which states
+  writes `kani.argv`, `kani.txt`, `kani.exit`, `kani.end` and `kani.d`; a
+  profile of several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit`,
+  `kani-N.end` and `kani-N.d` for batch N. The `.d` file is the dependency
+  record Cargo wrote beside the library of the batch's build, and
+  `kani-list.d` is that record of the listing's build
+  ([The Kani judge](tools.md#the-kani-judge)). Under an exclusive lock on
+  its target directory, which `kani-compare` takes as well, the lane removes
+  the builds of earlier runs from that directory ahead of provisioning, and
+  it removes the
+  record ahead of each batch, so a batch whose build does
+  not finish writes no `.d` file. The tool `lane-supervise`
+  writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints
   what the file states: a file that holds `exit 137` or `signal 9` states
   the batch's end, and an empty or cut file states none
   ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
-  reads the other three files. The
+  reads the other four files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
@@ -1443,11 +1463,15 @@ when the step's test selection or the nightly pin changes.
   starts, and then runs `bash scripts/tool.sh judge-kani compare`. The judge
   checks the run without the argument first, and compares the two runs'
   exports only where both records pass. The
-  harness meets the comparison when every check reported under the argument
+  harness meets the comparison when both exports give it the status
+  `Success`, every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
   assertions that succeeded without it, and the covers, their statuses and
-  the unreachable count are the same. The change then lists the harness in
+  the unreachable count are the same. Checks that are equal in function,
+  category, description, place and status are compared by their count in
+  each export, so a check reported twice under the argument and once
+  without it counts as one check added. The change then lists the harness in
   `compared` of `verification/kani/expected.json`, or in `argument_only`
   with the figures of a run without the argument that ran out of memory or
   time. The judge refuses a declared harness that is in neither list or in
@@ -1708,7 +1732,17 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. Its member
+  provisioned path. The lane removes thirteen files of an earlier attempt
+  from the evidence directory at its start, `envelope.txt` among them. An
+  inputs file or a reference at one of those files, by its name or through
+  a symbolic link on the way to its target, ends the lane ahead of that
+  removal (the word `provisioned-apart` of the tool `lane-read`), and the
+  file stays in place; the script's own start has by then removed
+  `report.json` and `failure.txt`, so a file at either name reads as
+  missing. Where a start of `provisioned-apart` ends with another status
+  than 0 or 1, the lane removes the thirteen files and then fails with a
+  sentence that names the status. A start of `artifact-rows` that ends so
+  fails the lane with such a sentence, in place of a refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
@@ -1717,7 +1751,12 @@ when the step's test selection or the nightly pin changes.
   order of the names, each row ended by one line feed;
   [the tool `native-install`](tools.md#the-tool-native-install) states the
   form of a row. The digest names the archives as measured before the
-  lane's build. The
+  lane's build. That build links copies of the archives of its link plan:
+  the lane exports the rows as `SPDK_SYS_ARCHIVE_ROWS` beside their
+  SHA-256, and `crates/spdk-sys/build.rs` fails for such a copy whose
+  SHA-256 is another than its row's, or whose archive has no row. That
+  check holds with or without this member, and a library that the link
+  takes by a bare name with no copy is outside it. The
   reference's `archives` is the SHA-256 of `native-archives.txt`, which
   holds the `sha256sum` lines of the `libspdk_` archives and then of the
   `librte_` archives, with no `Archive: ` prefix. The lane
@@ -1739,7 +1778,13 @@ when the step's test selection or the nightly pin changes.
   together and, ahead of every other read, refuses a file whose SHA-256
   differs from that digest or that holds a line off the form of an
   `Archive: ` row. For the ASan lane the writer writes the file's SHA-256; a
-  run without the options writes an envelope without the member. For the
+  run without the options writes an envelope without the member. Ahead of
+  its envelope the ASan lane starts the word `measured-rows` of the tool
+  `lane-read` on the `native-archive-rows.txt` it measured and the SHA-256
+  it took of the rows that `measure` printed, ends before any build where
+  the word refuses the file, and appends the word's line,
+  `- measured archives_sha256 <digest>: the SHA-256 of the install's archive rows`,
+  to its `pins.txt`. For the
   QEMU lane the writer requires the options where the reference holds
   `archives_sha256` and writes the reference's
   member once it equals the file's SHA-256. For a reference without the
@@ -1761,7 +1806,17 @@ when the step's test selection or the nightly pin changes.
   refused as `unqualified`, a QEMU receipt with two such lines among them.
   An envelope without the member is named unprotected in the second and
   third states: the credit's report carries the member `unprotected` and
-  its summary a line of the same words. The provisioned initrd holds the guest's init as
+  its summary a line of the same words. For the ASan lane the verifier
+  reads the lines of `tool.provenance` that start with
+  `- measured archives_sha256 `. An ASan receipt with one such line is
+  credited only where its envelope holds the member and the line is the
+  lane's line of that digest, so a rows file and an envelope's digest that
+  are replaced together behind the lane's line are refused as `unqualified`;
+  a receipt with two such lines is refused as well. An ASan receipt without
+  such a line, as each one written before the lane wrote the line, keeps
+  the reading of the first and third states. The envelope writer and the
+  word `artifact-rows` each read the artifact reference as a regular file
+  of at most 2^30 bytes. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID
@@ -2237,6 +2292,38 @@ The step holds two rules:
 The runtime writes each process's reports to `log_path.PID`, not to the test
 output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
+
+Four things the runtime does at a process's start, at a thread's start and
+at a process's exit change what a test reads, and the tests carry their fit
+to it, with no skip added beside the filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, under
+"Tests" in `docs/DECISIONS.md` gives each reason.
+
+- At each thread's start the runtime reads the thread's attributes with
+  `pthread_getattr_np` and ends the process where that read fails. A test
+  that answers `sched_getaffinity` through a seccomp filter answers the
+  call that names PID 0 alone, as `affinity_filter` of
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/owner_tests.rs`
+  does, so a thread started under the filter keeps that read.
+- Ahead of `main` the runtime writes 524,288 bytes to a file that it makes
+  and removes below the temporary directory. A sanitized child started
+  under a file size limit of 0 ends there on `SIGXFSZ`, and a temporary
+  directory's modification time moves. Under `cfg(kestrike_tsan)` the
+  merge's case of a limited start reads that signal where every other build
+  reads the merge's exit 2, and the fixture's case of a refused temporary
+  directory leaves the directory's pinned time uncompared.
+- The runtime keeps one record of descriptors for the process, by number.
+  A thread with a descriptor table of its own beside other test threads
+  reads as a race on each number both tables hold. Under
+  `cfg(kestrike_tsan)` `with_private_descriptor_table` of the cell's command
+  cases prints `not run` and starts no such thread, so its three cases of
+  `cell::commands_tests` and one of `cell::channel_tests` read nothing
+  there; the cases that run such a thread alone in a child keep it.
+- At a process's exit the runtime reports each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exits 66. A
+  one-case child started through `crate::exact_child::run` waits up to two
+  seconds at the end of its case for the soak's output threads and joins
+  the finished ones.
 
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
