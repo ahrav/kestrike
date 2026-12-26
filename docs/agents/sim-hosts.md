@@ -598,7 +598,9 @@ seconds when no document was read either.
 | `processes` | processes per worker (`--processes`), 1 to 4194304 |
 | `stint` | seconds per stint (`--for`), and the wait after a failure, 1 to 4294967295 |
 
-Any other field makes the document unreadable. The build comes from
+Any other field makes the document unreadable. A member whose value is of
+another type than its row states is refused by its name, as
+`the assignment's memory: invalid type: string "1GiB", expected u64`. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
 its build and its profiles has a verdict that admits it. With the build
 and the set of `profiles` of the copy in force, that verdict stands, so

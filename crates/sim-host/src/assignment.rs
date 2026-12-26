@@ -55,10 +55,42 @@ pub fn is_name(name: &str) -> bool {
 
 impl Document {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let document: Self =
-            serde_json::from_slice(bytes).map_err(|error| format!("the assignment: {error}"))?;
+        let document: Self = serde_json::from_slice(bytes).map_err(|error| {
+            Self::mistyped(bytes).unwrap_or_else(|| format!("the assignment: {error}"))
+        })?;
         document.validate()?;
         Ok(document)
+    }
+
+    /// The refusal of a member whose value alone keeps the object in
+    /// `bytes` from reading as a document, with the member's name, and of
+    /// one such member where several stand: the reader's own error for a
+    /// value of another type gives a line and a column and no name, and an
+    /// assignment is often one line. Each member is read in a document that
+    /// reads without it. `None` where `bytes` hold no object or no such
+    /// member, as for a member that is missing, unknown or given twice,
+    /// which the reader's error names.
+    fn mistyped(bytes: &[u8]) -> Option<String> {
+        let members: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(bytes).ok()?;
+        let readable = serde_json::to_value(Self {
+            format: 1,
+            name: String::new(),
+            profiles: Vec::new(),
+            counts: BTreeMap::new(),
+            batch: 0,
+            wall: 0,
+            memory: 0,
+            processes: 0,
+            stint: 0,
+        })
+        .ok()?;
+        members.into_iter().find_map(|(name, value)| {
+            let mut document = readable.clone();
+            *document.get_mut(&name)? = value;
+            let error = serde_json::from_value::<Self>(document).err()?;
+            Some(format!("the assignment's {name}: {error}"))
+        })
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -215,6 +247,52 @@ mod tests {
             Document::parse(edge.as_bytes()).is_ok(),
             "the largest values"
         );
+    }
+
+    /// A member whose value is of another type is refused by its name, with
+    /// the value: the reader's line and column name no member, and the
+    /// guide's assignments are one line each. A member that is unknown or
+    /// missing keeps the reader's line, which names it.
+    #[test]
+    fn a_member_of_another_type_is_refused_by_its_name() {
+        for (from, to, member, value) in [
+            (
+                r#""memory":2147483648"#,
+                r#""memory":"2GiB""#,
+                "memory",
+                "2GiB",
+            ),
+            (r#"["a","a","b"]"#, r#""upload""#, "profiles", "upload"),
+            (
+                r#""watchdog":900"#,
+                r#""watchdog":"900s""#,
+                "counts",
+                "900s",
+            ),
+            (r#""stint":3600"#, r#""stint":-3600"#, "stint", "-3600"),
+        ] {
+            let changed = text().replace(from, to);
+            let error = Document::parse(changed.as_bytes()).expect_err("another type");
+            assert!(
+                error.starts_with(&format!("the assignment's {member}: ")) && error.contains(value),
+                "{from} -> {to}: {error}"
+            );
+        }
+        for (from, to, named) in [
+            (
+                r#""stint":3600"#,
+                r#""stint":3600,"extra":1"#,
+                "unknown field `extra`",
+            ),
+            (r#","stint":3600"#, "", "missing field `stint`"),
+        ] {
+            let changed = text().replace(from, to);
+            let error = Document::parse(changed.as_bytes()).expect_err("no document");
+            assert!(
+                error.starts_with(&format!("the assignment: {named}")),
+                "{from} -> {to}: {error}"
+            );
+        }
     }
 
     #[test]
