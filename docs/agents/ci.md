@@ -2930,6 +2930,7 @@ subsection below states each field's type, its writer and every refusal.
 | `injection/stopped.json` | `instance`, `state`, `time`, `request` {`instance`, `time`, `identity`} |
 | `injection/abort.json` | `cause`, `guardrail`, `time`, `detail` |
 | `injection/restoration.json` | `instance`, `state`, `time`, `reviewed_sha256` (the SHA-256 of the operator's record of GD-2's abort steps after an abort, else null) |
+| `injection/watch.json` | `instance`, `state`, `from`, `to`, `reads` |
 | `injection/collected.json` | `time`, `files` {file: SHA-256} for `coverage.json`, each collected file present and each other mark under `injection/` that stood when it was written |
 | `records/<shard>.jsonl` | `time`, `owner`, `standby`, `generation`, `volume`, `attempts` |
 | `records/receipts.jsonl` | `time`, `shard`, `principal` |
@@ -2941,7 +2942,7 @@ subsection below states each field's type, its writer and every refusal.
 | `coverage.json` | {file: {`from`, `to`, `lines`}} for each collected file present |
 
 `injection/roles.json` and `injection/collected.json` are required; the other
-four marks under `injection/` are optional. `collected.json` is the stop
+five marks under `injection/` are optional. `collected.json` is the stop
 controller's seal of the collections and the marks, written by its `seal`
 once the run window has ended; the judge refuses a collected file,
 `coverage.json` or a mark whose bytes differ from the digest it names, a file
@@ -3106,6 +3107,13 @@ stands in DIR, which the judge names by its last component and opens following n
                              `abort.json` stands, null when it does not. A `time` at or after the run window's start and
                              less than `clock_error_seconds` after its end ends observation (the rules' common part
                              below). Optional.
+  injection/watch.json      {instance, state, from, to, reads}: the controller's reads of the target's status behind
+                             its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
+                             first and the last read that showed it stopped with no start since the stop, `reads`
+                             their number, at least 1. It follows a stopped report of the target's instance, at or
+                             before `from`, and its `to` is at or before the seal's `time`. A `to` less
+                             `clock_error_seconds` at or after the end of observation shows a staging day's target
+                             stopped to that end (the rules' common part below). Optional.
   injection/collected.json  {time, files}: the controller's seal of the collections, `time` at or after the run
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
@@ -3163,7 +3171,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              over such a log it still contradicts witness-first-hit, with those answers alone as
                              the rule's detail.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
-required, except the four optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
+required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
 operator's collection of the store; `activations.jsonl` the hosts; `witness.jsonl` the client; `origin.jsonl` the
 origin; `provider.jsonl` the provider; `blockers.jsonl` the hosts and the reconciler. Stamps of one writer compare
@@ -3299,6 +3307,14 @@ no-origin-before-hit, where a requested key with no first hit before the end lea
 write or first hit that is not read counts as at the end of observation. Origin-load keeps the run window's intervals,
 the stop's cut interval joined to the next as planned. A restoration at or after the run window's end plus
 `clock_error_seconds` changes nothing.
+A `staging` day whose stop is reported before the end of observation is held over that end only where the target is
+read stopped to it: `injection/watch.json` stands and its `to` less `clock_error_seconds` is at or after the end of
+observation. Without the mark, or with one whose reads end earlier, each of the eight rules that read the run window
+to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail; the other
+three are judged as stated. A restoration at or after the run window's end shows the target running then and does not
+show it stopped before, so it stands in for no read. Under an earlier end of observation the eight rules read
+unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
+one.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
                          owner at the generation and volume of `roles.json`, and its takeover write and each later
                          version before that end name that generation and volume. The last version is one stamped
@@ -3420,7 +3436,9 @@ directory in DIR, a link or a special file; a package off the digest in `roles.j
 than its last version stamped before the read by more than the clock error and each version within the clock error
 of the read; a
 restoration mark of another instance, another state or a time
-before the stop request, the abort mark or the matching stopped report; a baseline window that ends before the run
+before the stop request, the abort mark or the matching stopped report; a watch mark of another instance than the
+target's or another state than `stopped`, one that counts no read, whose `to` precedes its `from`, that follows no
+stopped report of the target's instance or that reads past the seal's time; a baseline window that ends before the run
 window starts; a run window that is not a whole number of origin intervals, from 1 to
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
 own; a coverage entry missing, extra, backwards, with another line count or spanning past the seal's time; a seal
@@ -3458,16 +3476,28 @@ writer inside that directory.
 --evidence DIR` stops the one target instance of a GD-2 run and writes the
 marks under `DIR/injection/` in
 [the evidence layout](#the-evidence-layout-the-rules-and-the-record) of the
-game-day judge; `restore` records the instance
+game-day judge; `watch` reads the stopped instance to the run window's end
+and writes `watch.json`; `restore` records the instance
 running again after the operator starts it. `roles.json` holds the digest of
 the `--package` bytes, so the operator copies the same package to
 `DIR/package.json` before the run, and the controller refuses a run whose
 `DIR/package.json` holds other bytes. The operator file, kept outside the
 repository, names the
-region, the caller identity, the owner's approval of the package digest and
-target, the declared instance set, the snapshot of shard records and host
+region, the caller identity, the owner's approval of the package digest,
+the target and the evidence directory's name, the declared instance set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
-and four time bounds. Before the stop request the controller refuses a run
+and four time bounds. One approval admits one run: `DIR` is the directory of
+the approved name in the operator file's directory, compared by device and
+inode number, and `run` writes the approval's spent mark, `<name>.spent` in
+that directory, once it holds the lock of `injection/` and ahead of
+`roles.json`. A run under an approval whose spent mark stands, or cannot be
+looked up, is refused before any call, so an abort, one ahead of any stop
+request included, a recorded run and a refusal behind the spent mark each
+leave the approval spent, also where `DIR` is removed and made again. The
+rule rests on the operator where the controller reads nothing: the operator
+file stays in the directory of the owner's approval with the `.spent` files
+the controller wrote, no copy of it is run from another directory, and the
+`approval` member changes by the owner's word alone. Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
@@ -3561,7 +3591,17 @@ window's end may still end it before the run window's end; `run` prints that
 bound, a POSIX second on its wall clock, and, while that clock reads before
 the bound, the whole seconds left to it, rounded up and counted from that
 line, as a wait ahead of the start
-(`wait N s, then start the instance and run restore`). A record that dates no return (unread, of another state, without a
+(`wait N s, then start the instance and run restore`), behind the words that
+say to run `watch` now. `watch` polls the target's status and, behind each
+read that shows `stopped`, the target's record: a read counts where both read
+`stopped` and the record dates the last launch more than `SKEW_SECONDS`
+before the stopped report, so no start lies between the stop and the read. At
+the first counted read dated at or after the run window's end plus
+`clock_error_seconds` it writes `watch.json` and exits 0; a read that shows
+another state or a later launch, a signal, and `deadline_seconds` behind that
+end with no counted read each end it at exit 1 with no mark. It holds the lock
+of `injection/` to its end and refuses evidence with no `stopped.json` or
+with a `watch.json`, a `restoration.json` or a `collected.json`. A record that dates no return (unread, of another state, without a
 `LaunchTime` in UTC, or one that shows no start after the stopped report or,
 where a stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window

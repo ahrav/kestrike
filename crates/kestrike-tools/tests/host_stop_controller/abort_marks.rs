@@ -7,7 +7,7 @@ use kestrike_tools::json::{Text, Value};
 
 use super::plane::{Action, STATUS};
 use super::steps::{Step, errno, links, syncs};
-use super::{COPY, Case, guardrails, member, restore_line, set, tail};
+use super::{Case, guardrails, member, restore_line, set, tail};
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
 
@@ -129,10 +129,10 @@ fn a_panic_in_the_abort_status_read_or_its_line_says_the_state_is_unknown() {
 fn a_final_stopped_mark_removed_under_a_path_with_no_utf8_form_is_named_in_the_abort_mark() {
     let mut case = Case::new("bytes-path");
     let mut name = case.scratch.0.clone().into_os_string().into_vec();
-    name.extend_from_slice(b"/ev\xff");
-    let evidence = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
-    std::fs::create_dir(&evidence).expect("the evidence directory is made");
-    std::fs::copy(case.evidence.join(COPY), evidence.join(COPY)).expect("the copy is made");
+    name.extend_from_slice(b"/p\xff");
+    let alias = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
+    std::os::unix::fs::symlink(&case.scratch.0, &alias).expect("the alias is made");
+    let evidence = alias.join("evidence");
     case.evidence.clone_from(&evidence);
     case.plane.borrow_mut().evidence = evidence;
     unsynced(&case, "stopped.json");
@@ -140,9 +140,9 @@ fn a_final_stopped_mark_removed_under_a_path_with_no_utf8_form_is_named_in_the_a
         "exception",
         &["roles", "stop", "abort"],
         None,
-        Some("ev\\udcff/injection/stopped.json cannot be synced, so the mark is removed"),
+        Some("p\\udcff/evidence/injection/stopped.json cannot be synced, so the mark is removed"),
     );
-    assert!(detail_of(&found).contains("ev\\udcff/injection/stopped.json"));
+    assert!(detail_of(&found).contains("p\\udcff/evidence/injection/stopped.json"));
     let stderr = case.stderr();
     assert!(
         stderr.starts_with("host-stop-controller: stopped.json is unwritten: Unwritten: "),

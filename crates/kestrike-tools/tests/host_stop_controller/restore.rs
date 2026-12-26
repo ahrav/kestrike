@@ -1345,7 +1345,7 @@ fn a_restore_during_the_observation_is_refused() {
     let (code, output, ops) = &refusals[0];
     assert_eq!(*code, 2, "{output}");
     assert!(
-        output.contains("is held by a run, restore or seal that has not ended"),
+        output.contains("is held by a run, watch, restore or seal that has not ended"),
         "{output}"
     );
     assert_eq!(*ops, Vec::<String>::new());

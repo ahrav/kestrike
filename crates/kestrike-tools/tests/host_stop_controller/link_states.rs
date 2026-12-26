@@ -436,12 +436,14 @@ fn a_run_whose_roles_mark_may_stand_is_refused_and_sends_no_stop() {
             " may stand, since its removal failed or is unsynced (Directory not empty): remove it \
              before another run"
         } else {
-            " is removed; nothing written"
+            " is removed"
         };
+        let spent = super::spent_clause(&case);
         assert_eq!(
             case.stderr(),
             format!(
-                "host-stop-controller: refused: Unwritten: {} before roles.json stood; {}{ending}\n",
+                "host-stop-controller: refused: Unwritten: {} before roles.json stood; \
+                 {}{ending}{spent}\n",
                 may_stand(&injection.join("roles.json"), EIO, DENIED),
                 injection.display()
             ),

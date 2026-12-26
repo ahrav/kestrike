@@ -18,18 +18,19 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::context::{Command, Context, Stream, beside, list_repr, pure, seconds};
 use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
-    STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
-    kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
-    read_snapshot, steps_tail, sync_directory,
+    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS, SPENT,
+    STEPS_LINE, Seam, Step, USER_SHUTDOWN, USER_STOP, Unwritten, build_roles, check_run, encoded,
+    gd2_of, in_memory, kept_outside, lock, package_placed, posix_seconds, probe, publish,
+    read_bytes, read_json, read_operator, read_snapshot, stands, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -66,6 +67,7 @@ pub(super) const TOOL: &str = "host-stop-controller: ";
 /// panic the entry catches has already passed the process's panic hook, which the process owns.
 pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -> u8 {
     let (Command::Run { operator, .. }
+    | Command::Watch { operator, .. }
     | Command::Restore { operator, .. }
     | Command::Seal { operator, .. }) = command;
     let mut written = Vec::new();
@@ -79,6 +81,7 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
             Command::Run {
                 package, evidence, ..
             } => controller.run(package, evidence),
+            Command::Watch { evidence, .. } => controller.watch(evidence),
             Command::Restore {
                 evidence, reviewed, ..
             } => controller.restore(evidence, reviewed.as_deref()),
@@ -118,9 +121,7 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
                     "signal {raised} before the seal's mark; this seal wrote no collected.json and \
                      the run's marks stand as they were"
                 ),
-                // `restore` returns 1 for a signal its armed span raises, so of these two commands
-                // `run` alone reaches this arm.
-                Command::Run { .. } | Command::Restore { .. } => {
+                Command::Run { .. } | Command::Watch { .. } | Command::Restore { .. } => {
                     format!("signal {raised} before any mark; nothing written")
                 }
             };
@@ -186,6 +187,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             if let Some(sentence) = memory_refusal(&injection, kind) {
                 return Err(Halt::Fault(Fault::Refusal(sentence)));
             }
+            self.spend()?;
             self.inject(&root, &run, &roles)
         });
         self.cx.record.disarm();
@@ -219,7 +221,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let Some(held) = held else {
             what.push_str(
                 " is left as it stands, since this run never held its lock: remove it before \
-                 another run, once no run, restore or seal holds it",
+                 another run, once no run, watch, restore or seal holds it",
             );
             return Err(Halt::Refused {
                 sentence: what,
@@ -233,8 +235,18 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 .and_then(|()| sync_directory(files, &root)))
         });
         drop(held);
+        let spent = self.spent.take();
         let failed = match removed {
-            Ok(Ok(())) => return Err(Halt::refused(text!(what, " is removed"))),
+            Ok(Ok(())) => {
+                let removed = text!(what, " is removed");
+                return Err(match spent {
+                    Some(spent) => Halt::Refused {
+                        sentence: text!(removed, spent),
+                        may_stand: true,
+                    },
+                    None => Halt::refused(removed),
+                });
+            }
             Ok(Err(error)) => Text::from(strerror(&error)),
             Err(halt) => halt_text(halt),
         };
@@ -244,6 +256,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 " may stand, since its removal failed or is unsynced (",
                 failed,
                 "): remove it before another run",
+                spent.unwrap_or_default(),
             ),
             may_stand: true,
         })
@@ -334,6 +347,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 " holds other bytes than --package, so the judge would refuse the run's evidence",
             )));
         }
+        self.unspent(&root)?;
         match self.before_roles(&run, (start, at)) {
             Err(Halt::Aborted(aborted)) => Err(Halt::refused(text!(
                 aborted.detail(),
@@ -341,6 +355,98 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             ))),
             Ok(roles) => Ok((root, run, roles)),
             Err(other) => Err(other),
+        }
+    }
+
+    /// `unspent` requires `root` and the approved evidence path to identify the same device and
+    /// inode, and no entry at the spent mark's path.
+    fn unspent(&self, root: &Path) -> Result<(), Halt> {
+        let (named, spent) = self.approved();
+        let files = self.cx.files;
+        let same = match (files.lstat(root), files.lstat(&named)) {
+            (Ok(given), Ok(approved)) => {
+                (given.dev(), given.ino()) == (approved.dev(), approved.ino())
+            }
+            _ => false,
+        };
+        if !same {
+            return Err(Halt::refused(text!(
+                "the approval names the evidence directory ",
+                Text::from_os(named.as_os_str()),
+                ", and ",
+                Text::from_os(root.as_os_str()),
+                " is no such directory or another one",
+            )));
+        }
+        match stands(files, &spent) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Halt::refused(spent_sentence(&spent))),
+            Err(error) => Err(Halt::refused(text!(
+                Text::from_os(spent.as_os_str()),
+                " cannot be looked up, so whether the approval is spent is unknown: ",
+                &strerror(&error),
+            ))),
+        }
+    }
+
+    /// `approved` returns the approved evidence directory and the spent mark's path, both in the
+    /// operator file's directory.
+    fn approved(&self) -> (PathBuf, PathBuf) {
+        let name = self.operator.approval().evidence();
+        let name = name.to_str().expect("an approved evidence name is ASCII");
+        let directory = self.operator.directory();
+        (
+            beside(directory, name),
+            beside(directory, &format!("{name}{SPENT}")),
+        )
+    }
+
+    fn spend(&mut self) -> Result<(), Halt> {
+        let (_, spent) = self.approved();
+        let approval = self.operator.approval();
+        let mut mark = Object::new();
+        for (key, value) in [
+            ("approver", approval.approver()),
+            ("package_sha256", approval.package_sha256()),
+            ("instance", approval.instance()),
+            ("not_after", approval.not_after()),
+            ("evidence", approval.evidence()),
+        ] {
+            mark.insert(key, Value::String(value.clone()));
+        }
+        mark.insert("time", Value::Float(self.wall()));
+        let what = Text::from_os(spent.as_os_str());
+        let data = encoded(&Value::Object(mark), &what, self.cx.mark_bound())
+            .map_err(|refusal| Fault::Refusal(refusal.message().clone()))?;
+        let name = spent.file_name().expect("a spent mark has a name");
+        let written = publish(self.cx.files, self.operator.directory(), name, &data);
+        let stands = match &written {
+            Ok(()) => Some("is spent by "),
+            Err(Unwritten::Failed { .. } | Unwritten::Stalled) => None,
+            Err(_) => Some("may be spent by "),
+        };
+        self.spent = stands.map(|stands| {
+            text!(
+                "; the approval ",
+                stands,
+                &what,
+                ", and where that mark stands another run needs the owner's new approval",
+            )
+        });
+        match written {
+            Ok(()) => Ok(()),
+            Err(Unwritten::Failed {
+                step: Step::Link,
+                error,
+            }) if error.raw_os_error() == Some(libc::EEXIST) => {
+                Err(Halt::Fault(Fault::Refusal(spent_sentence(&spent))))
+            }
+            Err(unwritten) => Err(Halt::Fault(Fault::Refusal(text!(
+                "the approval's spent mark ",
+                what,
+                " is not known to stand synced, so no run starts under the approval: ",
+                unwritten.sentence(&spent),
+            )))),
         }
     }
 
@@ -421,7 +527,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         line.push_text(run.instance());
         line.push_str(&format!(
             " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: {ahead}",
+             longer watched: run watch now, which reads the target stopped to the run window's \
+             end; {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -781,6 +888,15 @@ fn halt_text(halt: Halt) -> Text {
     }
 }
 
+fn spent_sentence(spent: &Path) -> Text {
+    text!(
+        "the approval is spent: ",
+        Text::from_os(spent.as_os_str()),
+        " stands, the mark of a run under it, and a second run needs the owner's new approval, \
+         which names another evidence directory",
+    )
+}
+
 pub(super) fn lock_sentence(directory: &Path, error: &LockError) -> Text {
     let mut sentence = Text::from_os(directory.as_os_str());
     match error {
@@ -788,7 +904,7 @@ pub(super) fn lock_sentence(directory: &Path, error: &LockError) -> Text {
             sentence.push_str(&format!(" cannot be opened: {}", strerror(error)));
         }
         LockError::Taken(error) => sentence.push_str(&format!(
-            " is held by a run, restore or seal that has not ended: {}",
+            " is held by a run, watch, restore or seal that has not ended: {}",
             strerror(error)
         )),
     }

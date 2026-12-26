@@ -912,7 +912,7 @@ fn a_seal_held_by_a_restore_is_refused_and_one_unwritten_or_left_standing_ends_w
     case.contended.set(true);
     case.assert_seal_refused(
         &root,
-        "is held by a run, restore or seal that has not ended",
+        "is held by a run, watch, restore or seal that has not ended",
     );
     case.contended.set(false);
     drop(held);

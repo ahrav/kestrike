@@ -1,0 +1,257 @@
+//! Each approval authorizes one invocation of `run` in the evidence directory it names beside the
+//! operator file.
+
+use std::cell::Cell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use kestrike_tools::gameday::FILE_LIMIT;
+use kestrike_tools::host_stop::{gd2_of, read_operator};
+use kestrike_tools::json::{Text, Value};
+
+use super::plane::{CALLER, STATUS};
+use super::steps::{Step, links};
+use super::{COPY, Case, guardrails, listing, member, set, text_of};
+use crate::host_stop_support::{START, met, remove, value};
+
+fn spent(case: &Case) -> PathBuf {
+    case.scratch.0.join("evidence.spent")
+}
+
+fn spent_line(case: &Case) -> String {
+    format!(
+        "host-stop-controller: refused: the approval is spent: {} stands, the mark of a run under \
+         it, and a second run needs the owner's new approval, which names another evidence \
+         directory; nothing written\n",
+        spent(case).display()
+    )
+}
+
+fn aborted_ahead_of_the_stop(label: &str) -> Case {
+    let mut case = Case::new(label);
+    case.plane.borrow_mut().flip("gd2-guardrail-3", "ALARM");
+    case.assert_aborted(
+        "guardrail",
+        &["roles", "abort"],
+        Some(&guardrails()[2]),
+        None,
+    );
+    assert!(case.stops().is_empty(), "{}", case.output());
+    case
+}
+
+fn recorded(label: &str) -> Case {
+    let mut case = Case::new(label);
+    for (bound, seconds) in [("observe_seconds", "10"), ("deadline_seconds", "100")] {
+        set(&mut case.operator, &[bound], value(seconds));
+    }
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.start_target(0);
+    assert_eq!(case.restore(None), 0, "{}", case.output());
+    case
+}
+
+fn refused_again(case: &mut Case, evidence: &Path) -> String {
+    let (calls, printed) = (case.log().len(), case.output().len());
+    let code = case.run_with(evidence.as_os_str().to_owned());
+    let output = case.output();
+    assert_eq!(code, 2, "{output}");
+    assert_eq!(
+        case.log().len(),
+        calls,
+        "a refused run makes no call: {output}"
+    );
+    assert_eq!(listing(evidence), [COPY], "{output}");
+    output[printed..].to_owned()
+}
+
+#[test]
+fn a_second_run_under_one_approval_in_another_directory_is_refused() {
+    for mut case in [
+        aborted_ahead_of_the_stop("approval-other-aborted"),
+        recorded("approval-other-recorded"),
+    ] {
+        let other = case.scratch.0.join("evidence-2");
+        fs::create_dir(&other).expect("the second directory is made");
+        fs::copy(case.evidence.join(COPY), other.join(COPY)).expect("the copy is made");
+        let line = refused_again(&mut case, &other);
+        assert_eq!(
+            line,
+            format!(
+                "host-stop-controller: refused: the approval names the evidence directory {}, and \
+                 {} is no such directory or another one; nothing written\n",
+                case.scratch.0.join("evidence").display(),
+                other.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn the_evidence_directory_removed_and_made_again_admits_no_second_run() {
+    for mut case in [
+        aborted_ahead_of_the_stop("approval-reset-aborted"),
+        recorded("approval-reset-recorded"),
+    ] {
+        let first = case.scratch.0.join("evidence-first");
+        fs::rename(&case.evidence, &first).expect("the first directory is moved away");
+        fs::create_dir(&case.evidence).expect("the directory is made again");
+        fs::copy(first.join(COPY), case.evidence.join(COPY)).expect("the copy is made");
+        let evidence = case.evidence.clone();
+        assert_eq!(refused_again(&mut case, &evidence), spent_line(&case));
+    }
+}
+
+#[test]
+fn the_spent_mark_holds_the_approval_and_stands_ahead_of_the_roles_mark() {
+    let mut case = Case::new("approval-unspent");
+    case.plane.borrow_mut().arn = "arn:another".to_owned();
+    case.assert_refused(&[CALLER], "the caller is arn:another, not ");
+    assert!(
+        !spent(&case).exists(),
+        "a refusal ahead of injection/ spends nothing"
+    );
+    let identity = text_of(&case.operator, "identity");
+    case.plane.borrow_mut().arn = identity;
+    assert_eq!(
+        case.run(),
+        0,
+        "the same approval admits the run: {}",
+        case.output()
+    );
+    assert!(spent(&case).exists(), "a recorded run spends the approval");
+
+    let mut case = Case::new("approval-spent");
+    let (mark, stood) = (spent(&case), Rc::new(Cell::new(None)));
+    let (at_roles, seen) = (mark.clone(), Rc::clone(&stood));
+    case.plant(Box::new(move |_, step| {
+        if links(step, "roles.json") {
+            seen.set(Some(at_roles.exists()));
+        }
+        None
+    }));
+    case.plane.borrow_mut().flip("gd2-guardrail-3", "ALARM");
+    case.assert_aborted(
+        "guardrail",
+        &["roles", "abort"],
+        Some(&guardrails()[2]),
+        None,
+    );
+    assert_eq!(
+        stood.get(),
+        Some(true),
+        "the spent mark stands at the roles mark's link"
+    );
+    let written = value(&fs::read_to_string(&mark).expect("the spent mark reads"));
+    let Value::Object(fields) = &written else {
+        panic!("the spent mark is an object")
+    };
+    let keys: Vec<String> = fields.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(
+        keys,
+        [
+            "approver",
+            "evidence",
+            "instance",
+            "not_after",
+            "package_sha256",
+            "time"
+        ]
+    );
+    let approval = member(&case.operator, "approval");
+    for key in [
+        "approver",
+        "package_sha256",
+        "instance",
+        "not_after",
+        "evidence",
+    ] {
+        assert_eq!(member(&written, key), member(approval, key), "{key}");
+    }
+    let Value::Float(at) = member(&written, "time") else {
+        panic!("the spent mark's time is a wall reading")
+    };
+    assert!(START <= *at && *at <= case.plane.borrow().wall(), "{at}");
+}
+
+#[test]
+fn a_spent_mark_that_cannot_be_looked_up_or_linked_ends_the_run_before_the_roles_mark() {
+    let mut case = Case::new("approval-lookup");
+    let mark = spent(&case);
+    let named = mark.clone();
+    case.fail_once(
+        libc::EACCES,
+        move |step| matches!(step, Step::Lstat(path) if *path == named),
+    );
+    case.assert_refused(
+        &[],
+        &format!(
+            "{} cannot be looked up, so whether the approval is spent is unknown: Permission denied",
+            mark.display()
+        ),
+    );
+
+    let mut case = Case::new("approval-link");
+    case.fail_once(libc::EIO, |step| links(step, "evidence.spent"));
+    case.assert_refused(
+        &[CALLER, STATUS],
+        &format!(
+            "Refusal: the approval's spent mark {0} is not known to stand synced, so no run starts \
+             under the approval: Input/output error before roles.json stood; {1} is removed; \
+             nothing written",
+            spent(&case).display(),
+            case.evidence.join("injection").display()
+        ),
+    );
+    assert!(case.stops().is_empty(), "{}", case.output());
+    assert!(!spent(&case).exists(), "a link that failed left no mark");
+}
+
+#[test]
+fn the_approvals_evidence_is_one_plain_directory_name() {
+    let catalog = met();
+    let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
+    let read = |case: &mut Case, name: Option<&str>| {
+        match name {
+            Some(name) => set(
+                &mut case.operator,
+                &["approval", "evidence"],
+                Value::String(Text::from(name)),
+            ),
+            None => drop(remove(&mut case.operator, &["approval", "evidence"])),
+        }
+        read_operator(&case.write_operator(), &gd2, FILE_LIMIT)
+            .map(|operator| operator.approval().evidence().to_string())
+            .map_err(|refusal| refusal.message().to_string())
+    };
+    let mut case = Case::new("approval-name");
+    let longest = "a".repeat(64);
+    for name in ["evidence", "2026-12-26.run_1", longest.as_str()] {
+        assert_eq!(read(&mut case, Some(name)), Ok(name.to_owned()), "{name}");
+    }
+    let longer = "a".repeat(65);
+    assert_eq!(
+        read(&mut case, Some("")),
+        Err("the operator file approval evidence is no name of the layout: ''".to_owned())
+    );
+    for name in [
+        "a/b",
+        "..",
+        ".hidden",
+        "-x",
+        "/abs",
+        "a b",
+        "caf\u{e9}",
+        longer.as_str(),
+    ] {
+        let refused = format!(
+            "approval evidence {} is no directory name of 1 to 64 ASCII letters, digits, '.', '_' \
+             and '-' that starts with a letter or a digit",
+            Text::from(name).repr()
+        );
+        assert_eq!(read(&mut case, Some(name)), Err(refused), "{name:?}");
+    }
+    let missing = read(&mut case, None).expect_err("an approval with no evidence is refused");
+    assert!(missing.contains("'evidence'"), "{missing}");
+}

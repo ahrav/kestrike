@@ -175,9 +175,10 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
     );
     let ended = format!(
         "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is pending \
-         and the alarms are no longer watched: wait {wait:.0} s, then start the instance and run \
-         restore. {bound} before the run window's end. The wait counts from this line on this \
-         host's wall clock, and the bound is a POSIX second on that clock\n"
+         and the alarms are no longer watched: run watch now, which reads the target stopped to \
+         the run window's end; wait {wait:.0} s, then start the instance and run restore. {bound} \
+         before the run window's end. The wait counts from this line on this host's wall clock, \
+         and the bound is a POSIX second on that clock\n"
     );
     assert!(case.stdout().ends_with(&ended), "{}", case.stdout());
     let last = log.last().expect("a call");
@@ -332,13 +333,13 @@ fn window_plant(case: &Case, name: &str) -> &'static str {
             "FileExistsError"
         }
         _ => {
-            let mut count = 0;
+            let mut linked = false;
             case.plant(Box::new(move |_, step| {
-                if syncs(step) {
-                    count += 1;
-                    if count == 3 {
-                        return Some(errno(libc::EIO));
-                    }
+                if links(step, "roles.json") {
+                    linked = true;
+                } else if linked && syncs(step) {
+                    linked = false;
+                    return Some(errno(libc::EIO));
                 }
                 None
             }));
@@ -350,9 +351,7 @@ fn window_plant(case: &Case, name: &str) -> &'static str {
 /// Each failure of a run that holds the lock of `injection/`, before the roles mark counts as
 /// written (a failed sync of the evidence directory, a failed roles write, a roles mark that stands
 /// under another's hand, a roles mark removed after its sync failed), is a refusal after the caller
-/// and the status read that removes `injection/` again; the failure is planted once, so the same
-/// directory takes the next run to its end. The evidence directory's sync is the first sync and the
-/// roles mark's sync once linked the third.
+/// and the status read that removes `injection/` again.
 #[test]
 fn a_failure_before_the_roles_mark_stands_is_a_refusal_that_removes_injection() {
     for name in [
@@ -369,14 +368,31 @@ fn a_failure_before_the_roles_mark_stands_is_a_refusal_that_removes_injection() 
             output.contains("before roles.json stood"),
             "{name}: {output}"
         );
-        assert!(
-            output.contains("is removed; nothing written"),
-            "{name}: {output}"
+        let spent = case.scratch.0.join("evidence.spent");
+        let ending = format!(
+            " is removed; the approval is spent by {}, and where that mark stands another run \
+             needs the owner's new approval\n",
+            spent.display()
         );
+        assert!(output.ends_with(&ending), "{name}: {output}");
         assert!(!output.contains("aborted on"), "{name}: {output}");
+        let (calls, printed) = (case.log().len(), output.len());
         let code = case.run();
-        assert_eq!(code, 0, "{name}: {}", case.output());
-        assert_eq!(names(&case), ["roles", "stop", "stopped"], "{name}");
+        let output = case.output();
+        assert_eq!(code, 2, "{name}: {output}");
+        let again = format!(
+            "host-stop-controller: refused: the approval is spent: {} stands, the mark of a run \
+             under it, and a second run needs the owner's new approval, which names another \
+             evidence directory; nothing written\n",
+            spent.display()
+        );
+        assert_eq!(output[printed..], again, "{name}");
+        assert_eq!(
+            case.log().len(),
+            calls,
+            "{name}: the second run makes no call"
+        );
+        assert_eq!(names(&case), [] as [&str; 0], "{name}");
     }
 }
 

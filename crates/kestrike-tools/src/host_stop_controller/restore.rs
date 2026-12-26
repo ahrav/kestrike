@@ -15,13 +15,13 @@ use super::context::{Stream, beside, seconds};
 use super::controller::{Controller, window};
 use super::fault::Halt;
 use super::run::TOOL;
-use crate::gameday::{must_be_sealed, read_evidence};
+use crate::gameday::{must_be_sealed, package_of, read_evidence};
 use crate::host_stop::{
     Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_stopped, instance_id,
-    launch_time, read_json,
+    launch_time, read_bytes, read_json,
 };
-use crate::json::{Object, Value};
-use crate::python::{repr, repr_float};
+use crate::json::{Integer, Object, Value};
+use crate::python::{hexdigest, repr, repr_float};
 use crate::text::{Text, text};
 
 /// The times a ready read is dated against: restore's start, a wall reading; the latest time among
@@ -65,29 +65,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let start = self.wall();
         let (root, injection) = self.evidence_dirs(evidence, "no stop to restore from")?;
         let limit = self.cx.file_limit;
-        let what = Text::from("injection/stop.json");
-        let stop = read_json(&beside(&injection, "stop.json"), &what, limit)?;
-        let stop = Request::checked(&stop, &what)?;
+        let stop = self.stop_request(&injection)?;
         if self.stands_in(&injection, "restoration.json")? {
             return Err(refused(
                 "injection/restoration.json exists: the restoration is written once",
             ));
         }
-        let what = Text::from("injection/stop.json instance");
-        let instance = instance_id(&Value::String(stop.instance().clone()), &what)?;
-        if !self.operator.instances().contains(&instance) {
-            let mut sentence = Text::from("the stop's instance ");
-            sentence.push_text(&instance);
-            sentence.push_str(" is outside the declared set");
-            return Err(Halt::refused(sentence));
-        }
+        let instance = self.stopped_instance(&stop)?;
         let approval = self.operator.approval();
-        if instance != *approval.instance() || stop.identity() != self.operator.identity() {
-            return Err(refused(
-                "injection/stop.json names another instance or identity than the approval's \
-                 target and the operator's",
-            ));
-        }
         let held = self.locked(&injection)?;
         self.at_its_name(&held, &injection)?;
         let shown = self.stands_in(&injection, "stopped.json")?;
@@ -220,6 +205,33 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         );
         self.cx.say(Stream::Out, &line);
         Ok(0)
+    }
+
+    fn stop_request(&self, injection: &Path) -> Result<Request, Halt> {
+        let what = Text::from("injection/stop.json");
+        let stop = read_json(&beside(injection, "stop.json"), &what, self.cx.file_limit)?;
+        Ok(Request::checked(&stop, &what)?)
+    }
+
+    /// `stop` must name the approval's target under the operator's identity, and that target must
+    /// belong to the operator's declared set.
+    fn stopped_instance(&self, stop: &Request) -> Result<Text, Halt> {
+        let what = Text::from("injection/stop.json instance");
+        let instance = instance_id(&Value::String(stop.instance().clone()), &what)?;
+        if !self.operator.instances().contains(&instance) {
+            let mut sentence = Text::from("the stop's instance ");
+            sentence.push_text(&instance);
+            sentence.push_str(" is outside the declared set");
+            return Err(Halt::refused(sentence));
+        }
+        let approval = self.operator.approval();
+        if instance != *approval.instance() || stop.identity() != self.operator.identity() {
+            return Err(refused(
+                "injection/stop.json names another instance or identity than the approval's \
+                 target and the operator's",
+            ));
+        }
+        Ok(instance)
     }
 
     /// The approved package of a sealed run: the evidence directory at `root` as the judge's
@@ -372,5 +384,204 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 Ok(1)
             }
         }
+    }
+}
+
+/// `from` and `to` are the wall-clock times of the first and last qualifying reads; `reads` counts
+/// qualifying reads.
+struct Watched {
+    from: f64,
+    to: f64,
+    reads: u64,
+}
+
+impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
+    pub fn watch(&mut self, evidence: &OsStr) -> Result<u8, Halt> {
+        if evidence.is_empty() {
+            return Err(refused("no evidence directory is named"));
+        }
+        let start = self.wall();
+        let (root, injection) = self.evidence_dirs(evidence, "no stop to watch")?;
+        let limit = self.cx.file_limit;
+        let stop = self.stop_request(&injection)?;
+        let instance = self.stopped_instance(&stop)?;
+        let held = self.locked(&injection)?;
+        self.at_its_name(&held, &injection)?;
+        for (mark, reason) in [
+            ("watch.json", "the watch is written once"),
+            (
+                "restoration.json",
+                "the target was started again, so no read shows it stopped since its stop",
+            ),
+            (
+                "collected.json",
+                "the seal names each mark that stands when it is written",
+            ),
+        ] {
+            if self.stands_in(&injection, mark)? {
+                return Err(Halt::refused(Text::from(format!(
+                    "injection/{mark} exists: {reason}"
+                ))));
+            }
+        }
+        if !self.stands_in(&injection, "stopped.json")? {
+            return Err(refused(
+                "injection/stopped.json is missing: watch follows a stop that was shown",
+            ));
+        }
+        let what = Text::from("injection/roles.json");
+        let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
+        let approved = self.operator.approval().package_sha256();
+        check_roles(&roles, approved)?;
+        let copy = beside(&root, "package.json");
+        let package = read_bytes(&copy, &Text::from("package.json"), limit)?;
+        if *approved != hexdigest(&package).as_str() {
+            return Err(other_package());
+        }
+        let (p, _) = package_of(&package, &self.bounds()?)?;
+        let error = Number::of(
+            p.get("clock_error_seconds")
+                .expect("a package's clock error"),
+        )
+        .expect("the package check admitted the clock error");
+        let until = window(&p, "run").1.plus(error);
+        let path = beside(&injection, "stopped.json");
+        let stopped_at = check_stopped(&path, &stop, Number::from(start), limit)?;
+        self.injection = Some(injection);
+        let mut seen = Text::from("no status read was made");
+        let watched = self.armed(|c| c.watching(&instance, stopped_at, until, &mut seen));
+        self.deadline = None;
+        let opening = match watched {
+            Ok(Some(watched)) => return self.write_watch(&instance, &watched, until),
+            Ok(None) => None,
+            Err(Halt::Aborted(bound)) => {
+                seen.push_str("; ");
+                seen.push_text(bound.detail());
+                None
+            }
+            Err(Halt::Interrupted(raised)) => Some(format!("signal {raised}: ")),
+            Err(other) => return Err(other),
+        };
+        let opening = opening.unwrap_or_else(|| {
+            format!(
+                "no read shows the target stopped at {until}, the run window's end plus the clock \
+                 error: "
+            )
+        });
+        let mut line = Text::from(format!("{TOOL}{opening}the watch is unwritten: "));
+        line.push_text(&seen);
+        self.cx.say(Stream::Out, &line);
+        Ok(1)
+    }
+
+    fn write_watch(
+        &mut self,
+        instance: &Text,
+        watched: &Watched,
+        until: Number,
+    ) -> Result<u8, Halt> {
+        let mut mark = Object::new();
+        mark.insert("instance", Value::String(instance.clone()));
+        mark.insert("state", Value::String(Text::from("stopped")));
+        mark.insert("from", Value::Float(watched.from));
+        mark.insert("to", Value::Float(watched.to));
+        mark.insert("reads", Value::Integer(Integer::from(watched.reads)));
+        if let Err(failed) = self.mark("watch", &Value::Object(mark)) {
+            self.failed_write("watch.json", failed)?;
+            return Ok(1);
+        }
+        let mut line = Text::from(TOOL);
+        line.push_text(instance);
+        line.push_str(&format!(
+            " read stopped {} times from {} to {}, at or after {until}, the run window's end plus \
+             the clock error",
+            watched.reads,
+            repr_float(watched.from),
+            repr_float(watched.to)
+        ));
+        self.cx.say(Stream::Out, &line);
+        Ok(0)
+    }
+
+    fn watching(
+        &mut self,
+        instance: &Text,
+        stopped_at: Number,
+        until: Number,
+        seen: &mut Text,
+    ) -> Result<Option<Watched>, Halt> {
+        self.cx.record.release()?;
+        self.deadline = None;
+        self.require_caller()?;
+        let left = (seconds(until) - self.wall()).max(0.0);
+        let deadline = self.monotonic() + left + seconds(self.operator.deadline_seconds());
+        self.deadline = Some(deadline);
+        let mut watched: Option<Watched> = None;
+        while self.monotonic() < deadline {
+            match self.stopped_read(instance, stopped_at, seen) {
+                Ok(Some(at)) => {
+                    let counted = watched.get_or_insert(Watched {
+                        from: at,
+                        to: at,
+                        reads: 0,
+                    });
+                    counted.to = at;
+                    counted.reads += 1;
+                    if Number::from(at) >= until {
+                        return Ok(watched);
+                    }
+                }
+                Ok(None) => return Ok(None),
+                Err(Halt::Failed(failed)) => {
+                    *seen = Text::from("a read failed: ");
+                    seen.push_text(&failed.sentence());
+                }
+                Err(other) => return Err(other),
+            }
+            self.pause(deadline)?;
+        }
+        Ok(None)
+    }
+
+    fn stopped_read(
+        &mut self,
+        instance: &Text,
+        stopped_at: Number,
+        seen: &mut Text,
+    ) -> Result<Option<f64>, Halt> {
+        let states = self.statuses(std::slice::from_ref(instance), None)?;
+        let status = states.get(instance).expect("the statuses name the target");
+        let at = self.wall();
+        *seen = Text::from(format!("the target reads {}", repr(&status.to_value())));
+        if *status.state() != "stopped" {
+            return Ok(None);
+        }
+        if Number::from(at).partial_cmp(&stopped_at) == Some(Ordering::Less) {
+            seen.push_str(&format!(
+                " at {}, before the stopped report at {stopped_at}",
+                repr_float(at)
+            ));
+            return Ok(None);
+        }
+        let record = self.instance_record(instance, None)?;
+        let launch = launch_time(record.launch()).map_err(Halt::Failed)?;
+        if *record.state() != "stopped" {
+            *seen = Text::from("the target's record reads ");
+            seen.push_text(record.state());
+            return Ok(None);
+        }
+        if launch
+            .plus(Number::from(SKEW_SECONDS))
+            .partial_cmp(&stopped_at)
+            != Some(Ordering::Less)
+        {
+            *seen = Text::from(format!(
+                "the target's record dates its last launch at {launch}, not more than \
+                 {SKEW_SECONDS} s before the stopped report at {stopped_at}, so it shows no stop \
+                 that held since that report"
+            ));
+            return Ok(None);
+        }
+        Ok(Some(at))
     }
 }

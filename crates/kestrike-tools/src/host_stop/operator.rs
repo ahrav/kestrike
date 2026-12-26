@@ -7,7 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::checked::{get, list, number, object_at, text, text_at};
-use super::constants::{ALARM_NAME_MAX, BOUNDS, LIMIT_SECONDS, MAX_INSTANCES, REGION};
+use super::constants::{ALARM_NAME_MAX, BOUNDS, EVIDENCE, LIMIT_SECONDS, MAX_INSTANCES, REGION};
 use super::forms::{instance_id, iso_time, matches, plain};
 use super::inputs::read_json;
 use super::number::Number;
@@ -36,6 +36,7 @@ const OPERATOR: Schema = Schema::Object(&[
             ("package_sha256", s(Scalar::Digest)),
             ("instance", s(Scalar::Name)),
             ("not_after", s(Scalar::Name)),
+            ("evidence", s(Scalar::Name)),
         ]),
     ),
     (
@@ -59,6 +60,7 @@ pub struct Approval {
     package_sha256: Text,
     instance: Text,
     not_after: Text,
+    evidence: Text,
 }
 
 impl Approval {
@@ -80,6 +82,11 @@ impl Approval {
     pub fn not_after(&self) -> &Text {
         &self.not_after
     }
+
+    /// The name of the run's evidence directory.
+    pub fn evidence(&self) -> &Text {
+        &self.evidence
+    }
 }
 
 /// `Operator` is an operator file that [`read_operator`] admitted: every value of the shape and the
@@ -87,6 +94,7 @@ impl Approval {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operator {
     path: PathBuf,
+    directory: PathBuf,
     region: Text,
     identity: Text,
     approval: Approval,
@@ -102,6 +110,11 @@ pub struct Operator {
 impl Operator {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The operator file's directory, an absolute path.
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// The AWS region name.
@@ -193,6 +206,15 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
         get(approval, "not_after"),
         &Text::from("approval not_after"),
     )?;
+    let evidence = text_at(approval, "evidence");
+    need(matches(&EVIDENCE, evidence), || {
+        sentence!(
+            "approval evidence ",
+            evidence.repr(),
+            " is no directory name of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts \
+             with a letter or a digit"
+        )
+    })?;
     let instances = list(get(o, "instances"))
         .iter()
         .enumerate()
@@ -278,6 +300,7 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
     let (directory, _) = split(&abspath(path.as_os_str().as_bytes())?);
     Ok(Operator {
         path: path.to_path_buf(),
+        directory: PathBuf::from(OsStr::from_bytes(&directory)),
         region: region.clone(),
         identity: text_at(o, "identity").clone(),
         approval: Approval {
@@ -285,6 +308,7 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
             package_sha256: text_at(approval, "package_sha256").clone(),
             instance: target,
             not_after: text_at(approval, "not_after").clone(),
+            evidence: evidence.clone(),
         },
         instances,
         snapshot: PathBuf::from(OsStr::from_bytes(&join(&directory, snapshot.as_bytes()))),

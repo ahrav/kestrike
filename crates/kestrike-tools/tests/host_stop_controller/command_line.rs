@@ -9,7 +9,7 @@ use crate::host_stop_support::{scratch, tree, write};
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const MISSING: &str = "host-stop-controller: refused: the operator file cannot be read: No such \
                        file or directory; nothing written";
-const CHOICE: &str = "(choose from 'run', 'restore', 'seal')";
+const CHOICE: &str = "(choose from 'run', 'watch', 'restore', 'seal')";
 
 /// The rows: the arguments, the exit code, and the last line of standard error after `error: `, or
 /// the whole last line where it holds no `error: `; `None` for help, which writes standard output.

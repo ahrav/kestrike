@@ -1,14 +1,17 @@
 Stop the one declared staging instance of a run of the game-day package GD-2, show the stop by a read apart from
-the stop request, and write the `injection/` marks that the tool `gameday-judge` reads.
+the stop request, read the instance stopped to the run window's end, and write the `injection/` marks that the tool
+`gameday-judge` reads.
 
 Usage:
   bash scripts/tool.sh host-stop-controller run --operator F --package F --evidence DIR
+  bash scripts/tool.sh host-stop-controller watch --operator F --evidence DIR
   bash scripts/tool.sh host-stop-controller restore --operator F --evidence DIR [--reviewed F]
   bash scripts/tool.sh host-stop-controller seal --operator F --evidence DIR
 
 Every file read is UTF-8 JSON (`.json`) or JSON lines (`.jsonl`), opened without following a link or waiting on a pipe,
 and checked by the judge's `decode`, `parsed` and `conform`: distinct keys, finite numbers, exactly the
-keys listed. The judge's `check_package`, which `run`, `seal` and a `restore` after a seal call, also reads the two Rust
+keys listed. The judge's `check_package`, which `run`, `watch`, `seal` and a `restore` after a seal call, also reads
+the two Rust
 files its FLEET_BOUNDS names for their list bounds. A time in a file is POSIX seconds on the wall clock, which the
 package's `clock` names and which agrees with AWS's within SKEW_SECONDS (chrony on EC2 keeps it so); an ISO time reads
 `YYYY-MM-DDTHH:MM:SSZ`, seconds 00 to 59. The deadline, the effect timeout, the observation, the snapshot's age at the
@@ -34,13 +37,29 @@ their source before sealing again.
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,
    observe_seconds, deadline_seconds}. `region` an AWS region name; `identity` the ARN `sts get-caller-identity`
-  returns for the run's caller; `approval` {approver, package_sha256, instance, not_after}, the owner's recorded
-  approval of this run: the SHA-256 of the filled package's bytes, the target instance and the ISO time at which the
-  approval lapses; `instances` the declared instance set, at most 100 distinct IDs of `i-` and up to 17 lowercase
+  returns for the run's caller; `approval` {approver, package_sha256, instance, not_after, evidence}, the owner's
+  recorded approval of this run: the SHA-256 of the filled package's bytes, the target instance, the ISO time at which
+  the approval lapses and the name of the run's evidence directory, 1 to 64 ASCII letters, digits, `.`, `_` and `-`
+  that start with a letter or a digit: DIR is the directory of that name in the operator file's directory; `instances`
+  the declared instance set, at most 100 distinct IDs of `i-` and up to 17 lowercase
   letters and digits; `snapshot` the snapshot directory, relative to the operator file's directory unless absolute;
   `alarms` {guardrail text: alarm name}, keyed by exactly GD-2's eight guardrail texts at run time, with distinct
   CloudWatch metric alarm names; and four bounds in seconds, each positive and at most LIMIT_SECONDS: the snapshot's
   age, the wait for the stop to show, the observation after it and the run's deadline, which holds the other two.
+
+One approval admits one run. `run` writes the approval's spent mark, the file `<evidence>.spent` in the operator
+file's directory, once it holds the lock of `injection/` and ahead of `roles.json`: the approval's five members and
+the wall reading of the write, written as a mark is. The mark stands outside DIR, so it stands when DIR is removed,
+moved or made again, and no command of the controller removes it once its write has returned. Each abort and each
+recorded run therefore leaves
+its approval spent, an abort ahead of any stop request included, and so does a run that ends as a refusal between the
+spent mark and `roles.json`, whose line names the mark. A second run needs the owner's new approval, which names
+another evidence directory. The controller holds this rule through the mark and the directory's name alone, so it
+rests on the operator for three things no read of the controller shows: the operator file stays in the directory
+where the owner's approval was recorded, with each `.spent` file the controller wrote there; no copy of the operator
+file is run from another directory, where no spent mark stands; and the `approval` member is the owner's word, changed
+by the owner alone. `restore`, `watch` and `seal` read the approval's package and target, hold `evidence` to its form
+and compare no directory with it.
 
 The snapshot directory, written by the store's reader:
   shards.jsonl  one line per shard of the package: {shard, owner, standby, generation, volume, attempts, time}, the
@@ -65,7 +84,11 @@ The snapshot directory, written by the store's reader:
      link, holds an entry `injection`, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
      files in memory and lose the run's marks at a restart of the host, has a file system whose type `fstatfs` cannot
      read, or whose `package.json` is no regular file
-     of the `--package` bytes; an operator file, a snapshot or a `--package` path that lies inside the evidence
+     of the `--package` bytes; an evidence directory other than the one the approval names in the operator file's
+     directory, the two compared by device and inode number, so a path that reaches that directory through a link
+     above it passes; an approval whose spent mark stands, or whose spent mark's name cannot be looked up, which
+     leaves unknown whether the approval is spent; an operator file, a snapshot or a `--package` path that lies
+     inside the evidence
      directory, compared component by component, a snapshot that is the directory itself included, in either of two
      forms, as its path is written and made absolute by its text, which a link inside the directory that leads out of
      it has, or once the path is resolved with its links; of these a `--package` path passes where it is written as
@@ -80,11 +103,16 @@ The snapshot directory, written by the store's reader:
      run left open), a `roles.json` past the judge's file size, and a deadline that the last check ahead of the `mkdir`
      of `injection/` finds passed; that check follows the encoding of `roles.json`. Make `injection/`, hold its lock
      (`flock`) to the run's end, read the file system's type again from the lock's descriptor, refusing tmpfs, ramfs
-     and a failed read as step 1 does, and write `roles.json`; a failure before it counts as written is a
-     refusal. A run that holds the lock attempts to remove `injection/` again and to sync DIR before it frees the
+     and a failed read as step 1 does, write the approval's spent mark in the operator file's directory, and write
+     `roles.json`; a failure before it counts as written is a
+     refusal. A spent mark that is not known to stand synced is such a failure, and one whose name another run took
+     first reads as a spent approval. A refusal behind a spent mark that stands or may stand ends with that mark's
+     path in place of `nothing written`. A run that holds the lock attempts to remove `injection/` again and to sync
+     DIR before it frees the
      lock, and names `injection/` as possibly standing where either fails. A run that never held it, since another
      command took it first or the directory cannot be opened, leaves `injection/` and names it; the operator removes
-     it before another run, once no run, restore or seal on DIR holds it. Apply the judge's pre-stop reach conditions
+     it before another run, once no run, watch, restore or seal on DIR holds it. Apply the judge's pre-stop reach
+     conditions
      (`roles_reach`, with its working role counts MIN_OWNED and MIN_STOOD); unmet, the abort path runs with cause
      `reach`. A deadline that passes after the last check ahead of the `mkdir` is found by the next deadline check,
      the one ahead of step 4's first alarm read, where the run reaches it. A deadline that check finds passed aborts
@@ -109,7 +137,8 @@ The snapshot directory, written by the store's reader:
      `effect_timeout_seconds` of the request. With no such pair, the abort path runs with cause `stop-not-shown`. A
      match is a correlation of time and reason; it names no caller.
   7. Poll the alarms for `observe_seconds`, ending with a read that starts at or after its end, then write
-     `stopped.json` with the time of step 6's status read and exit 0 with the restoration pending. `stopped.json`
+     `stopped.json` with the time of step 6's status read and exit 0 with the restoration pending; its line says to
+     run `watch` now. `stopped.json`
      stands only after the observation or after `abort.json`, so a run killed between the stop and either leaves
      `stop.json` alone, which `restore` refuses as an unknown outcome and the judge reads as not injected.
 A status read that fails in step 6 shows nothing and the poll goes on. An alarm read that fails, an alarm missing from
@@ -145,18 +174,43 @@ its write leaves the mark uncounted, and that run ends as a failure before the w
 and a refusal. Where the mark's name is still linked, the refusal names `injection/` as possibly standing, with
 `roles.json` in it. A signal raises only before `run` starts to make `injection/` (exit 2; one that arrives before step
 1 waits for it) and, once `roles.json` is written, in steps 3 to 7 (the abort path); during a mark's write it waits for
-the write's end, and during the abort path and the final `stopped.json` it is left unraised. In `restore` a signal
-raises during the caller check and the poll (exit 1, with no restoration written). In `seal` it raises from the lock to
+the write's end, and during the abort path and the final `stopped.json` it is left unraised. In `watch` and in
+`restore` a signal
+raises during the caller check and the poll (exit 1, with no watch or restoration written). In `seal` it raises from
+the lock to
 the read of the signal record that ends the seal's checks, ahead of the mark's write: where the checks pass, that read
 follows the judge's `load_evidence` over the mark's bytes, and where a check behind the lock refuses, a signal that
 stands is raised in the refusal's place. That seal ends with exit 2 ahead of its mark's write, and a `collected.json`
 that an earlier seal wrote keeps its bytes. A signal that arrives after that read stays stored through the mark's write
 and the seal's end.
 
+`watch`, run by the operator once `run` has ended at exit 0 and while the instance is still stopped, polls the
+target's status at once and then after a pause of POLL_SECONDS, and reads the target's record behind each status read
+that shows `stopped`. A read counts where the status and the record both read `stopped` and the record dates the
+instance's last launch more than SKEW_SECONDS before the stopped report, so the instance was not started between the
+stop and that read; a status read that fails shows nothing and the poll goes on. At the first counted read dated at
+or after the run window's end plus the package's `clock_error_seconds`, `watch` writes `watch.json` {instance, state,
+from, to, reads}: the target's instance, `stopped`, the wall readings of the first and the last counted read and their
+number, and exits 0. The judge grades a staging day `HELD` only where a sealed `watch.json` reads the target stopped
+to that time: without the mark, or with one whose `to` less `clock_error_seconds` is before the end of its
+observation, each of its eight rules that read the run window to its end reads `unobserved`, a restoration behind the
+window included. `watch` writes no mark and exits 1 where a read shows the target in another state, a record in
+another state or a launch dated less than that long before the report, where a signal is raised in its caller check
+or its poll, and where
+`deadline_seconds` pass behind the window's end plus the clock error with no counted read. It refuses: an empty
+evidence path; an evidence root or `injection/` that is a link, no directory or one that takes no unnamed file; a
+missing or malformed `stop.json`, or one of another instance or identity than the approval's target and the operator
+file's `identity`; evidence a run, a watch, a restore or a seal still holds; an existing `watch.json`,
+`restoration.json` or `collected.json`, or one whose lookup fails; a missing `stopped.json`, or one that does not
+show this stop read from the request's time to watch's start; a `roles.json` or `package.json` of another package
+than the approval's; and a wrong caller. It holds the lock of `injection/` to its end, so `restore` and `seal` wait
+for it, and it sends no call that changes an instance. The operator starts the instance once `watch` has ended and
+the wait that `run` printed has passed.
+
 `restore`, run by the operator after starting the instance themselves, refuses: an empty evidence path; an evidence root
 or `injection/` that is a link, no directory or one that takes no unnamed file; a missing or malformed `stop.json`, or
 one of another instance or identity than the approval's target and the operator file's `identity`; an existing
-`restoration.json`; evidence a run, a restore or a seal still holds; a `restoration.json`, `stopped.json`, `abort.json`
+`restoration.json`; evidence a run, a watch, a restore or a seal still holds; a `restoration.json`, `stopped.json`, `abort.json`
 or `collected.json` whose lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor
 `abort.json` (a run that ended
 unrecorded, whose outcome is unknown: this refusal ends with GD-2's restoration steps as the catalog holds them at that
@@ -233,7 +287,7 @@ earlier export and `run` leaves it unrefused.
 
 `seal`, run by the operator once the run window has ended and every collection named in `DIR/coverage.json` is in DIR,
 makes no AWS call and refuses: an empty evidence path; an evidence root or `injection/` that is a link, no directory or
-one that takes no unnamed file; evidence a run, restore or seal still holds; an existing `collected.json`; a `records/`
+one that takes no unnamed file; evidence a run, watch, restore or seal still holds; an existing `collected.json`; a `records/`
 that is a link or no directory; a `package.json` whose SHA-256 is not the approval's, of kind other than `staging` (a
 simulation export seals its own files), or a `roles.json` of another package; a wall clock before the package's run
 window ends; an entry of DIR, `records/` or `injection/` outside the judge's layout, or a file of the layout missing,
@@ -281,13 +335,14 @@ system, where the device and inode number tell files apart and an absent name re
 roles.json {package_sha256, time, shards, standbys}, `time` the snapshot's cut and `standbys` each
 standby host of the target's owned shards whose snapshot line names a declared instance; stop.json {instance, time,
 identity}; stopped.json {instance, state, time, request}; abort.json, its detail DETAIL_MAX characters at most, cut
-ahead of the steps' digest; restoration.json; collected.json. Each is at most the judge's file size. Nothing is
-written outside DIR/injection.
+ahead of the steps' digest; watch.json {instance, state, from, to, reads}; restoration.json; collected.json. Each is
+at most the judge's file size. The one file written outside DIR/injection is the approval's spent mark, in the
+operator file's directory.
 
 The five calls, each made through one launch of the `aws` child, and the fields read: `sts
 get-caller-identity` (Arn); `ec2 describe-instance-status --include-all-instances` (InstanceStatuses[]: InstanceId,
 InstanceState.Name, InstanceStatus.Status, SystemStatus.Status); `ec2 describe-instances` (Reservations[].Instances[]:
-InstanceId, State.Name, StateReason.Code, StateTransitionReason, and for `restore` LaunchTime, a UTC time
+InstanceId, State.Name, StateReason.Code, StateTransitionReason, and for `watch` and `restore` LaunchTime, a UTC time
 `YYYY-MM-DDTHH:MM:SS` with an optional fraction of up to nine digits and then `Z` or `+00:00`); `ec2 stop-instances`
 (none); `cloudwatch describe-alarms --alarm-types MetricAlarm` (MetricAlarms[]: AlarmName, StateValue,
 TreatMissingData, EvaluationState, StateTransitionedTimestamp, EvaluationCriteria,
@@ -297,12 +352,15 @@ environment the run read at its start, so all five use one profile and one set o
 object, holds a `NextToken`, names an instance or alarm twice or outside the request, holds a composite alarm, or
 holds a read field off its type counts as a failed call, whose outcome is unknown.
 
-Exit 0: a run ended with the restoration pending, a restoration written, a seal written, or the help printed (`-h`). 1:
-an abort, a restoration not shown within its bound, cut by a signal or unwritten, a restoration or a seal that may stand
+Exit 0: a run ended with the restoration pending, a watch written, a restoration written, a seal written, or the help
+printed (`-h`). 1:
+an abort, a watch that ends with no mark or whose mark's write fails, a restoration not shown within its bound, cut by
+a signal or unwritten, a restoration or a seal that may stand
 behind a link of unknown outcome, a restoration written after the seal
 that the seal must name, which stands and which a later `restore` refuses as existing, or a seal unwritten or left
 standing with its durability unknown, which a later `seal` refuses as existing and the judge reads. 2: a refusal of the
-arguments or of a command, which leaves no mark of its own unless it names `injection/` as possibly standing; a start
+arguments or of a command, which leaves no mark of its own unless it names `injection/` as possibly standing or the
+approval's spent mark; a start
 the tool cannot make, on a host other than Linux or where its signal handlers or its `SIGXFSZ` disposition cannot be
 set, a signal raised before `run` starts to make `injection/`, or a signal raised in `seal` up to the read of the signal
 record that ends its checks, ahead of its mark's write, none of which writes a mark; or a failure the controller did not

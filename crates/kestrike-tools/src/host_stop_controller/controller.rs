@@ -92,6 +92,7 @@ pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) returned: Option<f64>,
     pub(crate) sent: bool,
     pub(crate) answered: bool,
+    pub(crate) spent: Option<Text>,
 }
 
 impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
@@ -119,6 +120,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
             returned: None,
             sent: false,
             answered: false,
+            spent: None,
         }
     }
 
@@ -506,7 +508,10 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
     /// that fails, and an order fault for a `name` other than the five marks a command writes from a
     /// value, `roles`, `stop`, `stopped`, `abort` and `restoration`.
     pub fn mark(&mut self, name: &'static str, value: &Value) -> Result<(), Halt> {
-        if !matches!(name, "roles" | "stop" | "stopped" | "abort" | "restoration") {
+        if !matches!(
+            name,
+            "roles" | "stop" | "stopped" | "abort" | "watch" | "restoration"
+        ) {
             return Err(Halt::order(&format!("{name} is no mark of a run")));
         }
         let what = Text::from(format!("injection/{name}.json"));
