@@ -292,24 +292,24 @@ fn the_jobs_pane_names_a_job_s_paths_under_the_shard_of_its_id() {
 }
 
 /// At 80x24 the Jobs detail pane holds seven rows of 78 columns. A job that
-/// two signals name leaves three under its heading, and its one attempt
-/// takes more with its cause and its path: the pane holds the attempt's
-/// first line, two rows with the finding's id, above the count. A pane that
-/// lists whole attempts alone shows `1 more attempts` over two blank rows
-/// and no line of the attempt.
+/// two signals name leaves three under its heading, and one attempt takes
+/// more with its cause and its path: the pane holds the first line of the
+/// attempt the result names, two rows with the finding's id, above the
+/// count. The result names the first of two attempts here, so the last
+/// listed is another. A pane that lists whole attempts alone shows `2 more
+/// attempts` over two blank rows and no line of either.
 #[test]
 fn a_job_whose_attempts_pass_the_pane_shows_the_line_of_the_attempt_its_outcome_reads() {
     let id = format!("{:064x}", 0);
     let mut row = job(0, "get", "violation");
-    let first = row["attempts"][0].clone();
-    let mut second = first.clone();
+    let mut first = row["attempts"][0].clone();
+    first["finding"] = json!(format!("{id}-0001"));
+    first["finished"]["exit"] = json!(1);
+    let mut second = row["attempts"][0].clone();
     second["number"] = json!(2);
     second["attempt"] = json!(format!("{id}-0002"));
-    second["finding"] = json!(format!("{id}-0002"));
-    second["finished"]["exit"] = json!(1);
     row["attempts"] = json!([first, second]);
-    row["result"]["attempt"] = json!(2);
-    let finding = format!("{id}-0002");
+    let finding = format!("{id}-0001");
     let extra = json!({
         "findings": [{"id": finding, "blocker": true, "triage": null,
                       "verified": {"kind": "violation", "admission": {"job": {"experiment":
@@ -327,39 +327,48 @@ fn a_job_whose_attempts_pass_the_pane_shows_the_line_of_the_attempt_its_outcome_
         .map(|row| row.trim_matches(['│', ' ']))
         .collect();
     assert_eq!(rows.len(), 7, "{shown}");
-    assert!(rows[4].starts_with("0002 violation"), "{shown}");
+    assert!(rows[4].starts_with("0001 violation"), "{shown}");
     assert!(rows[4].ends_with("exit 1 · finding"), "{shown}");
-    assert_eq!(rows[5], format!("{id}-0002"), "{shown}");
+    assert_eq!(rows[5], format!("{id}-0001"), "{shown}");
     assert_eq!(
         rows[6], "2 attempt(s) in all; enlarge the pane for the rest",
         "{shown}"
     );
 }
 
-/// A held job row's `id` is the path of a root entry that is no shard, as
-/// `jobs/zz`, or the whole name of an entry that names no job, as `README`,
-/// which stands in a shard the name does not give. The pane shows the first
-/// as it is and no path for the second: `jobs/jo/jobs/zz.json` and
-/// `jobs/RE/README.json` name nothing.
+/// A held job row's `id` is a path where `campaign status` holds a root
+/// entry that is no shard or an entry outside its shard, as `jobs/zz` and
+/// `attempts/ab/stray`, and the pane shows it as it is: wrapped as a
+/// record's name it reads `jobs/jo/jobs/zz.json`. The record `abfoo.json`
+/// of the shard `ab`, whose name is no job id, is held under the `id`
+/// `abfoo`, and the pane names the file.
 #[test]
-fn a_held_row_that_names_no_job_shows_its_own_path_or_none() {
-    for (id, path) in [("jobs/zz", Some("jobs/zz")), ("README", None)] {
+fn a_held_row_shows_the_path_its_id_is_or_the_record_its_id_names() {
+    for (id, path) in [
+        ("jobs/zz", "jobs/zz"),
+        ("attempts/ab/stray", "attempts/ab/stray"),
+        ("abfoo", "jobs/ab/abfoo.json"),
+    ] {
         let mut app = app(
-            vec![json!({"id": id, "held": "unknown job entry"})],
+            vec![json!({"id": id, "held": "invalid job identity filename"})],
             json!({}),
         );
         app.tab = Tab::Jobs;
         let shown = screen(&app, 120, 40);
-        let rows = pane(&shown, " job · paths under");
-        assert!(rows[0].contains("held: unknown job entry"), "{shown}");
-        let rest: Vec<&str> = rows[1..]
+        let rows: Vec<&str> = pane(&shown, " job · paths under")
             .iter()
             .map(|row| row.trim_matches(['│', ' ']))
             .filter(|row| !row.is_empty())
             .collect();
-        let mut expected: Vec<String> = path.iter().map(|path| (*path).to_owned()).collect();
-        expected.push(format!("job {id}"));
-        assert_eq!(rest, expected, "{shown}");
+        assert_eq!(
+            rows,
+            [
+                "held: invalid job identity filename",
+                path,
+                &format!("job {id}")
+            ],
+            "{shown}"
+        );
     }
 }
 

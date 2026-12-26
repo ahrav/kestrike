@@ -260,28 +260,27 @@ fn shard(id: &str) -> &str {
     id.get(..2).unwrap_or(id)
 }
 
-/// Where the entry of a held job row stands under the state directory, as
-/// far as the row's `id` says it. An `id` that holds a `/` is the entry's
-/// own path. A job id, 64 lowercase hexadecimal digits, names the job
-/// record `jobs/<xx>/<id>.json`, the record the held reason is about or
-/// finds absent. Any other name is an entry of a shard that its text does
-/// not give, and has no path.
-fn held_path(id: &str) -> Option<String> {
+/// The path a held job row's pane shows under the state directory. An `id`
+/// that holds a `/` is the path of the entry the row is about, as the
+/// supervisor gives a root entry that is no shard or an entry outside its
+/// shard. Any other `id` is a name, and the path is `jobs/<xx>/<id>.json`,
+/// where the job record of that name stands or would stand: the record a
+/// row held over its record or its identity is about, and the place of the
+/// record a row held for a missing one lacks. For the whole name of a
+/// `jobs/` entry that names no job, which the supervisor holds under the
+/// same member and which stands in any shard, it is no entry of the row.
+fn held_path(id: &str) -> String {
     if id.contains('/') {
-        return Some(id.to_owned());
+        return id.to_owned();
     }
-    let job = id.len() == 64
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    job.then(|| format!("jobs/{}/{id}.json", shard(id)))
+    format!("jobs/{}/{id}.json", shard(id))
 }
 
 /// The detail of `job` in `height` rows of `width` columns: its identity,
 /// as many of the `naming` signals and then of the attempts as fit, each
 /// list with a count of the rest. Where no attempt fits whole, the first
-/// line of the attempt the outcome reads stands above the count of all. A held job shows its reason and record
-/// path before its id.
+/// line of the attempt the outcome reads stands above the count of all. A
+/// held job shows its reason and its [`held_path`] before its id.
 pub(super) fn job_detail<'a>(
     job: &Job,
     naming: impl Iterator<Item = &'a Signal>,
@@ -291,9 +290,11 @@ pub(super) fn job_detail<'a>(
 ) -> Vec<Line<'static>> {
     let id = &job.id;
     if let Some(held) = &job.held {
-        let mut lines = vec![Line::from(format!("held: {held}")).style(t.error)];
-        lines.extend(held_path(id).map(|path| Line::from(path).style(t.muted)));
-        lines.push(Line::from(format!("job {id}")).style(t.heading));
+        let lines = vec![
+            Line::from(format!("held: {held}")).style(t.error),
+            Line::from(held_path(id)).style(t.muted),
+            Line::from(format!("job {id}")).style(t.heading),
+        ];
         return bound(lines, height, width, "enlarge the pane for the job id", t);
     }
     let mut lines = vec![
