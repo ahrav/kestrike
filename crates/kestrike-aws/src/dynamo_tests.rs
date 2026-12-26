@@ -1781,8 +1781,9 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
         let mut table = table_at(wire(), &host, deadline);
         let faults = table.faults();
         assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
-        let written = table.write("shard#7", &Write::Create(Vec::new()));
-        assert_eq!(written, Err(class), "{named}");
+        let create = Write::Create(Vec::new());
+        let written = table.write("shard#7", &create);
+        assert_eq!(written, Err(class.clone()), "{named}");
         let counted = faults.take().unwrap();
         assert_eq!(counted.count, 2, "{named}");
         let text = counted.to_string();
@@ -1791,6 +1792,24 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
         );
         assert!(text.starts_with(&head), "{text}");
         assert_eq!(faults.take(), None, "{named}");
+        let keys = ["shard#7".to_owned(), "shard#8".to_owned()];
+        let lost = [Err(class.clone()), Err(class.clone())];
+        assert_eq!(table.get_all(&keys), lost, "{named}: a call of two reads");
+        let writes = keys.map(|key| (key, &create));
+        let lost = [Err(class.clone()), Err(class)];
+        assert_eq!(
+            table.write_all(&writes),
+            lost,
+            "{named}: a call of two writes"
+        );
+        let text = faults.take().unwrap().to_string();
+        let head = format!(
+            "store calls that ended before a complete reply: 4; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
+        );
+        assert!(
+            text.starts_with(&head),
+            "each request of the two calls: {text}"
+        );
     }
 }
 
