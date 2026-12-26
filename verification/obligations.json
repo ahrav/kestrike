@@ -1809,7 +1809,11 @@
         "net::takeover_history_tests::closed_end::a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed",
         "net::takeover_history_tests::closed_end::a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one",
         "net::takeover_history_tests::closed_end::a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed",
-        "storage::volume::warm::suffix_sim_tests::a_predecessors_block_that_lands_after_its_successors_load_is_not_applied_by_the_next_load"
+        "storage::volume::warm::suffix_sim_tests::a_predecessors_block_that_lands_after_its_successors_load_is_not_applied_by_the_next_load",
+        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open"
       ],
       "controls": [
         {
