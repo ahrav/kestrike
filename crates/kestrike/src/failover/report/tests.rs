@@ -5463,9 +5463,9 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
 
 /// [`VolumeEntry::held_lineage`] takes the entry `held_status` builds for a restart that held in its lineage arm,
 /// which is none of the other held shapes, and refuses each departure from it: a recovery part of another kind,
-/// check, next step or outcome, another role, phase or exit label, no tenure, and one more field present. The
-/// decoder holds no rule for the shape, so the entry with one more field present decodes as it was encoded, where
-/// the same departure from a bump hold's entry is refused.
+/// check, next step or outcome, or with a store class, another role, phase or exit label, no tenure, and one more
+/// field present. The decoder holds no rule for the shape, so the entry with one more field present decodes as it
+/// was encoded, where the same departure from a bump hold's entry is refused.
 #[test]
 fn the_lineage_hold_predicate_takes_the_arm_s_own_hold_and_refuses_each_departure() {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -5510,6 +5510,13 @@ fn the_lineage_hold_predicate_takes_the_arm_s_own_hold_and_refuses_each_departur
             "outcome",
             part(Recovery {
                 outcome: Some(RecoveryOutcome::Running),
+                ..held.recovery
+            }),
+        ),
+        (
+            "store",
+            part(Recovery {
+                store: Some(StoreClass::Unknown),
                 ..held.recovery
             }),
         ),
