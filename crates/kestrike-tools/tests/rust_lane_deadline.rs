@@ -1089,9 +1089,6 @@ fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
     }
 }
 
-/// The startup file leaves a job whose command holds both job specifications of the stop, and a
-/// function `disown`. A head with no `disown -a`, or one that runs the startup file's `disown`,
-/// leaves two jobs for each specification: `kill` then sends the tool no `TERM`.
 #[test]
 fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     own_proc();
@@ -1147,11 +1144,6 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     assert_eq!(tracked(&lane), Vec::new());
 }
 
-/// The suite leaves a process that holds its output open until `report.json` stands, so `judge`
-/// reaches its `kill` of the copier; the case cuts the 30 seconds ahead of it to one. Each row
-/// records the copier's ID beside the words of `kill` and the words of each `wait`. Where the
-/// signal fails, a `judge` that waits for the copier stays in that wait past the case's bound,
-/// since the copier ends behind the process that waits for `report.json`.
 #[test]
 fn judge_names_the_copier_to_a_signal_by_its_job_and_waits_only_behind_a_signal_it_sent() {
     let script = lane_script();
