@@ -48,6 +48,15 @@
 //! pages at once. Initialization therefore belongs before a process serves
 //! requests.
 //!
+//! On the Linux platform the mapping call advises each range `MADV_DONTDUMP`
+//! before it returns, so a mapping is excluded from a core dump from the
+//! moment it is mapped. Where the kernel refuses the advice, that call makes
+//! one release of the mapping, and the acquisition ends in [`InitPhase::Map`]
+//! with the advice's code, as for a failed mapping call, and rolls back what
+//! it mapped before. A range whose release the kernel refuses there stays
+//! mapped and is no retained mapping of the failure. `Storage::initialize`
+//! states the three limits of the advice.
+//!
 //! Every failure after the first acquisition releases each acquired mapping at
 //! its original base and full extent, most recent first, exactly once. A
 //! partly populated mapping is released at its full extent. Control values

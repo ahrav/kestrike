@@ -762,8 +762,28 @@ pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option
 }
 
 /// A fresh private anonymous mapping of `len` bytes with no access, with
-/// `flags` added to `MAP_PRIVATE | MAP_ANONYMOUS`.
+/// `flags` added to `MAP_PRIVATE | MAP_ANONYMOUS`, advised `MADV_DONTDUMP` over its full extent before it is
+/// returned.
 /// `flags` selects backing pages only and never holds `MAP_FIXED`, so the kernel never replaces an existing mapping.
+///
+/// The advice sets `VM_DONTDUMP` on the mapping's area, and the kernel gives a hugetlb area or a private
+/// anonymous area with that flag no bytes in a core dump of the process, whatever the process's dump filter
+/// selects.
+///
+/// The advice has three limits. It covers the mappings this function makes, so the hugepage memory that the
+/// native environment maps for itself stands outside it. It reaches no allocator memory, where the key ring
+/// and the store client's credentials live. And excluding these mappings does not exclude every copy of
+/// object bytes.
+///
+/// # Errors
+///
+/// The kernel's code where the mapping call fails. Where the kernel refuses the advice, the mapping is released
+/// once, at its base and full extent, and the error is the advice's code: the caller reads a failed mapping call
+/// and holds no base. For a `len` of whole pages of the mapping's size, which the callers' contract requires,
+/// `madvise` refuses this advice only where the kernel cannot change the area's flags, for want of memory or at
+/// the process's limit of areas (`EAGAIN`). A release that the kernel refuses in that state leaves the range
+/// mapped until the process ends, and no result names it. An inaccessible mapping left so holds address space
+/// alone; a hugepage mapping left so keeps its `len` bytes of the hugepage pool reserved, charged to no budget.
 fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> {
     // SAFETY: an anonymous private mapping with a null hint, no file descriptor and no `MAP_FIXED` has no memory preconditions.
     let base = unsafe {
@@ -779,7 +799,17 @@ fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> 
     if base == libc::MAP_FAILED {
         return Err(last_os_code());
     }
-    NonNull::new(base.cast::<u8>()).ok_or(OsCode(0))
+    let base = NonNull::new(base.cast::<u8>()).ok_or(OsCode(0))?;
+    // SAFETY: `base..base + len` is the mapping the call above made, and it is live.
+    if unsafe { linux_advice(base, len, libc::MADV_DONTDUMP) } == 0 {
+        return Ok(base);
+    }
+    let refused = last_os_code();
+    // SAFETY: the base and full extent of that mapping. No caller has seen it, so no reference into it exists.
+    // The release's result is dropped: the caller gets no base to retain a mapping by, and the error it reads is
+    // the advice's.
+    let _ = unsafe { libc::munmap(base.as_ptr().cast(), len) };
+    Err(refused)
 }
 
 /// `mbind(base, len, MPOL_BIND, nodes, flags)`.
@@ -829,6 +859,9 @@ unsafe fn mbind(
 // SAFETY: every method passes its arguments to the kernel unchanged and
 // reports the kernel's own result; `mmap` yields a fresh page-aligned private
 // mapping of exactly `len` bytes, and `munmap` releases exactly its range.
+// The dump advice behind `mmap` changes a flag of the mapping's area alone,
+// and a mapping whose advice the kernel refuses is returned to no caller,
+// released or, where the kernel refuses the release as well, still mapped.
 // The kernel zero-fills an anonymous mapping, hugetlb pages included.
 // A hugetlb mapping begins on a boundary of its page size.
 unsafe impl Platform for LinuxPlatform {
