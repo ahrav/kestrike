@@ -86,16 +86,21 @@ fn input() -> Verdict {
 }
 
 fn settled(target: Option<[u8; 32]>) -> (World, Gate) {
+    settled_under(target.map(onto))
+}
+
+fn settled_under(release: Option<Release>) -> (World, Gate) {
     let mut world = World::new();
     for number in 1..=4 {
         built(&mut world, number, Some(READER));
     }
     let mut gate = gate();
-    let Some(target) = target else {
+    let Some(release) = release else {
         world.later(20);
         return (world, gate);
     };
-    let mut commands = vec![start(A, onto(target))];
+    let target = release.target;
+    let mut commands = vec![start(A, release)];
     for _ in 0..20 {
         world.later(20);
         let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
@@ -656,15 +661,20 @@ fn a_handoff_admitted_between_two_builds_is_withheld_by_a_successor_rebuilt_from
     );
 }
 
-#[test]
-fn a_handoff_refused_for_a_stored_format_carries_no_detail_of_its_two_ends() {
+fn widen(world: &mut World, at: u32) {
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    *record = ending_at(*record, NARROW_END + 1);
+    assert_eq!(record.version(), 6);
+}
+
+#[test]
+fn a_handoff_refused_for_a_stored_format_carries_no_detail_of_its_two_ends() {
     let (mut world, gate) = settled(None);
     built(&mut world, 3, Some(BEFORE));
     let mut wide = world.clone();
-    let record = wide.records.get_mut(&shard(1)).unwrap();
-    *record = ending_at(*record, NARROW_END + 1);
+    widen(&mut wide, 1);
     let command = handoff(&wide, 1, 0x76);
     let outcome = tick(&mut gate.clone(), &mut wide, vec![command]);
     assert_eq!(
@@ -675,4 +685,136 @@ fn a_handoff_refused_for_a_stored_format_carries_no_detail_of_its_two_ends() {
     let command = handoff(&world, 1, 0x76);
     let outcome = tick(&mut gate.clone(), &mut world, vec![command]);
     assert_eq!(verdict(&outcome), unlisted());
+}
+
+const WIDE_ADMISSION: &str = "the admission of a handoff of a wide record";
+const WIDE_DELIVERY: &str = "the delivery of a handoff whose record grew wide behind its admission";
+const WIDE_RETRY: &str = "the retry of a handoff whose record grew wide behind its admission";
+const WIDE_RETRY_DELIVERY: &str = "the delivery of that retry";
+
+fn one_build_failures() -> Failures {
+    let mut failures = Vec::new();
+    let (mut world, mut gate) = settled(None);
+    widen(&mut world, 1);
+    let command = handoff(&world, 1, 0x77);
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    judge(
+        &mut failures,
+        WIDE_ADMISSION,
+        verdict(&outcome),
+        Verdict::Admitted,
+    );
+
+    let (mut world, mut gate) = settled(None);
+    let command = handoff(&world, 1, 0x78);
+    let moved = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    assert_eq!(gate.deliverable(moved.id, &world.observation()), Ok(()));
+    widen(&mut world, 1);
+    let delivered = gate.deliverable(moved.id, &world.observation());
+    judge(&mut failures, WIDE_DELIVERY, delivered, Ok(()));
+    world.entry(1).exit = exit(moved.id, resumed());
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    world.later(100);
+    let again = tick(&mut gate, &mut world, Vec::new());
+    let retried = (State::Admitting, None, vec![(1, 1)]);
+    if judge(&mut failures, WIDE_RETRY, held_at(&again), retried) {
+        let retry = again.admitted[0];
+        assert_eq!(retry.retry, 1);
+        world.later(1);
+        let delivered = gate.deliverable(retry.id, &world.observation());
+        judge(&mut failures, WIDE_RETRY_DELIVERY, delivered, Ok(()));
+    }
+    failures
+}
+
+#[test]
+fn a_handoff_of_a_wide_record_between_two_hosts_on_one_unlisted_build_is_admitted_retried_and_delivered()
+ {
+    assert_eq!(
+        one_build_failures(),
+        Failures::new(),
+        "with no release installed, a standby on the build its owner's fresh report names is ready for the record that owner serves, whatever its stored format"
+    );
+}
+
+#[test]
+fn a_handoff_of_a_wide_record_between_two_hosts_on_one_build_is_refused_where_the_release_lists_that_build_for_formats_2_to_4()
+ {
+    let current = FormatSet::current();
+    let narrow = Versions {
+        reads: (2, 7),
+        writes: (2, 4),
+    };
+    let listed = Release {
+        formats: vec![(
+            READER,
+            super::gate::with_row(current, Family::ShardRecord, narrow),
+        )],
+        colors: vec![A],
+        ..release(1, READER)
+    };
+    let (mut world, mut gate) = settled_under(Some(listed));
+    let command = handoff(&world, 1, 0x79);
+    let narrow_record = tick(&mut gate.clone(), &mut world.clone(), vec![command]);
+    assert_eq!(
+        verdict(&narrow_record),
+        Verdict::Admitted,
+        "a record of format 3 lies inside the listed write range"
+    );
+    widen(&mut world, 1);
+    let command = handoff(&world, 1, 0x79);
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        verdict(&outcome),
+        Verdict::Refused(Reason::Incompatible, None),
+        "the set the installed release lists for the one build decides, and it writes formats 2 to 4"
+    );
+}
+
+#[test]
+fn a_handoff_of_a_wide_record_is_refused_for_its_stored_format_where_its_owner_s_report_names_no_build()
+ {
+    let unnamed: [(&str, &[u64]); 2] = [
+        ("the owner's report names no build", &[1]),
+        ("neither report names a build", &[1, 3]),
+    ];
+    for (what, ends) in unnamed {
+        let (mut world, mut gate) = settled(None);
+        widen(&mut world, 1);
+        for &end in ends {
+            built(&mut world, end, None);
+        }
+        let command = handoff(&world, 1, 0x7A);
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(
+            verdict(&outcome),
+            Verdict::Refused(Reason::Incompatible, None),
+            "{what}: the standby is ready by its own build's write range alone, and the stored format refuses ahead of the two ends"
+        );
+    }
+}
+
+#[test]
+fn a_handoff_is_refused_over_a_wide_record_of_its_host_that_the_owner_s_report_does_not_show_served()
+ {
+    let (mut world, mut gate) = settled(None);
+    let guarded = world.records[&shard(5)];
+    assert_eq!((guarded.owner, guarded.standby), (host(1), Some(host(4))));
+    widen(&mut world, 5);
+    let command = handoff(&world, 1, 0x7B);
+    let served = tick(&mut gate.clone(), &mut world.clone(), vec![command.clone()]);
+    assert_eq!(
+        verdict(&served),
+        Verdict::Admitted,
+        "the owner's report holds a serving entry of the wide record, and its standby runs the owner's build"
+    );
+    world.entry(5).serving = None;
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        verdict(&outcome),
+        Verdict::Refused(Reason::Incompatible, None),
+        "with no serving entry of the wide record in the owner's report, its standby is ready by its own build's write range alone"
+    );
 }

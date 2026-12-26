@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -268,7 +268,12 @@
   ready only where the shard record write range of the build that standby's fresh report names holds that
   record's stored format (`standby_ready` in the same file). The range is the one the installed release lists
   for that build, and formats 2 to 4 for a build the release lists no set for, for a report that names no build
-  and where no release is installed. The check reads every shard the owner host owns, so the record can be
+  and where no release is installed. One exception stands for a standby's build that the release lists no set
+  for, and for every build where no release is installed: a standby whose fresh report names the build that the
+  fresh report of the record's owner names is ready for a record that this owner's report shows it serving,
+  whatever the record's stored format (`takes` in the same file). A set that the release lists for that build
+  decides as above, and an owner whose report names no build gives no exception. The check reads every shard
+  the owner host owns, so the record can be
   another shard's than the one step 1 proved. Read the `format:` line of the shard record of each shard the
   owner host owns ([reading a store record](README.md#reading-a-store-record)) and the `build.digest` of the
   fresh report of each such shard's standby. Record the decision with each such format and digest, and leave
@@ -277,7 +282,9 @@
   stored format of 5, 6 or 7 beside a standby whose listed build writes formats 2 to 4 is the park over a wide
   shard record that [RB-wave](RB-wave.md) states (What the code does, and step 1), and beside a standby for
   whose build the gate reads no set, as where no release is installed, it lies outside the range the gate
-  counts in that set's place, whatever that build writes. Where a report or a shard record of these reads cannot be read, the cause is not
+  counts in that set's place, whatever that build writes, unless the exception above holds: the refusal then
+  shows a standby on another build than its owner's, an owner whose report names no build, or a record of the
+  owner host that its report does not show served. Where a report or a shard record of these reads cannot be read, the cause is not
   shown: record that, leave the shard on its owner and escalate the same way. The third cause is the handoff's
   own two ends (`ends_read` in the same file): the fresh reports of the owner host and of the target name two
   builds, and the gate holds no one format set for one of them, which reads `digest`, or the two sets it holds

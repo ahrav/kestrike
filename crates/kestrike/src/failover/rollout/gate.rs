@@ -1959,8 +1959,8 @@ impl Gate {
             true => !writes(held, Some(digest), record),
             false => {
                 record.standby == Some(host)
-                    && writes(held, running, record)
-                    && !writes(held, Some(digest), record)
+                    && takes(held, running, record, observation)
+                    && !takes(held, Some(digest), record, observation)
             }
         };
         let parked = observation.records().find(parked)?;
@@ -3188,8 +3188,8 @@ impl Gate {
         for record in guarded {
             owner_ready(record, observation)?;
             let leaves = held.is_some_and(|held| {
-                writes(Some(held), running, record)
-                    && !writes(Some(held), Some(held.target), record)
+                takes(Some(held), running, record, observation)
+                    && !takes(Some(held), Some(held.target), record, observation)
             });
             if leaves {
                 return Err(Reason::Incompatible);
@@ -4443,7 +4443,7 @@ fn standby_ready(
         return Ok(());
     }
     let (standby, report) = standby_of(fact, record, observation)?;
-    if !writes(release, report.host.build.digest, record) {
+    if !takes(release, report.host.build.digest, record, observation) {
         return Err(Reason::Incompatible);
     }
     for other in compared.into_iter().flatten() {
@@ -4479,6 +4479,22 @@ fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRec
     let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
     let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
     (low..=high).contains(&u32::from(record.version()))
+}
+
+fn takes(
+    release: Option<&Release>,
+    standby: Option<[u8; 32]>,
+    record: &ShardRecord,
+    observation: &Observation<'_>,
+) -> bool {
+    let listed = release.zip(standby.as_ref());
+    let listed = listed.and_then(|(release, digest)| release.formats(digest));
+    let owner = observation.report(record.owner);
+    let serves = |report: &&HostReport| owner_entry(report, record).is_some_and(usable);
+    let owner = owner.filter(serves);
+    let owner = owner.and_then(|report| report.host.build.digest);
+    let served = listed.is_none() && standby.is_some() && standby == owner;
+    served || writes(release, standby, record)
 }
 
 /// One end of a planned exit: a build digest and the host whose fresh report names it. A restart's target digest
@@ -4525,7 +4541,7 @@ fn standby_writes(
     let record = fact.and_then(|fact| fact.record);
     fact.zip(record).is_some_and(|(fact, record)| {
         standby_of(fact, record, observation)
-            .is_ok_and(|(_, report)| writes(release, report.host.build.digest, record))
+            .is_ok_and(|(_, report)| takes(release, report.host.build.digest, record, observation))
     })
 }
 

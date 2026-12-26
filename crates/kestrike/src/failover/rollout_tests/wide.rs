@@ -139,6 +139,7 @@ fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_fo
     let mut world = solo();
     let mut idle = gate();
     end_at(&mut world, 1, NARROW_END + 1);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
     let command = handoff(&world, 1, 7);
     let admitted = with_plant(Plant::StandbyUnchecked, || {
         tick(&mut idle, &mut world, vec![command])
@@ -156,14 +157,22 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
     let mut world = solo();
     let mut idle = gate();
     end_at(&mut world, 1, NARROW_END + 1);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
     let command = handoff(&world, 1, 7);
     let refused = tick(&mut idle, &mut world, vec![command.clone()]);
     assert_eq!(
         refused.decisions,
         [Decision::Refused(Reason::Incompatible)],
-        "a handoff with no release: the standby's build has no listed row"
+        "a handoff with no release: the standby's build has no listed row and is another build than the owner's"
     );
     end_at(&mut world, 1, NARROW_END);
+    let narrowed = tick(&mut idle, &mut world, vec![command.clone()]);
+    assert_eq!(
+        narrowed.decisions,
+        [Decision::Refused(Reason::Digest)],
+        "the narrow record passes the stored-format check, and the two ends on two builds refuse behind it"
+    );
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(OLD);
     let admitted = tick(&mut idle, &mut world, vec![command]);
     assert!(
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
