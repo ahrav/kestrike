@@ -93,7 +93,7 @@ fn a_restart_role_whose_connect_refused_runs_its_stop_once_with_the_same_custody
 
 /// The custody of a refused connect stands where a drop of the caller's value changes the exit. The serving
 /// clock that no authority took unwinds as the recovery drops it, behind a fresh acquisition's refusal, so
-/// the incarnation ends `Rerun(Unwound)` where it ended on a request to retire, through an exit that does not
+/// the incarnation ends `Rerun(Unwound)` in the place of its request to retire, through an exit that does not
 /// park. The fencer's release is as the refusal left it, and the caller's stop runs once with the same custody.
 #[test]
 fn a_refused_connect_s_custody_reaches_the_stop_where_an_unused_clock_s_drop_changes_the_exit() {

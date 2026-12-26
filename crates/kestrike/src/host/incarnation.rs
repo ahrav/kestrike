@@ -1359,8 +1359,8 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation's connect never ran, or its call unwound and returned nothing, so the fencer took no
-    /// custody, and its exit does not park: no stop ran and its transport returns. An end whose connect ran
+    /// The incarnation's connect never ran, or its call unwound and returned nothing, so it took no custody of
+    /// a disk, and its exit does not park: no stop ran and its transport returns. An end whose connect ran
     /// and returned an attach error reads
     /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`].
     Nothing(T),

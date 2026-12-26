@@ -441,14 +441,15 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Release::Unconnected`], and so does the connect closure's own unwind, which produced no driver and returned
 /// no error. An unwind behind a connect that attached, one
 /// inside the command table's build among them, leaves the driver or the table in the fencer, which releases it
-/// for the caller's stop. A sequence that refuses behind a connect that returned an attach error
+/// for the caller's stop. A sequence that refuses or unwinds behind a connect that returned an attach error
 /// releases [`Release::Refused`]: the connect closure retains any controller its partial
 /// attach left attached, and the incarnation hands the caller's stop the custody that says so. [`Role::Retired`]
 /// ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer holds no device, and end [`Exit::Fault`] with its
 /// driver or table otherwise: their caller hands them a fencer whose connect has not run, as
-/// `incarnation::begin` does, and a fencer whose connect had already returned an attach error would have its
-/// word dropped with it. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// `incarnation::begin` does: for a fencer whose connect had already returned an attach error the call returns
+/// [`Recovery::Waits`] and drops the [`Release::Refused`] it released. A role or refusal that reaches no device
+/// step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
 /// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a

@@ -1316,11 +1316,12 @@ fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
 /// connect's controller to stop. Where the build reads a driver it took by value, the unwind drops the driver
 /// in the build's frame and the fencer releases as unconnected. Two plants reach the build. The geometry
 /// unwinds at its first read, which is the build's: the ready step reads no geometry ahead of it. The
-/// reservation limits answer six reads, the fencer's own at its construction, the step's two and the build's
-/// first three, and unwind at the seventh, the build's last, which stands behind the charge and the
-/// acquisition of the reservation buffers: the count left at zero shows that read was reached, and the arena
-/// holds every reservation buffer again behind the unwind. The same recovery with no plant acquires its
-/// tenure.
+/// reservation limits answer six reads, the fixture's for the limits it builds the fencer with, the step's two
+/// and the build's first three, and unwind at the seventh, the build's last, which stands behind the charge
+/// and the acquisition of the reservation buffers: the unwound end with the count at zero shows that read was
+/// reached, the pool's high-water mark shows that the build had taken both reservation buffers, where the
+/// geometry's unwind took none, and the arena holds every reservation buffer again behind the unwind. The same
+/// recovery with no plant acquires its tenure.
 #[test]
 fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the_driver_released() {
     let run = |geometry: bool, limits: Option<u32>| {
@@ -1329,8 +1330,8 @@ fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the
         let arena = arena_with(16, 9);
         let clock = Ticking::default();
         let (disk, _) = driver(&registry);
-        let reserve = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::Reservation).free;
-        let free = reserve(&arena);
+        let reserve = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::Reservation);
+        let free = reserve(&arena).free;
         GEOMETRY_UNWINDS.set(geometry);
         LIMITS_UNWIND_BEHIND.set(limits);
         let recovery = recovered(Role::Restart, &store, disk, &arena, &clock);
@@ -1345,7 +1346,8 @@ fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the
             )),
             Recovery::Waits => panic!("the role waits"),
         };
-        let returned = reserve(&arena) == free;
+        let pool = reserve(&arena);
+        let returned = (pool.held_high_water, pool.free == free);
         let issued = commands(&registry);
         (
             ending,
@@ -1364,12 +1366,12 @@ fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the
     let unwound = Some((Exit::Rerun(Rerun::Unwound), true, None));
     assert_eq!(
         run(true, None),
-        (unwound.clone(), Vec::new(), 4, None, true),
+        (unwound.clone(), Vec::new(), 4, None, (0, true)),
         "the geometry's unwind ends the recovery ahead of its bump, and the fencer releases the driver"
     );
     assert_eq!(
         run(false, Some(6)),
-        (unwound, Vec::new(), 4, Some(0), true),
+        (unwound, Vec::new(), 4, Some(0), (2, true)),
         "the unwind of the build's last read of the limits ends the recovery the same way, with the buffers \
          the build had taken back in the arena"
     );
