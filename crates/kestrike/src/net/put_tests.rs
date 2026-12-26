@@ -1640,9 +1640,14 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
             }
             let before = scene.owner.put_report();
             let header = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, body, life));
-            assert_eq!(error(&scene.one(1, &header)), Some(status), "{status:?}");
+            scene.inject(1, &header);
+            scene.turns(1);
+            assert_eq!(scene.live(), 0, "{status:?} ended in the PREPARE's turn");
+            scene.turns(3);
+            let replies = scene.replies(1);
+            assert_eq!(replies.len(), 1, "{status:?}: {replies:?}");
+            assert_eq!(error(&replies[0]), Some(status), "{status:?}");
             set_clock(scene.storage, &[Some(1)]);
-            assert_eq!(scene.live(), 0, "{status:?} ended the attempt");
             assert_eq!(
                 scene.ledger().reserved,
                 0,
