@@ -52,7 +52,7 @@ use super::behind_open::Opened;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -1127,7 +1127,7 @@ impl Mappings {
         Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
-    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    /// When `accept` admits the metadata, the read starts at `file`'s current offset.
     ///
     /// # Errors
     ///
@@ -1327,6 +1327,40 @@ impl Mappings {
         }));
         Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
+    }
+
+    /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
+    /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
+    /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
+    /// for a path that a shipped build holds. This second one stands because `kept` drops the file where
+    /// `confirmed` refuses, and the measurement cell's seal hands that file to its removal of a record that its
+    /// failed publication installed: the removal takes an entry only while the record's name holds that file.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is an error of `write_kept` ahead of a completed rename: this call obtained no
+    /// successful rename, and it returns no file. The inner result is the answer of `confirmed` behind the
+    /// rename. A look at the record's name that read another file than the returned one gives the error that
+    /// carries [`Unconfirmed::Installed`], whether or not the directory's open or sync failed as well.
+    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], also where
+    /// the look failed too. Where the look failed and the sync passed, the inner result is the look's own
+    /// error, `NotFound` for an absent name included, which carries neither cause. The look says what it read
+    /// at the record's name at that moment, and not what the name holds when the call returns.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn write_kept_answered(
+        path: &Path,
+        bytes: &[u8],
+    ) -> io::Result<(File, io::Result<()>)> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        let file = Self::installed_in(&directory, name, bytes, false, None)?;
+        let installed = directory.links(name, &file);
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.readable()
+        }));
+        let answer = Self::confirmed(installed, synced.map_err(Unsynced::error));
+        Ok((file, answer))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
@@ -1806,7 +1840,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1828,7 +1873,6 @@ impl Mappings {
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
-    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,

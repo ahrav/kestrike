@@ -330,6 +330,10 @@ fn rule() -> Trusted {
     super::super::trust().expect("the rule of owner")
 }
 
+fn asked(state: &Path, trusted: Trusted, line: &str, wait: Duration) -> Result<String, String> {
+    super::asked(&held(state), state, trusted, line, wait)
+}
+
 /// What a case of this module that dials, through [`asked`] or [`dialed`], holds from its first line to its end. A dial leaves its connect thread's handle in [`CONNECTS`] for a later dial to join, so the last dials of a process leave threads that are ended and unjoined at the process's exit; the guard's drop waits for the connect threads in the list to end and joins them. Without it the ThreadSanitizer step of `scripts/rust-lane.sh`, which runs the cases under `native::hosted::` and fails on any report, reports such a thread as leaked.
 ///
 /// The guard is declared first, so it drops last, behind the case's listener: a connect its dials left waiting has ended or is ending by then. The wait ends at the cases' deadline all the same, a thread still inside its connect then stays in the list unjoined, and the drop does not panic, so a case that failed reports its own failure.

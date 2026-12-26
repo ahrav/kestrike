@@ -75,9 +75,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
-    VolumeEntry, held_tenure,
+    Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
+    RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1233,17 +1233,6 @@ pub(crate) fn standing(
     }
 }
 
-/// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
-/// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
-/// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
-/// names, whose tenure is `(g, 2E)` and whose recovery part is what `recovery` reads at `now_us`. `recovery` is the
-/// volume's recovery status as [`recover`] left it for the incarnation that ended with `exit`, its last attempt
-/// refused with the incarnation's refusal. The status carries no tenure, so no heartbeat entry, progress baseline or
-/// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
-/// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
-/// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
-/// A held restart reports `Status` for `Refusal::Unsent` when both `recovery.unsent()` and `entry.held_unsent()` are true.
-///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
 /// untaken status in the cell; the status carries `run`'s incarnation, by which the agent drops it once it has taken
@@ -1265,8 +1254,11 @@ pub fn held_status(
         recovery: recovery.recovery(now_us),
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
-    let unsent = recovery.unsent() && entry.held_unsent();
-    (entry.held_restart() || unsent).then(|| Status {
+    let built = match entry.held_shape()? {
+        HeldShape::BumpUnsent => recovery.unsent(),
+        _ => true,
+    };
+    built.then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
@@ -1274,14 +1266,18 @@ pub fn held_status(
     })
 }
 
-/// The final status of an incarnation whose bring-up held on a warm load that ended refused (HELD-LOAD), for the
-/// volume of `holder` and the run `run`: phase `Held` with no tenure, `target` the `(g, owner, E)` of the tenure the
-/// incarnation's own sequence acquired, the exit label `held`, and the entry [`VolumeEntry::held_load`] names. The
-/// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
-/// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// The final status of an incarnation whose bring-up held on a warm load that ended `unloadable`, `collided` or
+/// `metadata-failed` (HELD-LOAD), for the volume of `holder` and the run `run`: phase `Held` with no tenure,
+/// `target` the `(g, owner, E)` of the tenure the incarnation's own sequence acquired, the exit label `held`, and
+/// the entry [`VolumeEntry::held_load`] names. The entry's tenure is the `(g, 2E)` of that tenure's session, and it
+/// carries the ending's label, the refusal of an unloadable load with its cause where the warm report names one,
+/// neither for the other two, the retention account of `load`, a served count of zero and the recovery part
+/// `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a target at `E = 0`, and a
-/// `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
+/// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
+/// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
+/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
@@ -1306,8 +1302,8 @@ pub fn held_load_status(
         tenure: Some(held_tenure(target)?),
         phase: Some(Phase::Held),
         ended: Some(Exited::Held),
-        metadata: Some(Metadata::Unloadable),
-        load_refusal: Some(load.refusal),
+        metadata: Some(load.metadata),
+        load_refusal: load.refusal,
         load_cause: load.cause,
         clock_class: load.class,
         retention: load.retention,
