@@ -110,8 +110,9 @@
 //! The key file is read by the owner's own loader of principal keys, with
 //! the principal as its one peer: a file that holds a second line, another
 //! principal's line or a malformed key, and one its group or others can
-//! read, is refused ahead of both locks, with exit 1, a reason that names a
-//! principal, a line or the rule of the file that refused it, and never a
+//! read, is refused ahead of both locks, with exit 1, a line that names the
+//! file and a principal, a line or the rule of the file that refused it,
+//! ahead of the loader's typed refusal, and never a
 //! digit of a key, and no record changed. The loader takes a file closed to
 //! its group and to others, as one of mode 0600 is.
 //! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
@@ -125,7 +126,9 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. A `--recovery-ms` or a
+//! the arena's stage, though no stage ran. The start's line names the words
+//! of the command line that give the refused value, ahead of the typed
+//! refusal. A `--recovery-ms` or a
 //! `--teardown-ms` of zero ends earlier: the program refuses it where it
 //! reads the word, by the rule the hosted configuration holds its
 //! deadlines to, and the start exits 2 with the usage line before any

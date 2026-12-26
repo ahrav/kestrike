@@ -307,10 +307,11 @@ use super::write_signals_blocked;
 use crate::bind::{
     HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
 };
-use crate::host::keys::PrincipalKeys;
+use crate::host::config::{FILE_BYTES, FileError};
+use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -713,8 +714,10 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
     private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
-    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
-        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[]).map_err(|error| {
+        let fault = key_fault(&error, words.principal);
+        refused(&format_args!("{:?} {fault}: {error:?}", words.key_file))
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -1887,7 +1890,60 @@ fn file_fault(error: &MappingsError) -> String {
     }
 }
 
-fn stale(words: &Start, refused: &StartError) -> Option<String> {
+/// What the key file's loader refused, as the rest of a sentence that
+/// opens with the file's path, for a start whose words name `principal`.
+/// The sentence holds what the loader's typed refusal holds and no byte of
+/// the file: a principal's number, a line's number or a directory's path.
+fn key_fault(error: &KeysError, principal: u32) -> String {
+    match error {
+        KeysError::File(FileError::Relative) => "is no absolute path".to_owned(),
+        KeysError::File(FileError::Above(above)) => format!(
+            "stands under {above:?}, a path that another user than root and this one can write or point elsewhere"
+        ),
+        KeysError::File(FileError::Link) => {
+            "is a symbolic link, which the loader does not follow".to_owned()
+        }
+        KeysError::File(FileError::Open) => {
+            "cannot be opened: it names no entry, this user may not open it, or a lease holds it"
+                .to_owned()
+        }
+        KeysError::File(FileError::Kind) => "names no regular file".to_owned(),
+        KeysError::File(FileError::Owner) => {
+            "belongs to neither root nor this user, or this user cannot be told from an unmapped one"
+                .to_owned()
+        }
+        KeysError::File(FileError::Mode) => {
+            "has a mode that grants access to its group or to others, where the loader takes one such as 0600"
+                .to_owned()
+        }
+        KeysError::File(FileError::Size) => format!("holds more than {FILE_BYTES} bytes"),
+        KeysError::File(FileError::Read) => "could not be read whole".to_owned(),
+        KeysError::Line(line) => format!(
+            "holds, as line {line}, a line that does not read <principal>=<64 hexadecimal digits>, as a blank line and a comment do not"
+        ),
+        KeysError::Malformed { principal } => format!(
+            "gives principal {principal} a value that is not 64 hexadecimal digits"
+        ),
+        KeysError::Ring(KeyError::Missing { principal }) => {
+            format!("holds no line of principal {principal}, the one --principal names")
+        }
+        KeysError::Ring(KeyError::Unknown { principal: other }) => format!(
+            "holds a line of principal {other}, and --principal names {principal}: the file holds the one line of the words' principal"
+        ),
+        KeysError::Ring(KeyError::Duplicate { principal }) => {
+            format!("holds more than one line of principal {principal}")
+        }
+        KeysError::Ring(_) | KeysError::Put(_) => {
+            "gives no key ring of the words' one principal".to_owned()
+        }
+    }
+}
+
+/// The opening of a start's line for mappings that the claim of the
+/// recorded network function refused: a sentence on what the claim read,
+/// ahead of the typed refusal. Each sentence behind the instance's says
+/// that the line clears no release and no bind.
+pub(crate) fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
     };
@@ -1900,11 +1956,64 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
-    told("boot").then(|| {
-        format!(
-            "the mappings: {file:?}: the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
-        )
+    let read = [
+        (
+            "boot",
+            "the record names another boot of this host than the present one",
+        ),
+        (
+            "host",
+            "this host's instance ID or boot ID could not be read or stands under a mount, or the mount table could not be read, so the record is held to neither",
+        ),
+        (
+            "binding",
+            "the network interface the record names does not stand on `vfio-pci`, the driver a completed bind leaves it on, or its driver link could not be read",
+        ),
+        (
+            "device",
+            "the function the record names shows another device than an ENA by its PCI vendor and device IDs, or they could not be read",
+        ),
+    ];
+    let (_, read) = read.into_iter().find(|(tag, _)| told(tag))?;
+    Some(format!(
+        "the mappings: {file:?}: {read}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+    ))
+}
+
+/// The words of a start that give `field`, a field of the hosted
+/// configuration by the name [`ConfigError::field`] returns, as
+/// [`Start::hosted`] and [`Start::config`] fill it; `None` for a field the
+/// program fills with a value of its own, which no word corrects.
+fn words_of(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "dataplane.nodes" => "--node",
+        "dataplane.pools" => "--pool or --page",
+        "dataplane.recovery" => "--recovery-ms",
+        "dataplane.teardown" => "--teardown-ms",
+        "dataplane.port" => "--port",
+        "dataplane.peers" => "--peer",
+        "dataplane.hugepage_dir" => "--hugepage-dir",
+        "dataplane.batch" => "--batch or --pool",
+        "dataplane.reserve" => "--reserve",
+        "dataplane.engine_bytes" => "--engine-bytes",
+        "slots" => "--shard",
+        "clients.batch" => "--batch or --reserve",
+        "clients.caps" | "entries" => "--slots",
+        _ => return None,
     })
+}
+
+/// The opening of a start's line for words the hosted configuration's
+/// checks refused: the words of the command line that give the refused
+/// field, ahead of the typed refusal.
+fn worded(refused: &StartError) -> Option<String> {
+    let StartError::Config(refused) = refused else {
+        return None;
+    };
+    let words = words_of(refused.field())?;
+    Some(format!(
+        "the hosted configuration's checks refuse the value of {words}: "
+    ))
 }
 
 fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
@@ -2083,8 +2192,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let opening = stale(words, error).or_else(|| worded(error));
+            let opening = opening.unwrap_or_default();
+            unsaid.push(format!("the start failed: {opening}{error:?}"));
         }
         None => {}
     }
