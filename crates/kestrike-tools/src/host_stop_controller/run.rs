@@ -566,9 +566,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let mut line = Text::from(TOOL);
         line.push_text(run.instance());
         line.push_str(&format!(
-            " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: run watch now, which reads the target stopped to the run window's \
-             end; {ahead}",
+            " stopped and observed for {} s; the restoration is pending, and from here no \
+             command reads the alarms: run watch now, which reads the target's state, and no \
+             alarm, to the run window's end; {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -1001,15 +1001,15 @@ fn start_words(left: f64, late: &str) -> String {
     let bound = format!(
         "A start before {late} may end the judge's observation before the run window's end"
     );
+    let start = "start the instance and run restore once watch has exited 0";
     let wait = left.ceil();
     if wait.is_finite() && wait >= 1.0 {
         format!(
-            "wait {wait:.0} s, then start the instance and run restore. {bound}. The wait counts \
-             from this line on this host's wall clock, and the bound is a POSIX second on that \
-             clock"
+            "{start} and {wait:.0} s have passed. {bound}. The wait counts from this line on \
+             this host's wall clock, and the bound is a POSIX second on that clock"
         )
     } else {
-        format!("start the instance, then run restore. {bound}")
+        format!("{start}. {bound}")
     }
 }
 

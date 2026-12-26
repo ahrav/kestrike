@@ -610,9 +610,10 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     );
     assert!(
         case.stdout().ends_with(
-            "the alarms are no longer watched: run watch now, which reads the target stopped to \
-             the run window's end; start the instance, then run restore. A start before 411 may \
-             end the judge's observation before the run window's end\n"
+            "from here no command reads the alarms: run watch now, which reads the target's \
+             state, and no alarm, to the run window's end; start the instance and run restore \
+             once watch has exited 0. A start before 411 may end the judge's observation before \
+             the run window's end\n"
         ),
         "a wall reading past the bound names no wait: {}",
         case.stdout()
@@ -676,17 +677,14 @@ fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it()
         );
         let bound =
             "A start before 411 may end the judge's observation before the run window's end";
+        let watch = "run watch now, which reads the target's state, and no alarm, to the run \
+                     window's end; start the instance and run restore once watch has exited 0";
         let ended = match wait {
             Some(wait) => format!(
-                "no longer watched: run watch now, which reads the target stopped to the run \
-                 window's end; wait {wait} s, then start the instance and run restore. {bound}. \
-                 The wait counts from this line on this host's wall clock, and the bound is a \
-                 POSIX second on that clock\n"
+                "{watch} and {wait} s have passed. {bound}. The wait counts from this line on \
+                 this host's wall clock, and the bound is a POSIX second on that clock\n"
             ),
-            None => format!(
-                "no longer watched: run watch now, which reads the target stopped to the run \
-                 window's end; start the instance, then run restore. {bound}\n"
-            ),
+            None => format!("{watch}. {bound}\n"),
         };
         assert!(
             case.stdout().ends_with(&ended),

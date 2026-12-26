@@ -3110,7 +3110,7 @@ stands in DIR, which the judge names by its last component and opens following n
   injection/watch.json      {instance, state, from, to, reads}: the controller's reads of the target's status behind
                              its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
                              first and the last read that showed it stopped with no start since the stop, `reads`
-                             their number, at least 1. It follows a stopped report of the target's instance, at or
+                             their number, at least 1, one read holding one time in both. It follows a stopped report of the target's instance, at or
                              before `from`, and its `to` is at or before the seal's `time`. A `to` less
                              `clock_error_seconds` at or after the end of observation shows a staging day's target
                              stopped to that end (the rules' common part below). Optional.
@@ -3445,7 +3445,8 @@ than its last version stamped before the read by more than the clock error and e
 of the read; a
 restoration mark of another instance, another state or a time
 before the stop request, the abort mark or the matching stopped report; a watch mark of another instance than the
-target's or another state than `stopped`, one that counts no read, whose `to` precedes its `from`, that follows no
+target's or another state than `stopped`, one that counts no read, whose `to` precedes its `from`, that counts one
+read over two times, that follows no
 stopped report of the target's instance or that reads past the seal's time; a baseline window that ends before the run
 window starts; a run window that is not a whole number of origin intervals, from 1 to
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
@@ -3498,7 +3499,16 @@ and four time bounds. One approval admits one run: `DIR` is the directory of
 the approved name in the operator file's directory, compared by device and
 inode number, and `run` writes the approval's spent mark, `<name>.spent` in
 that directory, once it holds the lock of `injection/` and ahead of
-`roles.json`. A run under an approval whose spent mark stands, or cannot be
+`roles.json`. The operator file's directory is the one the kernel reads the
+file in, with every link of the path's directory part resolved, and an
+approved name does not end in `.spent`. `run` opens that directory and `DIR`
+in its first step and keeps both open to its end: it looks the approved name
+and the spent mark's name up, writes the spent mark, and makes, locks and
+removes `injection/` through those descriptors, and writes each mark through
+the directory its lock holds, so a path whose links change during the run
+moves none of them to another directory. It refuses an operator file's
+directory on tmpfs or ramfs, which would lose the spent mark at a restart of
+the host. A run under an approval whose spent mark stands, or cannot be
 looked up, is refused before any call, so an abort, one ahead of any stop
 request included, a recorded run and a refusal behind the spent mark each
 leave the approval spent, also where `DIR` is removed and made again. The
@@ -3552,8 +3562,8 @@ again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
 never held the lock, since another command took it first or the directory
 cannot be opened, leaves `injection/` and names it in its refusal. The
-operator removes that directory before another run, once no run, restore or
-seal on `DIR` holds it, and starts no command on `DIR` until it is removed.
+operator removes that directory before another run, once no run, watch,
+restore or seal on `DIR` holds it, and starts no command on `DIR` until it is removed.
 The abort mark's `detail` holds each lone surrogate of its text,
 from a reply's field or a byte of `DIR` with no UTF-8 form, as the six
 characters `\udXXX`, written before the detail is cut to its length, so the
@@ -3599,17 +3609,33 @@ window's end may still end it before the run window's end; `run` prints that
 bound, a POSIX second on its wall clock, and, while that clock reads before
 the bound, the whole seconds left to it, rounded up and counted from that
 line, as a wait ahead of the start
-(`wait N s, then start the instance and run restore`), behind the words that
-say to run `watch` now. `watch` polls the target's status and, behind each
-read that shows `stopped`, the target's record: a read counts where both read
-`stopped` and the record dates the last launch more than `SKEW_SECONDS`
-before the stopped report, so no start lies between the stop and the read. At
-the first counted read dated at or after the run window's end plus
-`clock_error_seconds` it writes `watch.json` and exits 0; a read that shows
-another state or a later launch, a signal, and `deadline_seconds` behind that
-end with no counted read each end it at exit 1 with no mark. It holds the lock
-of `injection/` to its end and refuses evidence with no `stopped.json` or
-with a `watch.json`, a `restoration.json` or a `collected.json`. A record that dates no return (unread, of another state, without a
+(`start the instance and run restore once watch has exited 0 and N s have passed`),
+behind the words that say to run `watch` now and that no command reads the
+alarms from there on. `watch` reads the wall and the monotonic clock at its
+start, polls the target's status and, behind each read that shows `stopped`,
+the target's record: a read counts where both read `stopped`, its wall
+reading is at or after the stopped report and the record's `LaunchTime` plus
+`SKEW_SECONDS` and the one second that time can leave out is at or before
+the stopped report, so no start lies between the stop and the read. It ends
+at the first counted read whose wall reading, as an exact decimal, is at or
+after the run window's end plus `clock_error_seconds` and whose monotonic
+reading is no more than `SKEW_SECONDS` short of that time as the clocks stood
+at its start; it then writes `watch.json` and exits 0. A read that shows
+another state, a later launch or a wall reading before the stopped report, a
+signal, and its deadline with no read that ends it each end it at exit 1 with
+no mark; the deadline is `deadline_seconds` behind that end, or behind the
+watch's start where it starts later, and holds the caller check. After a
+signal, the deadline or an unwritten mark the operator runs `watch` again
+while the instance is still stopped; after a read of another state or a
+later launch no watch can be made good, and `restore` follows. `watch` reads
+no alarm: the operator keeps GD-2's alarms in view until the instance runs
+again and, where one fires or the host is needed back, ends `watch` with a
+signal and starts the instance, and that day does not read `HELD`. It takes
+the lock of `injection/` first and holds it to its end, so a `restore` or a
+`seal` started before then is refused, reads each mark and writes its own
+through the directory it locked, and refuses evidence with no `stopped.json`
+or with a `watch.json`, a `restoration.json`, a `collected.json` or an
+`abort.json`. A record that dates no return (unread, of another state, without a
 `LaunchTime` in UTC, or one that shows no start after the stopped report or,
 where a stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
@@ -3645,7 +3671,9 @@ stand-in pins the field, and no test reads a real control plane.
 that name finds another entry than the directory it locked, or fails. No
 command of the controller changes the name under a `restore`, so that refusal
 covers a change made outside the controller. `seal --operator F --evidence DIR`, run once the run window
-has ended and every collection named in `DIR/coverage.json` is in DIR, writes
+has ended, every collection named in `DIR/coverage.json` is in DIR and, behind
+a run that ended at exit 0, `watch` has written `watch.json` or can no longer
+write it (a standing seal refuses a later `watch`), writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
 also for a mark it linked whose sync then failed (exit 1), whether that mark is

@@ -174,11 +174,12 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
         "premise: the run ends ahead of the bound, {wait}"
     );
     let ended = format!(
-        "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is pending \
-         and the alarms are no longer watched: run watch now, which reads the target stopped to \
-         the run window's end; wait {wait:.0} s, then start the instance and run restore. {bound} \
-         before the run window's end. The wait counts from this line on this host's wall clock, \
-         and the bound is a POSIX second on that clock\n"
+        "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is \
+         pending, and from here no command reads the alarms: run watch now, which reads the \
+         target's state, and no alarm, to the run window's end; start the instance and run \
+         restore once watch has exited 0 and {wait:.0} s have passed. {bound} before the run \
+         window's end. The wait counts from this line on this host's wall clock, and the bound \
+         is a POSIX second on that clock\n"
     );
     assert!(case.stdout().ends_with(&ended), "{}", case.stdout());
     let last = log.last().expect("a call");
@@ -1050,8 +1051,8 @@ fn the_printed_start_bound_adds_the_packages_clock_error() {
         "premise: the run ends ahead of the bound, {wait}"
     );
     let bound = format!(
-        "wait {wait:.0} s, then start the instance and run restore. A start before {late} may end \
-         the judge's observation"
+        "start the instance and run restore once watch has exited 0 and {wait:.0} s have passed. \
+         A start before {late} may end the judge's observation"
     );
     assert!(
         case.stdout().contains(&bound),
