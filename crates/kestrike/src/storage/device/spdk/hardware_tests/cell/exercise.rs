@@ -1485,7 +1485,7 @@ pub(crate) fn resolved(
 }
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
-/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
 #[cfg(test)]
 pub(crate) fn judged(
