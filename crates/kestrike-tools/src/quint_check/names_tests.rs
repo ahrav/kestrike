@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
@@ -9,6 +10,7 @@ use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
 
 /// The digest covers the whole text of the names recording, its JSON whitespace included.
 const NAMES_SHA256: &str = "300730b0502c8b0510520fb27e2d70b7fffcc2c5208a5b18d5e85dac0fc59824";
@@ -223,23 +225,48 @@ fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
         for model in &family.models {
             assert!(source().join(model).is_file(), "{model}");
         }
-        let read = read_models(&generated, &family.family);
-        models.push((family.family, family.models, read));
+        let read = READ.get(family.family.as_str()).cloned();
+        models.push((family.family, family.models, read.unwrap_or_default()));
     }
     assert_eq!(own_models(&models), Ok(()));
+    assert_eq!(unread(&source()), Vec::<String>::new());
 }
 
 /// A family's name, the `models` its list entry names and the model files its cases read.
 type Models = (String, Vec<String>, BTreeSet<String>);
 
-/// The model files of a case are its input texts named `*.qnt` other than the generated `case.qnt`.
-fn read_models(cases: &[Case], family: &str) -> BTreeSet<String> {
-    let own = cases.iter().filter(|case| case.fields().family == family);
-    let texts = own.flat_map(|case| DISPATCH.inputs(case, &source()).unwrap());
-    let names = texts.map(|(name, _)| name);
-    names
-        .filter(|name| name != "case.qnt" && name.ends_with(".qnt"))
-        .collect()
+static READ: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| {
+    let mut read: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for case in DISPATCH.cases(&source()).unwrap() {
+        let texts = DISPATCH.inputs(&case, &source()).unwrap();
+        let names = texts.into_iter().map(|(name, _)| name);
+        let models = names.filter(|name| name != "case.qnt" && name.ends_with(".qnt"));
+        let family = case.fields().family.clone();
+        read.entry(family).or_default().extend(models);
+    }
+    read
+});
+
+fn unread(directory: &Path) -> Vec<String> {
+    let entries = fs::read_dir(directory).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let models: BTreeSet<String> = names.filter(|name| name.ends_with(".qnt")).collect();
+    let read = |model: &String| READ.values().any(|models| models.contains(model));
+    models.into_iter().filter(|model| !read(model)).collect()
+}
+
+#[test]
+fn a_model_file_that_no_case_of_the_dispatch_reads_is_named() {
+    let dir = Scratch::new("orphan-model");
+    for entry in fs::read_dir(source()).unwrap() {
+        fs::write(dir.0.join(entry.unwrap().file_name()), "").unwrap();
+    }
+    assert_eq!(unread(&dir.0), Vec::<String>::new());
+    fs::write(dir.0.join("orphan.qnt"), "module orphan {}\n").unwrap();
+    fs::write(dir.0.join("orphan.txt"), "").unwrap();
+    fs::create_dir(dir.0.join("below")).unwrap();
+    fs::write(dir.0.join("below/inner.qnt"), "").unwrap();
+    assert_eq!(unread(&dir.0), ["orphan.qnt"]);
 }
 
 /// `own_models` accepts families whose listed models are `.qnt` file names of one path component, each
