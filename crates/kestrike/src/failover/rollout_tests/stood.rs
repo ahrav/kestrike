@@ -14,6 +14,7 @@ enum Withheld {
     Hosts,
     Store,
     ControlPlane,
+    Operator,
     WarmUp,
     Designation,
     Halt,
@@ -21,10 +22,11 @@ enum Withheld {
     KeptBound,
 }
 
-const WITHHELD: [Withheld; 8] = [
+const WITHHELD: [Withheld; 9] = [
     Withheld::Hosts,
     Withheld::Store,
     Withheld::ControlPlane,
+    Withheld::Operator,
     Withheld::WarmUp,
     Withheld::Designation,
     Withheld::Halt,
@@ -50,6 +52,10 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
         Withheld::ControlPlane => {
             world.inputs.control_plane = false;
             (State::Held, Some(Reason::ControlPlane))
+        }
+        Withheld::Operator => {
+            world.inputs.operator = true;
+            (State::Held, Some(Reason::OperatorHold))
         }
         Withheld::WarmUp => {
             world.inputs.warming = true;

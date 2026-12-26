@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -50,9 +50,9 @@ earlier hold (warm-up, store, listings) stands in front. The hold changes no dec
 that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
 wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
 stays set. A hold set
-while the gate holds an unreleased action withholds each copy that the gate has yet to send, and past the gate's
-progress bound from that action's admission the gate halts, with no way out by a procedure while the action's
-owner runs ([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. A clear
+while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no
+copy out spends none of its progress bound under it; one with a copy out halts the gate past the bound
+([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. A clear
 ends no latched halt and lets an installed wave or rollback go on with no further command. The hold
 takes back
 no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
