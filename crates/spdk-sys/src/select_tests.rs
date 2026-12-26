@@ -2125,7 +2125,12 @@ fn documented_recipe() -> (Vec<String>, String, String) {
     let text =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
     let (_, rest) = text.split_once("//! ./configure ").unwrap();
-    let (block, _) = rest.split_once("//! sudo make install").unwrap();
+    let (block, install) = rest.split_once("//! sudo make install").unwrap();
+    assert_eq!(
+        install.lines().next(),
+        Some(" setup_cmd=true"),
+        "the manual recipe installs with other words than `make install setup_cmd=true`"
+    );
     let words: Vec<&str> = block
         .lines()
         .flat_map(|line| {
@@ -4190,7 +4195,8 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     );
     let dir = root.join("case");
     std::fs::create_dir(&dir).unwrap();
-    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    let (prefix, start) = (dir.join("prefix"), Start::plain());
+    let built = built_under(root, &dir, &prefix, None, &start, "HUP");
     if unlisted(root, &built.stderr) {
         return;
     }
@@ -4203,6 +4209,31 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     );
     let left = scratch_left(root);
     assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+#[test]
+fn a_removal_that_fails_names_the_scratch_tree_that_stays_and_keeps_the_build_s_status() {
+    let tree = Tree::new("install-removal-fails");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 3\n");
+    executable(&stub, "rm", "exit 1\n");
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let left = scratch_left(root);
+    assert_eq!(left.len(), 1, "{left:?}: {}", built.stderr);
+    let line = std::format!(
+        "install.sh: the scratch tree {} stays, its removal failed",
+        root.join(&left[0]).display()
+    );
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert_eq!(built.code, Some(3), "{}", built.stderr);
 }
 
 /// The shell that runs `build` starts with HUP, INT and TERM at their default action. `probes` counts attempted
@@ -4426,45 +4457,72 @@ fn a_step_that_fails_ahead_of_the_build_s_job_leaves_the_child_of_the_startup_fi
 }
 
 #[test]
-fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
-    let tree = Tree::new("install-copy-interrupt");
+fn a_signal_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
+    let tree = Tree::new("install-copy-signal");
     let root = &tree.0;
-    let (stub, dir) = (root.join("stub"), root.join("case"));
-    for made in [&stub, &dir] {
-        std::fs::create_dir(made).unwrap();
-    }
-    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
-    let interrupt = "if [ \"${1:-}\" = -a ]; then\n\
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let measurable = "mkdir -p \"${into%/lib}/include/spdk\" && : > \"$into/librte_stub.a\"\n\
+        echo '#define SPDK_CONFIG_ARCH native' > \"${into%/lib}/include/spdk/config.h\"\n\
+        echo '#define RTE_MACHINE native' > \"${into%/lib}/include/rte_build_config.h\"\n";
+    build_stubs(
+        &stub,
+        HONORING_CONFIGURE,
+        &std::format!("{HONORING_MAKE}{measurable}"),
+    );
+    executable(&stub, "readelf", "echo '  [     0]  GCC: (stand-in) 1.0'\n");
+    let signalling = "if [ \"${1:-}\" = -a ]; then\n\
         up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
         shell=$PPID\n\
         while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
         read -r _ _ _ _ group _ < \"/proc/$shell/stat\"\n\
         [ \"$group\" = \"$shell\" ] || exit 99\n\
-        printf 'cp\\n' >> \"$TMPDIR/words/copies\"\n\
-        kill -s INT -- \"-$group\"\nfi\n\
+        echo \"$group\" > \"$TMPDIR/words/group\"\n\
+        kill -s \"$(cat \"$TMPDIR/words/signal\")\" -- \"-$group\"\nfi\n\
         PATH=${PATH#*:} exec cp \"$@\"\n";
-    executable(&stub, "cp", interrupt);
-    let (prefix, start) = (dir.join("prefix"), Start::plain());
-    let built = built_under(root, &dir, &prefix, None, &start, "INT");
-    if unlisted(root, &built.stderr) {
-        return;
+    executable(&stub, "cp", signalling);
+    let handling = "if [ -e \"$TMPDIR/words/group\" ] && [ ! -e \"$TMPDIR/words/handled\" ]; then\n\
+        echo > \"$TMPDIR/words/handled\"\n\
+        signal=$(cat \"$TMPDIR/words/signal\")\n\
+        env \"--default-signal=$signal\" bash -c 'trap \"exit 1\" \"$1\"; kill -s \"$1\" -- \"-$2\"' \\\n\
+        handler \"$signal\" \"$(cat \"$TMPDIR/words/group\")\" || exit 1\nfi\n\
+        PATH=${PATH#*:} exec rustup \"$@\"\n";
+    executable(&stub, "rustup", handling);
+    for (case, signal, code) in [
+        ("hangup", "HUP", 129),
+        ("interrupt", "INT", 130),
+        ("term", "TERM", 143),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: the signal {signal} stops the build");
+        for mark in ["group", "handled"] {
+            assert!(
+                dir.join(mark).is_file(),
+                "{case}: no stand-in wrote `{mark}`, so one sent no {signal}: {}",
+                built.stderr
+            );
+        }
+        assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        let record = read_if_present(&prefix.join("share/spdk-sys/build.txt")).unwrap_or_default();
+        assert!(
+            prefix.join("lib/libspdk_stub.a").is_file()
+                && built.inputs.is_some()
+                && record.starts_with("Source: SPDK ")
+                && record.contains("\nArchive: "),
+            "{case}: PREFIX holds a part of the copy, with the record `{record}`: {}",
+            built.stderr
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
     }
-    let line = "install.sh: the signal INT stops the build";
-    assert_eq!(
-        read_if_present(&dir.join("copies")).as_deref(),
-        Some("cp\n"),
-        "the stand-in sent no INT to the shell's group: {}",
-        built.stderr
-    );
-    assert_eq!(built.code, Some(130), "{}", built.stderr);
-    assert!(built.stderr.contains(line), "{}", built.stderr);
-    assert!(
-        prefix.join("lib/libspdk_stub.a").is_file() && built.inputs.is_some(),
-        "PREFIX holds a part of the copy: {}",
-        built.stderr
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// The stand-in `pkg-config` names the core of one of the checkout's install records, so `record` makes
@@ -4496,6 +4554,19 @@ fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
     (stub, record)
 }
 
+/// A space, tab or line feed in `root` splits the `-I` path, so `record` fails its include-root check.
+#[track_caller]
+fn split_at_a_blank(root: &Path, stderr: &str) -> bool {
+    if !root.to_string_lossy().contains([' ', '\t', '\n']) {
+        return false;
+    }
+    assert!(
+        stderr.contains("install.sh: the install's flags open with -I"),
+        "{stderr}"
+    );
+    true
+}
+
 #[test]
 fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
     let tree = Tree::new("record-cleanup-hangup");
@@ -4505,6 +4576,9 @@ fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
     executable(&stub, "rm", hangup);
     let recorded = record.output().unwrap();
     let stderr = String::from_utf8_lossy(&recorded.stderr);
+    if split_at_a_blank(root, &stderr) {
+        return;
+    }
     assert!(
         stderr.contains(", not this install's `Target: "),
         "record stops at another line than the record's target line: {stderr}"
@@ -4524,49 +4598,115 @@ fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
 fn a_signal_of_the_shell_that_runs_record_ends_record_before_the_script_exits() {
     let tree = Tree::new("record-signal");
     let kill = "if [ \"${1:-}\" = -- ]; then\n  here=$(dirname \"$0\")\n  \
-                shell=$(cat \"$here/shell\")\n  echo $$ > \"$here/pid\"\n  \
+                shell=$(cat \"$here/shell\")\n  \
                 kill -s \"$(cat \"$here/signal\")\" \"$shell\"\n  \
-                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n  \
-                echo > \"$here/outlived\"\nfi\nPATH=${PATH#*:} exec cp \"$@\"\n";
-    for (case, signal, code) in [
-        ("term", "TERM", 143),
-        ("hangup", "HUP", 129),
-        ("interrupt", "INT", 130),
-        ("ignoring", "TERM", 143),
+                for _ in $(seq 2400); do\n    \
+                case $(sed -n 's/^State:[[:space:]]*//p' \"/proc/$shell/status\" 2>/dev/null) in\n      \
+                ''|Z*) echo > \"$here/outlived\"; break ;;\n    esac\n    \
+                sleep 0.05\n  done\nfi\nPATH=${PATH#*:} exec cp \"$@\"\n";
+    let counting = "printf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/sleeps\"\nPATH=${PATH#*:} exec sleep \"$@\"\n";
+    for (case, signal, code, probes) in [
+        ("term", "TERM", 143, None),
+        ("hangup", "HUP", 129, None),
+        ("interrupt", "INT", 130, None),
+        ("ignoring", "TERM", 143, Some(50)),
     ] {
         let dir = tree.0.join(case);
         std::fs::create_dir(&dir).unwrap();
         let (stub, mut record) = recording(&dir, "HUP,INT,TERM");
-        let ignoring = case == "ignoring";
-        let kill = match ignoring {
-            true => std::format!("trap '' TERM\n{kill}"),
-            false => kill.to_string(),
+        let kill = match probes {
+            Some(_) => std::format!("trap '' TERM\n{kill}"),
+            None => kill.to_string(),
         };
         executable(&stub, "cp", &kill);
+        executable(&stub, "sleep", counting);
         std::fs::write(stub.join("signal"), signal).unwrap();
-        let began = std::time::Instant::now();
         let recorded = record.output().unwrap();
-        let took = began.elapsed();
         let stderr = String::from_utf8_lossy(&recorded.stderr);
+        if split_at_a_blank(&dir, &stderr) {
+            return;
+        }
         let line = std::format!("install.sh: the signal {signal} stops record");
         assert_eq!(recorded.status.code(), Some(code), "{case}: {stderr}");
         assert!(stderr.contains(&line), "{case}: {stderr}");
+        let sleeps = read_if_present(&stub.join("sleeps")).unwrap_or_default();
+        let slept = sleeps.lines().filter(|operand| *operand == "0.1").count();
         assert!(
-            !ignoring || took >= std::time::Duration::from_secs(5),
-            "{case}: the script ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+            probes.is_none_or(|probes| probes == slept),
+            "{case}: the stop slept {slept} times for 0.1 seconds: {stderr}"
         );
-        let cp = read_if_present(&stub.join("pid")).unwrap_or_default();
-        let cp = cp.trim();
-        let stat = read_if_present(&Path::new("/proc").join(cp).join("stat"));
-        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
-        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
-        assert!(
-            !cp.is_empty() && ended && read_if_present(&stub.join("outlived")).is_none(),
-            "{case}: the stand-in cp `{cp}` runs behind the script's exit: {stderr}"
+        assert_eq!(
+            read_if_present(&stub.join("outlived")),
+            None,
+            "{case}: the stand-in cp runs behind the script's exit: {stderr}"
         );
         let left = scratch_left(&dir);
         assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
     }
+}
+
+/// `script` gives the word a terminal, and `stty tostop` makes that terminal stop a background job at its
+/// first write.
+#[test]
+fn record_ends_on_a_terminal_that_stops_a_background_job_at_its_first_write() {
+    let tree = Tree::new("record-tostop");
+    let root = &tree.0;
+    let (stub, _) = recording(root, "TTOU");
+    let word = r#"stty tostop && exec env --default-signal=TTOU bash "$STUB_SCRIPT" record "$STUB_PREFIX""#;
+    let mut under = bash(&stub);
+    under.args(["-c", r#"exec timeout 60 script -qec "$0" /dev/null"#, word]);
+    under.env("STUB_SCRIPT", script());
+    under.env("STUB_PREFIX", root.join("prefix"));
+    let recorded = under.stdin(std::process::Stdio::null()).output().unwrap();
+    let shown = String::from_utf8_lossy(&recorded.stdout);
+    if split_at_a_blank(root, &shown) {
+        return;
+    }
+    assert!(
+        shown.contains(", not this install's `Target: "),
+        "record wrote no refusal of the record's target line to the terminal: {shown}"
+    );
+    assert_eq!(recorded.status.code(), Some(1), "{shown}");
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+#[test]
+fn the_build_s_job_writes_to_a_terminal_that_stops_a_background_job_at_its_first_write() {
+    let tree = Tree::new("install-tostop");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    std::os::unix::fs::symlink(&dir, root.join("words")).unwrap();
+    let configure = std::format!("{HONORING_CONFIGURE}echo 'a line of configure'\n");
+    build_stubs(&stub, &configure, HONORING_MAKE);
+    let word = r#"stty tostop && exec env --default-signal=TTOU bash -c "$STUB_TEXT" "$STUB_SCRIPT" /dev/null/midr_el1 "$STUB_PREFIX""#;
+    let mut under = bash(&stub);
+    under.args(["-c", r#"exec timeout 60 script -qec "$0" /dev/null"#, word]);
+    under.env(
+        "STUB_TEXT",
+        r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
+    );
+    under.env("STUB_SCRIPT", script());
+    under.env("STUB_PREFIX", dir.join("prefix"));
+    let built = under.stdin(std::process::Stdio::null()).output().unwrap();
+    let shown = String::from_utf8_lossy(&built.stdout);
+    if unlisted(root, &shown) {
+        return;
+    }
+    assert!(
+        shown.contains("a line of configure"),
+        "the stand-in configure wrote no line to the terminal: {shown}"
+    );
+    assert!(
+        shown.contains("install.sh: the install records no configure settings"),
+        "the build ended ahead of its measure: {shown}"
+    );
+    assert_eq!(built.status.code(), Some(1), "{shown}");
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
@@ -4956,6 +5096,7 @@ struct Warm {
     modules: std::ffi::OsString,
     path: std::ffi::OsString,
     rows: Option<String>,
+    locale: Option<&'static str>,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -5252,6 +5393,7 @@ impl Warm {
             modules: modules.into_os_string(),
             path: std::env::var_os("PATH").unwrap(),
             rows: None,
+            locale: None,
         }
     }
 
@@ -5295,6 +5437,9 @@ impl Warm {
         }
         if let Some(rows) = &self.rows {
             command.env("SPDK_SYS_ARCHIVE_ROWS", rows);
+        }
+        if let Some(locale) = self.locale {
+            command.env("LC_ALL", locale);
         }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
@@ -6941,6 +7086,7 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     }
     let behind = std::env::split_paths(&warm.path);
     warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
+    warm.locale = Some("POSIX");
     let staged = warm.built().out.join("archives.staged");
     let operands = std::fs::read_to_string(&log).unwrap();
     let mut read: Vec<&str> = operands.lines().collect();
