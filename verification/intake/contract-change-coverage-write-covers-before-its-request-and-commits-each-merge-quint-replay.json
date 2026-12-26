@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-coverage-write-covers-before-its-request-and-commits-each-merge-quint-replay",
-  "kind": "contract-change",
-  "changed": "The invariant of the obligation record coverage-write-covers-before-its-request-and-commits-each-merge changes in one clause, the last of its list of limits; no other word of the invariant and no test or control of the record changes. The former clause: \"no trace of tla/Recovery.tla or quint/coverage.qnt is replayed against Fencing\". The clause as it now stands: \"no trace of tla/Recovery.tla is replayed against Fencing, and of quint/coverage.qnt the fifteen committed traces alone are replayed against Fencing and its page requests, by the record coverage-trace-correspondence within the bounds that its reference states, with conformance claimed at the compared observations alone\". The same change adds the replay of the fifteen committed traces of quint/coverage.qnt against Fencing under the new record coverage-trace-correspondence, so the former clause's half on that model reads false behind it. It changes no other member of this record, no rule text of the simulation's narrator, no row of verification/models/links.json and no line of quint/coverage.qnt or of the coverage client.",
-  "property_action": {
-    "action": "none",
-    "reason": "The clause states what is replayed against Fencing and is a limit of the record's evidence. No property of the record is added, removed or altered, and its six clauses, COVER-BEFORE-SUBMIT, ONE-MERGE, KEY-INDEX, STORE-HELD, REPLY-PAIRING and CARRY-FORWARD, and its tests hold what they held. The replay with its bounds is the property of the new record coverage-trace-correspondence, which the same change adds."
-  }
-}
