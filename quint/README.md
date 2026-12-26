@@ -3790,10 +3790,11 @@ the store client. The successor of
 `control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail`
 opens its suffix through `checkpoint::open_suffix`, called from the test: a
 warm load requires the log, so the fill publishes only once it is open. These
-gaps wait on cases that drive the capture, the checkpoint and the suffix writer
-through the owner's duties: outside test code the functions `open_suffix` and
-`suffix_step`, and the owner turns that start a capture or stage a checkpoint,
-run only behind the host gate, which no production build constructs.
+gaps wait on cases that reach these runs with the capture, the checkpoint and
+the suffix writer driven through the owner's duties: outside test code the
+functions `open_suffix` and `suffix_step`, and the owner turns that start a
+capture or stage a checkpoint, run only behind the host gate, which no
+production build constructs.
 
 ### Handoff
 
