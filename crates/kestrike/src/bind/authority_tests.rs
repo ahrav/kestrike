@@ -2766,11 +2766,14 @@ impl Setup {
 #[test]
 fn owner_lock_mappings_refuse_a_non_regular_or_oversized_entry() {
     type Plant = fn(&Path);
-    let rows: [(&str, Plant); 4] = [
+    let rows: [(&str, Plant); 5] = [
         ("fifo", |path| {
             let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
             // SAFETY: `name` is a NUL-terminated path that outlives the call.
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        }),
+        ("socket", |path| {
+            drop(std::os::unix::net::UnixListener::bind(path).unwrap());
         }),
         ("symlink", |path| {
             let target = path.with_extension("target");
@@ -7760,5 +7763,69 @@ fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
         [(overflow, overflow), (directory, directory)],
         "(authority_directory, check_authority_directory) of a state directory read as tmpfs with an absent \
          overflow user ID file, then with an ID no file carries"
+    );
+}
+
+/// The directory check walks the path its lock was given by, links as written. A lock given through a link
+/// that stands in a directory its group and others can write is refused: another user can re-point that link,
+/// so the path leads where that user chooses. The same lock given through a link in a private directory is
+/// admitted.
+#[test]
+fn a_lock_given_through_a_shared_link_is_refused() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let mut setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let linked = |name: &str, mode: u32| {
+        let above = setup.state.with_extension(name);
+        fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+        let link = above.join("state");
+        symlink(&setup.state, &link).unwrap();
+        fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+        (above, link)
+    };
+    let places = [linked("private", 0o700), linked("shared", 0o777)];
+    let mut checked = Vec::new();
+    for (_, link) in &places {
+        setup.lock = OwnerLock::acquire(&setup.root).unwrap();
+        setup.lock = OwnerLock::acquire(link).unwrap();
+        checked.push(setup.lock.check_authority_directory());
+    }
+    setup.relock();
+    for (above, link) in &places {
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(above).unwrap();
+    }
+    assert_eq!(
+        checked,
+        [Ok(owner), Err(AdmissionError::StateDirectory)],
+        "the check of a lock given through a link in a private directory, then through a link in a \
+         directory its group and others can write"
+    );
+}
+
+/// No case can give a thread another user than its thread-group leader's, which takes a capability over a
+/// second mapped user, so the rule is held in its source: the file reads the user it judges a state directory
+/// by once, as the owner of `/proc/thread-self`, and no code of it names an entry of `/proc/self`.
+#[test]
+fn the_rule_reads_the_calling_thread_s_user() {
+    const USER: &str = r#"fs::metadata("/proc/thread-self")"#;
+    let reads = |source: &str| {
+        let code = super::lock_directory_tests::code_of(source);
+        (
+            code.matches(USER).count(),
+            code.matches("\"/proc/self").count(),
+        )
+    };
+    let source = include_str!("authority.rs");
+    assert_eq!(
+        reads(source),
+        (1, 0),
+        "(reads of the calling thread's user, names of an entry of /proc/self) in the code of the rule's file"
+    );
+    let leader_s = source.replace(USER, r#"fs::metadata("/proc/self")"#);
+    assert_eq!(
+        reads(&leader_s),
+        (0, 1),
+        "the control: the same source with the thread-group leader's entry put back"
     );
 }

@@ -658,6 +658,8 @@ fn canonical_where(
         linked |= check(component)?.file_type().is_symlink();
     }
     if !linked {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("walkEnd");
         return Ok(state_dir.to_owned());
     }
     let canonical = fs::canonicalize(state_dir).map_err(|_| unresolved(state_dir))?;
@@ -699,6 +701,8 @@ fn canonical_where(
             _ => {}
         }
     }
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("walkEnd");
     Ok(canonical)
 }
 

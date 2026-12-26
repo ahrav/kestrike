@@ -8148,3 +8148,136 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
         );
     }
 }
+
+/// A path spelled through a process's root link reaches the directory the link leads to, and its text names
+/// none of the directories that open passes through. The rule refuses such a path at `/proc`, the first entry
+/// of it that stands on a `proc` file system, ahead of any entry behind the link. The same directory by its own
+/// path is admitted.
+#[test]
+fn a_path_through_procfs_is_refused_at_proc() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("procfs");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let owner = euid();
+    assert_eq!(
+        private_state_dir(&state, owner),
+        Ok(()),
+        "the control: the directory by its own path"
+    );
+    let through = Path::new("/proc/self/root").join(state.strip_prefix("/").unwrap());
+    let reached = |path: &Path| fs::metadata(path).map(|entry| (entry.dev(), entry.ino()));
+    assert_eq!(
+        reached(&through).ok(),
+        reached(&state).ok(),
+        "the premise: the path through the process's root link reaches the directory"
+    );
+    assert_eq!(
+        private_state_dir(&through, owner),
+        Err(std::path::PathBuf::from("/proc"))
+    );
+}
+
+/// The loader reads the file of the directory its walk judged, whatever directory the path names by then. An
+/// act at the walk's end renames the judged directory away and puts another at its path, with a file of the
+/// same name that is no configuration: the loader returns the judged directory's configuration.
+#[test]
+fn the_loader_reads_the_judged_parent() {
+    use crate::host::config::Config;
+    use crate::host::config::tests::{Scratch, VALID};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    const OTHER: &str = "format=2\n";
+    let scratch = Scratch::new("judged-parent");
+    let place = |parent: &Path, text: &str| {
+        fs::DirBuilder::new().mode(0o700).create(parent).unwrap();
+        let file = parent.join("owner.conf");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    };
+    let parent = scratch.path("parent");
+    let file = place(&parent, VALID);
+    let judged = Config::load(&file);
+    assert!(
+        judged.is_ok(),
+        "the premise: the judged directory's file loads: {judged:?}"
+    );
+    let (from, away) = (parent.clone(), scratch.path("away"));
+    let ahead = super::replay_control::ahead_of("walkEnd", move || {
+        fs::rename(&from, &away).unwrap();
+        place(&from, OTHER);
+    });
+
+    let loaded = Config::load(&file);
+
+    drop(ahead);
+    assert_eq!(
+        (loaded, fs::read_to_string(&file).ok().as_deref()),
+        (judged, Some(OTHER)),
+        "(the loader's configuration, the text of the file its path names behind the act at the walk's end)"
+    );
+}
+
+/// The loader types its leaf and opens it for reading in the held directory's one form, the form the record
+/// readers take: a look at the pinned entry and a reopen of that pin. A failure scripted for that form's look,
+/// behind the loader's walk, refuses the load as `Open` and is taken by it; a loader that opened its leaf in a
+/// form of its own would load the file and leave the scripted failure where it stood.
+#[test]
+fn the_loader_reads_its_leaf_through_the_held_directory_s_form() {
+    use crate::host::config::tests::{Scratch, VALID};
+    use crate::host::config::{Config, ConfigError, FileError};
+    let scratch = Scratch::new("held-form");
+    let file = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let ahead = super::replay_control::ahead_of("walkEnd", || {
+        super::UNEXAMINED.set(Some(libc::EIO));
+    });
+
+    let refused = Config::load(&file);
+
+    drop(ahead);
+    assert_eq!(
+        (refused, super::UNEXAMINED.take()),
+        (Err(ConfigError::File(FileError::Open)), None),
+        "(the load, the failure scripted for the held form's look at its pin and not taken)"
+    );
+    let loaded = Config::load(&file);
+    assert!(loaded.is_ok(), "the control: nothing scripted: {loaded:?}");
+}
+
+/// A caller whose own user reads as the overflow user ID cannot tell its entries from those of a user its
+/// namespace leaves unmapped, so the rule trusts no path for it: over `/`, which root owns and whose every
+/// entry the owner rule admits, both public entries refuse and name the path. With an ID no file carries, the
+/// same caller is admitted there. The case needs a `/` that is root's, which a user namespace that leaves root
+/// unmapped does not show.
+#[test]
+fn the_rule_refuses_a_caller_whose_user_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::MetadataExt;
+    let slash = Path::new("/");
+    let root = fs::symlink_metadata(slash).unwrap();
+    if (root.uid(), root.mode() & 0o022) != (0, 0) {
+        super::fixture::not_run(
+            "the case needs a path whose every entry is root's, and / is another user's or open to its group or others",
+        );
+        return;
+    }
+    let scratch = private_scratch("overflow-caller");
+    let caller = 4242;
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        (
+            private_state_dir(slash, caller),
+            prepare_state_dir(slash, caller).map_err(|error| error.kind()),
+        )
+    };
+    assert_eq!(
+        judged(UNBORNE),
+        (Ok(()), Ok(())),
+        "the control: (private_state_dir, prepare_state_dir) of root's / with an overflow user ID no file \
+         carries"
+    );
+    assert_eq!(
+        judged(caller),
+        (Err(slash.to_owned()), Err(io::ErrorKind::PermissionDenied)),
+        "(private_state_dir, prepare_state_dir) of root's / for a caller whose user is the overflow user ID"
+    );
+}
