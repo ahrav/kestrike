@@ -1714,6 +1714,7 @@ mod runs {
         let broken = await_line(&scratch, first + 1, |line| {
             line.contains("states=Unobserved:2")
         });
+        await_line(&scratch, broken + 1, |_| true);
         scratch.directory(|directory| directory["version"] = json!(2));
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
@@ -1725,7 +1726,7 @@ mod runs {
         let refused = await_line(&scratch, admitted + 1, |line| {
             line.contains("states=Unobserved:2")
         });
-        await_line(&scratch, refused + 1, |_| true);
+        await_line(&scratch, refused + 2, |_| true);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let printed = fs::read_to_string(scratch.path().join("stdout")).unwrap();
@@ -1739,10 +1740,15 @@ mod runs {
                 .any(|line| line.contains(words))
         };
         assert!(ahead_of(broken, ": missing field `format`"), "{printed}");
+        assert!(
+            ahead_of(broken + 1, ": missing field `format`"),
+            "{printed}"
+        );
         assert!(!ahead_of(admitted, ": missing field `format`"), "{printed}");
         let refusal = ": refused by succession (Version)";
         assert!(!ahead_of(refused, refusal), "{printed}");
         assert!(ahead_of(refused + 1, refusal), "{printed}");
+        assert!(ahead_of(refused + 2, refusal), "{printed}");
     }
 
     /// WATERMARK: shard 1's record reads at version 1 on the first tick and absent on the second; the client
