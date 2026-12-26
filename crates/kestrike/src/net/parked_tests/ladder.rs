@@ -373,33 +373,52 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
     );
 }
 
-/// A PARKED frame that names a started GET changes nothing. START at 1,500
-/// binds the manifest, the ACK that answers it leaves at once, and with no
-/// DATA behind it the ACK is resent at 2,500, 4,500 and 8,500 and the GET
-/// ends at 16,500. A PARKED frame at 3,500, behind the first of those
-/// resends, leaves every one of those times and counts as no answer.
 #[test]
-fn a_parked_frame_of_a_started_get_changes_nothing() {
-    let started: [Frames; 2] = [
-        |wire, _| vec![(1_500, SESSION, start(wire))],
-        |wire, _| {
-            vec![
-                (1_500, SESSION, start(wire)),
-                (3_500, SESSION, parked(wire, KEY)),
-            ]
+fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
+    let started: Frames = |wire, _| vec![(1_500, SESSION, start(wire))];
+    let answered: Frames = |wire, _| {
+        vec![
+            (1_500, SESSION, start(wire)),
+            (3_500, SESSION, parked(wire, KEY)),
+        ]
+    };
+    assert_eq!(
+        run(WAIT_US, 30_000, started, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            ended: spent(16_500),
+            parked_answers: 0,
+        }
+    );
+    assert_eq!(
+        run(WAIT_US, 30_000, answered, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500, 16_500],
+            ended: spent(24_500),
+            parked_answers: 1,
+        }
+    );
+    let mismatched: Frames = |wire, other| {
+        let later = Admitted {
+            epoch: SESSION.epoch + 1,
+            ..SESSION
+        };
+        vec![
+            (1_500, SESSION, start(wire)),
+            (3_500, SESSION, parked(wire, OTHER_KEY)),
+            (3_500, later, parked(wire, KEY)),
+            (3_500, SESSION, parked(other, OTHER_KEY)),
+        ]
+    };
+    assert_eq!(
+        run(WAIT_US, 30_000, mismatched, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            ended: spent(16_500),
+            parked_answers: 1,
         },
-    ];
-    for frames in started {
-        let seen = run(WAIT_US, 30_000, frames, false);
-        assert_eq!(
-            seen,
-            Run {
-                sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
-                ended: spent(16_500),
-                parked_answers: 0,
-            }
-        );
-    }
+        "frames that name the started GET under another key or session, or another request, leave its ladder, and the one that names the second GET counts"
+    );
 }
 
 /// START restarts the count with the retries: a GET answered at 7,500,

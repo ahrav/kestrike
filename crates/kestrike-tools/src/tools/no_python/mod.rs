@@ -27,28 +27,31 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
 pub use rule::{
     ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, matched,
-    scanned, source, spread, starts,
+    quoted, scanned, source, spread, starts, valued,
 };
-use rule::{LISTED, taken};
+use rule::{LISTED, SCRATCH, taken};
 pub use tree::{
-    Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
-    output, output_of, output_within, read, read_within, rows, verdict,
+    Entry, FOUND, Held, LEFT_PATH, LISTING, SETS, STORED, Start, Tree, WHOLE, entered, entered_of,
+    is_object_id, judged, output, output_of, output_within, read, read_within, rows, verdict,
 };
 use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::environ::Environ;
 use crate::git::{caller_environ, git_spawned};
 use crate::hook::Failure;
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
+use crate::tools::record_places::top::{LEVEL, Launch};
 
 const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])";
 
@@ -108,22 +111,37 @@ fn help() -> String {
          #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
          passes, and so does a start the file spells in no such form.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
-         that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
-         also fails for each row of its port list that the list of its first parent lacks,\n\
-         where that parent holds a list, and for each shell file it adds against its first\n\
-         parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
-         and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
-         commit with no parent is read by its tree alone.\n\n\
-         Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
+         that BASE does not reach, and COMMIT's own tree alone, compared with no parent, where\n\
+         BASE reaches it. A commit of the range also fails for each row of its port list that\n\
+         the list of its first parent lacks, where that parent holds a list, and for each shell\n\
+         file it adds against its first parent: a path that ends in .sh, or a file whose first\n\
+         line opens with #! and a word and holds a piece that ends in sh, cut at white space, /,\n\
+         = and quote marks. A commit whose stored header names no parent is read by its tree\n\
+         alone. A range that a shallow history cuts has no verdict: where the repository leaves\n\
+         out a parent of a commit of the range, and where it cuts BASE's history at a commit\n\
+         from which the range's oldest commit does not descend. Fetch the history below the\n\
+         commit or below BASE and run again.\n\n\
+         The tool reads the repository Git finds from the working directory. From a working\n\
+         directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
+         exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
+         .git entry inside another checkout.\n\n\
+         Exit 0 with one line on standard output for each tree judged. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than {WHOLE} bytes of one file, where the rows\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where the\n\
+         pieces of one Rust source and the lists read from them take more than {SCRATCH}\n\
+         bytes, where the findings of one tree take more than {FOUND} bytes, where the rows\n\
          read from port lists for one tree and the lists made of them take more than\n\
          {LISTED} bytes, where the fault lines of every tree the run reads take more than\n\
          {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
-         fit their own bound, where COMMIT or BASE names no single commit, where a ref line\n\
-         has another form than Git writes and where the listing of a pushed id holds ids of\n\
-         another length.\n\n\
+         fit their own bound, where the repository's history is cut at a commit of the\n\
+         range, or on BASE's side where a commit of the range may stand below the cut,\n\
+         where the range's list of commits changed while the tool read it, where a commit that\n\
+         Git lists with no parent, in the range or at an end of BASE's history in a shallow\n\
+         repository, is stored with no whole header, where COMMIT or BASE names no single\n\
+         commit, where a ref line has another form than Git writes and where the listing of a\n\
+         pushed id holds ids of another length. Exit 120 where a write to standard output or\n\
+         standard error fails.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
@@ -133,6 +151,30 @@ fn help() -> String {
          --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
         STALL.as_secs()
     )
+}
+
+pub(crate) fn started(environ: &Environ, args: &[&str], piped: bool) -> io::Result<Child> {
+    git_spawned(environ, |git| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        git.args(STORED)
+            .args(args)
+            .envs(SETS)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+}
+
+pub(crate) fn unlaunched(launch: &Launch) -> Option<String> {
+    unlaunched_within(launch, STALL)
+}
+
+pub(crate) fn unlaunched_within(launch: &Launch, limit: Duration) -> Option<String> {
+    launch.refused(|given| {
+        let start = |args: &[&str], piped: bool| started(given, args, piped);
+        output_within(&start, &LEVEL, limit).ok()
+    })
 }
 
 /// `tips` returns the local object id of each ref line of `input`, the lines Git writes to a
@@ -242,7 +284,7 @@ fn verdicts(
 /// tree has no verdict, with one line on standard error, or the command line is refused, with
 /// the usage line and the refusal there. The help goes to standard output with exit 0. It
 /// returns 120 where a write to a stream fails.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
@@ -288,19 +330,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = refuse_ignored_sigchld() {
         return refused(&sentence);
     }
-    let environ = caller_environ();
-    let start = |args: &[&str], piped: bool| {
-        git_spawned(&environ, |git| {
-            let input = if piped { Stdio::piped() } else { Stdio::null() };
-            git.args(STORED)
-                .args(args)
-                .envs(SETS)
-                .stdin(input)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            Ok(())
-        })
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
     };
+    if let Some(sentence) = unlaunched(&launch) {
+        return refused(&sentence);
+    }
+    let start = |args: &[&str], piped: bool| started(launch.environ(), args, piped);
     // One room holds the fault lines of every tree of the run, each with the words that name
     // its tree in the text below.
     let mut room = FOUND;

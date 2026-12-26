@@ -474,7 +474,7 @@ fn every_hit_of_a_packed_datagram_submits_its_first_command_in_the_receiving_pol
 /// datagrams of the listed frame counts from the listed peers. Under a capacity of eight one window holds all four;
 /// under a capacity of two the second window starts where the first ended, inside a packed datagram or at the next
 /// datagram; under a capacity of three one window holds three frames, whose chains hash as one group, and the
-/// fourth takes the scalar path; under a capacity of one no window forms and every frame takes the scalar path. The
+/// fourth is prepared alone; under a capacity of one each frame is prepared alone. The
 /// last two layouts put frames of both peers in one tag group. In each case every frame is tagged once, under its
 /// own peer's key, and starts its read in the receiving poll, and the receive pool holds no lease after it.
 #[test]
@@ -1371,6 +1371,7 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
             replies: 2,
             ..config(8).serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(ring, &|scene| {

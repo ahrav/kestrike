@@ -6,6 +6,7 @@ use crate::failover::fresh::tests as fresh_fixture;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
+use crate::failover::restart::tests::fences;
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
@@ -262,11 +263,6 @@ impl LocalRecords for Locals {
     }
 
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        self.markers += 1;
-        Ok(())
-    }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         self.markers += 1;
         Ok(())
     }
@@ -1851,7 +1847,10 @@ fn a_single_reach_statement_that_maps_no_reach_ends_each_sequence_with_neither()
     assert_eq!(script.calls(), ["start", "ready"]);
 }
 
-fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
+pub(crate) fn restart_refuses(
+    store: &Shared,
+    local: &impl HoldSource,
+) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
         .run(&mut client(store), local, &mut script)
@@ -3238,11 +3237,6 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         };
         other.replace(&read, suffixed).unwrap();
     });
-    let fences = |store: &Shared| {
-        (0..shard_now(store).pages.get())
-            .map(|page| page_fence(store, page))
-            .collect::<Vec<_>>()
-    };
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
     let seen = std::rc::Rc::clone(&raced);
@@ -3980,12 +3974,6 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
     }
 }
 
-fn fences(store: &Shared) -> Vec<u64> {
-    (0..shard_now(store).pages.get())
-        .map(|page| page_fence(store, page))
-        .collect()
-}
-
 fn coverage_refusal_then_boundary(
     store: &Shared,
     holder: Holder,
@@ -4244,6 +4232,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Restart));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "restart, a chain past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     let at = ending_at(restart, LSN_LIMIT + 1);
     plant_chain(&store, &at);
     let mut script = Script {
@@ -4281,6 +4284,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Fresh));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "fresh, a cut past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     plant_chain(&store, &ending_at(fresh, LSN_LIMIT + 1));
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(

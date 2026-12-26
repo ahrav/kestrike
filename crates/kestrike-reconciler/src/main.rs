@@ -5,8 +5,8 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
-//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
+//! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
+//! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
@@ -26,7 +26,7 @@ use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
-use kestrike_reconciler::state::LockedState;
+use kestrike_reconciler::state::{LockedState, StateError};
 use kestrike_reconciler::{directory, status};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -60,17 +60,18 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (config, serve): (_, fn(&Service) -> u8) = match command {
+    type Load = fn(&Path) -> Result<Service, config::ConfigError>;
+    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {
             config,
             candidate,
             prior,
         } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
-        Command::Init { config } => (config, init),
-        Command::Run { config } => (config, run),
-        Command::Verdict { config } => (config, verdict),
+        Command::Init { config } => (config, config::load, init),
+        Command::Run { config } => (config, config::load, run),
+        Command::Verdict { config } => (config, config::load_unguarded, verdict),
     };
-    let service = match config::load(&config) {
+    let service = match load(&config) {
         Ok(service) => service,
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
@@ -128,27 +129,30 @@ fn init(service: &Service) -> u8 {
             cli::EXIT_OK
         }
         Err(error) => {
-            cli::report(format_args!(
-                "state directory {}: {error}",
-                service.state().display()
-            ));
+            refused_state(service, &error);
             cli::EXIT_STATE
         }
     }
 }
 
+/// Names a refused state directory on standard error by its configured path and the error, for `init` and for
+/// `run` alike.
+fn refused_state(service: &Service, error: &StateError) {
+    cli::report(format_args!(
+        "state directory {}: {error}",
+        service.state().display()
+    ));
+}
+
 fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = run::serve(
-        service,
-        || aws::table(service),
-        instances,
-        volumes,
-        signal::boot_us,
-    );
-    if !matches!(exit, Exit::Stopped) {
-        cli::report(format_args!("{exit}"));
+    let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
+    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
+    match &exit {
+        Exit::Stopped => {}
+        Exit::State(error) => refused_state(service, error),
+        exit => cli::report(format_args!("{exit}")),
     }
     exit.code()
 }

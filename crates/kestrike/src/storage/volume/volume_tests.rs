@@ -3,9 +3,9 @@ use super::super::device::sim::{
     Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
 use super::super::device::{
-    Admission, BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus,
-    IO_UNIT, Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason,
-    Released, SECTOR, SubmitRefusal, TableError,
+    BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus, IO_UNIT,
+    Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released,
+    SECTOR, SubmitRefusal, TableError,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -178,7 +178,7 @@ pub(super) fn storage_changed(
     )
 }
 
-fn storage_edited(
+pub(super) fn storage_edited(
     payload_bytes: usize,
     (read_ops, read_commands, read_ahead): (u32, u32, u8),
     record: RecordConfig,
@@ -210,6 +210,52 @@ fn storage_edited(
     let validated = config.validate()?;
     let placement = PlacementConfig { control_home: 0 };
     Ok(Storage::initialize(&validated, &placement, TestPlatform::heap(PAGE)).expect("storage"))
+}
+
+pub(super) fn storage_for_shape(
+    shape: &crate::storage::AttachShape,
+    body_cap: usize,
+) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let units = sized_units(record, body_cap);
+    let reads = (shape.read_ops, shape.read_commands, shape.read_ahead);
+    storage_edited(units * IO_UNIT, reads, record, body_cap, |volume| {
+        volume.metadata_commands = shape.metadata_commands;
+        volume.write_join = shape.write_join;
+    })
+    .expect("a valid storage of the shape")
+}
+
+pub(super) fn device_granting(
+    shape: &crate::storage::AttachShape,
+    granted: u32,
+) -> (SimDisk, SimControl) {
+    attached(SimConfig {
+        queue_depth: u32::from(shape.table_depth),
+        max_transfer: granted,
+        ..sim_config(7, CAPACITY)
+    })
+}
+
+pub(super) fn attach_shaped<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    shape: &crate::storage::AttachShape,
+    (disk, control): (SimDisk, SimControl),
+) -> Result<(TestVolume<'s, 'a>, SimControl), AttachError> {
+    let mut volume = Volume::attach(
+        storage,
+        arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        shape.table_depth,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)?;
+    bootstrap(&mut volume, &control);
+    Ok((volume, control))
 }
 
 pub(super) fn storage(read_ops: u32) -> Storage<TestPlatform> {
@@ -2368,8 +2414,7 @@ pub(super) struct Followed {
 pub(super) struct Ends {
     /// Lent writes that completed their units behind a whole-length completion.
     pub(super) lent_written: u32,
-    /// Lent writes that ended failed with no unit completed.
-    pub(super) lent_failed: u32,
+    /// Lent writes that failed on a short completion or an error status.
     pub(super) lent_delivery_failures: u32,
 }
 
@@ -2394,20 +2439,27 @@ pub(super) fn settle(
             );
             return true;
         }
-        let status = write
+        let asked = write.token.map_or(0, |token| {
+            control
+                .submitted_write_len(token)
+                .expect("the device captured the submit of a write it accepted")
+        });
+        assert_eq!(
+            progress.submitted_units * IO_UNIT as u32,
+            asked,
+            "{at}: the set's submitted units differ from the length the device was asked to write"
+        );
+        let delivered = write
             .token
-            .and_then(|token| control.delivered_status(token));
-        let bytes = progress.submitted_units * IO_UNIT as u32;
+            .and_then(|token| control.delivered_status(token))
+            .map(|status| status.classify(asked));
         let stored = volume
             .writes
             .get(write.set.slot, write.set.generation)
             .unwrap();
         if progress.completed_units > 0 {
             assert_eq!(
-                (
-                    progress.completed_units,
-                    status.map(|status| status.classify(bytes))
-                ),
+                (progress.completed_units, delivered),
                 (progress.submitted_units, Some(Classification::Success)),
                 "{at}: a write completed units the device delivered no whole-length completion for"
             );
@@ -2424,16 +2476,16 @@ pub(super) fn settle(
             ends.lent_written += u32::from(write.lent);
         } else {
             assert!(
-                stored.progress.failed,
-                "{at}: a write ended with no unit and no failure"
+                progress.failed && stored.progress.failed,
+                "{at}: a write ended with no unit and no failure: returned {}, stored {}",
+                progress.failed,
+                stored.progress.failed
             );
             assert!(!require_ready, "{at}: a clean write ended failed");
-            let whole = DeviceStatus::Kernel(i32::try_from(bytes).unwrap());
-            let delivery_failure = status.is_some_and(|status| status != whole);
-            let explained = match (write.token, status) {
-                (None, None) => volume.quiesced,
-                (_, None) => volume.table_report().admission == Admission::Stopped,
-                (_, Some(_)) => {
+            let delivery_failure = delivered.is_some_and(|class| class != Classification::Success);
+            let explained = match delivered {
+                None => control.stopped() && (write.token.is_some() || volume.quiesced),
+                Some(_) => {
                     delivery_failure
                         || (!stored.device_failed
                             && volume
@@ -2448,7 +2500,6 @@ pub(super) fn settle(
                 explained,
                 "{at}: a write failed without a failed delivery, authority refusal, or proven stop"
             );
-            ends.lent_failed += u32::from(write.lent);
             ends.lent_delivery_failures += u32::from(write.lent && delivery_failure);
         }
         volume.end_fill(write.set);
@@ -2496,6 +2547,14 @@ fn settle_rejects_a_completed_write_set_marked_failed() {
 #[should_panic(expected = "a clean write ended failed")]
 fn settle_rejects_a_failed_share_write_in_the_clean_schedule() {
     settle_a_plant_of_failed_progress(0, true);
+}
+
+#[test]
+#[should_panic(
+    expected = "a write failed without a failed delivery, authority refusal, or proven stop"
+)]
+fn settle_rejects_a_failed_write_that_nothing_explains() {
+    settle_a_plant_of_failed_progress(0, false);
 }
 
 #[test]
@@ -2602,9 +2661,14 @@ fn seeded_ticks(lends: bool) {
                         )
                     {
                         if let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
+                            let idle = volume.reads.live() == 0;
                             let written = volume.write_at(set, buffer, 0).is_ok();
+                            let lent = written && volume.write_held > SEEDED_WRITE_METADATA_SLOTS;
+                            assert!(
+                                idle || !lent,
+                                "{at}: a write took a lent read slot behind a live read"
+                            );
                             if lends && written {
-                                let lent = volume.write_held > SEEDED_WRITE_METADATA_SLOTS;
                                 lent_writes += u32::from(lent);
                                 let token = last_submitted(&control);
                                 // Three writes of four stay on the device until a later step releases them.
@@ -2714,7 +2778,7 @@ fn seeded_ticks(lends: bool) {
         );
         if !lends {
             assert!(
-                control.accepted(Operation::Write) > usize::from(DEPTH),
+                control.accepted(Operation::Write) > volume.writes.len() as usize,
                 "writes reused the set array, {at}"
             );
         }
@@ -2726,8 +2790,7 @@ fn seeded_ticks(lends: bool) {
             "the device accepted a read while a write held a lent slot"
         );
         assert_eq!(
-            (ends.lent_written, ends.lent_failed),
-            (lent_writes, 0),
+            ends.lent_written, lent_writes,
             "every lent write completed its units at its terminal"
         );
     }

@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::panic;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -17,7 +17,9 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{NextTimeout, time};
 
-use super::{LOOKUPS, Lookup};
+use super::{KEPT, LOOKUPS, Lookup, RENEW, lock, mark, unsent_step};
+use crate::loopback::Hand;
+use crate::wire::Step;
 use kept_threads::Workers;
 use kept_threads::child;
 use kept_threads::detaches::process_detaches;
@@ -291,4 +293,270 @@ fn no_thread_of_the_process_detaches_a_lookups_helper() {
     thread::spawn(move || drop(lookup)).join().unwrap();
     assert!(eventually(|| Workers::orphans_left() == 0));
     assert_eq!(process_detaches() - before, 0);
+}
+
+fn other() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 2], 80))
+}
+
+const MS: Duration = Duration::from_millis(1);
+
+/// Before `RENEW` (5 s), repeated sends reuse the kept answer for the same
+/// target, and a send for another target runs a lookup.
+#[test]
+fn a_send_under_5_s_takes_the_kept_answer_and_runs_no_lookup() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        RAN.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![local()])
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = |target: &str| {
+        let found = lookup.found(target.to_owned(), within(Duration::from_secs(1)));
+        outcome(found)
+    };
+    assert_eq!(send("kept.invalid:80"), Ok(vec![local()]));
+    CLOCK.set(RENEW - MS);
+    for _ in 0..3 {
+        assert_eq!(send("kept.invalid:80"), Ok(vec![local()]));
+    }
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send("another.invalid:80"), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+/// From `RENEW` (5 s) to `KEPT` (30 s), sends reuse the kept answer while
+/// one held lookup renews it, and a send after the renewal takes the
+/// renewed addresses.
+#[test]
+fn from_5_s_one_helper_renews_the_kept_answer_and_it_serves_under_30_s() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(vec![local()]);
+        }
+        assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        Ok(vec![other()])
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = || {
+        let timeout = within(Duration::from_secs(1));
+        outcome(lookup.found("renewed.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(
+        (RENEW, KEPT),
+        (Duration::from_secs(5), Duration::from_secs(30))
+    );
+    assert_eq!(send(), Ok(vec![local()]));
+    for age in [RENEW, RENEW + MS, KEPT / 2, KEPT - MS] {
+        CLOCK.set(age);
+        assert_eq!(send(), Ok(vec![local()]));
+        assert!(eventually(|| RAN.load(Ordering::SeqCst) == 2));
+        assert!(eventually(|| lookup.helpers.busy() == 1));
+    }
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| send() == Ok(vec![other()])));
+}
+
+/// A failed renewal leaves the kept answer in use until `KEPT` (30 s),
+/// where the send waits for its own lookup and returns that lookup's
+/// error.
+#[test]
+fn a_failed_renewal_leaves_the_kept_answer_until_30_s_and_the_send_then_fails() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(vec![local()]);
+        }
+        Err(io::ErrorKind::HostUnreachable.into())
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = || {
+        let timeout = within(Duration::from_secs(1));
+        outcome(lookup.found("failing.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    for (age, ran) in [(RENEW, 2), (KEPT - MS, 3)] {
+        CLOCK.set(age);
+        assert_eq!(send(), Ok(vec![local()]));
+        assert!(eventually(|| RAN.load(Ordering::SeqCst) == ran));
+        assert!(eventually(|| lookup.helpers.busy() == 0));
+    }
+    CLOCK.set(KEPT);
+    assert_eq!(send(), Err(io::ErrorKind::HostUnreachable));
+    assert_eq!(RAN.load(Ordering::SeqCst), 4);
+}
+
+/// At `KEPT` (30 s), the kept answer expires: the send waits for its own
+/// lookup and takes that lookup's addresses.
+#[test]
+fn at_30_s_a_send_waits_for_a_lookup_of_its_own() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        let first = RAN.fetch_add(1, Ordering::SeqCst) == 0;
+        Ok(vec![if first { local() } else { other() }])
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = || {
+        let timeout = within(Duration::from_secs(1));
+        outcome(lookup.found("aged.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    CLOCK.set(KEPT);
+    assert_eq!(send(), Ok(vec![other()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+/// A helper that finishes after its caller times out records its answer
+/// for later sends.
+#[test]
+fn an_answer_behind_its_callers_timeout_serves_a_later_send() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        Ok(vec![local()])
+    }
+    let lookup = Lookup::new(resolve);
+    let send = || {
+        let timeout = within(Duration::from_millis(50));
+        outcome(lookup.found("late.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(send(), Err(io::ErrorKind::TimedOut));
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| send() == Ok(vec![local()])));
+}
+
+/// A `Lookup` dropped during a renewal leaves the renewing helper as an
+/// orphan, which ends when its lookup returns. The lookup count stays at
+/// two through orphan completion.
+#[test]
+fn a_renewing_helper_ends_with_its_lookup() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) > 0 {
+            assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        }
+        Ok(vec![local()])
+    }
+    let name = "dial::tests::a_renewing_helper_ends_with_its_lookup";
+    if !child::enters(name, CHILD_DEADLINE) {
+        return;
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = || {
+        let timeout = within(Duration::from_secs(1));
+        outcome(lookup.found("dropped.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    CLOCK.set(RENEW);
+    assert_eq!(send(), Ok(vec![local()]));
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 2));
+    assert!(eventually(|| lookup.helpers.busy() == 1));
+    drop(lookup);
+    assert_eq!(Workers::orphans_left(), 1);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| Workers::orphans_left() == 0));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(vec![local()]);
+        }
+        Err(io::ErrorKind::ConnectionRefused.into())
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("refusing.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    assert_eq!(send(Duration::ZERO), Ok(vec![local()]));
+    let started = RENEW + Duration::from_secs(1);
+    for nth in 0..100 {
+        assert_eq!(send(started + 10 * MS * nth), Ok(vec![local()]));
+    }
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(send(started + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(send(started + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_handshake_error_names_the_certificate_fault_or_the_alert_rustls_gave_it() {
+    use rustls::pki_types::ServerName;
+    use rustls::{AlertDescription, CertificateError, Error};
+    let certificate = Error::InvalidCertificate;
+    let another = CertificateError::NotValidForNameContext {
+        expected: ServerName::try_from("store.invalid").unwrap(),
+        presented: Vec::new(),
+    };
+    let cases = [
+        (
+            certificate(CertificateError::UnknownIssuer),
+            Step::UnknownIssuer,
+        ),
+        (certificate(CertificateError::Expired), Step::Expired),
+        (
+            certificate(CertificateError::NotValidYet),
+            Step::NotValidYet,
+        ),
+        (
+            certificate(CertificateError::NotValidForName),
+            Step::NotValidForName,
+        ),
+        (certificate(another), Step::NotValidForName),
+        (
+            certificate(CertificateError::BadSignature),
+            Step::BadCertificate,
+        ),
+        (
+            Error::AlertReceived(AlertDescription::HandshakeFailure),
+            Step::Alert(40),
+        ),
+        (
+            Error::AlertReceived(AlertDescription::UnknownCA),
+            Step::Alert(48),
+        ),
+        (Error::NoCertificatesPresented, Step::Handshake),
+    ];
+    let step = |error: ureq::Error| match mark(Step::Handshake, error) {
+        ureq::Error::Io(error) => (unsent_step(&error), error.kind()),
+        other => panic!("a marked error is an I/O error: {other}"),
+    };
+    for (refusal, named) in cases {
+        let text = refusal.to_string();
+        let error = io::Error::new(io::ErrorKind::InvalidData, refusal);
+        let marked = step(ureq::Error::Io(error));
+        assert_eq!(marked, (Some(named), io::ErrorKind::InvalidData), "{text}");
+    }
+    let closed = io::Error::from(io::ErrorKind::UnexpectedEof);
+    assert_eq!(
+        step(ureq::Error::Io(closed)),
+        (Some(Step::Handshake), io::ErrorKind::UnexpectedEof)
+    );
+    assert_eq!(
+        step(ureq::Error::Timeout(Timeout::Connect)),
+        (Some(Step::Handshake), io::ErrorKind::TimedOut)
+    );
 }

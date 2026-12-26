@@ -17,9 +17,10 @@ use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
 use super::surface::{
-    build_sources, check_config, check_inventory, check_kani_config, check_manifests, check_surface,
+    build_sources, check_config, check_inventory, check_kani_config, check_listed, check_manifests,
+    check_surface, manifests,
 };
-use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, located_batch};
+use super::{EXPECTED, INVENTORY, RUN_RECORD, VERUS, located_batch};
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::judges;
@@ -80,6 +81,10 @@ pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
     }
 }
 
+fn over_pins(bound: String) -> Error {
+    tool_failure(format!("pins.txt holds {bound}"))
+}
+
 pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     let at = error.valid_up_to();
     let byte = bytes[at];
@@ -108,8 +113,7 @@ pub fn judge(
 ) -> Result<Vec<(String, HarnessResult)>, Error> {
     check_identity(expected, record, host)?;
     let pins = newlines(check_bound(evidence)?);
-    let lines: Vec<String> = Text::from(pins.as_str())
-        .splitlines()
+    let lines: Vec<String> = crate::verify_receipts::pin_lines(&pins, false, over_pins)?
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -119,10 +123,12 @@ pub fn judge(
         ));
     }
     check_manifests(top)?;
-    check_surface(top, expected)?;
+    let proved = check_surface(top, expected)?;
     check_config(evidence)?;
     check_kani_config(evidence)?;
-    check_inventory(expected, &evidence.json("kani-list.json")?)?;
+    let listing = evidence.json("kani-list.json")?;
+    check_inventory(expected, &listing)?;
+    check_listed(&proved, &listing)?;
     let planned = batches(expected, profile)?;
     let profile = profile.expect("batches accepted a named profile");
     let files = batch_files(planned.len());
@@ -184,10 +190,8 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 }
 
 /// `committed` gives the committed files a judgment depends on, under `top`: the declaration, the
-/// Verus declaration and inventory its gap closures are checked against, the manifests, every
-/// tracked file of the two compiled packages and the file from outside them that [`super::INCLUDED`]
-/// names, in the order of [`build_sources`], then each hashed source of the
-/// judge itself in the
+/// Verus declaration and inventory for checking gap closures, the files from
+/// [`build_sources`] in the order it returns them, then each hashed judge source in the
 /// order of [`judges::files`]. A receipt binds each, so a changed judge source refuses it at credit.
 ///
 /// # Errors
@@ -249,8 +253,9 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
         Ok(files) => files,
         Err(error @ Error::Refusal(_)) if credited => return Err(error),
         Err(Error::Refusal(_)) => [EXPECTED, VERUS, INVENTORY]
-            .iter()
-            .chain(MANIFESTS.iter())
+            .map(String::from)
+            .into_iter()
+            .chain(manifests())
             .map(|path| top.join(path))
             .collect(),
         Err(error) => return Err(error),
@@ -402,12 +407,12 @@ pub fn receipt(
         pins => pins?,
     };
     let provenance: Vec<Value> = if let Some(Entry::File { bytes, .. }) = pins.as_deref() {
-        let text = Text::from(String::from_utf8_lossy(bytes).into_owned());
-        text.strip()
-            .splitlines()
-            .into_iter()
-            .map(Value::String)
-            .collect()
+        let text = String::from_utf8_lossy(bytes);
+        match crate::verify_receipts::pin_lines(&text, true, over_pins) {
+            Ok(lines) => lines.into_iter().map(Value::String).collect(),
+            Err(_) if !credited => Vec::new(),
+            Err(error) => return Err(error),
+        }
     } else {
         Vec::new()
     };

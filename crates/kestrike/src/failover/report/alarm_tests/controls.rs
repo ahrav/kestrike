@@ -315,7 +315,7 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
-/// Held INVALIDATEs at the owner's hold bound of 64, and none.
+/// The gauge of invalidations at its bound of 64, and at none.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
     let bound = 64;
     Twin {
@@ -410,6 +410,10 @@ pub(crate) fn replacement_held() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn replacement_issued() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard lost at its last generation, and none.
 pub(crate) fn replacement_exhausted() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -417,6 +421,11 @@ pub(crate) fn replacement_exhausted() -> Twin<u32> {
 
 /// One shard whose lost owner's standby cannot gather a detector quorum, and none.
 pub(crate) fn quorum_unreachable() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// One shard whose named standby no accepted report shows waiting, and none.
+pub(crate) fn standby_silent() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -517,6 +526,13 @@ pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
 
 /// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
 pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn shard_unserved() -> Twin<[u32; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
@@ -799,7 +815,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 76] = [
+    let rows: [(&'static str, Build); 80] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -980,6 +996,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.receipts[slot(RECEIPTS, ReceiptCount::Held)] = held
             })
         }),
+        ("replacement_issued", |row, f| {
+            let issued = replacement_issued().pick(f);
+            zones(span(row), |_, z| {
+                z.receipts[slot(RECEIPTS, ReceiptCount::Issued)] = issued
+            })
+        }),
         ("replacement_exhausted", |row, f| {
             let exhausted = replacement_exhausted().pick(f);
             let at = Blocker::ReplacementExhausted.position();
@@ -1086,13 +1108,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("fence_foreign", |row, f| {
             let counts = fence_foreign().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
             })
         }),
         ("fence_overdue", |row, f| {
             let counts = fence_overdue().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("shard_unserved", |row, f| {
+            let counts = shard_unserved().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Unserved)] = counts[(at as usize).min(1)]
             })
         }),
         ("attach_failed", |row, f| {
@@ -1120,6 +1148,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     false => zones(1, |_, z| z.tick = at + 3).remove(0),
                 });
             }
+            steps
+        }),
+        ("status_late", |row, f| {
+            let window = row["window"]["us"].as_u64().unwrap();
+            let mut steps = zones(2, |_, _| {});
+            let silent = window / STEP - 1 + u64::from(f);
+            steps.extend((0..silent).map(|_| Step::Tick));
+            steps.extend(zones(1, |_, z| z.tick = 3));
             steps
         }),
         ("budget_attempts", |row, f| {
@@ -1215,6 +1251,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
                 z.enrolling_past = past;
+            })
+        }),
+        ("standby_silent", |row, f| {
+            let silent = standby_silent().pick(f);
+            let at = Blocker::StandbySilent.position();
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.blockers[at] = silent
             })
         }),
         ("retirement_parked_fresh", |row, f| {

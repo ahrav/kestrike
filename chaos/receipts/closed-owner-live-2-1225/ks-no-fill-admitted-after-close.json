@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-invariant",
+      "ks-no-fill-admitted-after-close"
+    ],
+    "defect": "",
+    "detail": "no violation under the row's rule: no violation suspect of k5-closed-admits-nothing carries the rule \"a fill admitted after the cache closed\" (obligation 2); valid: k5-closed-admits-nothing 4034023 pass of 500 required, 79 replays",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "fe5629bae36a7d2d464678a91b7df5d8d4a92831d313e4578c653f0a0aa212f9",
+      "run.json": "ccf8e3031e535f8903ba660a97d4dc31ad16304a38170acecedadaa25fb9e992",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "a7c3313f276ad507c8b3320eb732753db4b491404675d7ee53abf0dcf94829a3"
+    },
+    "harness": {
+      "chaos-run-scenario": "d97775b9d841318d1bd98fde189e63ebea49c081f9a7bd1807e52e115188e8a7"
+    },
+    "judge": {
+      "chaos-judge-invariant": "d97775b9d841318d1bd98fde189e63ebea49c081f9a7bd1807e52e115188e8a7"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-no-fill-admitted-after-close",
+    "rows": {
+      "ks-closed-owner-admits-no-fill": "98658d4659e5804d134954d35ea333c5ecb6bca1e7ca3ed8ee16ac6df1601694",
+      "ks-no-fill-admitted-after-close": "8837dc7dbd97461d51d0b9efc2901cdc49b417d4a4b7ff13920cef58c76ba90a"
+    },
+    "scenario": "ks-closed-owner-admits-no-fill",
+    "system_build": "da5fba743e08356fd020b416c2093dfd54dc0ab9ecddcb890f7ab8ff7c73d421"
+  },
+  "run": {
+    "interpreter": "chaos-judge-invariant 0.1.0",
+    "judged": "2026-12-25T02:13:34Z",
+    "run_id": "closed-owner-live-2-1225",
+    "started": "2026-12-25T02:11:29Z"
+  }
+}

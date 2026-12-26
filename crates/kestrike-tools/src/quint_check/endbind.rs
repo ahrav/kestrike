@@ -71,6 +71,7 @@ fn steps(literal: &[&str]) -> Recipe {
 
 const BOUND_NOW: &str = "st.was[e].inst == 0 and st.entries[e].inst != 0";
 const NAMED: &str = "st.was[st.ev.seq]";
+const SHARD: &str = r#"st.ev.key == "shard""#;
 
 fn listed(kind: &str) -> String {
     format!(
@@ -96,7 +97,11 @@ static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
             r#"{ending}st.ev.res == "" and st.entries == st.was.replaceAt(1, {{host: 2, kind: "ended", inst: 2}})"#)),
         ("BoundInTheEndingWrite", format!(
             r#"{ending}st.entries.indices().exists(e => {BOUND_NOW} and st.entries[e].kind == "ended")"#)),
-        ("EndReturned", ends("read", "end", "ended")),
+        ("EndReturned", ends("write", "end", "ended")),
+        ("WriteBackRefused", ends("write", "end", "conflict")),
+        ("WriteBackUnknownCommitted", r#"st.ev.act == "commit" and st.ev.key == "shard""#.into()),
+        ("HeldWriteBackCommitted", format!("{} and {SHARD}", ends("deliver", "end", "committed"))),
+        ("HeldWriteBackRefused", format!("{} and {SHARD}", ends("deliver", "end", "refused"))),
         ("EndRefusedWithNoRow", ends("read", "end", "norow")),
         ("EndRefusedOverALiveAttachsInstance", format!("{} and {}", ends("read", "end", "taken"), listed("attach"))),
         ("EndRefusedForTheOwner", ends("read", "end", "named")),
@@ -124,13 +129,13 @@ static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
     let stored = vec![
         ("InstanceRefusedOnAnEndedEntry", bind("refused", &format!(r#"{NAMED}.kind == "ended" and {NAMED}.inst == 0"#))),
         ("InstanceRefusedOnAHiddenAttach", bind("refused", &format!(r#"{NAMED}.kind == "attach" and {NAMED}.inst == 0"#))),
-        ("EndFoundAStoredEntry", format!("{} and st.entries[1].inst == 0", ends("read", "end", "found"))),
+        ("EndFoundAStoredEntry", format!("{} and st.entries[1].inst == 0", ends("write", "end", "found"))),
         ("NoWitnessForAStoredEntry", format!("{} and st.ev.h == 2", ends("read", "gone", "nowitness"))),
         ("HiddenAttachStaysAsTheLiveOneEnds",
          format!("{ending}{} and {}", holds(4, 3, "ended", 3), holds(2, 3, "attach", 0))),
     ];
     let ended = vec![
-        ("EndFoundTheEntryEnded", ends("read", "end", "found")),
+        ("EndFoundTheEntryEnded", ends("write", "end", "found")),
         ("EndRefusedOverAnEndedEntrysInstance", format!("{} and {}", ends("read", "end", "taken"), listed("ended"))),
         ("EndRefusedWithNoLiveEntry", ends("read", "end", "nolive")),
         ("GoneMarked", ends("write", "gone", "gone")),
@@ -184,14 +189,18 @@ static RUNS: LazyLock<Runs> = LazyLock::new(|| {
 
 const FIRST: &str = "es[e].inst == 0 and live(es, es[e].host) == e";
 const FREE: (&str, &str) = ("(first(es, e) and not(taken(es, inst)))", "first(es, e)");
-const BINDS: &str =
-    "    else {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: p.lookup}\n";
+const BINDS: &str = "    else {...seen, seq: last, kind: \"ended\", inst: p.lookup}\n";
 const NO_ROW: (&str, &str) = (
-    "    else if (p.lookup == 0) ended(p, \"norow\")\n",
-    "    else if (p.lookup == 0) {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: 0}\n",
+    "    else if (p.lookup == 0) {...seen, res: \"norow\"}\n",
+    "    else if (p.lookup == 0) {...seen, seq: last, kind: \"ended\", inst: 0}\n",
+);
+const FORWARD: &str = r#"was == kind or (was == "attach" and kind == "ended") or (was == "ended" and kind == "gone")"#;
+const FOUND: (&str, &str) = (
+    "    else if (p.kind == \"\") {...read, pc: 3}\n",
+    "    else if (p.kind == \"\") ended(read, \"found\")\n",
 );
 const TAKEN: (&str, &str) = (
-    "    else if (taken(es, p.lookup)) ended(p, \"taken\")\n",
+    "    else if (taken(es, p.lookup)) {...seen, res: \"taken\"}\n",
     "",
 );
 
@@ -216,8 +225,8 @@ static MUTANTS: LazyLock<MutantRows> = LazyLock::new(|| {
          [end(0, 3, 2, 2), steps(&[r#"unknown(0, "hold")"#, r#"bind(2, "attach", 2)"#, "deliver"])].concat(),
          mutation(("st' = {...(if (lands(st, st.held)) committed(st, st.held) else st), was:",
                    "st' = {...committed(st, st.held), was:"))),
-        ("end-without-a-row", "stuck", "NoRowRefuses", end(0, 3, 0, 2), mutation(NO_ROW)),
-        ("end-binds-a-taken-instance", "stuck", "TakenRefuses", end(0, 3, 2, 2), mutation(TAKEN)),
+        ("end-without-a-row", "stuck", "NoRowRefuses", end(0, 3, 0, 1), mutation(NO_ROW)),
+        ("end-binds-a-taken-instance", "stuck", "TakenRefuses", end(0, 3, 2, 1), mutation(TAKEN)),
         ("rule-binds-an-ended-entry", "stored", "EndedTakesNone", steps(&[r#"bind(1, "ended", 2)"#]),
          mutation((FIRST, "es[e].inst == 0 and latest(es, es[e].host) == e"))),
         ("rule-binds-a-hidden-attach", "stored", "NoLiveAttachTakesNone", steps(&[r#"bind(2, "attach", 3)"#]),
@@ -230,6 +239,17 @@ static MUTANTS: LazyLock<MutantRows> = LazyLock::new(|| {
          steps(&[r#"bind(2, "ended", 2)"#]), mutation(FREE)),
         ("rule-moves-a-witnessed-entry", "ended", "WitnessHolds",
          [gone(0, 2, 1), steps(&[r#"bind(2, "attach", 2)"#, "request(0)"])].concat(), mutation(FREE)),
+        ("rule-rebinds-a-witnessed-entry", "ended", "WitnessHolds",
+         [gone(0, 2, 1), steps(&[r#"bind(1, "ended", 3)"#, "request(0)"])].concat(),
+         mutation((FIRST, "latest(es, es[e].host) == e"))),
+        ("rule-moves-an-attach-to-gone", "stuck", "KindMovesForward", steps(&[r#"bind(2, "gone", 3)"#]),
+         mutation((FORWARD, "true"))),
+        ("end-returns-over-a-refused-write-back", "stuck", "EndReturnsBehindItsWriteBack",
+         [end(0, 2, 0, 3), steps(&["touch", "request(0)"])].concat(), mutation((r#""conflict""#, r#""ended""#))),
+        ("found-end-skips-the-write-back", "ended", "EndReturnsBehindItsWriteBack", end(0, 2, 0, 2), mutation(FOUND)),
+        ("end-drops-its-refusal", "stuck", "RefusedWritesNothing", end(0, 3, 0, 2),
+         mutation(("    else if (p.res != \"\") ended(read, p.res)\n",
+                   "    else if (p.res != \"\") {...read, res: \"\", pc: 3}\n"))),
         ("witness-without-an-instance", "stored", "GoneNamesItsInstance", gone(0, 2, 3),
          mutation(("    else if (es[last].kind != \"ended\" or es[last].inst == 0) -1\n",
                    "    else if (es[last].kind != \"ended\") -1\n    else if (es[last].inst == 0) last\n"))),
@@ -334,10 +354,13 @@ pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));
-    let (bound, root) = (setting(case, "BOUND"), setting(case, "ROOT"));
-    let bindings = format!("BOUND = {bound}, ROOT = {root}");
-    let instance = fixtures::case::module("endbindCase", NAME, &bindings, &extra);
+    let instance = instance(setting(case, "BOUND"), setting(case, "ROOT"), &extra);
     Ok(vec![(MODEL.into(), model), ("case.qnt".into(), instance)])
+}
+
+fn instance(bound: &str, root: &str, extra: &str) -> String {
+    let bindings = format!("BOUND = {bound}, ROOT = {root}");
+    fixtures::case::module("endbindCase", NAME, &bindings, extra)
 }
 
 /// `command` gives the typecheck argv for a `Typecheck` case and the verify argv of `endbindCase` for a
@@ -377,8 +400,7 @@ const STEPS: usize = 24;
 const SEED: usize = 0x3154;
 const SEEDED: usize = 0x3155;
 
-/// Each directed trace is its name, its root and its recipe: the runs of [`RUNS`], then seven recipes of
-/// their own.
+/// Each directed trace is its name, its root and its recipe.
 type Recipes = Vec<(String, &'static str, Recipe)>;
 
 #[rustfmt::skip]
@@ -394,6 +416,13 @@ static RECIPES: LazyLock<Recipes> = LazyLock::new(|| {
         ("unknown_outcomes_of_the_end", "stuck",
          [end(0, 3, 3, 2), steps(&[r#"unknown(0, "lost")"#]), end(0, 3, 3, 2), steps(&[r#"unknown(0, "commit")"#]),
           end(0, 3, 3, 3), end(1, 2, 0, 2), steps(&[r#"unknown(1, "hold")"#, "deliver"]), end(1, 2, 0, 3)].concat()),
+        ("write_back_outcomes", "stuck",
+         [end(0, 2, 0, 3), steps(&["touch", "request(0)"]), end(0, 2, 0, 2), steps(&[r#"unknown(0, "lost")"#]),
+          end(0, 2, 0, 2), steps(&[r#"unknown(0, "commit")"#]), end(0, 2, 0, 2),
+          steps(&[r#"unknown(0, "hold")"#, "deliver"]), end(0, 2, 0, 2),
+          steps(&[r#"unknown(0, "hold")"#, "touch", "deliver"]), end(0, 2, 0, 3)].concat()),
+        ("racing_write_backs", "stuck",
+         [end(0, 3, 3, 3), end(1, 2, 0, 3), steps(&["request(0)", "request(1)"]), end(1, 2, 0, 3)].concat()),
         ("held_end_refused_after_a_binding", "stuck",
          [end(0, 3, 3, 2), steps(&[r#"unknown(0, "hold")"#, r#"bind(2, "attach", 3)"#, "deliver"]), end(0, 3, 0, 4)]
              .concat()),
@@ -417,6 +446,36 @@ static RECIPES: LazyLock<Recipes> = LazyLock::new(|| {
     recipes
 });
 
+fn seeded() -> impl Iterator<Item = (String, &'static str, usize)> {
+    ROOTS.iter().enumerate().flat_map(|(at, &(root, _))| {
+        let first = SEEDED + 32 * at;
+        (first..first + 4).map(move |seed| (format!("step_{root}_{seed:x}"), root, seed))
+    })
+}
+
+pub fn traces() -> Vec<fixtures::Trace> {
+    let trace = |name: String, root: &'static str, seed: usize, recipe: &[String]| {
+        let recipe: Vec<&str> = recipe.iter().map(String::as_str).collect();
+        fixtures::Trace::new(
+            name,
+            seed as u64,
+            Some(&recipe),
+            STEPS,
+            |steps, recipe| {
+                let extra = fixtures::case::grouped(recipe);
+                instance(&steps.to_string(), row(ROOTS, root), &extra)
+            },
+            vec![("root", Value::String(Text::from(root)))],
+        )
+    };
+    let directed = RECIPES
+        .iter()
+        .map(|(name, root, recipe)| trace(name.clone(), root, SEED, recipe));
+    directed
+        .chain(seeded().map(|(name, root, seed)| trace(name, root, seed, &[])))
+        .collect()
+}
+
 fn metadata(root: &str, seed: usize, steps: usize) -> Object {
     let mut metadata = Object::new();
     metadata.insert("root", Value::String(Text::from(root)));
@@ -425,8 +484,7 @@ fn metadata(root: &str, seed: usize, steps: usize) -> Object {
     metadata
 }
 
-/// `declaration` gives the traces under [`FIXTURES`] by the `#meta` key `endbind`: each directed trace, the
-/// four runs and then seven traces of their own, under the seed `0x3154` with its recipe, then for the roots
+/// `declaration` gives the traces under [`FIXTURES`] by the `#meta` key `endbind`: each directed trace under the seed `0x3154` with its recipe, then for the roots
 /// `stuck`, `free`, `stored` and `ended` at index `at` the four seeded traces `step_<root>_<seed in hex>` from
 /// the seed `0x3155 + 32 * at`, each of 24 steps.
 ///
@@ -443,12 +501,8 @@ pub fn declaration() -> Result<Declaration, Refusal> {
         declared.insert("recipe", Value::Array(recipe.collect()));
         traces.push(Trace::new(name.clone(), MODEL, declared)?);
     }
-    for (at, &(root, _)) in ROOTS.iter().enumerate() {
-        let first = SEEDED + 32 * at;
-        for seed in first..first + 4 {
-            let name = format!("step_{root}_{seed:x}");
-            traces.push(Trace::new(name, MODEL, metadata(root, seed, STEPS))?);
-        }
+    for (name, root, seed) in seeded() {
+        traces.push(Trace::new(name, MODEL, metadata(root, seed, STEPS))?);
     }
     Declaration::new(FIXTURES, NAME, traces)
 }

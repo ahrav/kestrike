@@ -21,7 +21,8 @@ labels! {
     Class, pub CLASSES, [
         /// The owner's entry at the shard record's tenure reads serving and carries no refusal.
         Served,
-        /// The owner's entry reads a recovery in progress, or a serving state short of serving.
+        /// The owner's entry reads a recovery in progress, a serving state short of serving, or serving with a
+        /// refusal.
         /// `Recovering` is the fallback after the `Blocked`, `Served` and `Withdrawn` checks.
         Recovering,
         /// The owner's entry reads withdrawn or closed.
@@ -44,18 +45,18 @@ labels! {
     /// A shard's standby state in an exception row.
     Standby, pub STANDBYS, [
         /// The record names a standby whose host reads live and holds a live attach of the active volume with its
-        /// pair enrolled.
+        /// pair enrolled, and the loop does not read that standby silent.
         Named,
         /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
         /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
         /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
         /// standby and its exposure.
         Enrolling,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for at most the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is at most the zone's
+        /// standby target.
         Within,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for longer than the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is longer than the zone's
+        /// standby target.
         Past,
         /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
         /// of the active volume with its pair enrolled and its host reads unknown or in conflict, in every survey
@@ -151,8 +152,9 @@ labels! {
 }
 
 labels! {
-    /// The status counts zone loop step alarms by reason.
-    Alarmed, pub ALARMS, [Foreign, Fence]
+    /// A shard alarm begins when a zone loop step returns `Foreign` or `Fence`, or when the shard exceeds the unserved
+    /// bound.
+    Alarmed, pub ALARMS, [Foreign, Fence, Unserved]
 }
 
 /// The highest generation a replacement can activate, the limit of the generation budget.
@@ -318,6 +320,7 @@ pub struct Events {
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
     pub alarms: [u32; ALARMS.len()],
+    pub begun: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby

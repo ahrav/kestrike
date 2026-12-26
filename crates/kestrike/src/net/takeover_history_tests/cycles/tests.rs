@@ -1,10 +1,13 @@
 //! The pull-request fixtures of the cycle histories: short seeded runs that pass, each control failing through
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
+use super::super::{Answer, CUT, answers_behind_damage, content, first, hold_replies, refusal};
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
 use super::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};
 use super::*;
+use crate::net::fetch::Decider;
+use crate::net::frame;
 use crate::net::observe::{FREE_RUNS, Tables};
 use crate::storage::device::DeviceRange;
 use crate::storage::write_guard::{Conflict, Guarded};
@@ -39,6 +42,24 @@ fn planted(plant: Plant, cycles: u32) -> Report {
         "{plant:?}: the planted cycle follows a host loss"
     );
     report
+}
+
+#[test]
+fn the_cycles_world_holds_one_reservation_of_the_step_for_each_suffix_of_a_full_chain() {
+    use crate::storage::warm_sim::{prefix, region, regioned};
+    let step = super::super::suffix_bounds().step;
+    assert_eq!((MAX_CHAIN, step), (4, 6));
+    assert_eq!(delta_blocks(), 4 * 6);
+    assert_eq!((region(), prefix()), (22, 40), "the warm fixture's layout");
+    {
+        let _region = regioned(delta_blocks());
+        assert_eq!((region(), prefix()), (24, 9 + 3 * 3 + 24));
+    }
+    assert_eq!(
+        (region(), prefix()),
+        (22, 40),
+        "the guard's drop restores it"
+    );
 }
 
 #[test]
@@ -1629,6 +1650,24 @@ fn slot_reuse_cycles_replace_a_host_every_cycle_and_pass_the_four_verdicts() {
     );
 }
 
+/// Seed 7 at the 24 cycles of the long-run slot-reuse case, held to the checks of [`slot_reuse_lines`]: the run
+/// passes the four verdicts and the quiescent conservation judgment, replaces a host in every cycle and keeps at
+/// most three live attaches. Each takeover's fence writes a mark into the volume record, and the run draws
+/// `MAX_EVENTS - 2` takeovers or more: were every mark kept, that many would fill the record beside the fenced
+/// owner's ended entry and the new owner's live attach, and `record_standby` would refuse the next attach. At
+/// capacity a mark removes the record's leading run of unlisted gone entries and marks or, where that run is
+/// empty, one removable gone entry; with neither it is refused with `Conflict`.
+#[test]
+fn slot_reuse_seed_7_passes_the_four_verdicts_over_24_cycles() {
+    use crate::failover::records::MAX_EVENTS;
+    let report = run(&Config::slot_reuse(7, 24));
+    if let Err(refused) = slot_reuse_lines([&report]) {
+        panic!("{refused}");
+    }
+    let takeovers = report.composed.recoveries[Recovery::Takeover as usize] as usize;
+    assert!(takeovers + 2 >= MAX_EVENTS, "{:?}", report.composed);
+}
+
 fn slot_planted(plant: Plant, cycles: u32) -> Report {
     let report = slot_planted_at(plant, (SLOT_SEEDS[0], 1), cycles);
     assert!(
@@ -2034,6 +2073,40 @@ fn a_window_behind_a_recorded_drop_is_refused() {
     let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
 }
 
+#[test]
+#[should_panic(expected = "no load refused on a journal block")]
+fn a_window_that_holds_a_refusal_row_is_refused() {
+    let mut world = World::new(4, false);
+    let (tenure, cut) = (
+        Tenure { g: 3, a: 10 },
+        crate::net::takeover_history_tests::CUT,
+    );
+    let before = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    let unit = 0;
+    world.events.push(Event::LoadRefused { tenure, cut, unit });
+    let _ = windowed(&world, &[1, 2], &(before..before + 2));
+}
+
+#[test]
+#[should_panic(expected = "no load refused on a journal block")]
+fn a_window_behind_a_refusal_row_is_refused() {
+    let mut world = World::new(4, false);
+    let (tenure, cut) = (
+        Tenure { g: 3, a: 10 },
+        crate::net::takeover_history_tests::CUT,
+    );
+    let before = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    let unit = 0;
+    world.events.push(Event::LoadRefused { tenure, cut, unit });
+    let tenure = Tenure { g: 3, a: 12 };
+    world.events.push(Event::Activate { tenure, cut: named });
+    let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
+}
+
 /// The cycles' judgment refuses a world in which a row other than a missed or refused read names an object the
 /// world does not list, as the whole-history judgment does: no key group's window holds such a row. The world
 /// lists object 1. The history publishes object 200 and the seeded cut captures it ahead of the activation; the
@@ -2042,9 +2115,7 @@ fn a_window_behind_a_recorded_drop_is_refused() {
 /// with its one member served. The refusal names the publication and the capture.
 #[test]
 fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused() {
-    use crate::net::takeover_history_tests::{
-        Answer, CUT, account, content, first, refusal, violated,
-    };
+    use crate::net::takeover_history_tests::{account, violated};
     let mut world = World::new(1, false);
     let (n, label) = (200, first(200));
     let tenure = None;
@@ -2055,6 +2126,7 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
         label,
         units: (row + 64, payload + 64),
         cut: CUT,
+        version: 0,
     });
     let tenure = Tenure { g: 3, a: 10 };
     let activation = world.events.len();
@@ -2070,7 +2142,6 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
         n: 1,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Hit(first(1), content(1, first(1))),
     });
     let lost = "a retained entry outside every damage set was lost on host loss";
@@ -2108,4 +2179,215 @@ fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
     let failed = (judgment.other, judgment.retained, judgment.uncaptured);
     assert_eq!(failed, (None, None, None));
     assert!(!judgment.inconclusive && !judgment.unjudged);
+}
+
+fn small(seed: u64) -> Config {
+    Config {
+        objects: 4,
+        fills: (5, 6),
+        mix: Mix {
+            fill: 0,
+            invalidate: 0,
+        },
+        gap: 1,
+        ..Config::discovery(seed, 1)
+    }
+}
+
+fn assert_passed(judgment: &Judgment, served: u32) {
+    let failed = (judgment.other, judgment.retained, judgment.uncaptured);
+    assert_eq!(failed, (None, None, None));
+    assert!(!judgment.inconclusive && !judgment.unjudged);
+    let accounts: Vec<u32> = judgment.accounts.iter().map(|of| of.served).collect();
+    assert_eq!(accounts, [served]);
+}
+
+fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseReport) {
+    let config = small(1);
+    let mut world = World::new(config.objects, false);
+    let mut run = Run::new(&config, &world);
+    let mut report = PhaseReport::default();
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let events = world.events.len();
+        let mut phase = Phase {
+            report: &mut report,
+            flights: Vec::new(),
+            base: c.turn,
+        };
+        phase.report.buckets.offered += 1;
+        phase.get(world, c, 1, 0);
+        let wire = c.client.get_wire(phase.flights[0].get.id);
+        let mut replied = false;
+        for _ in 0..16 {
+            phase.step(&mut run, world, c);
+            let (queued, _) = hold_replies(c, |kind, _| held(kind));
+            replied |= (queued.iter()).any(|&(kind, of)| held(kind) && Some(of) == wire);
+        }
+        let [flight] = &phase.flights[..] else {
+            panic!("premise: the GET is in flight");
+        };
+        assert_eq!(
+            (replied, flight.get.admitted, flight.get.bytes.len()),
+            (true, admitted, 0),
+            "premise: the owner replied and the client surfaced no byte"
+        );
+        c.client.cancel(flight.get.id);
+        phase.step(&mut run, world, c);
+        assert!(phase.flights.is_empty(), "the round settled the GET");
+        assert_eq!(world.events.len(), events + 1, "the GET holds one row");
+    });
+    (world, report)
+}
+
+#[test]
+fn a_get_cancelled_behind_an_admitted_start_settles_errored_and_keeps_the_found_object() {
+    let (world, report) = cancelled_get(|kind| kind == frame::Kind::Data, 1);
+    let Some(Event::Read {
+        n: 1,
+        tenure,
+        high_water,
+        answer: Answer::Cut(label, bytes),
+    }) = world.events.last()
+    else {
+        panic!("the GET joined as no read cut short");
+    };
+    assert!(*label == first(1) && bytes.is_empty());
+    assert_eq!(*high_water, Some(*tenure));
+    assert_eq!(
+        (report.buckets.errored, report.buckets.settled()),
+        (1, true)
+    );
+    assert_passed(&judged(&world), 4);
+}
+
+#[test]
+fn a_get_cancelled_with_no_frame_admitted_settles_errored_and_joins_as_no_reply() {
+    let (world, report) = cancelled_get(|_| true, 0);
+    let unanswered = matches!(
+        world.events.last(),
+        Some(Event::Read {
+            n: 1,
+            answer: Answer::Unanswered(Decider::Cancel),
+            ..
+        })
+    );
+    assert!(unanswered, "the GET joined as no unanswered GET");
+    assert_eq!(
+        (report.buckets.errored, report.buckets.settled()),
+        (1, true)
+    );
+    assert_passed(&judged(&world), 4);
+}
+
+#[test]
+fn a_cycle_judgment_refuses_an_answered_read_behind_a_damage_row_and_no_other_row() {
+    for (kind, (answer, refused)) in answers_behind_damage().into_iter().enumerate() {
+        let mut world = World::new(1, false);
+        let tenure = Tenure { g: 3, a: 10 };
+        let (label, cut) = (first(1), CUT);
+        let read = |answer| Event::Read {
+            n: 1,
+            tenure,
+            high_water: Some(tenure),
+            answer,
+        };
+        let restored = Event::Restore {
+            n: 1,
+            label,
+            tenure,
+            cut,
+        };
+        let cut = Some(cut);
+        world.events.extend([
+            Event::Activate { tenure, cut },
+            restored,
+            read(Answer::Hit(label, content(1, label))),
+            Event::Damaged { unit: 7 },
+            read(answer),
+        ]);
+        if refused {
+            let said = refusal(|| drop(judged(&world)));
+            let between = "a damage row lies between two reads of one tenure";
+            assert_eq!(said, between, "answer {kind}");
+            continue;
+        }
+        assert_passed(&judged(&world), 1);
+    }
+}
+
+#[test]
+fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_it() {
+    let (mut split, mut unanswered) = (0, 0);
+    for seed in 1..=8 {
+        let config = small(seed);
+        let mut world = World::new(config.objects, false);
+        let mut run = Run::new(&config, &world);
+        let mut report = PhaseReport::default();
+        let (tenure, later, admitted) = serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let mut arrivals = (run.tape).phase(config.arrivals, config.gap, config.mix);
+            let raised_at = 4 + run.tape.below(8);
+            let (mut later, mut admitted) = (None, Vec::new());
+            let mut phase = Phase {
+                report: &mut report,
+                flights: Vec::new(),
+                base: c.turn,
+            };
+            while !arrivals.exhausted() || later.is_none() {
+                let now = phase.now(c);
+                for Arrival { tick, kind } in arrivals.runnable(now) {
+                    let Kind::Get(draw) = kind else {
+                        panic!("a mix of GETs alone drew {kind:?}");
+                    };
+                    phase.report.buckets.offered += 1;
+                    phase.get(world, c, 1 + (draw % 4) as u8, tick);
+                }
+                if now == raised_at {
+                    let gets = phase.flights.iter().map(|flight| &flight.get);
+                    let begun = gets.filter(|get| c.client.outcome(get.id).is_none());
+                    let begun = begun.filter_map(|get| Some((get.n, get.surfaced?.place)));
+                    admitted.extend(begun);
+                    later = Some(world.outrank());
+                }
+                phase.step(&mut run, world, c);
+            }
+            assert!(
+                phase.land(&mut run, world, c),
+                "seed {seed}: every GET ended"
+            );
+            (c.tenure, later.expect("the raised route"), admitted)
+        });
+        assert!(
+            report.buckets.settled(),
+            "seed {seed}: {:?}",
+            report.buckets
+        );
+        for &(n, place) in &admitted {
+            let cut = matches!(
+                &world.events[place],
+                Event::Read { n: of, high_water, answer: Answer::Cut(..), .. }
+                    if *of == n && *high_water == Some(tenure)
+            );
+            assert!(cut, "seed {seed}: object {n}'s row of its admission");
+        }
+        split += admitted.len();
+        for event in &world.events {
+            if let Event::Read {
+                high_water,
+                answer: Answer::Unanswered(_),
+                ..
+            } = event
+            {
+                unanswered += 1;
+                assert_eq!(*high_water, Some(later), "seed {seed}");
+            }
+        }
+        let judged = check_clients(&world.history(None));
+        judged.unwrap_or_else(|verdict| panic!("seed {seed}: {verdict:?}"));
+    }
+    assert!(
+        split > 0 && unanswered > 0,
+        "the raise finds {split} GETs behind an admitted frame and {unanswered} with none"
+    );
 }

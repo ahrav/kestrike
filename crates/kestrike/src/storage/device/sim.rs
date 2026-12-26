@@ -661,6 +661,7 @@ struct Core {
     capture_bound: usize,
     /// The count of captured events at the device's first loss latch since the capture was last emptied.
     lost_at: Option<usize>,
+    stopped: bool,
     /// Events the ring dropped to make room, over the device's life.
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
@@ -855,6 +856,7 @@ pub(crate) fn media(capacity: u64) -> Media {
 /// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
 /// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
 /// `Rc::strong_count(media) != 1 + devices.len()`.
+/// When `media` and `with` refer to distinct allocations, `substitute` panics if `devices` repeats a device or a named device has a command in `pending` or `posted`.
 pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     if Rc::ptr_eq(media, with) {
         return;
@@ -962,6 +964,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
             accepted: 0,
         },
         lost_at: None,
+        stopped: false,
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
@@ -1610,6 +1613,7 @@ impl Core {
             self.log(Event::WrittenBack(token));
         }
         self.log(Event::Stopped);
+        self.stopped = true;
     }
 
     fn covers(&self, posted: &Posted) -> bool {
@@ -2124,6 +2128,11 @@ impl SimControl {
         }
     }
 
+    /// `delivered_status` returns the status of the latest captured completion for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `delivered_status` panics when the capture overflowed.
     pub(crate) fn delivered_status(&self, token: CommandToken) -> Option<DeviceStatus> {
         let core = self.0.borrow();
         assert!(
@@ -2140,9 +2149,36 @@ impl SimControl {
             })
     }
 
+    /// `submitted_write_len` returns the byte length of the captured write submit for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `submitted_write_len` panics when the capture overflowed.
+    pub(crate) fn submitted_write_len(&self, token: CommandToken) -> Option<u32> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture.events.iter().find_map(|event| match *event {
+            Captured::Submitted {
+                token: of,
+                operation: Operation::Write,
+                device,
+                ..
+            } if of == token => Some(device.byte_len()),
+            _ => None,
+        })
+    }
+
     /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
     pub(crate) fn lost_at(&self) -> Option<usize> {
         self.0.borrow().lost_at
+    }
+
+    /// `stopped` returns whether a reset of the device completed since its last rebase.
+    pub(crate) fn stopped(&self) -> bool {
+        self.0.borrow().stopped
     }
 
     /// Lowers the capture's bound, the most events it holds before flagging overflow, to at most its reserved room.
@@ -2178,6 +2214,7 @@ impl SimControl {
         core.capture.events.clear();
         core.capture.overflow = false;
         core.lost_at = None;
+        core.stopped = false;
         core.evicted = 0;
         core.calls = 0;
         core.loss_queries = 0;

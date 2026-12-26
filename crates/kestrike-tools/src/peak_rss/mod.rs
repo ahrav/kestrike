@@ -15,6 +15,6 @@ mod run;
 #[path = "peak_rss_tests.rs"]
 mod tests;
 
-pub use check::verdict;
+pub use check::{own_verdict, unrun, verdict};
 pub use entry::entry;
 pub use hold::{Step, Tried, probe, try_create};
