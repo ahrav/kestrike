@@ -456,14 +456,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
-        OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
+        OpenReason::Caused(..) | OpenReason::Clocked(..) | OpenReason::Unread(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 19] {
+fn samples() -> [OpenReason; 20] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -484,6 +484,7 @@ fn samples() -> [OpenReason; 19] {
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
         ),
+        OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -820,6 +821,44 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     assert_eq!(
         sampled, carrying,
         "one sample for each code that carries a value, in the order of the coded lists"
+    );
+}
+
+fn unread() -> super::Unread {
+    super::Unread {
+        units: 2,
+        first_unit: Some(5),
+        blocks: 3,
+        first_lsn: None,
+        disputed_units: 1,
+        disputed_blocks: 0,
+        second_reads: 4,
+    }
+}
+
+#[test]
+fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
+    let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
+                   disputed_blocks=0 second_reads=4";
+    for (cause, code) in [
+        (None, "LoadRefusal::Unreadable"),
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unreadable cause=Saved",
+        ),
+    ] {
+        let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, unread());
+        assert_eq!(reason.to_string(), format!("{code} {account}"));
+    }
+    let located = super::Unread {
+        first_lsn: Some(7),
+        ..unread()
+    };
+    let printed = OpenReason::Unread(LoadRefusal::Units, Some(LoadCause::Limit), located);
+    assert!(
+        (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
+            && printed.to_string().contains(" first_unread_lsn=7 "),
+        "{printed}"
     );
 }
 
