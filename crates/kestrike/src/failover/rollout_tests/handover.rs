@@ -346,6 +346,7 @@ fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_tak
                 seen: Some(([1; 16], 1)),
                 admitted_us: world.now_us,
                 retry: 0,
+                saved: record.checkpoint.is_some(),
             }
         })
         .collect();

@@ -551,7 +551,6 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
-/// Maintenance buffers of two units put blocks 0 and 1 in one command.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.

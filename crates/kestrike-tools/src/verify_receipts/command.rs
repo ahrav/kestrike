@@ -87,8 +87,9 @@ struct Bounds {
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
     let read = read_committed(&path, READ_LIMIT).and_then(|bytes| {
-        String::from_utf8(bytes)
-            .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+        String::from_utf8(bytes).map_err(|error| {
+            Fault::new("UnicodeDecodeError", text!(*path, ": ", error.to_string()))
+        })
     })?;
     let script = read.as_str();
     let missing = |name: &str| {
@@ -550,7 +551,7 @@ fn credited(
     let mut committed: Vec<Text> = COMMITTED.iter().map(|name| Text::from(*name)).collect();
     if let Some(checker) = Checker::of(word) {
         committed.extend(
-            checker_inputs(starts, REJUDGE, checker)?
+            checker_inputs(starts, REJUDGE, checker, evidence)?
                 .iter()
                 .map(|path| relative(top, path)),
         );

@@ -153,6 +153,13 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     row.insert("target".into(), json!(target));
     row.insert("exposure_us".into(), json!(status.exposure_us));
     row.insert("overdue".into(), json!(status.overdue));
+    let unserved = status.unserved;
+    row.insert(
+        "unserved_us".into(),
+        json!(unserved.map(|held| held.counted_us)),
+    );
+    let past = unserved.is_some_and(|held| held.past);
+    row.insert("unserved_past".into(), json!(past));
     Value::Object(row)
 }
 

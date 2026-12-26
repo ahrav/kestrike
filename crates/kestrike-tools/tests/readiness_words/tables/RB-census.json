@@ -72,7 +72,7 @@
   {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"row": "Revision"}],
-   "equals": "35"},
+   "equals": "36"},
   {"case": "a_committed_cap_raise_restores_the_previous_configuration_only_behind_the_line_of_a_check_its_edit_failed",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3", "field": "Deviation"}],
