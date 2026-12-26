@@ -3750,9 +3750,13 @@
         {
           "test": "net::memory_rebuild_tests::negative_control_a_second_build_that_takes_a_receive_view_of_its_own_is_refused",
           "violation": "a second build takes the one-shot path"
+        },
+        {
+          "test": "net::memory_rebuild_tests::negative_control_a_second_build_whose_get_returns_other_bytes_fails_the_comparison",
+          "violation": "the second build's GET returns the object's exact bytes"
         }
       ],
-      "reference": "the published object's bytes, a seeded payload the scene holds apart from both clients, against the bytes each client took in order, with each client's own session state and GET outcome; the control runs the same scene with a second build that first asks the pool for a receive view of its own, the view initialize takes beside its table, and the scene's check of its second build fails with the pool's refusal InUse, which net::memory_tests::a_view_holds_its_kind_alone_until_it_drops observes on the pool alone; the runs are over the simulated link and the simulated owner on a heap arena, and no device, no second client beside a live first one and no request driver is part of this record"
+      "reference": "the published object's bytes, a seeded payload the scene holds apart from both clients, against the bytes each client took in order, with each client's own session state and GET outcome; the invariant's first clause, the object's exact bytes on each of the two builds, is answered by the control negative_control_a_second_build_whose_get_returns_other_bytes_fails_the_comparison, which runs the same scene with the positive case's second build, whose client asks for the owner's second published object, of other bytes, so the second build and its GET complete and the scene's comparison of the second build's bytes with the object's fails; the clause on the refused second view is answered by the control negative_control_a_second_build_that_takes_a_receive_view_of_its_own_is_refused, which runs the same scene with a second build that first asks the pool for a receive view of its own, the view initialize takes beside its table, and the scene's check of its second build fails with the pool's refusal InUse, which net::memory_tests::a_view_holds_its_kind_alone_until_it_drops observes on the pool alone; the runs are over the simulated link and the simulated owner on a heap arena, and no device, no second client beside a live first one and no request driver is part of this record"
     },
     {
       "id": "b-client-serves-after-owner-relaunch",

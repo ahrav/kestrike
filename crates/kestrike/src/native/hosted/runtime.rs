@@ -975,7 +975,7 @@ impl<P: Platform> CallerStage<P> for Timed {
 /// A transport's reclaim in its two halves: the cleanup that returns what the device finished, and the service with the recovery.
 type Halves<D> = (fn(&mut D), fn(&mut D));
 
-/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
+/// A transport on loan to the driver. The driver takes its transport by value and drops it where its build refuses, and the bring-up's release needs the port back whatever that build answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
 ///
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the first at once, the cleanup that returns what the device finished, and the body makes the second, the service that can recover the port.
 ///

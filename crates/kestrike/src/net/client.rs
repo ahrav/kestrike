@@ -145,6 +145,21 @@ pub enum ClientError {
     Pool,
 }
 
+/// A refused initialization: why, and the transport it was given. The initializer read the transport's receive ring size and nothing else of it, so the caller holds it as it stood before the call. It may own a started port, which the caller reuses or stops.
+#[must_use = "the refusal holds the transport the caller must reuse or stop"]
+pub struct ClientRefusal<D> {
+    pub error: ClientError,
+    pub transport: D,
+}
+
+impl<D> std::fmt::Debug for ClientRefusal<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRefusal")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -309,7 +324,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
+    /// A [`ClientRefusal`] that holds the cause and `transport`: `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`. On every error `budget` is unchanged, `memory` is consumed, and the refusal returns `transport` as it was given, read through its `rx_ring` alone.
+    ///
+    /// The caller builds again over the returned transport, with a new [`ClientMemory`], or ends the transport's use. To end a native [`Burst`](crate::native::Burst) it takes the port back with [`Burst::into_port`](crate::native::Burst::into_port), stops the port for the device's stop proof, releases each packet mempool with that proof and then undoes the arena's registration.
     pub fn initialize(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -317,7 +334,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         keys: &[KeyEntry<'_>],
         key_epoch: u32,
         budget: &mut EngineBudget,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<Self, ClientRefusal<D>> {
         Self::initialize_with_nonce(
             config, memory, transport, keys, key_epoch, budget, os_entropy,
         )
@@ -330,7 +347,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// As [`initialize`](Self::initialize).
+    /// As [`initialize`](Self::initialize): a [`ClientRefusal`] that holds the cause and `transport` as it was given, for the caller to build over again or to stop.
     pub(super) fn initialize_with_nonce(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -339,47 +356,55 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         key_epoch: u32,
         budget: &mut EngineBudget,
         nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
-    ) -> Result<Self, ClientError> {
-        config
-            .check_retry_intervals()
-            .map_err(ClientError::Config)?;
-        if config.batch == 0 {
-            return Err(ClientError::Batch);
-        }
-        if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
-            || !(1..=MAX_WINDOW).contains(&config.caps.window)
-        {
-            return Err(ClientError::Caps);
-        }
-        let pool = memory.receive.report();
-        if memory.receive.data_cap() < config.fetch.boxes
-            || u64::from(memory.receive.control_reserve())
-                < u64::from(transport.rx_ring()) + u64::from(config.batch)
-            || (pool.data_room as usize) < MAX_DATAGRAM
-        {
-            return Err(ClientError::Pool);
-        }
-        let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
-        let mut staged = *budget;
-        let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
-            .map_err(ClientError::Keys)?;
-        let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
-            .map_err(ClientError::Budget)?;
+    ) -> Result<Self, ClientRefusal<D>> {
         let batch = config.batch as usize;
-        let scratch_bytes = batch
-            * (size_of::<Option<PacketLease<'m>>>()
-                + size_of::<Received>()
-                + HEADER_LEN
-                + size_of::<Asked>()
-                + size_of::<Staged>())
-            + INVALIDATED_INBOX * size_of::<Invalidated>();
-        staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
-        let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
-            .map_err(ClientError::Fetch)?;
-        let fetch =
-            FetchCore::new(config.fetch, &mut requests, &mut staged).map_err(ClientError::Fetch)?;
-        let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
-            .map_err(ClientError::Fetch)?;
+        // Every check and every charged build runs here, once, over a borrow of the transport that reads its receive ring alone. The transport is whole at their end and moves to the client or to the refusal. The checks stand in this function, in a closure called at once, because the reach register `verification/reach/net.json` names this function as the site of each cause.
+        let built = (|| {
+            config
+                .check_retry_intervals()
+                .map_err(ClientError::Config)?;
+            if config.batch == 0 {
+                return Err(ClientError::Batch);
+            }
+            if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
+                || !(1..=MAX_WINDOW).contains(&config.caps.window)
+            {
+                return Err(ClientError::Caps);
+            }
+            let pool = memory.receive.report();
+            if memory.receive.data_cap() < config.fetch.boxes
+                || u64::from(memory.receive.control_reserve())
+                    < u64::from(transport.rx_ring()) + u64::from(config.batch)
+                || (pool.data_room as usize) < MAX_DATAGRAM
+            {
+                return Err(ClientError::Pool);
+            }
+            let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
+            let mut staged = *budget;
+            let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
+                .map_err(ClientError::Keys)?;
+            let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
+                .map_err(ClientError::Budget)?;
+            let scratch_bytes = batch
+                * (size_of::<Option<PacketLease<'m>>>()
+                    + size_of::<Received>()
+                    + HEADER_LEN
+                    + size_of::<Asked>()
+                    + size_of::<Staged>())
+                + INVALIDATED_INBOX * size_of::<Invalidated>();
+            staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
+            let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let fetch = FetchCore::new(config.fetch, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            Ok((staged, ring, sessions, requests, fetch, upload))
+        })();
+        let (staged, ring, sessions, requests, fetch, upload) = match built {
+            Ok(built) => built,
+            Err(error) => return Err(ClientRefusal { error, transport }),
+        };
         *budget = staged;
         Ok(Self {
             config,

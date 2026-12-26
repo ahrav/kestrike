@@ -9,7 +9,8 @@ use crate::storage::{CacheVersion, Crc32c, EngineBudget};
 
 use super::auth::{KeyEntry, KeyRing};
 use super::client::{
-    AdmissionRefusals, Client, ClientConfig, ClientMemory, GetRefused, SessionState,
+    AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRefusal, GetRefused,
+    SessionState,
 };
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
@@ -1748,7 +1749,84 @@ fn a_failing_transport_ends_the_opening() {
         1,
         &mut EngineBudget::new(1 << 24),
     );
-    assert!(matches!(refused, Err(super::client::ClientError::Batch)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Batch)
+    );
+}
+
+/// A transport that counts each drop of itself in the cell it borrows. A refused initialization reads its receive ring's size and nothing else, so a call of any other method fails the case.
+pub(super) struct Counting<'c>(pub(super) &'c Cell<u32>);
+
+impl Drop for Counting<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+impl Datagrams<'_> for Counting<'_> {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'p>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn reclaim(&mut self) {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn egress_exceeded(&mut self) -> Option<u64> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+}
+
+/// A refused initialization returns the transport it was given: the refusal of a zero batch names `Batch` and holds that transport, which has not dropped while the refusal lives and drops once, where the caller drops it.
+#[test]
+fn a_refused_initialization_returns_the_transport_it_was_given() {
+    let pool = receive_pool();
+    let releases = releases();
+    let memory = ClientMemory {
+        receive: &pool,
+        releases: &releases,
+        requests: RequestTable::new(8, 1, 8),
+        sources: Box::default(),
+        routes: routes(),
+    };
+    let zero = ClientConfig { batch: 0, ..CONFIG };
+    let drops = Cell::new(0);
+    let refused = Client::initialize(
+        zero,
+        memory,
+        Counting(&drops),
+        &keys(),
+        1,
+        &mut EngineBudget::new(1 << 24),
+    );
+    assert!(refused.is_err(), "a zero batch is refused");
+    assert_eq!(
+        drops.get(),
+        0,
+        "the refusal holds the transport it was given"
+    );
+    let ClientRefusal { error, transport } = refused.err().expect("the refusal read above");
+    assert_eq!(error, ClientError::Batch);
+    drop(transport);
+    assert_eq!(
+        drops.get(),
+        1,
+        "the caller's drop is the transport's one drop"
+    );
 }
 
 /// A replayed READY of the active session, arriving while a fresh session opens, leaves the opening under way.
@@ -1970,8 +2048,9 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Pool)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Pool),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
@@ -2006,7 +2085,10 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2050,7 +2132,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2346,8 +2431,9 @@ fn invalid_caps_are_refused_at_initialization() {
             1,
             &mut budget,
         );
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Caps)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Caps),
             "{caps:?}"
         );
         assert_eq!(budget.used(), 0);
@@ -2368,7 +2454,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert!(matches!(refused, Err(super::client::ClientError::Pool)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Pool)
+    );
     assert_eq!(budget.used(), 0);
 }
 
