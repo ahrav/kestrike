@@ -1544,7 +1544,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         recorded: vec![(volume, instance(2))],
         ..Effected::default()
     }));
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mutating = |double: &World| {
         let events = double.events().into_iter();
         let calls = events.filter(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
@@ -1698,7 +1698,7 @@ fn the_race_lists_attachments_from_the_zone_snapshot_and_panics_at_every_other_c
         slot_units: 2,
         entries: 4,
     };
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mut panicked = |call: &mut dyn FnMut(&mut RaceCalls)| {
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut race)));
         let payload = caught.expect_err("the race's call panics");

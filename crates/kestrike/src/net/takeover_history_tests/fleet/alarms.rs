@@ -476,7 +476,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlaneOutage
+        HandoffWave { .. }
+        | PlaneOutage
         | StoreOutage
         | StoreLatency
         | EnrollOutage
