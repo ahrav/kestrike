@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -356,8 +356,11 @@ Where the reader reads untrusted and no earlier refusal stands, a load of absent
 with no operator, each kept entry `omitted`, never `expired`; a present pair or a failed data unit holds it
 `unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, a FILL ends as it ends under a trusted reading and its object is served by its monotonic deadline; a FILL that is published takes an absent
 portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is counted in the volume's own clock report
-(`ClockReport::absent`) and in the owner entry's `entries.absent_pairs`, no object written in that span is installed at the next load, and the row
-`absent-pair` fires on the count's rise: read a load behind such a span as a cold start for its objects.
+(`ClockReport::absent`) and in the owner entry's `entries.absent_pairs`. Recovery follows the pair stored at that
+publication: no later load restores an entry whose stored pair is absent, whatever the clock reads at that load, and a load
+whose conversion pieces all land with no refusal counts the entry in `entries.retention.omitted` of the owner's entry, with
+every other entry it omits. The count tells how many such publications the tenure made, and the row `absent-pair` fires on the count's rise: read a load
+behind an untrusted span as a cold start for the objects published in it.
 
 A held entry, where one can be obtained, names the deciding cause and, beside the cause `clock`, the class of the
 clock's reason at `entries.clock_class`, and no sub-reason. The warm stage, or the warm install at the pair it

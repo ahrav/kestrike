@@ -48,7 +48,7 @@ use crate::storage::{EngineBudget, ServingClock};
 
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
-use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
+use super::super::super::owner_tests::{Mux, PRINCIPALS, composed_owner, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
 use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
 use super::topology::Member;
@@ -828,7 +828,7 @@ impl Fleet<'_> {
         };
         let entries = entries();
         let endpoint = host::Endpoint {
-            config: OWNER,
+            config: composed_owner(),
             keys: Keys {
                 principals: &PRINCIPALS[..1],
                 entries: &entries[..1],

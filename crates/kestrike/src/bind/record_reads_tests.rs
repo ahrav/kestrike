@@ -377,8 +377,8 @@ fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refu
     assert_eq!(
         seen,
         [
-            vec!["record: unread: Version: the record's first line states format 3, this build reads format 4".to_owned()],
-            vec!["record: unread: Version: the record's first line states format 5, this build reads format 4".to_owned()],
+            vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 5, build: 4 }".to_owned()],
             plain.to_vec(),
             plain.to_vec(),
             plain.to_vec(),

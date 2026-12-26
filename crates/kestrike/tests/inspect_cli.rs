@@ -140,7 +140,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
         assert_eq!(
             String::from_utf8_lossy(&record.stdout),
             format!(
-                "record: unread: Version: the record's first line states format {other}, this build reads format {}\n",
+                "record: unread: OtherVersion {{ record: {other}, build: {} }}\n",
                 read.reads.1
             ),
             "the word reads the mappings record and refuses one of format {other}: {}",

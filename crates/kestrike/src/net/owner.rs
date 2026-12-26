@@ -40,9 +40,9 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, JoinError,
-    JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform, Preparation,
-    PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
+    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
+    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
+    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
     ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
@@ -102,8 +102,10 @@ pub struct OwnerConfig {
     pub get_reserve: u32,
     /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do. Their GET records share the owner's read-backed count too: a peer's reserve stays read-backed while `(peers - 1) * peer_requests + peer_get_reserve` is at most that count, which start leaves unchecked; past it, other peers' GETs can leave a peer fewer GETs than its reserve.
     pub peer_get_reserve: u32,
-    /// Work steps a maintenance call may spend on the storage; zero leaves maintenance to the caller. A storage configured without maintenance watermarks refuses every call, which the report counts.
+    /// The owner's maintenance stage spends up to `maintain_work` work steps in each storage maintenance call; at zero the stage makes no call. When `put.puts > 0`, start requires maintenance watermarks on the storage's volume ([`NoWatermarks`](OwnerError::NoWatermarks)) and either a positive `maintain_work` or [`caller_maintains`](Self::caller_maintains) set ([`NoMaintainer`](OwnerError::NoMaintainer)). At any `put.puts`, start returns [`Maintenance`](OwnerError::Maintenance) for a positive `maintain_work` below the storage's maintenance minimum.
     pub maintain_work: usize,
+    /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
+    pub caller_maintains: bool,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
@@ -175,6 +177,7 @@ mod verification {
             get_reserve,
             peer_get_reserve,
             maintain_work: 0,
+            caller_maintains: false,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -231,6 +234,10 @@ pub enum OwnerError {
     Maintenance {
         minimum: usize,
     },
+    /// With `put.puts > 0`, start requires maintenance watermarks on the storage's volume. Without watermarks, [`Storage::maintain`](crate::storage::Storage::maintain) returns [`NotConfigured`](crate::storage::MaintainError::NotConfigured), so the owner's maintenance stage returns no retired slot.
+    NoWatermarks,
+    /// With `put.puts > 0` and `maintain_work == 0`, start requires `caller_maintains` because the caller must make the calls that return retired slots.
+    NoMaintainer,
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
@@ -1436,7 +1443,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1610,6 +1617,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 bundle,
                 transport,
             );
+        }
+        // Object replacement, INVALIDATE that removes an object, and FILL refusal at publication each retire a slot. With `puts > 0`, start requires maintenance watermarks and either `maintain_work != 0` or `caller_maintains` so maintenance can reclaim retired slots. The `FillCapacity` check rejects zero fill capacity when `puts > 0`, so `floor_terms` reads live storage here.
+        if puts > 0 {
+            let watermarked = (storage.floor_terms()).is_some_and(|terms| terms.marks.is_some());
+            let maintained = config.maintain_work != 0 || config.caller_maintains;
+            #[cfg(test)]
+            let (watermarked, maintained) =
+                if super::parked::planted(super::parked::Plant::MaintenanceUnchecked) {
+                    (true, true)
+                } else {
+                    (watermarked, maintained)
+                };
+            if !watermarked {
+                return refuse(OwnerError::NoWatermarks, bundle, transport);
+            }
+            if !maintained {
+                return refuse(OwnerError::NoMaintainer, bundle, transport);
+            }
         }
         // The Batch check reads the transport's ring and the nonce fill runs behind it: both are the caller's code,
         // called with the bundle in this frame, whose volume holds the serving authority. An unwind of either is
@@ -3769,6 +3794,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         };
         let (max_observers, cap) = self.parked.limit(peer);
+        let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
@@ -3776,14 +3802,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.volume.read_or_join_prepared(
                 registration,
                 prepared,
-                max_observers,
+                (holder, max_observers),
                 retries,
                 &mut work,
                 deadline_us,
             )
         } else {
             self.volume
-                .read_key_prepared(registration, prepared, retries, &mut work, deadline_us)
+                .read_key_prepared(
+                    registration,
+                    prepared,
+                    holder,
+                    retries,
+                    &mut work,
+                    deadline_us,
+                )
                 .map(KeyRead::Started)
         };
         let status = match started {
@@ -3981,10 +4014,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
-                    match self
-                        .volume
-                        .read_joined(follower, retries, &mut work, deadline_us)
-                    {
+                    match self.volume.read_joined(
+                        follower,
+                        Holder::new(peer.0),
+                        retries,
+                        &mut work,
+                        deadline_us,
+                    ) {
                         Ok(op) => {
                             self.parked.woke(id);
                             self.serve.restart_progress(&mut self.requests, id, now_us);
@@ -5930,6 +5966,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Closed => Status::Closed,
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
+        ReadRefusal::HolderRights => Status::ObjectPressure,
     };
     (status, false)
 }

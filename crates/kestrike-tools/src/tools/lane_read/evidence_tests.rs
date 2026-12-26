@@ -1,8 +1,10 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{Kind, Reader, Refusal, bounded, physical, read, within};
@@ -505,6 +507,75 @@ fn a_lane_s_evidence_in_a_repository_with_a_damaged_head_is_refused_inside_anoth
         judged(&bin, &above.join("sub/held"), LIMIT),
         (None, String::new())
     );
+}
+
+#[test]
+fn a_git_directory_that_may_be_searched_and_not_read_names_its_own_repository() {
+    let scratch = Scratch::new("evidence-searched");
+    let bin = made(&scratch.0.join("bin"));
+    let tree = scratch.0.join("tree");
+    repository(&tree, false);
+    let held = made(&tree.join("held"));
+    let entry = tree.join(".git");
+    let mode = |mode: u32| {
+        fs::set_permissions(&entry, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&entry).map(drop);
+    let judged = judged(&bin, &held, LIMIT);
+    mode(0o700);
+    // SAFETY: `geteuid` has no precondition.
+    let root = unsafe { libc::geteuid() } == 0;
+    assert!(root || listed.is_err(), "premise: {listed:?}");
+    assert_eq!(judged, (None, String::new()));
+}
+
+fn opening(thread: libc::pid_t) -> bool {
+    fs::read_to_string(format!("/proc/self/task/{thread}/syscall")).is_ok_and(|call| {
+        call.split_whitespace()
+            .next()
+            .and_then(|number| number.parse::<libc::c_long>().ok())
+            .is_some_and(|number| number == libc::SYS_openat)
+    })
+}
+
+#[test]
+fn a_git_entry_that_is_a_fifo_gets_no_reader_from_the_check_of_its_name() {
+    let scratch = Scratch::new("evidence-fifo");
+    let above = made(&scratch.0.join("above"));
+    let fifo = above.join(".git");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "{made}");
+    let (named, name) = mpsc::channel();
+    let path = fifo.clone();
+    let writer = thread::spawn(move || {
+        // SAFETY: `gettid` has no precondition.
+        let _ = named.send(unsafe { libc::gettid() });
+        File::options().write(true).open(path).map(drop)
+    });
+    let id = name.recv().expect("the writer names its thread");
+    let begun = Instant::now();
+    while !opening(id) {
+        assert!(begun.elapsed() < LIMIT, "the writer reaches its open");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let named = super::names(&above, &above);
+    let waits = opening(id) && !writer.is_finished();
+    let reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect("the FIFO opens for the writer's release");
+    writer
+        .join()
+        .expect("the writer ends")
+        .expect("the writer's open returns once a reader stands");
+    drop(reader);
+    assert!(!named, "a FIFO names no Git directory");
+    assert!(waits, "the check opened the FIFO for reading");
 }
 
 #[test]

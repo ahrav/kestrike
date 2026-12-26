@@ -7546,6 +7546,49 @@ fn a_reset_goes_on_over_a_copy_of_the_watermark_at_its_displaced_name_which_the_
     );
 }
 
+/// When `watermark` is absent, the reset refuses the plan before removing any entry if `watermark.displaced`
+/// contains a mark. If `watermark.displaced` encodes `Watermark::default()`, the reset removes it along with
+/// the local record.
+#[test]
+fn a_reset_over_a_store_with_no_watermark_keeps_a_marked_log_at_the_displaced_name_and_removes_an_unmarked_one()
+ {
+    let (state, mut lock) = shardless("reset-plan-displaced-alone");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
+    assert_ne!(Watermark::decode(marked), Ok(Watermark::default()));
+    fs::remove_file(store.join("watermark")).unwrap();
+    let displaced = store.join("watermark.displaced");
+    staged(&displaced, marked);
+    let stood = [names(&store), names(&state)];
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let line = ended.unwrap_err();
+    assert!(
+        line.contains("the displaced name \"watermark.displaced\" of its watermark")
+            && line.contains(
+                "move that entry out of the store directory, to a place this reset does not empty,"
+            ),
+        "{line}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    assert_eq!(
+        fs::read(&displaced).ok().as_deref(),
+        Some(&marked[..]),
+        "the marked log holds its bytes"
+    );
+    fs::remove_file(&displaced).unwrap();
+    staged(&displaced, &Watermark::default().encode().unwrap());
+    assert_eq!(
+        emptied(&mut lock, &[]),
+        Ok(2),
+        "over a log with no mark at the displaced name: that log and the local record"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// A retained staging entry prevents the create from linking its staging name. The reset refuses a plan that removes
 /// such an entry.
 #[test]

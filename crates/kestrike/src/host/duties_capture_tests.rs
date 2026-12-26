@@ -58,8 +58,8 @@ use crate::storage::warm_sim::{
     SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
 };
 use crate::storage::warm_sim::{
-    block_unit, live_only_insert, mark_drained, region, shard_store_with, suffix_block,
-    tenure_replacing,
+    block_unit, caller_never_maintains, live_only_insert, mark_drained, region, shard_store_with,
+    suffix_block, tenure_replacing,
 };
 use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
@@ -1314,6 +1314,9 @@ fn present_tail() -> (Opened, Suffix, u64) {
 
 #[test]
 fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost() {
+    let _never = caller_never_maintains(
+        "the third tenure's second FILL reuses object 10's units before any retired run returns",
+    );
     for (present, whole) in [(true, false), (false, false), (false, true)] {
         let name =
             format!("the refill's pair present {present}, the fourth load under OpenTail {whole}");
@@ -1416,6 +1419,9 @@ fn stopped_ahead_of_its_reservation(
 
 #[test]
 fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss() {
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
     let arms = [
         (UNTRUSTED, false),
         (UNTRUSTED, true),
@@ -1971,6 +1977,9 @@ fn retired_after_gets(
 #[test]
 fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once()
 {
+    let _never = caller_never_maintains(
+        "object 9's slot stays resident through the GETs, until the case's own expiry step removes it",
+    );
     let (w, named, removal) = expiring_nine();
     let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
     let a = staged_reading_on(w.volume, w.registry, LATER, |staged| {
@@ -2129,6 +2138,40 @@ fn capturing_duties_refuse_a_storage_with_a_sequence_arena() {
         );
         assert!(stage.owner.is_some(), "no serve took the owner");
     });
+}
+
+/// Duties built with a capture policy refuse a storage that holds no index: `capturing` returns the duties with no
+/// policy and the cause `NoIndex`, and the store's record names no checkpoint. The admission refuses `NoIndex`
+/// for a capture policy over such a storage whatever its budget, behind a sequence arena's refusal, and the same
+/// policy over an indexed storage passes.
+#[test]
+fn capturing_duties_refuse_a_storage_with_no_index_and_name_no_checkpoint() {
+    let storage = crate::storage::owner_fixture::unindexed(8);
+    assert_eq!(storage.index_key_pair(), None, "premise: no index");
+    assert!(!storage.has_sequence_arena(), "premise: no arena");
+    let store = fresh_store();
+    let client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let gates = (
+        &HostGate::qualified(),
+        crate::failover::reconcile::StandbyGate::qualified(),
+    );
+    let lane = Lane::inline(client, &storage);
+    let duties = Duties::new(gates, lane, records(), None, bounds(), periods());
+    let Err(refused) = duties.capturing(policy(), EngineBudget::unlimited()) else {
+        panic!("the duties admitted a storage with no index");
+    };
+    assert_eq!(refused.cause, CaptureRefusal::NoIndex);
+    assert!(
+        refused.duties.capture.is_none(),
+        "the duties keep no policy"
+    );
+    assert_eq!(shard_record(&store).checkpoint, None);
+
+    let budget = EngineBudget::unlimited;
+    let of = |arena, indexed| CaptureRefusal::of(&policy(), budget(), (arena, indexed));
+    assert_eq!(of(false, false), Some(CaptureRefusal::NoIndex));
+    assert_eq!(of(true, false), Some(CaptureRefusal::SequenceArena));
+    assert_eq!(of(false, true), None);
 }
 
 /// On a storage with no sequence arena, a FILL whose body passes `EXTENT_PAYLOAD` bytes refuses
