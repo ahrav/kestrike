@@ -91,8 +91,9 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
-//!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a record
-//!   the store client's writers could leave behind it. [`judge_last_read`] states the rule that read's record is
+//!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a lawful
+//!   successor of it: a record that the successor rule of a replacement admits behind the committed one, compared
+//!   under the committed record's standby. [`judge_last_read`] states the rule that read's record is
 //!   held to and the order of its checks; a record with several defects refuses by the first of them. The arm
 //!   gives each ground its own form: a cut or a suffix end past the journal's bound, a suffix-only record and a
 //!   checkpoint the volume record's layout cannot hold refuse as the arm's confirmation ([`Lineage::Confirm`] of
@@ -477,9 +478,9 @@ pub enum Lineage {
     /// volume than the bump's: the arm stops there, before its preempt or before its fencing boundary.
     Superseded,
     /// A shard reread of the arm, before the preempt or after Report #2, failed. The reread after Report #2 also
-    /// refuses so, with `StoreError::Successor`, a record that breaks a rule of [`Record::succeeds`] against the
-    /// record the arm's bump committed, or that names a suffix of the arm's own session (LAST-READ-JUDGED): that
-    /// read returned the record.
+    /// refuses so, with `StoreError::Successor`, a record that, compared under the standby of the record the arm's
+    /// bump committed, breaks a rule of [`Record::succeeds`] against that record, or that names a suffix of the
+    /// arm's own session (LAST-READ-JUDGED): that read returned the record.
     Reread(StoreError),
     /// The Preempt-and-Abort of the holder's key did not complete with success.
     Preempt(Failed),
@@ -1181,24 +1182,29 @@ pub(crate) enum LastRead<C> {
     SuffixOnly,
     /// The sequence's own `completable` refuses the record, with this check.
     Completion(C),
-    /// The record breaks this rule of [`Record::succeeds`] against the record the sequence's own write committed,
-    /// or, as `Ancestry`, passes the rule and names a suffix of the session that write activated.
+    /// The record, compared under the standby of the record the sequence's own write committed, breaks this rule
+    /// of [`Record::succeeds`] against that record, or, as `Ancestry`, passes the rule and names a suffix of the
+    /// session that write activated.
     Successor(SuccessorRule),
 }
 
 /// LAST-READ-JUDGED: judges `read`, the record a takeover's or a lineage arm's last shard read returned at the
 /// tenure its own write made, against `committed`, the record that write committed. The completion fences
-/// `read`'s pages and reads its warm source, so `read` passes again the checks of a record that the sequence made
+/// `read`'s pages and reads its warm source: it takes the record as that read returned it, and takes nothing
+/// from `committed`. So `read` passes again the checks of a record that the sequence made
 /// ahead of its write, in their order: step 1's two, the bound of `ShardRecord::within_limit` and a checkpoint
 /// wherever it names suffixes, and then `completable`, the calling sequence's two checks of the named checkpoint
-/// and of the page cap, which the takeover makes in its step 1 and the restart in its step 2. Behind them `read` is
+/// and of the page cap, which the takeover makes in its step 1 and the restart in its step 2. Behind them a copy
+/// of `read` that carries `committed`'s standby is
 /// held to the successor rule against `committed` ([`Record::succeeds`]), the rule the store client holds each
 /// replacement of its own to: the shard, the page count, the page cap, the namespace and the reach are
 /// `committed`'s, the checkpoint and the cut are `committed`'s or later ones, and the suffixes extend
-/// `committed`'s. So the sequence completes only over the record its own write committed or a record the
-/// client's writers could leave behind it. The rule compares `read` under `committed`'s standby: the reconciler's
+/// `committed`'s. So the sequence completes only over the record its own write committed or a lawful successor
+/// of it: a record that rule admits behind `committed`, its standby set aside. The standby is set aside because
+/// the reconciler's
 /// designation names a standby at this tenure behind the sequence's write (STANDBY-WRITERS in
-/// `failover::takeover`), and the completion reads none. The rule reads no spare.
+/// `failover::takeover`), and the completion reads none. The rule reads no spare. A standby and a spare of any
+/// value therefore pass, a writer's of the tree or not.
 ///
 /// Behind the rule `read` names no suffix of the sequence's own session, the one `committed`'s tenure activated.
 /// The rule admits one such suffix behind `committed`'s, as the first suffix a serving tenure records. The

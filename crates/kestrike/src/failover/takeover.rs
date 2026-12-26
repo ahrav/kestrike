@@ -134,8 +134,9 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
-//!   returned, so the sequence completes only over the record its own compare-and-swap committed or a record the
-//!   store client's writers could leave behind it. `restart::judge_last_read` states the rule that read's record
+//!   returned, so the sequence completes only over the record its own compare-and-swap committed or a lawful
+//!   successor of it: a record that the successor rule of a replacement admits behind the committed one, compared
+//!   under the committed record's standby. `restart::judge_last_read` states the rule that read's record
 //!   is held to and the order of its checks; a record with several defects refuses by the first of them. The
 //!   takeover gives each ground its own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1
 //!   gives them, and `Records` with `StoreError::Successor` for a record that breaks the successor rule against
@@ -235,8 +236,9 @@ pub trait Device {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
-    /// shard read: its record breaks a rule of `Record::succeeds` against the record the compare-and-swap
-    /// committed, as `StoreError::Successor` names it, or names a suffix of the takeover's own session, which
+    /// shard read: its record, compared under the standby of the record the compare-and-swap committed, breaks a
+    /// rule of `Record::succeeds` against that record, as `StoreError::Successor` names it, or names a suffix of
+    /// the takeover's own session, which
     /// reads `Successor(Ancestry)`, and the takeover refuses ahead of step 9 with the own tenure
     /// (LAST-READ-JUDGED).
     Records(StoreError),
