@@ -395,6 +395,7 @@
             "storage::device::spdk::hardware_tests::gated::reading_tests::the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check",
             "storage::device::spdk::hardware_tests::gated::reading_tests::the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it",
             "storage::device::spdk::hardware_tests::gated::relay_tests::a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it",
             "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_s_word_reads_the_loss_of_the_driver_it_samples",
             "storage::device::spdk::hardware_tests::gated::relay_tests::the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word"
           ]
@@ -3675,6 +3676,7 @@
             "host::recover_tests::a_failed_step_of_the_lineage_arm_ends_held_at_the_bumped_target",
             "host::recover_tests::a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows",
             "host::recover_tests::a_fresh_acquisition_that_acquires_its_tenure_reads_kind_fresh_completed",
+            "host::recover_tests::a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone",
             "host::recover_tests::a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump",
             "host::recover_tests::a_recorded_holder_of_another_host_is_preempted_through_the_fencer",
             "host::recover_tests::a_refused_sequence_reads_refused_with_its_class_and_each_incarnation_counts_one_attempt",
