@@ -338,15 +338,25 @@ fn seal_encoded(
     direction: Direction,
 ) {
     let mut digest = [0; 16];
-    let input = ring
-        .mac_input(
+    let toward_client = encoded[10] == Kind::PutData as u8 && direction == Direction::OwnerToClient;
+    let input = if toward_client {
+        // Owner-to-client PUT DATA tags cover a 16-byte zero digest.
+        super::frame::MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: encoded.first_chunk().expect("176 of 192 bytes"),
+            body: [&[0; 16], &[]],
+        }
+    } else {
+        ring.mac_input(
             PeerId(0),
             encoded,
             payload,
             (ENDPOINT, direction),
             &mut digest,
         )
-        .expect("a canonical frame");
+        .expect("a canonical frame")
+    };
     let tag = ring.tag(PeerId(0), &input).expect("a key");
     seal(encoded, tag);
 }

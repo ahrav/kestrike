@@ -14,11 +14,12 @@ pub fn mac_input(endpoint: u32, direction: u8, header: &[u8], covered: &[u8]) ->
     input.extend_from_slice(&header[168..176]);
     input.extend_from_slice(&[0, 0, 0]);
     input.extend_from_slice(&header[..112]);
-    if header[10] == 7 && covered.len() == 16 {
+    let digested = header[10] == 7 || header[10] == 16;
+    if digested && covered.len() == 16 {
         input.extend_from_slice(&header[128..160]);
         input.extend_from_slice(covered);
         input.extend_from_slice(&header[164..168]);
-    } else if header[10] != 7 && covered.is_empty() {
+    } else if !digested && covered.is_empty() {
         input.extend_from_slice(&header[112..160]);
         input.extend_from_slice(&header[164..168]);
     } else {
@@ -51,6 +52,16 @@ pub fn data_tag(key: &[u8], endpoint: u32, header: &[u8], body: &[u8]) -> [u8; 1
     client.copy_from_slice(&header[40..56]);
     let digest = polyval(data_key(key, endpoint, owner, client), body);
     tag(key, endpoint, 2, header, &digest)
+}
+
+/// The client-to-owner tag covers header fields and the POLYVAL digest of `body`. The boot nonces in `header` identify the session data key for POLYVAL.
+pub fn put_data_tag(key: &[u8], endpoint: u32, header: &[u8], body: &[u8]) -> [u8; 16] {
+    let mut owner = [0u8; 16];
+    owner.copy_from_slice(&header[24..40]);
+    let mut client = [0u8; 16];
+    client.copy_from_slice(&header[40..56]);
+    let digest = polyval(data_key(key, endpoint, owner, client), body);
+    tag(key, endpoint, 1, header, &digest)
 }
 
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {

@@ -34,7 +34,8 @@ use super::datagram::HEADER_LEN;
 use super::datagram::PeerId;
 use super::frame::{
     AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, Header, KEY_AT,
-    KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session, mac_input_for,
+    KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session, digest_direction,
+    mac_input_for,
 };
 use super::linear_probe::{probe, spread, table_len};
 #[cfg(target_arch = "aarch64")]
@@ -70,12 +71,6 @@ const SUFFIX_LEN: usize = 52;
 /// FIPS 180-4 padding follows the 52 suffix bytes in the final inner hash block of a 180-byte MAC input.
 const PAD_SUFFIX: [u8; BLOCK_LEN] = padded(SUFFIX_LEN, 2 * BLOCK_LEN + SUFFIX_LEN);
 const _: () = assert!(2 * BLOCK_LEN + SUFFIX_LEN == 180 && SUFFIX_LEN < BLOCK_LEN - 8);
-
-/// FIPS 180-4 padding follows the 16-byte covered body in the final inner hash block.
-const PAD_SIXTEEN: [u8; BLOCK_LEN] = padded(
-    DATA_DIGEST_LEN,
-    DOMAIN_LEN + AUTHENTICATED_LEN + DATA_DIGEST_LEN,
-);
 
 /// When the inner hash covers the whole header, the key's pad block, the domain block and the header together fill whole blocks, so the covered body starts on a block boundary.
 const PREFIX_LEN: usize = BLOCK_LEN + DOMAIN_LEN + AUTHENTICATED_LEN;
@@ -477,10 +472,10 @@ impl KeyRing {
         (endpoint, direction): (u32, Direction),
         digest: &'s mut [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 {
+        let Some(travels) = digest_direction(encoded[KIND_AT]) else {
             return mac_input_for(encoded, payload, endpoint, direction);
-        }
-        if direction != Direction::OwnerToClient {
+        };
+        if direction != travels {
             return None;
         }
         let nonces = data_session(encoded, payload[0].len() + payload[1].len())?;
@@ -502,7 +497,7 @@ impl KeyRing {
         (endpoint, direction): (u32, Direction),
         digest: &'s [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 || direction != Direction::OwnerToClient {
+        if digest_direction(encoded[KIND_AT]) != Some(direction) {
             return None;
         }
         data_session(encoded, payload_len)?;
@@ -526,7 +521,7 @@ impl KeyRing {
         direction: Direction,
     ) -> BodyDigest {
         let header = frame.header();
-        if header.kind != Kind::Data || direction != Direction::OwnerToClient {
+        if digest_direction(header.kind as u8) != Some(direction) {
             return BodyDigest {
                 bytes: [0; DATA_DIGEST_LEN],
                 derived: None,
@@ -948,7 +943,7 @@ fn key_hash(key: &[u8]) -> usize {
 /// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA, whose digest already read the body.
 #[inline]
 fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
-    if frame.header().kind == Kind::Data {
+    if digest_direction(frame.header().kind as u8).is_some() {
         &[]
     } else {
         frame.raw_body()
@@ -1001,9 +996,6 @@ fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN]
     let mut inner = first_state(key, input);
     ahead.step();
     ahead.step();
-    if let Some(last) = sixteen(input) {
-        return ended(key, &mut inner, rest_blocks(input), &last);
-    }
     sha_lanes::lone(&mut inner, rest_blocks(input));
     let mut body = Body::covered(input);
     loop {
@@ -1025,9 +1017,6 @@ fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN]
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     let mut inner = first_state(key, input);
     if let Some(last) = last_block(input) {
-        return ended(key, &mut inner, rest_blocks(input), &last);
-    }
-    if let Some(last) = sixteen(input) {
         return ended(key, &mut inner, rest_blocks(input), &last);
     }
     sha_lanes::lone(&mut inner, rest_blocks(input));
@@ -1216,19 +1205,6 @@ fn last_block(input: &MacInput<'_>) -> Option<Block> {
         *out = *word;
     }
     block[SUFFIX_LEN - 4..SUFFIX_LEN].copy_from_slice(&header[BODY_CRC_AT..BODY_CRC_AT + 4]);
-    Some(block)
-}
-
-/// Returns the padded final inner block when the covered body is one 16-byte slice hashed behind the whole header.
-#[inline(always)]
-fn sixteen(input: &MacInput<'_>) -> Option<Block> {
-    let [body, rest] = input.body;
-    let body: &[u8; DATA_DIGEST_LEN] = body.try_into().ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let mut block = PAD_SIXTEEN;
-    block[..DATA_DIGEST_LEN].copy_from_slice(body);
     Some(block)
 }
 

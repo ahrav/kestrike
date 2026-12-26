@@ -1045,13 +1045,10 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
 /// varied offsets within the hash's 64-byte blocks.
 const SPLIT_STRIDE: usize = 1021;
 
-/// The golden PUT DATA first fragment, an 8192-byte body at index 0 of 3,
-/// carrying its tag under [`VECTOR_KEY`] toward the owner, computed outside the
-/// crate with a standard HMAC-SHA256 over the domain block, the header's first
-/// 176 bytes and the whole body.
+/// Fragment 0 of 3 carries an 8192-byte PUT DATA body. Its owner-bound reference tag uses [`VECTOR_KEY`].
 fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
     let mut bytes = golden("put data first").expect("the golden");
-    bytes[176..192].copy_from_slice(&hex16(b"32bcb9b76e5471eeede2a882655b180e"));
+    bytes[176..192].copy_from_slice(&hex16(b"e9f0ff37d516eb08da151903aa2868a9"));
     ("golden put data first", bytes)
 }
 
@@ -1075,7 +1072,15 @@ fn a_fixed_put_tag_covers_every_body_byte() {
         let splits = (0..=body.len()).step_by(SPLIT_STRIDE).chain([body.len()]);
         for split in splits {
             let (first, second) = body.split_at(split);
-            let input = mac_input_for(header, [first, second], ENDPOINT, direction)
+            let mut digest = [0; 16];
+            let input = primary
+                .mac_input(
+                    PeerId(0),
+                    header,
+                    [first, second],
+                    (ENDPOINT, direction),
+                    &mut digest,
+                )
                 .expect("the declared body");
             assert_eq!(
                 primary.tag(PeerId(0), &input),

@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, OtherVersion, Status,
-    VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
+    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -1606,7 +1606,8 @@ pub(super) fn seal_data(
     frames: &mut [[u8; HEADER_LEN]],
     (staged, slots): (&[Staged], &[SourceSlot<'_>]),
 ) -> usize {
-    seal_tagged(ring, endpoint, frames, |at| {
+    let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
+    seal_tagged(ring, endpoint, frames, &mut digests, |at| {
         staged[at]
             .2
             .and_then(|slot| slots.get(usize::from(slot)))
@@ -1619,7 +1620,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -1628,14 +1629,17 @@ pub(super) fn yields_a_frame(after: usize, vector: impl FnOnce() -> bool) -> boo
     after == 1 && !vector()
 }
 
+/// [`seal_tagged`] passes at most `GROUP` frames to each [`KeyRing::tags`] call.
+const GROUP: usize = 16;
+
 /// Tags each frame of `frames` over the body `body` returns for its index, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
 fn seal_tagged<'b>(
     ring: &KeyRing,
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
+    digests: &mut [[u8; DATA_DIGEST_LEN]],
     body: impl Fn(usize) -> Option<&'b [u8]>,
 ) -> usize {
-    const GROUP: usize = 16;
     let mut sealed = 0;
     while sealed < frames.len() {
         let mut end = frames.len().min(sealed + GROUP);
@@ -1644,18 +1648,25 @@ fn seal_tagged<'b>(
         }
         let mut tags = [[0; TAG_LEN]; GROUP];
         let mut taken = 0;
-        let input = |at: usize| {
-            mac_input_for(
-                &frames[at],
-                [body(at)?, &[]],
-                endpoint,
-                Direction::ClientToOwner,
-            )
+        let mut scratch = digests.iter_mut();
+        let mut input = |at: usize| {
+            let payload = [body(at)?, &[]];
+            match scratch.next() {
+                Some(digest) => ring.mac_input(
+                    OWNER,
+                    &frames[at],
+                    payload,
+                    (endpoint, Direction::ClientToOwner),
+                    digest,
+                ),
+                None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
+            }
         };
         if let Some(first) = input(sealed) {
             // `MacInput` has no empty value, so the first input fills the array before each slot takes its own.
             let mut inputs = [first; GROUP];
-            for at in sealed..end {
+            taken = 1;
+            for at in sealed + 1..end {
                 let Some(input) = input(at) else {
                     break;
                 };

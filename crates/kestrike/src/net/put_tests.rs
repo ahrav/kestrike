@@ -1214,13 +1214,16 @@ impl<'s, 'm> Scene<'s, 'm> {
         let mut encoded = [0u8; HEADER_LEN];
         encode(crc, header, [body, &[]], &mut encoded).unwrap();
         edit(&mut encoded);
-        let input = mac_input_for(
-            &encoded,
-            [body, &[]],
-            OWNER.endpoint,
-            Direction::ClientToOwner,
-        )
-        .unwrap();
+        let mut digest = [0; 16];
+        let input = self.rings[peer]
+            .mac_input(
+                PeerId(0),
+                &encoded,
+                [body, &[]],
+                (OWNER.endpoint, Direction::ClientToOwner),
+                &mut digest,
+            )
+            .unwrap();
         let tag = self.rings[peer].tag(PeerId(0), &input).unwrap();
         seal(&mut encoded, tag);
         let mut datagram = encoded.to_vec();

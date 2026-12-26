@@ -696,7 +696,7 @@ fn v4_mac_inputs_cover_whole_non_data_bodies_and_data_keeps_its_digest() {
         let parsed = parse(crc(), &bytes, false).unwrap();
         let direction = parsed.header().kind.direction();
         let encoded = bytes[..HEADER_LEN].try_into().unwrap();
-        if parsed.header().kind == Kind::Data {
+        if matches!(parsed.header().kind, Kind::Data | Kind::PutData) {
             assert!(parsed.mac_input(1, direction).is_none());
             assert!(mac_input_for(encoded, [parsed.raw_body(), &[]], 1, direction).is_none());
         } else {

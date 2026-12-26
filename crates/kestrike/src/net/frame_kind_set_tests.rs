@@ -18,8 +18,11 @@
 
 use super::datagram::HEADER_LEN;
 use super::frame::tests::{vector, vectors};
-use super::frame::{Direction, Field, FrameError, Kind, Status, canonical, checked, parse};
+use super::frame::{
+    Direction, Field, FrameError, Kind, Status, VERSION, canonical, checked, parse,
+};
 use super::frame_tests::{crc, reseal};
+use super::tag_input_tests::{ENDPOINT, PEER, ring};
 
 /// The header offset of the kind byte.
 const KIND_AT: usize = 10;
@@ -81,6 +84,46 @@ fn from_wire_names_a_kind_exactly_for_the_bytes_1_to_29() {
     assert!(
         wrong.is_empty(),
         "the kind set is not the bytes 1 to 29; (byte, kind byte named): {wrong:?}"
+    );
+}
+
+/// KINDS-BY-VERSION: the set of kinds and the direction of each kind change only under a new version number.
+#[test]
+fn the_kinds_of_the_version_and_their_directions_are_those_of_its_committed_vectors() {
+    let ring = ring();
+    let mut committed = std::collections::BTreeSet::new();
+    for (name, bytes) in vectors() {
+        assert_eq!(
+            u16::from_be_bytes([bytes[8], bytes[9]]),
+            VERSION,
+            "{name}: the version field"
+        );
+        let frame = parse(crc(), &bytes, false).expect("canonical");
+        let admitted: Vec<u8> = [Direction::ClientToOwner, Direction::OwnerToClient]
+            .into_iter()
+            .filter(|&direction| ring.authenticate(&frame, PEER, ENDPOINT, direction).is_ok())
+            .map(|direction| direction as u8)
+            .collect();
+        assert_eq!(admitted.len(), 1, "{name}: its tag admits one direction");
+        committed.insert((bytes[KIND_AT], admitted[0]));
+    }
+    let listed: Vec<(u8, u8)> = (0..=255u8)
+        .filter_map(|byte| Kind::from_wire(byte).map(|kind| (byte, kind.direction() as u8)))
+        .collect();
+    assert_eq!(
+        listed,
+        Vec::from_iter(committed),
+        "(kind byte, direction byte): `Kind` against the vectors of version {VERSION}"
+    );
+    let toward_owner: Vec<u8> = listed
+        .iter()
+        .filter(|&&(_, direction)| direction == Direction::ClientToOwner as u8)
+        .map(|&(kind, _)| kind)
+        .collect();
+    assert_eq!(
+        (VERSION, listed.len(), toward_owner),
+        (4, 29, vec![1, 3, 5, 8, 11, 12, 14, 16, 20, 21, 25, 27]),
+        "version 4: the kinds 1 to 29 and those a client sends"
     );
 }
 

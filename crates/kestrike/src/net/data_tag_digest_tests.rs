@@ -1,4 +1,4 @@
-//! A DATA frame's covered body is the 16-byte digest of its body, and a PUT DATA frame's covered body is its whole declared body. A changed body byte under the kept header and tag fails authentication.
+//! The MAC input covers the 16-byte session-keyed digest of a DATA frame's body. The receiver rejects any single-bit body change when the header and tag remain unchanged.
 //!
 //! Each test seals one frame as its sender does, with the tag `KeyRing::tag` gives the input of
 //! `KeyRing::mac_input`, and records two things. The first is the input itself: its domain block, its header
@@ -9,7 +9,6 @@
 //!
 //! - DATA, owner to client: the covered body is the 16-byte `KeyRing::data_digest` of the body under the
 //!   session the header's nonces name, and it is not the body.
-//! - PUT DATA, client to owner, the control with a body covered whole: the covered body is the body.
 
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -209,13 +208,12 @@ fn a_data_tag_covers_the_session_keyed_digest_of_its_body() {
     );
 }
 
-/// The control whose body is covered whole: a client-to-owner PUT DATA frame's MAC input covers the domain
-/// block, the header bytes `[0, 176)` and the whole declared body, the owner authenticates the frame, and
-/// the same datagram with any one body bit changed is refused `Tag`.
 #[test]
-fn a_put_data_tag_covers_its_whole_declared_body() {
+fn a_put_data_tag_covers_the_session_keyed_digest_of_its_body() {
     let (owner, client) = rings();
     let (header, body) = put_frame(Kind::PutData, &session_header(Kind::Get));
+    let key = super::tag_reference::data_key(&KEY, ENDPOINT, OWNER_NONCE, CLIENT_NONCE);
+    let digest = super::tag_reference::polyval(key, &body);
     let seen = sealed_and_received(&client, &owner, &header, &body, Direction::ClientToOwner);
     assert_eq!(
         seen.sent,
@@ -241,12 +239,12 @@ fn a_put_data_tag_covers_its_whole_declared_body() {
         "the canonical header bytes [0, 176), {seen:?}"
     );
     assert_eq!(
-        seen.covered, body,
-        "the covered body is the whole declared body, {seen:?}"
+        seen.covered, digest,
+        "a PUT DATA frame's covered body is the 16-byte digest of its body, {seen:?}"
     );
     assert_eq!(
         seen.admitted,
         [],
-        "a body changed under the kept header and tag is refused, {seen:?}"
+        "a PUT DATA body changed under the kept header and tag is refused, {seen:?}"
     );
 }

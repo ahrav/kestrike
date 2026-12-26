@@ -147,6 +147,28 @@ pub(super) fn sealed(
     datagram
 }
 
+/// For reverse-direction DATA and PUT DATA tests, `zero_digest_sealed` uses sixteen zero bytes as the body digest in `MacInput` and preserves `body` in the datagram.
+fn zero_digest_sealed(
+    ring: &KeyRing,
+    header: &Header,
+    body: &[u8],
+    direction: Direction,
+) -> Vec<u8> {
+    let mut out = [0u8; HEADER_LEN];
+    encode(crc(), header, [body, &[]], &mut out).unwrap();
+    let input = MacInput {
+        endpoint: ENDPOINT,
+        direction,
+        header: out.first_chunk().unwrap(),
+        body: [&[0; 16], &[]],
+    };
+    let tag = ring.tag(PeerId(0), &input).unwrap();
+    seal(&mut out, tag);
+    let mut datagram = out.to_vec();
+    datagram.extend_from_slice(body);
+    datagram
+}
+
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
 /// as `direction` sends it under `ring`'s key for `peer`.
 pub(super) fn bootstrap_datagram(
@@ -373,7 +395,7 @@ fn a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel() {
 }
 
 #[test]
-fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
+fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
     use crate::isa_witness::{Kernel, detected, runs};
     let (owner_ring, client_ring) = rings();
     let mut one = detected!(aarch64: "sha2", "sha3");
@@ -427,45 +449,51 @@ fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
         ends,
         "a DATA frame authenticated alone"
     );
-    let put = put_datagram(&client_ring, 16, 2, false);
-    assert_eq!(
-        put[176..192],
-        super::tag_reference::tag(&KEY, ENDPOINT, 1, &put[..176], &put[192..]),
-        "the PUT DATA frame carries the reference tag"
-    );
-    let put_input = mac_input_for(
-        put.first_chunk().unwrap(),
-        [&put[HEADER_LEN..], &[]],
-        ENDPOINT,
-        Direction::ClientToOwner,
-    )
-    .unwrap();
-    let tagging = || {
+    for len in [16, 8192] {
+        let put = put_datagram(&client_ring, len, 2, false);
         assert_eq!(
-            client_ring
-                .tag(PeerId(0), &put_input)
-                .as_ref()
-                .map(|tag| &tag[..]),
-            Some(&put[176..192])
+            put[176..192],
+            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[192..]),
+            "the PUT DATA frame of {len} bytes carries the reference tag"
         );
-    };
-    tagging();
-    assert_eq!(
-        counted(&tagging),
-        ends,
-        "a PUT DATA frame of 16 bytes tagged alone"
-    );
-    let put = parsed(&put);
-    let verifying =
-        || assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
-    verifying();
-    let hinted = hints();
-    assert_eq!(
-        counted(&verifying),
-        ends,
-        "a PUT DATA frame of 16 bytes authenticated alone"
-    );
-    assert_eq!(hints() - hinted, 1, "its one body line is hinted once");
+        let mut digest = [0; 16];
+        let put_input = client_ring
+            .mac_input(
+                PeerId(0),
+                put.first_chunk().unwrap(),
+                [&put[HEADER_LEN..], &[]],
+                (ENDPOINT, Direction::ClientToOwner),
+                &mut digest,
+            )
+            .unwrap();
+        let tagging = || {
+            assert_eq!(
+                client_ring
+                    .tag(PeerId(0), &put_input)
+                    .as_ref()
+                    .map(|tag| &tag[..]),
+                Some(&put[176..192])
+            );
+        };
+        tagging();
+        assert_eq!(
+            counted(&tagging),
+            ends,
+            "a PUT DATA digest of {len} bytes tagged alone"
+        );
+        let put = parsed(&put);
+        let verifying = || {
+            assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
+        };
+        verifying();
+        let hinted = hints();
+        assert_eq!(
+            counted(&verifying),
+            ends,
+            "a PUT DATA frame of {len} bytes authenticated alone"
+        );
+        assert_eq!(hints() - hinted, 0, "the digest read its body");
+    }
 }
 
 /// The ring caches first-block SHA-256 states per peer, direction, and kind parity. Tags must match full-input HMACs across cache reuse, same-parity eviction by CANCEL, and switches between directions, peers and endpoints.
@@ -2004,12 +2032,17 @@ fn tagging_authentication_and_admission_allocate_nothing() {
     let allocations = crate::instrument::allocations();
     for bytes in &datagrams {
         let frame = parse(crc(), bytes, false).unwrap();
-        let tag = client_ring
-            .tag(
+        let mut digest = [0; 16];
+        let input = client_ring
+            .mac_input(
                 PeerId(0),
-                &frame.mac_input(ENDPOINT, Direction::ClientToOwner).unwrap(),
+                bytes.first_chunk().unwrap(),
+                [frame.raw_body(), &[]],
+                (ENDPOINT, Direction::ClientToOwner),
+                &mut digest,
             )
             .unwrap();
+        let tag = client_ring.tag(PeerId(0), &input).unwrap();
         assert_eq!(tag, frame.header().tag);
         let frame = owner_ring
             .authenticate(&frame, PeerId(0), ENDPOINT, Direction::ClientToOwner)
@@ -2343,7 +2376,11 @@ fn each_put_kind_is_admitted_in_one_direction_only() {
             Direction::ClientToOwner => (client_ring, owner_ring),
             Direction::OwnerToClient => (owner_ring, client_ring),
         };
-        let bytes = sealed(sender, PeerId(0), header, body, direction);
+        let bytes = if header.kind == Kind::PutData && direction == Direction::OwnerToClient {
+            zero_digest_sealed(sender, header, body, direction)
+        } else {
+            sealed(sender, PeerId(0), header, body, direction)
+        };
         sessions.admit(&authenticate(receiver, &parsed(&bytes), PeerId(0), direction).unwrap())
     };
     let toward_owner = [
@@ -3960,7 +3997,11 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     for (at, kind) in kinds.into_iter().enumerate() {
         tagged(kind, 7, 1 + at as u64);
     }
-    assert_eq!(fresh() - before, kinds.len(), "one first block a kind");
+    assert_eq!(
+        fresh() - before,
+        kinds.len() + 1,
+        "one first block a kind, and one of the session's data key behind the first PUT DATA"
+    );
     // Two more uploads, their frames interleaved and in reverse kind order.
     for (at, kind) in kinds.into_iter().rev().enumerate() {
         tagged(kind, 8, 20 + at as u64);
@@ -3968,8 +4009,8 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     }
     assert_eq!(
         fresh() - before,
-        kinds.len(),
-        "every later frame found its kind's block memoized"
+        kinds.len() + 1,
+        "every later frame found its kind's block memoized and the data key kept"
     );
     let before = fresh();
     for (at, kind) in [Kind::PutError, Kind::Error, Kind::PutError]
@@ -4829,14 +4870,14 @@ pub(super) fn hand_tag(key: &[u8], input: &MacInput<'_>) -> [u8; 16] {
     hand_hmac(key, &mac_bytes(input))[..16].try_into().unwrap()
 }
 
-/// Four PUT DATA headers with bytes distinct by position, so equal bodies at two positions still give distinct MAC inputs.
+/// Position-specific READY headers keep MAC inputs distinct even when bodies match.
 fn positioned_headers() -> [[u8; 176]; 4] {
     std::array::from_fn(|position| {
         let mut header = [0u8; 176];
         for (at, byte) in header.iter_mut().enumerate() {
             *byte = (at as u8).wrapping_mul(37) ^ 0xC3 ^ (position as u8).wrapping_mul(0x4D);
         }
-        header[10] = Kind::PutData as u8;
+        header[10] = Kind::Ready as u8;
         header
     })
 }
@@ -5355,9 +5396,8 @@ fn a_refused_frame_sends_its_pair_or_group_through_single_verification() {
     );
 }
 
-/// Verification hints every line of each PUT DATA frame's body once, alone, in a pair and in a group: 128 lines for 8192 bytes and 1 for a single byte alone, 128 + 1 = 129 for that pair, and 128 + 1 + 1 + 64 = 194 for a group of 8192, 1, 64 and 4096 bytes. Groups of two over every ordered pair of honest and forged frames, and groups of four drawn from them, give each frame the result [`KeyRing::authenticate`] gives it, and each forged frame, its last body byte flipped after sealing, fails alone with `AuthError::Tag`.
 #[test]
-fn verification_hints_each_body_line_once_and_groups_match_single_results() {
+fn verification_hints_only_a_hashed_body_and_groups_match_single_results() {
     let (owner_ring, client_ring) = rings();
     let hints = || crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
     let lens = [8192u32, 1, 64, 4096];
@@ -5370,7 +5410,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         .map(|(sequence, len)| put_datagram(&client_ring, len, sequence, true))
         .collect();
     let frames: Vec<Frame<'_>> = honest.iter().map(|bytes| parsed(bytes)).collect();
-    for (frame, lines) in frames.iter().zip([128, 1]) {
+    for frame in &frames[..2] {
         let before = hints();
         assert!(
             owner_ring
@@ -5379,7 +5419,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         );
         assert_eq!(
             hints() - before,
-            lines,
+            0,
             "{} bytes alone",
             frame.header().body_len
         );
@@ -5392,7 +5432,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(ra.is_ok() && rb.is_ok());
-    assert_eq!(hints() - before, 129, "8192 and 1 bytes in a pair");
+    assert_eq!(hints() - before, 0, "8192 and 1 bytes in a pair");
     let before = hints();
     let results = owner_ring.authenticate_group(
         std::array::from_fn::<_, 4, _>(|at| (&frames[at], PeerId(0))),
@@ -5400,11 +5440,29 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(results.iter().all(Result::is_ok));
-    assert_eq!(
-        hints() - before,
-        194,
-        "8192, 1, 64 and 4096 bytes in a group"
+    assert_eq!(hints() - before, 0, "8192, 1, 64 and 4096 bytes in a group");
+    let hello = Bootstrap {
+        tenure: None,
+        peer: PeerId(0),
+        kind: Kind::Hello,
+        owner_nonce: [0; 16],
+        client_nonce: CLIENT_NONCE,
+        epoch: 0,
+        caps: CAPS,
+        sequence: 1,
+    };
+    let hello = bootstrap_datagram(&client_ring, PeerId(0), &hello, Direction::ClientToOwner);
+    let before = hints();
+    assert!(
+        authenticate(
+            &owner_ring,
+            &parsed(&hello),
+            PeerId(0),
+            Direction::ClientToOwner
+        )
+        .is_ok()
     );
+    assert_eq!(hints() - before, 1, "a HELLO's eight body bytes");
     let cases: Vec<Frame<'_>> = honest
         .iter()
         .chain(&forged)
@@ -5498,17 +5556,23 @@ fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
             &mut budget,
         )
         .unwrap();
-        if frame.header().kind == Kind::Data {
-            assert_eq!(
-                frame.header().tag,
-                super::tag_reference::data_tag(
-                    &KEY,
-                    ENDPOINT,
-                    frame.authenticated(),
-                    frame.raw_body()
-                ),
-                "{name}"
-            );
+        let digested = match frame.header().kind {
+            Kind::Data => Some(super::tag_reference::data_tag(
+                &KEY,
+                ENDPOINT,
+                frame.authenticated(),
+                frame.raw_body(),
+            )),
+            Kind::PutData => Some(super::tag_reference::put_data_tag(
+                &KEY,
+                ENDPOINT,
+                frame.authenticated(),
+                frame.raw_body(),
+            )),
+            _ => None,
+        };
+        if let Some(reference) = digested {
+            assert_eq!(frame.header().tag, reference, "{name}");
             assert!(
                 ring.authenticate(&frame, PeerId(0), ENDPOINT, direction)
                     .is_ok(),

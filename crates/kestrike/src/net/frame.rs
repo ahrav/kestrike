@@ -7,11 +7,11 @@
 //! - [`parse`] reads only the received bytes, at fixed offsets, with no alignment or layout assumption, and allocates nothing. It checks, in order: the receive's truncation flag and the 192-byte minimum; magic and header length; version, kind, flags and reserved fields; the datagram body length against the bytes received; every field constraint of the kind, with arithmetic widened to `u64` so no sum or product overflows; then the header crc over `[0, 176)` with its own field read as zero. It returns the first failure. A header that passes every check also passes on a branch-light path that tests the same constraints in one combined pass, and that path accepts only headers the ordered checks accept.
 //! - A parsed [`Frame`] leaves the body crc to [`Frame::check_body`], and callers check it only after the frame's tag verifies under [`KeyRing::authenticate`](super::KeyRing::authenticate), so they trust no unauthenticated body byte.
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
-//! - For DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
-//! - For any non-DATA kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
-//! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY, the six ownership kinds and PUT DATA use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
+//! - For DATA's or PUT DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
+//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
+//! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
-//! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte DATA layout, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
+//! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
 //! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
@@ -348,6 +348,17 @@ impl Status {
 pub enum Direction {
     ClientToOwner = 1,
     OwnerToClient = 2,
+}
+
+#[inline(always)]
+pub(super) fn digest_direction(kind: u8) -> Option<Direction> {
+    const DATA: u8 = Kind::Data as u8;
+    const PUT_DATA: u8 = Kind::PutData as u8;
+    match kind {
+        DATA => Some(Direction::OwnerToClient),
+        PUT_DATA => Some(Direction::ClientToOwner),
+        _ => None,
+    }
 }
 
 /// Every variable header field; [`encode`] writes the fixed fields and computes both crcs, and [`parse`] checks them.
@@ -1212,7 +1223,7 @@ impl<'b> Frame<'b> {
 
     /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
     pub fn mac_input(&self, endpoint: u32, direction: Direction) -> Option<MacInput<'b>> {
-        if self.kind == Kind::Data {
+        if digest_direction(self.kind as u8).is_some() {
             return None;
         }
         Some(MacInput {
@@ -1282,7 +1293,7 @@ impl<'b> MacInput<'b> {
     #[inline(always)]
     pub(super) fn suffix(&self) -> Suffix {
         let [first, second] = self.body;
-        if self.header[KIND_AT] == Kind::Data as u8 {
+        if digest_direction(self.header[KIND_AT]).is_some() {
             return match <&[u8; DATA_DIGEST_LEN]>::try_from(first) {
                 Ok(digest) if second.is_empty() => Suffix::Digest(*digest),
                 _ if self.body_len() == DATA_DIGEST_LEN => {
@@ -1608,7 +1619,7 @@ pub fn mac_input_for<'b>(
     endpoint: u32,
     direction: Direction,
 ) -> Option<MacInput<'b>> {
-    Kind::from_wire(encoded[KIND_AT]).filter(|&kind| kind != Kind::Data)?;
+    Kind::from_wire(encoded[KIND_AT]).filter(|&kind| digest_direction(kind as u8).is_none())?;
     let declared = usize::try_from(be32(encoded, DATAGRAM_AT)).ok()?;
     if be16(encoded, VERSION_AT) != VERSION || payload[0].len() + payload[1].len() != declared {
         return None;

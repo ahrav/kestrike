@@ -7,13 +7,13 @@ use super::frame::{Direction, Field, FrameError, Kind, MacInput, canonical, chec
 use super::frame_tests::{bitwise_crc32c, crc, goldens, reseal};
 use super::tag_reference;
 
-const ENDPOINT: u32 = 0x00E1_0001;
+pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 const PRINCIPAL: u32 = 0x0102_0304;
 const KEY_EPOCH: u32 = 9;
 const KEY: [u8; 32] = [0x11; 32];
-const PEER: PeerId = PeerId(0);
+pub(super) const PEER: PeerId = PeerId(0);
 
-fn ring() -> KeyRing {
+pub(super) fn ring() -> KeyRing {
     let entry = KeyEntry {
         principal: PRINCIPAL,
         key: &KEY,
@@ -207,11 +207,34 @@ const FIELDS: [(&str, std::ops::Range<usize>); 28] = [
 ];
 
 fn covered(bytes: &[u8]) -> Vec<u8> {
-    if bytes[10] == Kind::Data as u8 {
+    if digested(bytes) {
         tag_reference::polyval([0x5A; 16], &bytes[HEADER_LEN..]).to_vec()
     } else {
         bytes[HEADER_LEN..].to_vec()
     }
+}
+
+/// DATA and PUT DATA tags use the POLYVAL digest of the frame body.
+fn digested(bytes: &[u8]) -> bool {
+    [Kind::Data as u8, Kind::PutData as u8].contains(&bytes[10])
+}
+
+fn digested_frames() -> Vec<(String, Kind, Vec<u8>)> {
+    let found: Vec<_> = frames()
+        .into_iter()
+        .filter(|(_, bytes)| digested(bytes))
+        .map(|(name, bytes)| {
+            (
+                name,
+                Kind::from_wire(bytes[10]).expect("a listed kind"),
+                bytes,
+            )
+        })
+        .collect();
+    let of = |kind| found.iter().filter(|row| row.1 == kind).count();
+    assert!(of(Kind::Data) >= 5, "two vectors and three goldens");
+    assert!(of(Kind::PutData) >= 4, "a vector and three goldens");
+    found
 }
 
 fn outside(bytes: &[u8]) -> Vec<&'static str> {
@@ -251,7 +274,7 @@ fn the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields
     let mut kinds = [[0usize; 3]; 30];
     for (name, bytes) in frames() {
         let kind = Kind::from_wire(bytes[10]).expect("a listed kind");
-        let (layout, want): (usize, &[&str]) = if kind == Kind::Data {
+        let (layout, want): (usize, &[&str]) = if digested(&bytes) {
             (
                 1,
                 &[
@@ -273,10 +296,10 @@ fn the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields
     }
     let of =
         |layout: usize| -> Vec<usize> { (1..30).filter(|&kind| kinds[kind][layout] > 0).collect() };
-    assert_eq!(of(1), [7], "the digest layout is DATA's");
+    assert_eq!(of(1), [7, 16], "the digest layout is DATA's and PUT DATA's");
     assert_eq!(
         of(2),
-        [1, 2, 3, 4, 16, 21, 22, 23, 24, 25, 26],
+        [1, 2, 3, 4, 21, 22, 23, 24, 25, 26],
         "the kinds whose body is hashed behind the whole header"
     );
     assert_eq!(
@@ -330,12 +353,7 @@ fn a_planted_header_crc_is_refused_on_both_roads_at_every_other_value() {
 
 #[test]
 fn a_planted_fixed_field_of_data_is_refused_on_both_roads_under_a_recomputed_header_crc() {
-    let data: Vec<_> = frames()
-        .into_iter()
-        .filter(|(_, bytes)| bytes[10] == Kind::Data as u8)
-        .collect();
-    assert!(data.len() >= 5, "two vectors and three goldens");
-    for (name, bytes) in &data {
+    for (name, kind, bytes) in &digested_frames() {
         let received = bytes.len() - HEADER_LEN;
         for at in 112..128 {
             for value in (0..=255u8).filter(|&value| value != bytes[at]) {
@@ -347,10 +365,10 @@ fn a_planted_fixed_field_of_data_is_refused_on_both_roads_under_a_recomputed_hea
                         declared: be32(&changed, 112),
                         received,
                     },
-                    116..120 => field(Kind::Data, Field::Grant),
-                    120..122 => field(Kind::Data, Field::Status),
+                    116..120 => field(*kind, Field::Grant),
+                    120..122 => field(*kind, Field::Status),
                     122..124 => FrameError::Reserved,
-                    _ => field(Kind::Data, Field::Remaining),
+                    _ => field(*kind, Field::Remaining),
                 };
                 refused(&changed, want, &format!("{name} byte {at} holding {value}"));
             }
@@ -360,13 +378,9 @@ fn a_planted_fixed_field_of_data_is_refused_on_both_roads_under_a_recomputed_hea
 
 #[test]
 fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_length() {
-    let data: Vec<_> = frames()
-        .into_iter()
-        .filter(|(_, bytes)| bytes[10] == Kind::Data as u8)
-        .collect();
     let fragment = super::geometry::FRAGMENT_LEN as usize;
     let mut lengths = std::collections::BTreeSet::new();
-    for (name, bytes) in &data {
+    for (name, kind, bytes) in &digested_frames() {
         let held = bytes.len() - HEADER_LEN;
         let total = u64::from_be_bytes(bytes[80..88].try_into().expect("the total"));
         let offset = u64::from_be_bytes(bytes[104..112].try_into().expect("the offset"));
@@ -375,7 +389,7 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
             (total - offset).min(fragment as u64),
             "{name}: the lesser of the fragment length and the total less the offset"
         );
-        lengths.insert(held);
+        lengths.insert((*kind as u8, held));
         let far = [
             2 * fragment,
             65_535,
@@ -388,7 +402,7 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
             changed[112..116].copy_from_slice(&(declared as u32).to_be_bytes());
             changed.resize(HEADER_LEN + declared, 0xB7);
             reseal(&mut changed);
-            let want = field(Kind::Data, Field::DatagramLen);
+            let want = field(*kind, Field::DatagramLen);
             refused(
                 &changed,
                 want,
@@ -409,10 +423,15 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
             );
         }
     }
-    assert!(
-        lengths.contains(&fragment) && lengths.iter().any(|&len| len < fragment),
-        "a whole fragment and a last one: {lengths:?}"
-    );
+    for kind in [Kind::Data as u8, Kind::PutData as u8] {
+        assert!(
+            lengths.contains(&(kind, fragment))
+                && lengths
+                    .iter()
+                    .any(|&(of, len)| of == kind && len < fragment),
+            "kind {kind}: a whole fragment and a last one: {lengths:?}"
+        );
+    }
 }
 
 #[test]
@@ -456,7 +475,7 @@ fn the_data_keys_input_differs_from_every_version_4_frames_in_the_version_field(
         );
         assert_eq!(
             input.len() == 180,
-            bytes.len() == HEADER_LEN || bytes[10] == Kind::Data as u8,
+            bytes.len() == HEADER_LEN || digested(&bytes),
             "{name}: the input's length"
         );
     }
@@ -587,64 +606,84 @@ fn the_committed_tags_hold_on_the_lone_paired_grouped_portable_and_wide_paths() 
 #[test]
 fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragment_rule() {
     let ring = ring();
-    let toward = (ENDPOINT, Direction::OwnerToClient);
-    let sealed = |bytes: &mut Vec<u8>| {
-        reseal(bytes);
-        let header: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("a header");
-        let mut digest = [0; 16];
-        let input = ring
-            .mac_input(
-                PEER,
-                &header,
-                [&bytes[HEADER_LEN..], &[]],
-                toward,
-                &mut digest,
-            )
-            .expect("a sender's input");
-        let tag = ring.tag(PEER, &input).expect("the ring's peer");
-        bytes[176..192].copy_from_slice(&tag);
-        (digest, tag)
-    };
-    let authentic = |bytes: &[u8]| {
-        let frame = parse(crc(), bytes, false).expect("canonical");
-        ring.authenticate(&frame, PEER, ENDPOINT, Direction::OwnerToClient)
-            .map(|_| ())
-    };
-    let (_, mut sent) = (frames().into_iter())
-        .find(|(name, _)| name == "v4-data-final")
-        .expect("the last fragment's vector");
-    let held = sent.len() - HEADER_LEN;
-    assert!(held % 16 > 3, "the cut stays inside the body's last block");
-    sent[HEADER_LEN + held - 3..].fill(0);
-    let body_crc = bitwise_crc32c(&sent[HEADER_LEN..]);
-    sent[164..168].copy_from_slice(&body_crc.to_be_bytes());
-    let (digest, tag) = sealed(&mut sent);
-    assert_eq!(authentic(&sent), Ok(()));
-    let whole = parse(crc(), &sent, false).expect("canonical");
-    assert!(
-        whole.check_body(crc()).is_ok(),
-        "the whole body passes its crc"
-    );
+    for (vector, kind, direction) in [
+        ("v4-data-final", Kind::Data, Direction::OwnerToClient),
+        ("v4-put-data", Kind::PutData, Direction::ClientToOwner),
+    ] {
+        let sealed = |bytes: &mut Vec<u8>| {
+            reseal(bytes);
+            let header: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("a header");
+            let mut digest = [0; 16];
+            let input = ring
+                .mac_input(
+                    PEER,
+                    &header,
+                    [&bytes[HEADER_LEN..], &[]],
+                    (ENDPOINT, direction),
+                    &mut digest,
+                )
+                .expect("a sender's input");
+            let tag = ring.tag(PEER, &input).expect("the ring's peer");
+            bytes[176..192].copy_from_slice(&tag);
+            (digest, tag)
+        };
+        let authentic = |bytes: &[u8]| {
+            let frame = parse(crc(), bytes, false).expect("canonical");
+            ring.authenticate(&frame, PEER, ENDPOINT, direction)
+                .map(|_| ())
+        };
+        let (_, mut sent) = (frames().into_iter())
+            .find(|(name, _)| name == vector)
+            .expect("the last fragment's vector");
+        assert_eq!(sent[10], kind as u8, "{vector}");
+        let held = sent.len() - HEADER_LEN;
+        assert!(
+            (4..15).contains(&(held % 16)),
+            "{vector}: one byte less and one more stay inside the body's last block"
+        );
+        sent[HEADER_LEN + held - 3..].fill(0);
+        let body_crc = bitwise_crc32c(&sent[HEADER_LEN..]);
+        sent[164..168].copy_from_slice(&body_crc.to_be_bytes());
+        let (digest, tag) = sealed(&mut sent);
+        assert_eq!(authentic(&sent), Ok(()), "{vector}");
+        let whole = parse(crc(), &sent, false).expect("canonical");
+        assert!(
+            whole.check_body(crc()).is_ok(),
+            "{vector}: the whole body passes its crc"
+        );
 
-    let mut cut = sent[..sent.len() - 1].to_vec();
-    cut[112..116].copy_from_slice(&(held as u32 - 1).to_be_bytes());
-    assert_eq!(
-        sealed(&mut cut),
-        (digest, tag),
-        "the digest and the tag read the cut body as the whole one"
-    );
-    refused(&cut, field(Kind::Data, Field::DatagramLen), "the cut body");
+        for grown in [false, true] {
+            let what = if grown { "grown by a zero" } else { "cut" };
+            let mut changed = sent.clone();
+            changed.resize(sent.len() + 1 - 2 * usize::from(!grown), 0);
+            let len = (changed.len() - HEADER_LEN) as u32;
+            changed[112..116].copy_from_slice(&len.to_be_bytes());
+            assert_eq!(
+                sealed(&mut changed),
+                (digest, tag),
+                "{vector}: the digest and the tag read the body {what} as the whole one"
+            );
+            refused(
+                &changed,
+                field(kind, Field::DatagramLen),
+                &format!("{vector}: the body {what}"),
+            );
 
-    let total = u64::from_be_bytes(cut[80..88].try_into().expect("the total")) - 1;
-    cut[80..88].copy_from_slice(&total.to_be_bytes());
-    let body = be32(&cut, 92) - 1;
-    cut[92..96].copy_from_slice(&body.to_be_bytes());
-    reseal(&mut cut);
-    assert_eq!(
-        authentic(&cut),
-        Err(super::auth::AuthError::Tag),
-        "a total that admits the cut body changes the tag's input"
-    );
+            let step = |value: u64| if grown { value + 1 } else { value - 1 };
+            let total = step(u64::from_be_bytes(
+                changed[80..88].try_into().expect("the total"),
+            ));
+            changed[80..88].copy_from_slice(&total.to_be_bytes());
+            let body = step(u64::from(be32(&changed, 92))) as u32;
+            changed[92..96].copy_from_slice(&body.to_be_bytes());
+            reseal(&mut changed);
+            assert_eq!(
+                authentic(&changed),
+                Err(super::auth::AuthError::Tag),
+                "{vector}: a total that admits the body {what} changes the tag's input"
+            );
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
