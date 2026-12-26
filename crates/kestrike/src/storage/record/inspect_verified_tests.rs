@@ -101,9 +101,9 @@ fn read(image: &[u8], start: usize, end: usize) -> ((u64, u64, u64, bool, bool),
     let report = result.expect("premise: a scan of a readable image returns its report");
     (
         (
-            report.units,
-            report.candidates,
-            report.valid,
+            report.units(),
+            report.candidates(),
+            report.valid(),
             report.verified(),
             report.whole(),
         ),
@@ -233,7 +233,7 @@ fn a_failed_read_returns_the_error_and_no_report() {
     assert_eq!(
         (
             result
-                .map(|report| (report.candidates, report.valid, report.whole()))
+                .map(|report| (report.candidates(), report.valid(), report.whole()))
                 .map_err(|error| error.kind()),
             findings
         ),

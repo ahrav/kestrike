@@ -164,6 +164,21 @@ pub struct Report {
 }
 
 impl Report {
+    /// Unit-aligned offsets the scan examined.
+    pub fn units(&self) -> u64 {
+        self.units
+    }
+
+    /// Candidates the scan passed to its sink.
+    pub fn candidates(&self) -> u64 {
+        self.candidates
+    }
+
+    /// Candidates whose verdict is [`Verdict::Valid`].
+    pub fn valid(&self) -> u64 {
+        self.valid
+    }
+
     /// Whether every candidate verified.
     pub fn verified(&self) -> bool {
         self.valid == self.candidates
