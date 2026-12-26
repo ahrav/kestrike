@@ -74,8 +74,8 @@ with the source and the registry directories mapped to fixed names, so the execu
 The commands fix the flags, the linker, the target directory and Cargo's home against the shell. Cargo
 still reads each `.cargo/config.toml` in `<dir>` and in every directory above it, the home directory's
 among them where `<dir>` stands under it, and each `CARGO_` variable of the shell. One that sets a member
-of the release profile, or that takes crates.io by another protocol or from a replacement registry, gives
-another digest: the executable holds the name of the registry's directory,
+of the release profile gives another digest, and so does one that changes the name Cargo gives the
+registry's directory, as another protocol for crates.io does: the executable holds that name,
 `index.crates.io-1949cf8c6b5b557f`, in 60 paths. Measured on one more host of the kind named below: six
 builds in six directories gave the digest below, one of them inside a checkout of this repository, one on
 another file system and one with rustup's home at another path; a build with `debug = true` under
@@ -255,14 +255,15 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
    where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its last
    `maxclockerror` line reads `maxclockerror 50`.
    Read chronyd's sources at this step too: each one that chronyd can select has `maxpoll` 6 or less
-   ("The units"), and `RB-activation` step 12 reads a host with another one blocked. `chronyd -p` prints
-   a `server`, `pool` or `peer` line of a configuration file and no line of a file that a `sourcedir`
-   line takes, so read beside it the `.sources` files of each directory its `sourcedir` lines name. A
-   line with no `maxpoll` has chronyd's default, 10. Amazon Linux 2023 lays its sources that way, under
-   `/run/chrony.d` at each boot: `server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4` and
-   `pool time.aws.com iburst`, whose sources poll up to 10. On such a host the deployment gives the
-   pool's line a `maxpoll` of 6 or less, or takes the pool out of chronyd's sources, by the host's own
-   way of setting them. This directory holds no file and no command for that change.
+   ("The units"), and `RB-activation` step 12 reads a host with another one blocked. `chronyd -p` of
+   chrony 4.3 prints a `server`, `pool` or `peer` line of a configuration file and no line of a file that
+   a `sourcedir` line takes, so read beside it the `.sources` files of each directory its `sourcedir`
+   lines name. A line with no `maxpoll` has chronyd's default, 10. Amazon Linux 2023 lays its sources
+   that way, under `/run/chrony.d` at each boot:
+   `server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4` and `pool time.aws.com iburst`, whose
+   sources stood at poll 9 on one such host 45 minutes behind its boot. On such a host the deployment
+   gives the pool's line a `maxpoll` of 6 or less, or takes the pool out of chronyd's sources, by the
+   host's own way of setting them. This directory holds no file and no command for that change.
 6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
