@@ -963,7 +963,7 @@ fn one_reservation_of_an_entry_past_the_count_passes_the_bytes() {
 #[should_panic(expected = "one entry past the count passes the bytes")]
 fn negative_control_entries_added_one_at_a_time_fill_the_table_one_past_the_count() {
     one_entry_past_the_count_passes_the_bytes(|coverage, entries| {
-        let mut rng = SplitMix64::new(0x6097);
+        let mut rng = SplitMix64::new(0x5eed);
         for _ in 0..entries {
             coverage.insert((key_among(&mut rng, NonZeroU16::MAX, 0), interval(1, 1)));
         }
