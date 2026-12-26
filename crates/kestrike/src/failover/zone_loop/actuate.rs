@@ -249,7 +249,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
-    listed_layout, next_generation, peers, pending, unissuable,
+    listed_layout, next_generation, outgrown, peers, pending, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fresh, NO_ENTRY, relisted_steps, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
@@ -905,7 +905,8 @@ impl Tick<'_> {
     /// shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
-        let yields = held.is_some_and(|held| drained(self.view, held, host));
+        let yields = held
+            .is_some_and(|held| drained(self.view, held, host) || outgrown(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && self.silent.contains(&shard);
         lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))

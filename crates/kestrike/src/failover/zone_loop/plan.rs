@@ -865,6 +865,17 @@ pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bo
     retiring(view, host) && (volume.live(host).is_none() || unended())
 }
 
+fn borrows(records: &ShardRecords, host: Host) -> bool {
+    attacher(records) == Some(host) && records.active.live(host).is_none()
+}
+
+pub(super) fn outgrown(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    let found = view.hosts.iter().find(|view| view.entry.host == host);
+    let report = found.and_then(|view| view.report.as_ref());
+    let full = report.is_some_and(|report| !room(report.host.headroom.attachments, 0));
+    full && borrows(records, host)
+}
+
 /// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
 /// `bound` is the count the caller expects `items` to stay within; past it the list grows as any list does. A list
 /// collected from a filter starts at four entries and doubles: a reallocation at the fifth, ninth and seventeenth
@@ -1347,6 +1358,7 @@ impl<'a> Zone<'a> {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
+            || outgrown(self.view, records, host)
             || self.silent(records) == Some(host)
     }
 
@@ -1766,6 +1778,13 @@ impl<'a> Zone<'a> {
             .or(named)
     }
 
+    fn keeps_room(&self, records: &ShardRecords, host: Host) -> bool {
+        let open = |view: &&HostView| {
+            self.headroom(view, &records.record, Attach::Open, &Tally::default())
+        };
+        !borrows(records, host) || self.hosts.get(&host).is_some_and(open)
+    }
+
     fn enroll(
         &self,
         records: &'a ShardRecords,
@@ -1850,6 +1869,8 @@ impl<'a> Zone<'a> {
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
             } else if self.unlisted(records, host) {
                 (EnrollPhase::Reserved, None, None)
+            } else if !self.keeps_room(records, host) {
+                (EnrollPhase::Reserved, Some(Blocker::Headroom), None)
             } else {
                 let step = Step::RecordAttach {
                     shard,
@@ -2164,6 +2185,7 @@ impl<'a> Zone<'a> {
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && self.attaches(&freed, slot.host) == Attach::Open
+                    && self.keeps_room(records, slot.host)
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
@@ -2951,7 +2973,9 @@ pub(crate) fn attempt_serves(records: &ShardRecords) -> bool {
     let latest = |host| records.active.latest_entry(host);
     let standby = records.record.standby.and_then(latest);
     let ended = standby.is_some_and(|(_, entry)| entry.kind == EventKind::Ended);
-    ended && pending(records).is_some() && !resumes(records)
+    let receipt = pending(records).filter(|receipt| !receipt.held);
+    let detaches = receipt.is_some_and(|receipt| receipt.attempt > 1 || flip_awaits(records));
+    ended && detaches && !resumes(records)
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

@@ -7830,6 +7830,43 @@ fn a_shard_s_own_reservation_of_an_unattached_host_leaves_its_replacement_the_ho
     }
 }
 
+#[test]
+fn a_recovered_shard_s_census_host_that_holds_its_replacement_attaches_only_with_a_slot_of_its_own()
+{
+    let report = |number: u64, held: u64| {
+        report_of(host(number), Gauge::known(held, 64), Gauge::known(0, 2))
+    };
+    for (held, recorded, reserved, waits) in [
+        (62, Some(12), vec![], None),
+        (64, None, vec![(1, 16)], None),
+        (62, None, vec![], Some(Blocker::Headroom)),
+    ] {
+        let owes = waits.is_some();
+        let mut scene = Scene::standby_needs(1);
+        created_receipt(&mut scene.shards[0]);
+        let own = &mut scene.shards[0];
+        own.judgement.health = Some(Health::Available);
+        let made = own.receipt.as_ref().unwrap().phase.volume().unwrap();
+        let mut replacement = volume_record();
+        replacement.volume = made;
+        replacement.events.clear();
+        replacement.push(EventKind::Attach, host(12), ERA).unwrap();
+        own.replacement = Some(replacement);
+        scene.reports.insert(12, report(12, held));
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        let debts = debts_on(12, 2 * u32::from(owes));
+        let plan = plan_owing(&scene, &bounds_with(|_| {}), &debts);
+        let attaches = plan.steps.iter().find_map(|step| match *step {
+            Step::RecordAttach { host, .. } => Some(host.get()),
+            _ => None,
+        });
+        let case = format!("{held} attached, {owes}: {:?}", plan.steps);
+        assert_eq!(attaches, recorded, "{case}");
+        assert_eq!(reserves(&plan), reserved, "{case}");
+        assert_eq!(plan.shards[0].blocker, waits, "{case}");
+    }
+}
+
 /// HOST-LOSS-KEEPS-VOLUME: a lost active volume whose owner raised a retirement request reads the
 /// request and plans no replacement step; the same loss without the request plans one.
 #[test]

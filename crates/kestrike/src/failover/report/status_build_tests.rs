@@ -1370,26 +1370,57 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
 
 #[test]
 fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
+    use crate::failover::loss::Phase;
+    use crate::failover::records::VolumeId;
     let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
     let hosts = [live(12), live(13), live(15)];
-    let needs = |change: fn(&mut ShardRecords)| {
+    let made = || VolumeId::new("vol-0c").unwrap();
+    let needs = |change: &dyn Fn(&mut ShardRecords)| {
         let active = VolumeRecord {
             volume: record().active,
             ..v3()
         };
         let mut held = records(1, active, vec![]);
         (held.record.owner, held.record.standby) = (host(12), Some(host(13)));
-        held.receipt = Some(crate::failover::loss::tests::receipt());
+        held.record.spare = Some((made(), host(12)));
+        held.receipt = Some(Receipt {
+            phase: Phase::Created(made()),
+            ..crate::failover::loss::tests::receipt()
+        });
         held.judgement.health = Some(Health::Lost);
         change(&mut held);
         let shards = [(row(1, ShardState::Protected, None), Some(held))];
         build(&hosts, &shards, &mut Memory::default(), &wide(), 5).needs
     };
-    assert_eq!(needs(|_| {}), [0, 0], "the attempt's flip serves the need");
-    let ended = needs(|held| held.receipt = None);
+    let phase = |held: &mut ShardRecords, phase, attempt| {
+        held.record.spare = None;
+        let receipt = held.receipt.as_mut().unwrap();
+        (receipt.phase, receipt.attempt) = (phase, attempt);
+    };
+    assert_eq!(needs(&|_| {}), [0, 0], "the attempt's flip serves the need");
+    let next = needs(&|held| phase(held, Phase::Open, 2));
+    assert_eq!(next, [0, 0], "the attempt behind one that detached");
+    for first in [Phase::Open, Phase::Issued] {
+        let counted = needs(&|held| phase(held, first, 1));
+        assert_eq!(counted, [1, 0], "no attempt has detached: {first:?}");
+    }
+    let held = needs(&|held| held.receipt.as_mut().unwrap().held = true);
+    assert_eq!(held, [1, 0], "a held attempt flips nothing");
+    let ended = needs(&|held| held.receipt = None);
     assert_eq!(ended, [1, 0], "no attempt runs");
-    let healthy = needs(|held| held.judgement.health = Some(Health::Available));
+    let healthy = needs(&|held| {
+        phase(held, Phase::Open, 2);
+        held.judgement.health = Some(Health::Available);
+    });
     assert_eq!(healthy, [1, 0], "the shard enrolls beside the receipt");
+    let live = needs(&|held| {
+        let owner = held.record.owner;
+        let mut events = held.active.events.iter_mut();
+        let entry = events.find(|event| event.host == owner).unwrap();
+        entry.kind = EventKind::Ended;
+        held.record.standby = Some(host(16));
+    });
+    assert_eq!(live, [0, 1], "a need that no ended standby left");
 }
 
 /// A replacement receipt counts under its phase, open, issued or created, and as held while an operator hold stands,
