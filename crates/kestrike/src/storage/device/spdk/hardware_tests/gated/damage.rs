@@ -13,9 +13,9 @@
 //!   lock and with no unit of the cycle active. Each unit that an owner wrote passed the product's reader ahead of
 //!   the first write. A refusal ahead of that write leaves the volume and the state directory's records as they
 //!   stood.
-//! - PRODUCT-NAMES: the keys that a record of damage at rest names are the product's own reading: a journal block's are those of
-//!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
-//!   write and lacks behind it.
+//! - PRODUCT-NAMES: the keys that a record of damage at rest names are the product's own reading: a journal block's
+//!   are those of the records with a part in it, and a checkpoint unit's are the entries that the slot reader held
+//!   ahead of the write and lacks behind it.
 //! - ACCOUNT-AHEAD-OF-OPEN: the tenure of a start that was given a kind of damage writes its account ahead of the
 //!   start's open record, accepted or refused, and serves no turn ahead of it. A start that is refused ahead of its
 //!   tenure, at its binding for one, writes none.
