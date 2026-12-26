@@ -1074,9 +1074,10 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * is the one outcome that shows the owner applied the invalidate, and an
  * acknowledged interval stays fenced behind a restart of the owner and
  * behind a takeover. A fenced interval stays fenced for good, so a caller
- * invalidates the versions it has finished putting. An interval whose
- * `high` is UINT64_MAX fences every version from its `low` up: with a
- * `low` of 0 or 1 it ends the caching of the key for good.
+ * invalidates no version above the one that a change of the object
+ * replaces. An interval whose `high` is UINT64_MAX fences every version
+ * from its `low` up: with a `low` of 0 or 1 it ends the caching of the key
+ * for good.
  */
 int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 			    uint64_t low, uint64_t high, uint64_t intended_us,
@@ -1173,15 +1174,17 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  *
  * The client reads silence of the owner from a get whose first frame was
  * sent and that its own wait ends, at its deadline or at the end of its
- * fetch ladder, and from a put that ends KESTRIKE_OUTCOME_UNKNOWN, each
- * with zero datagrams of the owner accepted since its admission. That
- * silence is what opens a session again behind a restart of the owner in
- * place. A get that a cancel ends ahead of its wait is left out of that
- * reading, also where a frame of it was sent. A program that cancels every
- * get ahead of its wait can therefore stay on the session of the owner
- * that left, for as long as it cancels so: its later gets draw no answer
- * and its invalidates end KESTRIKE_OUTCOME_EXPIRED. A caller gives each
- * get the deadline it is willing to wait and lets the get end there.
+ * fetch ladder, and from a put that a send call was offered a frame of and
+ * that no reply of the owner settled, which ends KESTRIKE_OUTCOME_UNKNOWN
+ * or, at its deadline, KESTRIKE_OUTCOME_EXPIRED, each with zero datagrams
+ * of the owner accepted since its admission. That silence is what opens a
+ * session again behind a restart of the owner in place. A get that a
+ * cancel ends ahead of its wait is left out of that reading, also where a
+ * frame of it was sent. A program that cancels every get ahead of its wait
+ * can therefore stay on the session of the owner that left, for as long as
+ * it cancels so: its later gets draw no answer and its invalidates end
+ * KESTRIKE_OUTCOME_EXPIRED. A caller gives each get the deadline it is
+ * willing to wait and lets the get end there.
  */
 int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);

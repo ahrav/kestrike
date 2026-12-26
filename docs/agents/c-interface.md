@@ -10,7 +10,7 @@ Five rules of the cache shape a service's code from its first save. The header s
 2. **A put's `version` is the source's own number for the bytes, from 1.** The owner compares it with no stored object: a put at a lower version replaces a higher one and ends `KESTRIKE_OUTCOME_PUBLISHED` ([Versions](hosted-client.md#versions)).
 3. **Give each get the deadline you will wait, and let the get end there.** A client whose every get is cancelled ahead of its wait can stay on the session of an owner that restarted ([the cancel](#the-completion-its-bytes-and-its-release)).
 4. **Form the key as a digest.** Its first eight bytes choose the coverage page that holds its purges, a page that fills refuses every put of its keys for good, and a purged key stays in the store ([What a shard's coverage holds](hosted-client.md#what-a-shards-coverage-holds)).
-5. **A purge is kept for good.** A program invalidates only versions it will never put again, and never through `UINT64_MAX` ([Versions](hosted-client.md#versions)).
+5. **A purge is kept for good.** The owner refuses every later put at a purged version. A save purges through the version it replaces and no further, and never through `UINT64_MAX` ([Versions](hosted-client.md#versions)).
 
 ## What the C interface is
 
