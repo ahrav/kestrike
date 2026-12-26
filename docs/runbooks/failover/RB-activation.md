@@ -162,7 +162,7 @@ take the store for a first run, and a `reset` that ends with status 1 can leave 
 For a second name of the watermark's file the line asks for the removal of the watermark's other names,
 which `find -samefile` lists on its mount. Of those names `reset` reads the ones in the store directory and
 among the local records alone: their removal is what its refusal waits on, and a name elsewhere on the
-mount is no ground of that refusal and may stay. `reset` also
+mount is no ground of that refusal and may stay. A `reset` line that reads `cannot be held to` the store directory's, the state directory's or the directory's `mount, and nothing is removed` names the watermark's file or an entry that `reset` did not hold to the mount of its directory, as a file mounted at the entry's name is and as an entry is whose mount could not be read, and that line asks for no removal: remove, move and unmount nothing, start no owner and no further run over the store, and escalate to `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name. `reset` also
 compares each entry it is about to remove, in the store directory and among the local records, with the
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at

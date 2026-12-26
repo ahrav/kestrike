@@ -4329,7 +4329,7 @@ fn a_reset_refuses_an_entry_whose_mount_comparison_fails_and_removes_nothing() {
     let unread = |name: &str| {
         format!(
             "the mount of the file {name} or of its directory could not be read: Too many open files (os error \
-             24)"
+             24); {UNPLACED}"
         )
     };
     for (case, stored) in [
@@ -6193,6 +6193,49 @@ fn a_reset_refuses_a_plan_where_the_watermark_s_staging_name_resolves_to_no_entr
     assert_eq!(names(&store), [""; 0]);
     drop(lock);
     remove(&state);
+}
+
+#[test]
+fn a_reset_s_look_resolves_the_staging_name_behind_a_second_link_of_a_watermark_of_an_unread_version()
+ {
+    let (state, mut lock) = shardless("reset-unread-linked-alias");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let watermark = store.join("watermark");
+    let planted = under_version(&fs::read(&watermark).unwrap(), 4);
+    fs::write(&watermark, &planted).unwrap();
+    fs::hard_link(&watermark, state.join("second-name")).unwrap();
+    let alias = "watermar\u{212a}.tmp";
+    staged(&store.join(alias), b"a cut watermark");
+    let stood = [contents(&store), contents(&state)];
+    let (listed, exact) = (store.join(alias), store.join("watermark.tmp"));
+    let mut looks = 0;
+    let observe = move |step| {
+        looks += usize::from(step == RecordStep::Probe);
+        if step == RecordStep::Probe && looks == 3 {
+            fs::hard_link(&listed, &exact).unwrap();
+        }
+    };
+    let (ended, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    let removals = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .count();
+    fs::remove_file(store.join("watermark.tmp")).unwrap();
+    let stands = [contents(&store), contents(&state)] == stood;
+    drop(lock);
+    remove(&state);
+    let line = "soak store: watermark: format version 4, this build reads versions 2 and 3; with no shard \
+                record the staging entry \"watermark.tmp\" of the watermark is for a build that reads that \
+                version to judge; a reset that stopped behind its removal would leave a store the next open \
+                takes for a first run beside the volume's local records, so nothing is removed: keep both \
+                files in place, start no owner over the store, and run the reset of a lab build that reads \
+                that version";
+    assert_eq!(
+        (ended, removals, stands),
+        (Err(line.to_owned()), 0, true),
+        "(the reset's end, the removals it reached with the staging name linked at the reset's third look, \
+         every entry of the store and the state directory holds its bytes)"
+    );
 }
 
 /// A record of the store is staged under one exact name, which the directory resolves, and the store's sweep

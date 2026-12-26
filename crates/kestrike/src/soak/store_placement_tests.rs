@@ -137,12 +137,11 @@ fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison
     assert_eq!(
         (uncompared, took, compared, stands),
         (
-            Err(
+            Err(format!(
                 "soak store: an entry of the store directory cannot be held to the directory's mount, and \
                  nothing is removed: the mount of the file watermark.tmp or of its directory could not be read: \
-                 Too many open files (os error 24)"
-                    .to_owned()
-            ),
+                 Too many open files (os error 24); {UNPLACED}"
+            )),
             true,
             Ok(()),
             true

@@ -390,8 +390,9 @@ fn a_record_reopened_under_a_covered_descriptor_directory_is_refused() {
 
 fn logs(name: &str) -> PathBuf {
     let root = state(name);
-    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
-    for dir in [&store, &other, &swept] {
+    let [store, other, swept, unmarked] =
+        ["store", "other", "swept", "unmarked"].map(|dir| root.join(dir));
+    for dir in [&store, &other, &swept, &unmarked] {
         DirBuilder::new().mode(0o700).create(dir).unwrap();
     }
     assert_eq!(
@@ -402,15 +403,22 @@ fn logs(name: &str) -> PathBuf {
     super::staged(&swept.join("watermark"), b"");
     let marks = fs::read(other.join("watermark")).unwrap();
     super::staged(&swept.join("watermark.tmp"), &marks);
+    super::staged(&unmarked.join("watermark"), b"");
+    super::staged(
+        &unmarked.join("watermark.tmp"),
+        &Watermark::default().encode().unwrap(),
+    );
     root
 }
 
 fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
-    let [store, other, swept] = ["store", "other", "swept"].map(|dir| root.join(dir));
+    let [store, other, swept, unmarked] =
+        ["store", "other", "swept", "unmarked"].map(|dir| root.join(dir));
     let log = other.join("watermark");
     mount_code(&log, &store.join("watermark"), c"", libc::MS_BIND)?;
     mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    mount_code(&log, &unmarked.join("watermark"), c"", libc::MS_BIND)?;
     let told = |error: io::Error| (error.kind(), error.to_string());
     let loaded = |path: PathBuf| {
         let log = FileLog::new(path).and_then(|log| log.load());
@@ -424,8 +432,11 @@ fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
     let (covered, plain) = (covered.map_err(|_| NO_STORE)?, plain.map_err(|_| NO_STORE)?);
     let through =
         |held: &File| PathBuf::from(format!("/proc/self/fd/{}/watermark", held.as_raw_fd()));
-    let sweep = HeldDir::open(&swept).map_err(|_| NO_STORE)?;
-    let sweep = HeldLog::in_dir(&sweep).map(|_| "swept");
+    let sweep = |dir: &Path| -> Result<Result<&'static str, String>, i32> {
+        let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
+        let swept = HeldLog::in_dir(&held).map(|_| "swept");
+        Ok(swept.map_err(|error| error.to_string()))
+    };
     Ok(vec![
         format!("a run over the store: {:?}", run_over(&store)),
         format!("a load by the store's path: {:?}", loaded(log_of(&store))),
@@ -443,7 +454,11 @@ fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
         ),
         format!(
             "the sweep of a staged watermark that holds marks: {:?}",
-            sweep.map_err(|error| error.to_string())
+            sweep(&swept)?
+        ),
+        format!(
+            "the sweep of a staged watermark that holds no mark: {:?}",
+            sweep(&unmarked)?
         ),
     ])
 }
@@ -805,12 +820,12 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
             let mounted = format!("the file watermark {OTHER_MOUNT}");
             let unplaced = format!(
                 "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, and \
-                 nothing is removed: {mounted}\")"
+                 nothing is removed: {mounted}; {UNPLACED}\")"
             );
             let unheld = |name: &str| {
                 format!(
                     "Err(\"soak store: an entry of the store directory cannot be held to the directory's \
-                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}\")"
+                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}; {UNPLACED}\")"
                 )
             };
             assert_eq!(
@@ -852,8 +867,10 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             let kept = [
                 root.join("other/watermark"),
                 root.join("swept/watermark.tmp"),
+                root.join("unmarked/watermark.tmp"),
             ];
-            let swept = fs::canonicalize(root.join("swept")).unwrap();
+            let [swept, unmarked] =
+                ["swept", "unmarked"].map(|dir| fs::canonicalize(root.join(dir)).unwrap());
             let before = kept.each_ref().map(|path| fs::read(path).ok());
             let seen = rows_of(&root, file_at_the_watermark_s_name);
             let after = kept.each_ref().map(|path| fs::read(path).ok());
@@ -883,12 +900,19 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                             swept.display()
                         )
                     ),
+                    format!(
+                        "the sweep of a staged watermark that holds no mark: Err({:?})",
+                        format!(
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}; {UNPLACED}",
+                            unmarked.display()
+                        )
+                    ),
                 ],
                 "each open of a file mounted at the name of the watermark is refused with the mount named"
             );
             assert!(
                 before == after && before.iter().all(Option::is_some),
-                "the mounted log and the staged watermark keep their bytes"
+                "the mounted log and the two staged watermarks keep their bytes"
             );
             assert_eq!(
                 next,
@@ -940,6 +964,29 @@ fn file_at_the_watermark_s_staging_name(root: &Path) -> Result<Vec<String>, i32>
     ])
 }
 
+fn file_at_a_local_record_s_name(root: &Path) -> Result<Vec<String>, i32> {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+    let mut lock = super::locked_under(root)?;
+    let state = Path::new("/state");
+    let store = state.join(STORE_DIR);
+    mount_code(
+        Path::new("/beside/authority"),
+        &state.join("authority"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let stood = [super::names(&store), super::names(state)];
+    let (reset, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    let removals = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .count();
+    let stands = [super::names(&store), super::names(state)] == stood;
+    Ok(vec![format!(
+        "a reset over a full store: {reset:?}; unlink steps reached: {removals}; every entry of the store \
+         and the state directory stands: {stands}"
+    )])
+}
+
 /// The bind mount exposes a copy of the store's own `watermark` at `watermark.tmp`. The open's sweep rejects
 /// `watermark.tmp` on mount identity before any write, file sync, or unlink. The reset rejects the same entry
 /// and preserves every name in the store directory.
@@ -973,7 +1020,16 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
             let seen = rows_of(&root, file_at_the_watermark_s_staging_name);
             let after = kept.each_ref().map(|path| fs::read(path).ok());
             fs::remove_dir_all(&root).unwrap();
-            let Some(seen) = seen else {
+            let records = super::mount_root("local-record-mount");
+            let state = records.join("state");
+            let mut lock = super::lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            drop(lock);
+            fs::write(state.join("authority"), b"a local record").unwrap();
+            fs::write(records.join("beside/authority"), b"a mounted file").unwrap();
+            let recorded = rows_of(&records, file_at_a_local_record_s_name);
+            fs::remove_dir_all(&records).unwrap();
+            let (Some(seen), Some(recorded)) = (seen, recorded) else {
                 return not_run(REFUSED_MOUNT);
             };
             let cause = format!("the file watermark.tmp {OTHER_MOUNT}");
@@ -983,7 +1039,7 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
             );
             let reset = format!(
                 "soak store: the entry \"watermark.tmp\" cannot be held to the store directory's mount, and \
-                 nothing is removed: {cause}"
+                 nothing is removed: {cause}; {UNPLACED}"
             );
             assert_eq!(
                 seen,
@@ -1001,6 +1057,18 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
             assert!(
                 before == after && before.iter().all(Option::is_some),
                 "the mounted file, the entry beneath the mount and the log keep their bytes"
+            );
+            let record = format!(
+                "local records: the entry \"authority\" cannot be held to the state directory's mount, and \
+                 nothing is removed: the file authority {OTHER_MOUNT}; {UNPLACED}"
+            );
+            assert_eq!(
+                recorded,
+                [format!(
+                    "a reset over a full store: Err({record:?}); unlink steps reached: 0; every entry of the \
+                     store and the state directory stands: true"
+                )],
+                "a reset refuses a file mounted at a local record's name ahead of its first removal"
             );
         },
     );

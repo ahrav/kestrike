@@ -1979,13 +1979,15 @@ fn unguarded(
 
     fn unplaced(error: &io::Error) -> String {
         format!(
-            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
+            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {}",
+            worded(error)
         )
     }
 
     fn unheld(error: &io::Error) -> String {
         format!(
-            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {error}"
+            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {}",
+            worded(error)
         )
     }
 
@@ -2119,28 +2121,25 @@ fn unguarded(
     // names the next open reads. A directory can resolve that name to an entry it lists under another
     // spelling, by a rule of equal names that the scan above does not read, and the writer's link of its
     // staging name then meets that entry. The entry the name resolves to is told by its device and inode.
-    if !kept {
-        let staging = format!("watermark{STAGING_SUFFIX}");
-        match step(RecordStep::Probe, || {
-            std::fs::symlink_metadata(store.dir.at(&staging))
-        }) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Ok(entry) => {
-                let file = (entry.dev(), entry.ino());
-                let (names, listed) = stored;
-                let exact =
-                    |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
-                if !names.iter().zip(listed).any(exact) {
-                    return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
+    let staging = format!("watermark{STAGING_SUFFIX}");
+    match step(RecordStep::Probe, || {
+        std::fs::symlink_metadata(store.dir.at(&staging))
+    }) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(entry) => {
+            let file = (entry.dev(), entry.ino());
+            let (names, listed) = stored;
+            let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
+            if !names.iter().zip(listed).any(exact) {
+                return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 )));
-                }
             }
-            Err(error) => {
-                return Err(format!(
-                    "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
-                ));
-            }
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+            ));
         }
     }
     // The watermark's displaced name, looked up as its staging name is. The next open converts a watermark of
@@ -2303,11 +2302,18 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
     let mut listed = Vec::with_capacity(names.len());
     for name in &names {
-        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(|error| {
-            format!(
-                "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
-            )
-        })?;
+        let entry = held
+            .placed(std::ffi::OsStr::new(name))
+            .and_then(|pinned| pinned.metadata())
+            .map_err(|error| match Misplaced::of(&error) {
+                Some(_) => format!(
+                    "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {}",
+                    worded(&error)
+                ),
+                None => format!(
+                    "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ),
+            })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
@@ -2318,11 +2324,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
                 "soak store: the entry {name:?} of the store directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
-        held.placed(std::ffi::OsStr::new(name)).map_err(|error| {
-            format!(
-                "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {error}"
-            )
-        })?;
         listed.push((entry.dev(), entry.ino()));
     }
     // The local records are read ahead of the first removal, each through the held directory with no link
@@ -2338,11 +2339,18 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // them is told.
     let mut recorded = Vec::with_capacity(local.len());
     for name in &local {
-        let entry = state.link_metadata(name).map_err(|error| {
-            format!(
-                "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
-            )
-        })?;
+        let entry = state
+            .placed(name)
+            .and_then(|pinned| pinned.metadata())
+            .map_err(|error| match Misplaced::of(&error) {
+                Some(_) => format!(
+                    "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
+                    worded(&error)
+                ),
+                None => format!(
+                    "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ),
+            })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
@@ -2353,11 +2361,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
                 "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
-        state.placed(name).map_err(|error| {
-            format!(
-                "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {error}"
-            )
-        })?;
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
     }
     // The authority record and its staging entry, and what was retained for the record.
