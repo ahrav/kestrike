@@ -79,12 +79,14 @@ fn committed(root: &Path, workload: &str, record: Option<&str>) -> (String, Shap
 
 #[test]
 fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        eprintln!("skipped: the start tree holds no committed workload");
-        return;
-    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let targets = "verification/measurement/targets";
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        let held = std::fs::symlink_metadata(root.join(targets));
+        let absent = held.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        assert!(absent, "the start tree holds no {targets}");
+        return;
+    }
     let listed = std::fs::read_dir(root.join(targets)).expect("the targets directory");
     let mut files: Vec<String> = listed
         .map(|entry| {

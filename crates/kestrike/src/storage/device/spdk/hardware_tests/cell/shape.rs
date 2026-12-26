@@ -466,6 +466,23 @@ impl Arena {
             Self::Stand => shape.pools(),
         }
     }
+
+    pub(crate) fn pooled(self, values: &Values) -> Option<Result<ValidatedBufferConfig, String>> {
+        match self {
+            Self::Cell => values.cell_pools(),
+            #[cfg(test)]
+            Self::Stand => values.pools(),
+        }
+    }
+
+    pub(crate) fn of(kind: &str) -> Self {
+        #[cfg(test)]
+        if kind == "io2" {
+            return Self::Stand;
+        }
+        let _ = kind;
+        Self::Cell
+    }
 }
 
 /// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena

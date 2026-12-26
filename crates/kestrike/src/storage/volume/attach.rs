@@ -740,7 +740,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = (authority.warm.as_deref())
             .map(|source| Self::warm_limits(storage, arena, geometry, source))
             .transpose()?;
-        let warm_buffers = warm.map(|_| arena.report(PoolKind::Maintenance).free);
+        let warm_buffers = warm.map(|_| arena.config().pool(PoolKind::Maintenance).count);
         let cells = cells(storage.metadata_commands, warm_buffers);
         if clock.scale() != storage.clock.scale {
             return Err(AttachError::ClockScale {
