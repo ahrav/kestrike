@@ -1373,9 +1373,9 @@ fn a_volume_is_lost_only_after_consecutive_complete_error_observations() {
         condition(ListedVolumeState::Error, VolumeStatus::InsufficientData),
     )];
     observe(&mut memory, &unsure, 4);
-    assert_eq!(memory.health(volume(1), 4), None);
+    assert_eq!(memory.health(volume(1), 4), Some(Health::Lost));
     observe(&mut memory, &error, 5);
-    assert_eq!(memory.health(volume(1), 5), Some(Health::Impaired));
+    assert_eq!(memory.health(volume(1), 5), Some(Health::Lost));
     observe(&mut memory, &[], 6);
     observe(&mut memory, &error, 7);
     assert_eq!(memory.health(volume(1), 7), Some(Health::Impaired));
@@ -1488,11 +1488,91 @@ fn a_valued_contrary_observation_breaks_an_error_run() {
 }
 
 #[test]
+fn a_listing_in_state_error_extends_the_run_under_every_status_and_a_valueless_one_in_another_state_ends_it()
+ {
+    let statuses = [
+        VolumeStatus::Ok,
+        VolumeStatus::Warning,
+        VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
+    ];
+    let error = |status| [(volume(1), condition(ListedVolumeState::Error, status))];
+    for first in statuses {
+        for second in statuses {
+            let case = format!("{first:?} then {second:?}");
+            let mut memory = VolumeMemory::new(&bounds());
+            observe(&mut memory, &error(first), 0);
+            assert_eq!(
+                memory.health(volume(1), 0),
+                Some(Health::Impaired),
+                "{case}"
+            );
+            assert!(memory.erring(volume(1), 0), "{case}");
+            observe(&mut memory, &error(second), 1);
+            assert_eq!(memory.health(volume(1), 1), Some(Health::Lost), "{case}");
+        }
+    }
+    for state in [
+        ListedVolumeState::Creating,
+        ListedVolumeState::Available,
+        ListedVolumeState::InUse,
+        ListedVolumeState::Deleting,
+        ListedVolumeState::Deleted,
+    ] {
+        let valueless = [(volume(1), condition(state, VolumeStatus::InsufficientData))];
+        let mut memory = VolumeMemory::new(&bounds());
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 0);
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 1);
+        assert_eq!(memory.health(volume(1), 1), Some(Health::Lost), "{state:?}");
+        observe(&mut memory, &valueless, 2);
+        assert_eq!(memory.health(volume(1), 2), None, "{state:?}");
+        assert!(!memory.erring(volume(1), 2), "{state:?}");
+        observe(&mut memory, &error(VolumeStatus::InsufficientData), 3);
+        assert_eq!(
+            memory.health(volume(1), 3),
+            Some(Health::Impaired),
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_volume_in_state_error_with_no_status_value_counts_beside_a_loss_and_keeps_the_view_complete()
+ {
+    let unvalued = |state| condition(state, VolumeStatus::InsufficientData);
+    let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
+    let beside = |second| [(volume(1), lost), (volume(2), second)];
+    let mut memory = VolumeMemory::new(&bounds());
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::Error)), 0);
+    let first = memory.judge(volume(1), &named(&[1, 2]), 0);
+    assert_eq!(
+        (first.health, first.others, first.complete),
+        (Some(Health::Impaired), 1, true)
+    );
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::Error)), 1);
+    for (own, other) in [(1, 2), (2, 1)] {
+        let judged = memory.judge(volume(own), &named(&[own, other]), 1);
+        assert_eq!(
+            (judged.health, judged.others, judged.complete),
+            (Some(Health::Lost), 1, true),
+            "{own}"
+        );
+    }
+    observe(&mut memory, &beside(unvalued(ListedVolumeState::InUse)), 2);
+    let judged = memory.judge(volume(1), &named(&[1, 2]), 2);
+    assert_eq!(
+        (judged.health, judged.others, judged.complete),
+        (Some(Health::Lost), 0, false)
+    );
+}
+
+#[test]
 fn one_error_observation_is_never_lost_whatever_the_loss_count() {
     for status in [
         VolumeStatus::Ok,
         VolumeStatus::Warning,
         VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
     ] {
         let error = Some(condition(ListedVolumeState::Error, status));
         for loss_ticks in [0, 1, 2] {
@@ -1528,10 +1608,13 @@ fn volume_status_and_state_map_to_health() {
                     state,
                     ListedVolumeState::Available | ListedVolumeState::InUse
                 );
-                let expected = if status == VolumeStatus::InsufficientData {
+                let expected = if state == ListedVolumeState::Error {
+                    Some(match errors >= 2 {
+                        true => Health::Lost,
+                        false => Health::Impaired,
+                    })
+                } else if status == VolumeStatus::InsufficientData {
                     None
-                } else if state == ListedVolumeState::Error && errors >= 2 {
-                    Some(Health::Lost)
                 } else if serving && status == VolumeStatus::Ok {
                     Some(Health::Available)
                 } else {
@@ -1571,6 +1654,11 @@ fn volume_status_and_state_map_to_health() {
         (
             ListedVolumeState::Error,
             VolumeStatus::InsufficientData,
+            Some(Health::Impaired),
+        ),
+        (
+            ListedVolumeState::Deleting,
+            VolumeStatus::InsufficientData,
             None,
         ),
     ];
@@ -1579,6 +1667,11 @@ fn volume_status_and_state_map_to_health() {
     }
     let error = Some(condition(ListedVolumeState::Error, VolumeStatus::Ok));
     assert_eq!(volume_health(error, 2, 2), Some(Health::Lost));
+    let unvalued = Some(condition(
+        ListedVolumeState::Error,
+        VolumeStatus::InsufficientData,
+    ));
+    assert_eq!(volume_health(unvalued, 2, 2), Some(Health::Lost));
     assert_eq!(volume_health(None, 5, 2), None);
 }
 

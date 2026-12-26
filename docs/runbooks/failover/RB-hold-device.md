@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 100 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -808,7 +808,7 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
 
 EC2 reports the active volume impaired: its status checks read `warning` or `impaired`, or its state reads
 `creating`, `deleting`, `deleted`, or `error` on fewer than `loss_ticks` (2) complete observations in a row
-(`zone_loop/evidence.rs`); `insufficient-data` reads no value. The loop reads it impaired from the first such
+(`zone_loop/evidence.rs`); `insufficient-data` reads no value in every state but `error`. The loop reads it impaired from the first such
 observation. The shard reads `VolumeImpaired` with the blocker `VolumeImpaired`, and the loop
 provisions nothing for it, alone or beside other impaired volumes. Beside a volume that reads lost, an impaired
 volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/loss.rs`).

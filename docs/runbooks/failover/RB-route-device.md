@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -134,10 +134,11 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   read and decoded. So go to step G2 with that row and record the match as unread where the record is not: step 3 of the row's procedure, RB-retirement, applies its rule
   for a lost active volume only to a request whose volume the zone's list holds in state `error`, and holds
   first a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds. The rows
-  follow what the loop reads. A volume with no status value, or one
+  follow what the loop reads, but for a volume in state `error` with no status value, which row 6 lists again
+  and the loop reads by its state. A volume in another state with no status value, or one
   the listing leaves out, has no health (`volume_health` and `VolumeMemory::health` in
-  `failover/zone_loop/evidence.rs`); state `error` with a status value reads lost once `loss_ticks` complete
-  listings in a row show it so, and impaired before; `creating`, `deleting` and `deleted` with a status value,
+  `failover/zone_loop/evidence.rs`); state `error` reads lost once `loss_ticks` complete
+  listings in a row show it so, whatever its status reads, and impaired before; `creating`, `deleting` and `deleted` with a status value,
   and `in-use` or `available` with `warning` or `impaired`, read impaired; only `in-use` or `available` with
   `ok` reads available. The count takes the active volume of each shard the tick read by that health
   (`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it leaves out a
