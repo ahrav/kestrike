@@ -23,7 +23,6 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
@@ -86,14 +85,16 @@ pub enum FileError {
 /// [`private_state_dir`](crate::bind::private_state_dir): it judges every entry the parent's path passes
 /// through on a descriptor it holds, so no other user can give a name above the file to another directory, and
 /// it returns the parent held. The loader opens the file's name in that descriptor, so the file it reads
-/// stands in the directory whose parents the rule judged, whatever the path names by then. The loader names the
-/// file with an open that opens nothing of it, judges its kind and the file rules there and reads through that
-/// descriptor, so neither a refusal nor a load opens a device node or another special file, and a file the
-/// rules refuse is refused by its rule with no open of it, which leaves a lease on it with its holder. That the
-/// read is of the named file and of no special file holds where `/proc` is the kernel's process file system,
-/// through which the loader reaches the descriptor it holds and reads its user. The open that reads waits for
-/// no holder of a lease: a file the rules admit, under a lease that open would break, is refused as `Open`. The
-/// read of a regular file's bytes has no bound in time.
+/// stands in the directory whose parents the rule judged, whatever the path names by then. Behind the walk the
+/// loader has the kernel resolve the path as spelled, once and for its refusal alone: the walk reads each
+/// link's text itself, so a link the kernel declines to follow, as on a `nosymfollow` mount, is refused there
+/// as `Open`. The loader names the file with an open that opens nothing of it, judges its kind and the file
+/// rules there and reads through that descriptor, so neither a refusal nor a load opens a device node or
+/// another special file, and a file the rules refuse is refused by its rule with no open of it, which leaves a
+/// lease on it with its holder. That the read is of the named file and of no special file holds where `/proc`
+/// is the kernel's process file system, through which the loader reaches the descriptor it holds and reads its
+/// user. The open that reads waits for no holder of a lease: a file the rules admit, under a lease that open
+/// would break, is refused as `Open`. The read of a regular file's bytes has no bound in time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -105,20 +106,19 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .map_err(|_| above.to_owned())
         .and_then(|trusted| trusted.judged(above).map_err(|refused| refused.path))
         .map_err(FileError::Above)?;
-    // The walk also admits a regular file of root or of the caller's user, which holds no entry to open.
+    // The lookup follows no final link and judges nothing: it fails where an open of the path as spelled fails,
+    // as at a link the kernel declines to follow and at a directory closed to search.
+    fs::symlink_metadata(path).map_err(|_| FileError::Open)?;
+    // A path with no last name, or one that goes on behind it, as `..`, `file/` and `file/.` are, resolved to
+    // a directory, which is no regular file.
+    let (_, name) = HeldDirectory::split(path).map_err(|_| FileError::Kind)?;
+    // A walk that ended at no directory holds no entry to open.
     let above = HeldDirectory::duplicate(judged.as_fd()).map_err(|_| FileError::Open)?;
-    let Some(name) = path.file_name() else {
-        // A path that ends in `..` names the directory above the judged one, and no regular file.
-        return Err(above.parent().map_or(FileError::Open, |_| FileError::Kind));
-    };
     // An `O_PATH` open holds the name's entry and runs no open of it, a device's driver least of all; on a
-    // final link it holds the link itself. A path that goes on behind its last name, as `file/` and `file/.`
-    // do, asks the kernel for a directory there, through a link as well, and a directory is no regular file.
-    let pin = match path.as_os_str().as_bytes().ends_with(name.as_bytes()) {
-        true => libc::O_PATH | libc::O_NOFOLLOW,
-        false => libc::O_PATH | libc::O_DIRECTORY,
-    };
-    let named = above.entry(name, pin, 0).map_err(|_| FileError::Open)?;
+    // final link it holds the link itself.
+    let named = above
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
+        .map_err(|_| FileError::Open)?;
     read_named(&named, user)
 }
 
