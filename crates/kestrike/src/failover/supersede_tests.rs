@@ -1715,9 +1715,13 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
     let gate = StandbyGate::qualified();
     let disk = successor("vol-0c");
     for phase in [Phase::Open, Phase::Issued, Phase::Created(disk.volume)] {
-        for held in [false, true] {
+        for (held, state) in [
+            (false, VolumeState::Fresh),
+            (true, VolumeState::Fresh),
+            (true, VolumeState::Provisioning),
+        ] {
             let store = world(Reach::Instance);
-            put_volume(&store, made(disk, VolumeState::Fresh));
+            put_volume(&store, made(disk, state));
             let marked = receipt_of(1, layout(), phase);
             let receipt = Receipt {
                 held,
@@ -1726,7 +1730,7 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
             };
             put_receipt(&store, receipt.clone());
             let before = all_commits(&store);
-            let case = format!("{phase:?}, held {held}");
+            let case = format!("{phase:?}, held {held}, {state:?}");
             let mut steps = reconciler(&store);
             let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
             let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
@@ -1737,6 +1741,8 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
             };
             assert_eq!(made.map(drop), Err(creates), "{case}");
             assert_eq!(moved, Err(moves), "{case}");
+            let bound = attached(&store, disk, disk.host, disk.era, disk.instance);
+            assert_eq!(bound, Err(moves), "{case}");
             assert_eq!(all_commits(&store), before, "{case}");
             let evidence = lost(&shard_at(&store, shard()));
             let claimed = steps.claim(&gate, shard(), &evidence);

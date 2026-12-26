@@ -1417,6 +1417,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         instance: InstanceId,
     ) -> Result<AttachRecorded, ReconcileError> {
         let (record, receipt) = self.marked(shard)?;
+        if receipt.value().held {
+            return Err(ReconcileError::Held);
+        }
         if receipt.value().phase != Phase::Created(volume) {
             return Err(ReconcileError::Stale);
         }
