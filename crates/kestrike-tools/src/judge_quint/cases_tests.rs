@@ -781,6 +781,12 @@ fn a_results_record_that_cannot_be_read_is_a_tool_failure() {
         );
         assert_eq!(read, "argv exit");
     }
+    let set = alone();
+    set.link("results.json");
+    let (found, read) = set.judged();
+    let linked = format!("{lead}results.json is a symbolic link");
+    assert_eq!(set.worded(found.expect_err("a linked record")), linked);
+    assert_eq!(read, "argv exit");
 }
 
 /// The record is held to these in this order: the revision, a shard's run, a host shard's start, its
