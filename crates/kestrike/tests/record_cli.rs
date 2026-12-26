@@ -1256,7 +1256,10 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
         };
         assert_eq!(text(&output.stdout), printed, "{case}");
-        assert!(!stderr.contains("pasted"), "{case}: {stderr}");
+        assert!(
+            !stderr.lines().any(|line| line == "pasted"),
+            "{case}: {stderr}"
+        );
         assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
@@ -1309,6 +1312,55 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert_eq!(asked(&stderr), read, "{case}");
         assert_eq!(decodes(&dir), runs, "{case}");
+    }
+}
+
+/// Behind a key read whole, the example and the capture of RB-unknown-write write the first line their key check
+/// printed on standard error, ahead of `key refused` and of `no decoder`: the decoder's line, which quotes the key
+/// as entered, for a key the decoder takes for none; the first line of the help for `-h`; the shell's message for
+/// a decoder that did not run. A form that prints its word alone fails each case. An expected line that opens
+/// with `*` gives the line's end: the shell numbers the line of its message by the form.
+#[test]
+fn the_key_check_s_first_line_stands_on_standard_error_ahead_of_a_refusing_word() {
+    let dir = example_dir("refusing");
+    let (capture, _) = capture_forms();
+    for (form, body) in [("example", example()), ("capture", capture)] {
+        for (prefix, entered, word, said) in [
+            (
+                "",
+                "shard#7 ",
+                "key refused\n",
+                "kestrike-record: \"shard#7 \" is no key of a store record\n",
+            ),
+            (
+                "",
+                "vol-0a",
+                "key refused\n",
+                "kestrike-record: \"vol-0a\" is no key of a store record\n",
+            ),
+            ("", "-h", "key refused\n", "kestrike-record <key> < value\n"),
+            (
+                "DECODER=/nonexistent",
+                "shard#7",
+                "no decoder\n",
+                "*: /nonexistent: No such file or directory\n",
+            ),
+        ] {
+            let line = format!("{entered}\n");
+            let output = run_script(&dir, prefix, &body, line.as_bytes(), "exit 97");
+            let case = format!("{form} {prefix} {entered:?}");
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+            assert_eq!(text(&output.stdout), word, "{case}");
+            match said.strip_prefix('*') {
+                Some(end) => assert!(
+                    stderr.ends_with(end) && stderr.lines().count() == 1,
+                    "{case}: {stderr}"
+                ),
+                None => assert_eq!(stderr, said, "{case}"),
+            }
+            let _ = decodes(&dir);
+        }
     }
 }
 

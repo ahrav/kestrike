@@ -620,9 +620,11 @@ escalation owner.
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+    0|2) probe='key refused';; *) probe='no decoder';;
   esac
+  [ "$probe" = 1 ] ||
+    { printf '%s\n' "${refusal%%$'\n'*}" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
@@ -694,6 +696,12 @@ a decode that ends with another status, or that a signal ends, prints the
 `val:` line and no field, and leaves the record undecoded. Each outcome word
 above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
 the operator's host: correct the key or the decoder's build, and read again.
+Behind a key read whole, the commands write the first line the key check
+printed on standard error, ahead of either word. For a key the decoder takes
+for none that is the decoder's line, which quotes the key as the decoder read
+it, a space at its end among its characters. For a decoder that did not run it
+is the shell's message. An empty line there is a check that printed nothing, as
+the decoder's failed setup does, and names no fault of the key.
 The commands read no whole key line where the line ends without its newline;
 where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on

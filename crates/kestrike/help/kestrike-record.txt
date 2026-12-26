@@ -37,9 +37,11 @@ listed and escalate it.
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
-      1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-      0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+      1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+      0|2) probe='key refused';; *) probe='no decoder';;
     esac
+    [ "$probe" = 1 ] ||
+      { printf '%s\n' "${refusal%%$'\n'*}" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
         get-item --profile <profile> --region <region> --table-name <table> \
@@ -72,7 +74,12 @@ for a read-only name.
 key check ended with another status, and no read is made. The key check runs
 the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
-`no decoder` whatever status it gives. `read failed` leaves the record
+`no decoder` whatever status it gives. Behind a key they read whole, the
+commands write the first line the key check printed on standard error,
+ahead of either word: for a key the command takes for none, the command's
+line, which quotes the key as it read it, a space at its end among its
+characters; for a command that did not run, the shell's message. An empty
+line there is a check that printed nothing. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
 key as written: the strongly consistent read shows that no item stands
 under it. `item unreadable` leaves the record unread as well: the reply
