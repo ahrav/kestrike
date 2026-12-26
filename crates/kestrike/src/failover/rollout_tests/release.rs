@@ -1,4 +1,5 @@
 use super::*;
+use crate::failover::standbys::MAX_SLOTS;
 
 const THIRD: [u8; 32] = [0x33; 32];
 const STEP_US: u64 = 20;
@@ -835,6 +836,12 @@ fn two_restarts_in_flight(first: Vec<([u8; 32], FormatSet)>) -> (Gate, World, [A
     world.hosts.insert(host(5), fifth);
     world.put(sixth(5, 3));
     world.hosts.get_mut(&host(2)).unwrap().sequence = 2 * SEQUENCES_AHEAD;
+    let crowd: Vec<Shard> = (0..=MAX_SLOTS as u32).map(|at| shard(100 + at)).collect();
+    for at in &crowd {
+        world.put(shard_record(at.get(), 3, Some(4)));
+    }
+    world.unreported.extend(&crowd);
+    world.unlisted.extend(&crowd);
     let mut gate = super::rules::gate_with(2, 1);
     let shown = run(
         &mut gate,
@@ -847,16 +854,23 @@ fn two_restarts_in_flight(first: Vec<([u8; 32], FormatSet)>) -> (Gate, World, [A
     world.later(1);
     let beside = tick(&mut gate, &mut world, vec![]);
     assert_eq!(admitted_pairs(&beside), [(5, 6)]);
-    let returned = shown.actions[2];
+    (gate, world, [shown.actions[2], beside.admitted[0]])
+}
+
+fn two_restarts_in_flight_and_a_build_halt(
+    first: Vec<([u8; 32], FormatSet)>,
+    reason: Reason,
+) -> (Gate, World, [Action; 2]) {
+    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first);
     world.later(1);
     second_host_onto_third(&mut world, &returned);
     world.hosts.get_mut(&host(2)).unwrap().fresh = false;
-    let unread = gate.deliverable(beside.admitted[0].id, &world.observation());
+    let unread = gate.deliverable(other.id, &world.observation());
     assert_eq!(unread, Err(Reason::Stale));
     world.hosts.get_mut(&host(2)).unwrap().fresh = true;
     let halted = tick(&mut gate, &mut world, vec![]);
     assert_eq!((halted.state, halted.reason), (State::Halted, Some(reason)));
-    (gate, world, [returned, beside.admitted[0]])
+    (gate, world, [returned, other])
 }
 
 fn replaced_by_a_process_that_names_no_build(world: &mut World, number: u64) {
@@ -909,11 +923,119 @@ fn a_later_report_with_no_build_keeps_the_exemption_ended(
         let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
         assert_eq!(unreleased, [returned.id, other.id], "{row}");
 
-        world.hosts.get_mut(&host(2)).unwrap().digest = Some(NEW);
+        let hosted = world.hosts.get_mut(&host(2)).unwrap();
+        hosted.boot += 1;
+        hosted.sequence = 1;
+        hosted.digest = Some(OLD);
         let named = run(&mut gate, &mut world, vec![], 1, |_, _| {});
         assert_eq!(named.last(), (State::Admitting, None), "{row}");
         assert_eq!(named.restarts(), [(5, 6)], "{row}");
         assert_eq!(named.actions[0].retry, 1, "{row}");
+        assert!(
+            gate.unreleased().any(|action| action.id == returned.id),
+            "{row}"
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Seen {
+    Stale,
+    Refused,
+}
+
+fn a_named_report_read_on_one_tick_alone_keeps_the_exemption_ended(seen: Seen) {
+    let current = FormatSet::current();
+    let first = vec![(OLD, current), (NEW, current)];
+    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first.clone());
+    world.later(1);
+    second_host_onto_third(&mut world, &returned);
+    let crowd: Vec<Shard> = (world.records.keys().copied())
+        .filter(|at| at.get() >= 100)
+        .collect();
+    match seen {
+        Seen::Stale => world.hosts.get_mut(&host(2)).unwrap().fresh = false,
+        Seen::Refused => world.omitted.clone_from(&crowd),
+    }
+    let named = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let read = match seen {
+        Seen::Stale => (State::Held, Some(Reason::Stale), Decision::Accepted),
+        Seen::Refused => {
+            let bound = Decision::Refused(Reason::Inventory);
+            (State::Halted, Some(Reason::Digest), bound)
+        }
+    };
+    let decided = named.decisions[0];
+    assert_eq!((named.state, named.reason, decided), read, "{seen:?}");
+    replaced_by_a_process_that_names_no_build(&mut world, 2);
+    world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+    world.omitted.clear();
+    let boot = [world.hosts[&host(2)].boot; 16];
+    assert!(returned.seen.is_some_and(|(read, _)| read != boot));
+    let mut taken = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    taken
+        .rebuild(gate.logged(), [], gate.handover(), world.now_us)
+        .unwrap();
+    let resume: Vec<Command> = match seen {
+        Seen::Stale => vec![],
+        Seen::Refused => vec![Command::Resume],
+    };
+    let renewed = renewal(A, listed(1, NEW, first), 1);
+    let gates = [
+        ("the gate that read the build", gate, resume.clone()),
+        (
+            "a successor that took its record",
+            taken,
+            [resume, vec![renewed]].concat(),
+        ),
+    ];
+    for (row, mut gate, commands) in gates {
+        let mut world = world.clone();
+        let held = run(&mut gate, &mut world, commands, 2, |_, _| {});
+        let stale = [(1, State::Held, Some(Reason::Stale))];
+        assert_eq!(held.pairs, stale, "{seen:?}, {row}");
+        assert_eq!(held.restarts(), [], "{seen:?}, {row}");
+        let delivery = gate.deliverable(other.id, &world.observation());
+        assert_eq!(delivery, Err(Reason::Stale), "{seen:?}, {row}");
+    }
+}
+
+#[test]
+fn a_named_report_that_one_stale_tick_read_keeps_a_restarted_host_s_exemption_ended() {
+    a_named_report_read_on_one_tick_alone_keeps_the_exemption_ended(Seen::Stale);
+}
+
+#[test]
+fn a_named_report_that_one_refused_tick_read_keeps_a_restarted_host_s_exemption_ended() {
+    a_named_report_read_on_one_tick_alone_keeps_the_exemption_ended(Seen::Refused);
+}
+
+#[test]
+fn a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host() {
+    let current = FormatSet::current();
+    let first = vec![(OLD, current), (NEW, current)];
+    let (gate, mut world, [_, other]) =
+        two_restarts_in_flight_and_a_build_halt(first, Reason::Digest);
+    replaced_by_a_process_that_names_no_build(&mut world, 2);
+    world.put(shard_record(7, 2, Some(3)));
+    let forgotten = super::rules::logged(&world, 77, 7);
+    let mut replayed = gate.clone();
+    let added = replayed.rebuild([forgotten], [], None, world.now_us);
+    assert_eq!(added, Ok(()));
+    let gates = [
+        ("the gate that read the build", gate),
+        (
+            "that gate behind a log that restores a row of host 2 on another shard",
+            replayed,
+        ),
+    ];
+    for (row, mut gate) in gates {
+        let mut world = world.clone();
+        let held = run(&mut gate, &mut world, vec![Command::Resume], 2, |_, _| {});
+        assert_eq!(held.pairs, [(1, State::Held, Some(Reason::Stale))], "{row}");
+        assert_eq!(held.restarts(), [], "{row}");
+        let delivery = gate.deliverable(other.id, &world.observation());
+        assert_eq!(delivery, Err(Reason::Stale), "{row}");
     }
 }
 

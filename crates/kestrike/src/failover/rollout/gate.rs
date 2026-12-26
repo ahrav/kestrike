@@ -1931,6 +1931,14 @@ impl Gate {
                 }
             }
         }
+        let held = self.actions.len();
+        let returned: BTreeSet<Host> = (actions[..held].iter())
+            .filter(|row| row.progress == Progress::Unverified && row.rebooted)
+            .map(|row| row.action.host)
+            .collect();
+        for row in &mut actions[held..] {
+            row.rebooted |= target(&row.action).is_none() && returned.contains(&row.action.host);
+        }
         if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
             return Err(RebuildError::Length);
         }
