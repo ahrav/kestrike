@@ -304,9 +304,9 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RAdmit",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn read(", "digest": "d3ccda018d206034242bc7e442751719ed3757a7627997a56ccb320dc6f745d5"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn read_right(", "digest": "99f94760d46589bdf62a917ed8c59ca24752c898d743c2eed5820aada5227490"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "5af5ae68b5e4cb6086b78cba0f4809119bd9ab4064d2e267e2323a9314e634d3"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn read(", "digest": "97bbc8cf073702b55003e65a80f0c7bc2f743580f45e3a40039e92e4df5c861e"},
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn read_right(", "digest": "017f8e18e4a6e4ddb4f18939b99c5191293aa2bc32dc074e839cb6aa8a32c21a"},
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "8d54831a0e3dd6670a3ef4b78f7e45285ac914e2e2cee78164b6d230910efd65"}
       ],
       "note": "A lookup of a published object admits its read through `read_right`, which the owner's GET paths `read_key_prepared`, `read_or_join_prepared` and `read_joined` call, or through `Volume::read` with the object's extent lease. Both check admission and call `begin`, which records the read and submits its first command, or, when the submit finds no room or another read waits for a command of the read share, keeps the grant and leaves the first command waiting for the tick's waiting pass. The model admits without a command and issues it in `RIssue`. The Quint restatement `read.qnt` keeps this action as `admit`; no equivalence between the two was checked."
     },
