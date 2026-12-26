@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -62,6 +62,17 @@
   row, the second by default. That count is the run's own and no sign that the volume came back, and one volume
   that stays lost can page `volume-lost` once for each start
   ([the device guide](RB-route-device.md) holds the whole reading).
+- Each shard's unserved count starts again at a start as well, where the loop reads host reports: the new run
+  holds no count for a shard until a survey behind its warm-up reads the shard down. For a shard that was down at
+  the stop, the page `shard-unserved` comes no sooner than one bound (`ZoneBounds::unserved_us`, 1083 s at the
+  default configuration) behind that survey, whatever the ended run had counted, and a service whose every run
+  ends inside one bound pages for no shard. The unit's restart of a run that published a status raises
+  `status-absent` under the conditions of [the status-absent window](#the-status-absent-window), and that row
+  names no shard. Behind every start of a service that reads host reports, read the first document whose
+  `holds.warm_up` reads false and take each shard row whose `class` does not read `Served`, or whose `unserved_us`
+  is a number, through [RB-shard-unserved step 2](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause),
+  without a wait for its page. The reconciler service of this tree installs no source of host reports and holds no
+  such count ([RB-shard-unserved](RB-shard-unserved.md#what-the-code-does)).
 
 ### Step 1: Tell an outage from a stopped service
 

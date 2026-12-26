@@ -50,6 +50,7 @@ fn a_successor_is_admitted_with_one_phrase_for_each_change() {
         "host 11 report key replaced",
         "shard 3 added",
         "shard 2 removed",
+        "3 of at most 4096 hosts listed",
     ];
     let expected = Checked {
         compared: scratch.path().join("directory.json"),
@@ -210,9 +211,10 @@ fn a_repair_of_a_reassigned_host_is_admitted_over_the_kept_copy_and_refused_over
         d["hosts"][0]["instance"] = json!("i-0000000000000000f");
     });
     let repair = candidate(&scratch, |d| d["version"] = json!(6));
+    let phrases = ["version 4 -> 6", "2 of at most 4096 hosts listed"];
     let expected = Checked {
         compared: kept.clone(),
-        change: Change::Succeeds(vec!["version 4 -> 6".to_owned()]),
+        change: Change::Succeeds(phrases.map(str::to_owned).to_vec()),
     };
     assert_eq!(check(&config, &repair, Some(&kept)).unwrap(), expected);
     let refused = check(&config, &repair, None).unwrap_err();
