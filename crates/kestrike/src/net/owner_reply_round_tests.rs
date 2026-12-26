@@ -109,10 +109,10 @@ fn hello(scene: &mut Scene<'_, '_>, peer: usize) -> Header {
     hellos[0]
 }
 
-/// Peer `peer` asks WHO HOLDS of the owner's shard under its active session. Returns the question's header, which its HOLDER carries under the kind `Holder`.
-fn who_holds(scene: &mut Scene<'_, '_>, peer: usize) -> Header {
-    let body = query_body(Kind::WhoHolds, token(scene).shard, None);
-    let header = session_header(scene, peer, Kind::WhoHolds, body.len());
+/// Peer `peer` asks a question of `kind` about the owner's shard under its active session: WHO HOLDS, which the owner answers with a HOLDER bound to no tenure, or a PROBE, which it answers with a WRONG OWNER bound to the serving tenure. Returns the question's header, which its answer carries under the answer's kind.
+fn asks(scene: &mut Scene<'_, '_>, peer: usize, kind: Kind) -> Header {
+    let body = query_body(kind, token(scene).shard, None);
+    let header = session_header(scene, peer, kind, body.len());
     scene.inject_edited(peer, &header, &body, |_| {});
     header
 }
@@ -140,7 +140,7 @@ fn a_control_reply_whose_link_takes_no_frame_holds_back_no_other_peer_s_answers_
             let reply = match control {
                 Control::Challenge => (Kind::Challenge, issued + 1, hello(&mut scene, 0).sequence),
                 Control::Holder => {
-                    let question = who_holds(&mut scene, 0);
+                    let question = asks(&mut scene, 0, Kind::WhoHolds);
                     (Kind::Holder, question.epoch, question.sequence)
                 }
             };
@@ -229,7 +229,7 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply
                 issued + 1,
                 hello(&mut scene, peer).sequence,
             );
-            let question = who_holds(&mut scene, peer);
+            let question = asks(&mut scene, peer, Kind::WhoHolds);
             vec![challenge, (Kind::Holder, question.epoch, question.sequence)]
         });
         receive(&mut scene);
@@ -661,4 +661,120 @@ fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() 
             "the second turn's one credit goes to peer 1, whose CHALLENGE leaves"
         );
     });
+}
+
+/// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, and whether peer 0's CHALLENGE waits whole.
+#[derive(Debug, PartialEq, Eq)]
+struct BehindOwnership {
+    readings: usize,
+    refused: u64,
+    toward: Vec<Kind>,
+    kept: usize,
+    challenge: bool,
+}
+
+/// At a batch of four, whose turn has two control credits, peer 0's CHALLENGE waits behind a link that takes no frame, and peer 1, whose link is open, holds the INVALIDATED X in its ring of one, Y with the owner, and the answer to its `question`: a WRONG OWNER bound to the serving tenure for a PROBE, a HOLDER bound to no tenure for WHO HOLDS. One batch runs, led by the ownership reply with `leads` and by the CHALLENGE without, under a clock that fails behind the first `stand` readings of the ownership reply.
+fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> BehindOwnership {
+    let mut left = None;
+    let config = OwnerConfig {
+        batch: 4,
+        ..ONE_REPLY_RING
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let _covered = keep_answers(&mut scene, 2);
+        let asked = asks(&mut scene, 1, question);
+        hello(&mut scene, 0);
+        receive(&mut scene);
+        set_refusing(&scene, 0, true);
+        let waited = slots(&scene);
+        let answer = waited.ownership[1].map(|(header, bound)| (header.sequence, bound.is_some()));
+        assert_eq!(
+            (
+                waited.replies[0].map(|reply| reply.kind),
+                answer,
+                waited.held()
+            ),
+            (
+                Some(Kind::Challenge),
+                Some((asked.sequence, question == Kind::Probe)),
+                2
+            ),
+            "premise: the CHALLENGE waits for peer 0 and the answer for peer 1, bound for a PROBE alone"
+        );
+        scene.owner.reply_cursor = 0;
+        // The batch gives the lead to the class that did not hold it.
+        scene.owner.ownership_leads = !leads;
+        let (readings, within) = failing_clock(&mut scene);
+        let before = readings.get();
+        // The CHALLENGE's own admission takes one reading ahead of an ownership reply it leads.
+        within.set(before + usize::from(!leads) + stand);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(scene.turn * 100);
+        scene.owner.offer_kept();
+        let after = slots(&scene);
+        let toward = left_toward(&mut scene, 1);
+        left = Some(BehindOwnership {
+            readings: readings.get() - before,
+            refused: refused(&scene, 0) - offered,
+            toward: toward.iter().map(|(header, _)| header.kind).collect(),
+            kept: scene.owner.kept_invalidated().len(),
+            challenge: (after.replies, after.waiting) == (waited.replies, waited.waiting),
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A bound ownership reply's denied admission behind a CHALLENGE whose send took no frame ends the batch. A bound reply takes four readings: its admission, the two of its claim, and its admission again behind the claim. The clock fails at the first or at the last of them, behind the CHALLENGE's one. The batch's last reading is the denied one, so the data round's grant is never read, and X stays in its ring, Y with the owner and the CHALLENGE in its slot.
+#[test]
+fn a_bound_ownership_reply_s_denied_admission_behind_a_refused_challenge_ends_the_batch() {
+    for stand in [0, 3] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::Probe, false, stand),
+            BehindOwnership {
+                readings: 1 + stand + 1,
+                refused: 1,
+                toward: Vec::new(),
+                kept: 1,
+                challenge: true,
+            },
+            "the clock fails behind {stand} readings of the WRONG OWNER"
+        );
+    }
+}
+
+/// A bound ownership reply's denied admission ends the batch it leads: no bootstrap reply is offered behind it and the data round's grant is never read.
+#[test]
+fn a_bound_ownership_reply_s_denied_admission_ends_the_batch_it_leads() {
+    for stand in [0, 3] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::Probe, true, stand),
+            BehindOwnership {
+                readings: stand + 1,
+                refused: 0,
+                toward: Vec::new(),
+                kept: 1,
+                challenge: true,
+            },
+            "the clock fails behind {stand} readings of the WRONG OWNER"
+        );
+    }
+}
+
+/// The control of the two cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0 and of the one reading by which a batch that a bootstrap reply's denial ends asks whether the owner serves.
+#[test]
+fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
+    for (leads, readings, refused) in [(false, 1 + 2 + 1, 1), (true, 2 + 1 + 1, 0)] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::WhoHolds, leads, 0),
+            BehindOwnership {
+                readings,
+                refused,
+                toward: vec![Kind::Holder],
+                kept: 1,
+                challenge: true,
+            },
+            "the HOLDER leads: {leads}"
+        );
+    }
 }
