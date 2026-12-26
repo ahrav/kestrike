@@ -1098,7 +1098,7 @@ fn a_registration_whose_table_stays_unquiesced_parks_with_its_custody() {
 
 #[test]
 fn a_step_that_fails_behind_the_withheld_attach_fails_the_run_behind_its_stop_and_its_detach() {
-    let bdf = "0000:d2:08.0";
+    let bdf = "0000:d2:0a.0";
     let rig = rig(bdf, left_enabled);
     let station = Station {
         registration: registration_tests::mistranslated(&rig.env, &rig.arena),
