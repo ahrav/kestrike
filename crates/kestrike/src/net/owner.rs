@@ -90,7 +90,7 @@ pub struct OwnerConfig {
     pub lookup_retries: usize,
     /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps, which [`ParkedReport::work_exhausted`] counts.
     ///
-    /// With joins on (`follow.followers` above zero) and an indexed storage, start refuses a `lookup_work` below `F + 14 + 15 (1 + D)` by [`OwnerError::LookupWork`], whose documentation gives the terms: `F` is the records of the largest fill table of a shard ([`IndexConfig::fills`](crate::index::IndexConfig::fills)) and `D` the index's depth. Below that bound no join over the largest table succeeds. At or above it a join can still end on its budget: behind a dearer miss (a retried attempt pays its scan bound again, and each candidate of the key's chain two comparisons), behind a busy gate's further tries, over further records of the key's fingerprint, each one comparison, or through the mapping walk that a departed publication newer than every live upload asks.
+    /// With joins on (`follow.followers` above zero) and an indexed storage whose largest fill table holds a record, start refuses a `lookup_work` below `F + 14 + 15 (1 + D)` by [`OwnerError::LookupWork`], whose documentation gives the terms: `F` is the records of the largest fill table of a shard ([`IndexConfig::fills`](crate::index::IndexConfig::fills)) and `D` the index's depth. Below that bound no join over the largest table succeeds. At or above it a join can still end on its budget: behind a dearer miss (a retried attempt pays its scan bound again, and each candidate of the key's chain two comparisons), behind a busy gate's further tries, over further records of the key's fingerprint, each one comparison, or through the mapping walk that a departed publication newer than every live upload asks.
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
@@ -272,7 +272,7 @@ pub enum OwnerError {
     /// - the miss's guard bundle (6) and hash pass (1), one attempt's scan bound of `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two comparisons of the bracket that confirms absence: `11 + 15 (1 + D)`;
     /// - the join's one gate try, one visit for each record of the table, one comparison for the key's own upload and one update of the fill's observer count: `F + 3`.
     ///
-    /// `F` is a shard's own figure, and the largest sets the bound for every shard, one with a smaller table included; the miss's term is one figure for the whole index and grows with the depth alone. A storage without an index joins nothing and is refused nothing here.
+    /// `F` is a shard's own figure, and the largest sets the bound for every shard, one with a smaller table included; the miss's term is one figure for the whole index and grows with the depth alone. A storage without an index, or one whose fill tables hold no record, joins nothing and is refused nothing here.
     LookupWork {
         minimum: usize,
     },
