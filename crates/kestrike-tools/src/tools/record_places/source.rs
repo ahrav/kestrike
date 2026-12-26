@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::tools::no_python::{Start, output, output_of};
+use crate::tools::no_python::{Start, output_of};
 use crate::tools::tracker_references::binary;
 
 #[cfg(test)]
@@ -102,6 +102,8 @@ pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usiz
     Some(found)
 }
 
+const SHORT: u64 = 128;
+
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
 ///
 /// # Errors
@@ -110,7 +112,7 @@ pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usiz
 pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     let peeled = format!("{id}^{{commit}}");
     let args = ["rev-parse", "--verify", "--end-of-options", &peeled];
-    let reply = output(start, &args)
+    let reply = output_of(start, &args, SHORT)
         .map_err(|said| format!("the object store holds no commit {id}: {said}"))?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
@@ -128,7 +130,7 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
     let place = format!("{commit}:{path}");
     let args = ["rev-parse", "--verify", "--default", &place];
-    let reply = output(start, &args)?;
+    let reply = output_of(start, &args, SHORT)?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
         _ => {
@@ -155,7 +157,7 @@ pub(super) fn committed(
     path: &str,
     most: u64,
 ) -> Result<Option<Body>, String> {
-    let kind = output(start, &["cat-file", "-t", id])?;
+    let kind = output_of(start, &["cat-file", "-t", id], SHORT)?;
     match kind.as_slice() {
         b"blob\n" => {}
         b"tag\n" | b"tree\n" | b"commit\n" => return Ok(None),
@@ -164,7 +166,7 @@ pub(super) fn committed(
             return Err(format!("{path}: git cat-file -t states the type {kind:?}"));
         }
     }
-    let stated = output(start, &["cat-file", "-s", id])?;
+    let stated = output_of(start, &["cat-file", "-s", id], SHORT)?;
     let size = stated
         .strip_suffix(b"\n")
         .filter(|size| size.iter().all(u8::is_ascii_digit))

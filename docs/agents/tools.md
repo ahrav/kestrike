@@ -4068,7 +4068,10 @@ changed or as context, read also whether two quotations side by side are still c
 Both readings compare the quoted words alone
 and read no item around a line, so a quoted line that now stands under an item of another name, and
 two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
-step is their check.
+step is their check for the quotations read at the record's commit. A quotation of
+`docs/DECISIONS.md` or of the other record is read in the working tree, so a moved commit changes
+nothing of it: after an edit of that file, read again each row that quotes a line in or beside the
+edit.
 
 ## The tool workload-inputs
 

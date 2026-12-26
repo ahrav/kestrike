@@ -725,16 +725,16 @@ fn pinned_lists_the_tree_of_a_declared_commit_that_no_row_cites() {
     let root = repo.tree(&[("40000", b"src", source.as_str())]);
     let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
     let rows = "The decision in `docs/DECISIONS.md` opens \"A decision that opens here.\"\n";
-    for name in RECORDS {
-        let text = record(&commit, rows);
-        repo.write(name.as_bytes(), text.as_bytes());
-    }
-    let (code, stdout, stderr) = fixture.run("pinned");
     let refused = format!(
         "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src/a.rs \
          repeats a path or breaks Git's order\n"
     );
-    assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
+    for name in [RECORDS[1], RECORDS[0]] {
+        let text = record(&commit, rows);
+        repo.write(name.as_bytes(), text.as_bytes());
+        let run = fixture.run("pinned");
+        assert_eq!(run, (Some(2), String::new(), refused.clone()), "{name}");
+    }
 }
 
 #[test]
@@ -966,6 +966,10 @@ fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate()
         "planted.rs:15: let held = crate::process::Held::new();",
     ];
     assert_eq!(bare, found);
+    let commented = "use crate::{\n    // The lane's bound; see the guide.\n    \
+                     kani::top::CEILING,\n    paths,\n};\n";
+    let (_, bare) = gates("commented.rs", commented, &linux_only);
+    assert_eq!(bare.len(), 1, "{bare:?}");
     let (mut gated, mut bare) = (Vec::new(), Vec::new());
     for file in &files {
         let text = fs::read_to_string(tool.join(file)).expect("a source file reads");
@@ -1035,9 +1039,11 @@ fn named(item: &str) -> Vec<&str> {
 /// holds `file:line` for each item directly below `#[cfg(target_os = "linux")]`, and the
 /// second holds `file:line: item` for every other.
 fn gates(file: &str, text: &str, linux_only: &BTreeSet<&str>) -> (Vec<String>, Vec<String>) {
-    let lines: Vec<&str> = text.lines().collect();
+    let code = kestrike_tools::rust_text::code_text(text, Path::new(file));
+    let code = code.expect("each block comment of the source closes");
+    let lines: Vec<&str> = code.lines().collect();
     let (mut gated, mut bare) = (Vec::new(), Vec::new());
-    for (number, item) in items(text) {
+    for (number, item) in items(&code) {
         if !named(&item).iter().any(|name| linux_only.contains(name)) {
             continue;
         }

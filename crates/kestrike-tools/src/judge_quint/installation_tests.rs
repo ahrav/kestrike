@@ -841,11 +841,15 @@ const FLAGGED: [Flagged; 3] = [
 ];
 
 /// `release` returns `Some([major, minor, patch])` for exactly three dot-separated ASCII
-/// decimal fields that each fit in `u64`. Every other input yields `None`.
+/// decimal fields that each fit in `u64` and carry no leading zero. Every other input yields
+/// `None`.
 fn release(version: &str) -> Option<[u64; 3]> {
     let number = |part: &str| {
         let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-        digits.then(|| part.parse::<u64>().ok()).flatten()
+        let plain = part == "0" || !part.starts_with('0');
+        (digits && plain)
+            .then(|| part.parse::<u64>().ok())
+            .flatten()
     };
     let mut parts = version.split('.').map(number);
     let numbers = [parts.next()??, parts.next()??, parts.next()??];
@@ -1052,7 +1056,16 @@ fn a_locked_copy_whose_name_states_another_package_is_held_by_its_archive() {
 
 #[test]
 fn a_locked_version_with_a_prerelease_part_is_refused_by_package_and_version() {
-    for version in ["8.0.2-beta.1", "8.0", "8.0.2.1", "8.0.+2", "v8.0.2", ""] {
+    for version in [
+        "8.0.2-beta.1",
+        "8.0",
+        "8.0.2.1",
+        "8.0.+2",
+        "v8.0.2",
+        "",
+        "8.00.2",
+        "08.0.2",
+    ] {
         let mut packages = locked_packages();
         let entry = vec![
             ("version", text_value(version)),

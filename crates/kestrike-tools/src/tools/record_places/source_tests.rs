@@ -248,6 +248,24 @@ fn past(size: u64) -> String {
 }
 
 #[test]
+fn a_reply_of_one_line_that_runs_past_its_cap_is_refused() {
+    let long = "printf '%0200d\\n' 5";
+    let stopped = "Git wrote more than 128 bytes to standard output and is stopped";
+    let typed = format!("case $2 in -t) {long};; esac");
+    let sized = format!("case $2 in -t) printf 'blob\\n';; -s) {long};; esac");
+    let replies = [
+        blob(&typed, 9).map(drop),
+        blob(&sized, 9).map(drop),
+        super::commit(&stand_in(long), ID),
+        super::resolved(&stand_in(long), ID, "src/a.rs", ID),
+    ];
+    for (at, reply) in replies.into_iter().enumerate() {
+        let refused = reply.expect_err("a reply past the cap");
+        assert!(refused.ends_with(stopped), "{at}: {refused}");
+    }
+}
+
+#[test]
 fn a_blob_read_ends_one_byte_past_the_size_git_states() {
     let scratch = Scratch::new("record-places");
     let whole = scratch.0.join("whole");

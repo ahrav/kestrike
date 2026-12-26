@@ -165,8 +165,12 @@ fn a_cited_path_that_git_s_look_up_resolves_to_another_object_has_no_verdict() {
         "src/small.rs: git ls-tree lists the object {listed} at commit {commit} and git \
          rev-parse names \"{other}\\n\""
     );
+    let unread = || {
+        let blob = |call: &String| call.starts_with("cat-file blob ");
+        !starts.borrow().iter().any(blob)
+    };
     assert_eq!(another, Err(named));
-    assert!(!starts.borrow().contains(&read), "{starts:?}");
+    assert!(unread(), "{starts:?}");
     let absent = judged(
         &answered("echo 'fatal: the path is absent' >&2; exit 128"),
         tree.top(),
@@ -176,7 +180,7 @@ fn a_cited_path_that_git_s_look_up_resolves_to_another_object_has_no_verdict() {
     );
     let absent = absent.expect_err("a failed look-up has no verdict");
     assert!(absent.starts_with(&format!("git {looked}: ")), "{absent}");
-    assert!(!starts.borrow().contains(&read), "{starts:?}");
+    assert!(unread(), "{starts:?}");
     let passed = judged(&real, tree.top(), Reading::Pinned, WHOLE, KEPT);
     let passed = passed.expect("the reading has a verdict");
     assert_eq!(passed.faults, 0, "{:?}", passed.lines);
@@ -266,5 +270,27 @@ fn a_reading_at_its_limits_has_its_verdict_and_one_past_either_has_none() {
             bytes - 1
         );
         assert_eq!(judged(6, bytes - 1), Err(report), "{reading:?}");
+    }
+}
+
+#[test]
+fn each_record_is_read_at_the_commit_it_names() {
+    let tree = Tree::new();
+    tree.write("src/a.rs", "fn first() {}\n");
+    let first = tree.commit();
+    tree.write("src/a.rs", "fn second() {}\n");
+    let second = tree.commit();
+    let starts = RefCell::new(Vec::new());
+    let start = tree.start(&starts);
+    let own = ["fn first() {}", "fn second() {}"];
+    let crossed = ["fn second() {}", "fn first() {}"];
+    for (words, faults) in [(own, 0), (crossed, 2)] {
+        for ((name, commit), words) in RECORDS.iter().zip([&first, &second]).zip(words) {
+            let text = format!("read at commit `{commit}`\n`src/a.rs`: \"{words}\"\n");
+            tree.write(name, &text);
+        }
+        let verdict = judged(&start, tree.top(), Reading::Pinned, WHOLE, KEPT);
+        let verdict = verdict.expect("the reading has a verdict");
+        assert_eq!(verdict.faults, faults, "{:?}", verdict.lines);
     }
 }
