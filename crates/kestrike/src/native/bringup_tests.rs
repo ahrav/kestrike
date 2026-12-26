@@ -2326,6 +2326,36 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
     assert!(!process.latched());
 }
 
+/// A start whose DMA policy admits no address mode on the host's observed
+/// posture is refused ahead of every stage. The scripted host stands in the
+/// no-IOMMU posture: physical addresses, no guest IOMMU and VFIO in
+/// no-IOMMU mode. The bring-up cases' policy allows no such host, so the
+/// registration's rule admits neither address mode there. The start calls
+/// no stage, so no environment probes a device; nothing is mapped; and the
+/// process's one environment stays unspent.
+///
+/// The case rejects a start that first holds its policy to the posture at
+/// its registration: its log then holds the arena's, the environment's and
+/// the registration's stages ahead of the registration's refusal at its
+/// mode step, and the process is latched.
+#[test]
+fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_stage() {
+    let mut process = Process::new();
+    // The posture stands on the scripted DMA port itself, under the bring-up cases' policy: the script's own cell would hold the start to a policy that admits the posture.
+    process.stages.fake.physical();
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let refused = ended.body.expect_err("the policy admits no address mode");
+    assert_eq!(log, [], "no stage ran ahead of the refusal {refused:?}");
+    let memory = process.memory.as_ref().expect("the start ran");
+    assert!(memory.all().is_empty(), "nothing was mapped");
+    assert!(
+        !process.latched(),
+        "the process's one environment is unspent"
+    );
+}
+
 /// Each refused release stage ends the release there with the stage, its
 /// cause and the stages that ran ahead of it; no stage behind it is called
 /// and the arena makes no unmap call, so nothing the coordinator calls
