@@ -11,6 +11,7 @@ use crate::failover::records::{
 use crate::failover::restart::Check;
 use crate::failover::restart::tests::{self as restart_tests, shard_now};
 use crate::failover::retire::Target;
+use crate::failover::standbys::Zone;
 use crate::failover::takeover::tests::{
     GENERATED, b_host, b_pair, c_host, d_host, instance_of, rewrite, shard_record, volume_now,
     with_c, with_c_and_b,
@@ -320,7 +321,7 @@ fn a_settle_time_of_zero_writes_no_mark() {
 }
 
 fn clean_mark(steps: &mut Steps, witness: &Deposition) -> Result<(), ReconcileError> {
-    mark(steps, witness, [(15, &[]), (20, &[])], SETTLE)
+    mark(steps, witness, [(15, &[]), (20, &shown())], SETTLE)
 }
 
 fn moved_record_writes_no_mark(edit: impl FnOnce(ShardRecord) -> ShardRecord) {
@@ -1473,7 +1474,7 @@ fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing);
         let after = volume_now(&store);
-        let detach = steps.detachable(&shard_now(&store), before.volume, host, &rows);
+        let detach = steps.detachable(Zone(1), &shard_now(&store), before.volume, host, &rows);
         if ends {
             let entry = after.event(seq).unwrap();
             assert_eq!(
@@ -1567,24 +1568,17 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
         Events<'a>,
         usize,
         [&'a [String]; 2],
-        Option<usize>,
+        Result<usize, ReconcileError>,
     );
     let rows: [Row<'_>; 10] = [
-        (
-            "an orphaned mark",
-            &[mark_b],
-            &[],
-            16,
-            [shows_c; 2],
-            Some(1),
-        ),
+        ("an orphaned mark", &[mark_b], &[], 16, [shows_c; 2], Ok(1)),
         (
             "a gone entry and its mark",
             &[gone_b, mark_b],
             &[],
             16,
             [shows_c; 2],
-            Some(2),
+            Ok(2),
         ),
         (
             "no run and one gone entry",
@@ -1592,16 +1586,23 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             &[gone_b],
             16,
             [shows_c; 2],
-            Some(1),
+            Ok(1),
         ),
-        ("no run and no gone entry", &[], &[], 16, [shows_c; 2], None),
+        (
+            "no run and no gone entry",
+            &[],
+            &[],
+            16,
+            [shows_c; 2],
+            Err(ReconcileError::Conflict),
+        ),
         (
             "a run below the cap",
             &[gone_b, mark_b],
             &[],
             15,
             [shows_c; 2],
-            Some(0),
+            Ok(0),
         ),
         (
             "a mark behind an ended entry",
@@ -1609,7 +1610,7 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             &[],
             16,
             [shows_c; 2],
-            None,
+            Err(ReconcileError::Conflict),
         ),
         (
             "a gone entry the first listing shows",
@@ -1617,7 +1618,7 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             &[],
             16,
             [shows_c, none],
-            None,
+            Err(ReconcileError::Conflict),
         ),
         (
             "a gone entry the second listing shows",
@@ -1625,15 +1626,15 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             &[],
             16,
             [none, shows_c],
-            None,
+            Err(ReconcileError::Conflict),
         ),
         (
-            "a gone entry no listing shows",
+            "the standby's gone entry, which no listing shows",
             &[gone_c],
             &[],
             16,
             [none; 2],
-            Some(1),
+            Err(ReconcileError::Stale),
         ),
         (
             "a listed gone entry behind an orphaned mark",
@@ -1641,7 +1642,7 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             &[],
             16,
             [shows_c; 2],
-            Some(1),
+            Ok(1),
         ),
     ];
     for (row, front, behind, len, listed, dropped) in rows {
@@ -1658,11 +1659,14 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
             SETTLE,
         );
         let after = volume_now(&store);
-        let Some(dropped) = dropped else {
-            assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");
-            assert_eq!((&after, version(&store)), (&before, at), "{row}: a write");
-            assert_eq!(commits(&store), [volume_commits, shard_commits], "{row}");
-            continue;
+        let dropped = match dropped {
+            Ok(dropped) => dropped,
+            Err(refusal) => {
+                assert_eq!(wrote, Err(refusal), "{row}");
+                assert_eq!((&after, version(&store)), (&before, at), "{row}: a write");
+                assert_eq!(commits(&store), [volume_commits, shard_commits], "{row}");
+                continue;
+            }
         };
         assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
         let one_write = [volume_commits + 1, shard_commits];
@@ -1993,7 +1997,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
     let mut steps = steps(&store);
     let active = shard_now(&store).active;
     let relisted = |steps: &mut Steps| {
-        let found = steps.relisted(&shard_now(&store), active, b_host(), &[]);
+        let found = steps.relisted(Zone(1), &shard_now(&store), active, b_host(), &[]);
         found.map(|witness| witness.instance())
     };
     assert_eq!(relisted(&mut steps), Ok(b), "the retained gone entry");
@@ -2025,7 +2029,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         let (own, live) = (c_pair(), held.live(c_host()));
         poll(
             &holder,
-            target,
+            (tenure.shard, target),
             own,
             live,
             Ok(&report(&entries)),
@@ -2034,7 +2038,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         )
     };
     let foreign = Trigger::Attachment(Mismatch::Foreign(b.as_str().to_owned()));
-    let retires = Retirement::new(active, Role::Active, target, foreign).unwrap();
+    let retires = Retirement::new(tenure.shard, active, Role::Active, target, foreign).unwrap();
     assert_eq!(polled(&reads), Verdict::Retire(retires));
     let clean = Reads {
         listed: Some(&shown),
@@ -2582,6 +2586,36 @@ fn a_mark_behind_a_standby_whose_attach_ended_after_the_deposition_writes_nothin
     assert_eq!(volume_now(&store), before);
 }
 
+#[test]
+fn a_mark_waits_for_a_newest_listing_that_shows_the_instance_its_standby_s_live_entry_binds() {
+    let (store, mut steps, behind) = ended();
+    let before = volume_now(&store);
+    let bound = before
+        .live(c_host())
+        .and_then(|seq| before.event(seq)?.instance);
+    assert_eq!(bound, Some(instance_of(c_host())));
+    let wrote = mark(&mut steps, &behind, [(15, &shown()), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, volume_now(&store)),
+        (Err(ReconcileError::Stale), before),
+        "the newest listing shows neither the deposed owner nor the standby"
+    );
+    let wrote = mark(&mut steps, &behind, [(15, &[]), (20, &shown())], SETTLE);
+    assert_eq!((wrote, marked(&store)), (Ok(()), true));
+    let (store, mut steps, behind) = ended();
+    rewrite_volume(&store, |volume| {
+        let seq = volume.live(c_host()).unwrap();
+        let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    let wrote = mark(&mut steps, &behind, [(15, &[]), (20, &[])], SETTLE);
+    assert_eq!(
+        (wrote, marked(&store)),
+        (Ok(()), true),
+        "a standby whose live entry binds no instance has no row to wait for"
+    );
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Newest {
     Clean,
@@ -2634,7 +2668,9 @@ fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a
                 steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE, listed)
             } else {
                 let record = shard_now(&store);
-                let witness = steps.detachable(&record, record.active, last, &[]).unwrap();
+                let witness = steps
+                    .detachable(Zone(1), &record, record.active, last, &[])
+                    .unwrap();
                 steps.release_attach(&gate, &record, &witness, &listings, SETTLE, &[], listed)
             };
             let moved = ReconcileError::Store(StoreError::Refused(Refusal::Condition));

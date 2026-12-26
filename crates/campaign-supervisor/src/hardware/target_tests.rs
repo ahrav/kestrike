@@ -411,3 +411,84 @@ fn an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bou
         assert!(killed.success(), "premise: the case ends gate {pid}");
     }
 }
+
+#[test]
+fn a_gate_whose_poll_s_pause_is_refused_takes_no_signal_and_the_refusal_is_returned() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const ID: &str = "hardware::target_tests::\
+        a_gate_whose_poll_s_pause_is_refused_takes_no_signal_and_the_refusal_is_returned";
+    static KILLS: AtomicUsize = AtomicUsize::new(0);
+    static POLLS_REFUSED: AtomicBool = AtomicBool::new(false);
+    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let gate = || {
+        Command::new("/bin/sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let (unreleased, mut released, unwatched) = (gate(), gate(), gate());
+    let kept = [unreleased.id(), unwatched.id()];
+    let signals = crate::sys::Signals::open().unwrap();
+    let polls = crate::sys::tests::POLLS;
+    let calls = [libc::SYS_clock_nanosleep, libc::SYS_kill];
+    let calls = [calls.as_slice(), polls].concat();
+    crate::sys::tests::answered_each(&calls, |data| match libc::c_long::from(data.nr) {
+        libc::SYS_kill => {
+            KILLS.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        call if polls.contains(&call) => POLLS_REFUSED
+            .load(Ordering::SeqCst)
+            .then_some(-i64::from(libc::EACCES)),
+        _ => Some(-i64::from(libc::EPERM)),
+    });
+    let bound = Duration::from_secs(5);
+    let refused = super::controller::unreleased(unreleased, bound).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept[..1],
+        "a gate whose poll met a refused pause is retained"
+    );
+    assert_eq!(
+        KILLS.load(Ordering::SeqCst),
+        0,
+        "a refused pause sends a gate a signal ahead of its grace"
+    );
+    let (began, wall) = (std::time::Instant::now(), Duration::from_millis(300));
+    let (status, stopped) =
+        super::controller::supervised(&mut released, &signals, wall, bound).unwrap();
+    assert!(began.elapsed() >= wall, "a refused pause cuts the wall");
+    assert_eq!(
+        status.and_then(|status| status.signal()),
+        Some(libc::SIGTERM)
+    );
+    assert!(stopped && KILLS.load(Ordering::SeqCst) == 1);
+    POLLS_REFUSED.store(true, Ordering::SeqCst);
+    let refused = super::controller::overseen(unwatched, &signals, bound, bound).unwrap_err();
+    POLLS_REFUSED.store(false, Ordering::SeqCst);
+    assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+    assert_eq!(
+        (KILLS.load(Ordering::SeqCst), crate::sys::tests::retained()),
+        (2, kept.to_vec()),
+        "a controller whose waits are both refused takes one SIGTERM and is retained"
+    );
+    assert_eq!(
+        crate::sys::exited(kept[0]).ok(),
+        Some(false),
+        "the gate runs"
+    );
+    let killed = Command::new("kill")
+        .args(["-KILL", &kept[0].to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "premise: the case ends gate {}", kept[0]);
+}

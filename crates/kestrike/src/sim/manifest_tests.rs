@@ -10,8 +10,8 @@ const BUILD: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba98765
 
 /// Every key of a manifest for `profile` pinning `executable` on
 /// `platform`, in schema order, each count at or above the mixed world's
-/// own bound; `actors` and `upload_attempts` also cover every cluster
-/// profile's.
+/// own bound; `actors`, `disk_depth`, `upload_attempts` and `source_bytes`
+/// also cover every cluster profile's.
 pub(crate) fn sample_lines(
     profile: &str,
     executable: &str,
@@ -31,7 +31,7 @@ pub(crate) fn sample_lines(
         "400",
         "5000",
         "32",
-        "8",
+        "16",
         "32",
         "1048576",
         "1024",
@@ -41,7 +41,7 @@ pub(crate) fn sample_lines(
         "65536",
         "4096",
         "32768",
-        "65536",
+        "262144",
         "1",
         "1",
         "1",

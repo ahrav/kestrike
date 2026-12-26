@@ -244,7 +244,7 @@ fn a_directory_989_directories_below_the_tree_ends_the_summary_behind_its_headin
 const FEW: &str = "KESTRIKE_TOOLS_FEW_DESCRIPTORS";
 
 #[cfg(target_os = "linux")]
-const LIMIT: u64 = 128;
+const LIMIT: libc::rlim_t = 128;
 
 #[cfg(target_os = "linux")]
 const DEEP: usize = 300;
@@ -313,7 +313,7 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
                 }
             }
             assert!(
-                u64::try_from(held).is_ok_and(|held| held > LIMIT),
+                libc::rlim_t::try_from(held).is_ok_and(|held| held > LIMIT),
                 "{held} of {DEEP} directories have a later sibling"
             );
             ended

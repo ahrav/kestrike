@@ -46,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t11534336\t4194304\n";
+const PEAK: &str = "lib-0a\texit 0\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -211,6 +211,17 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    judge_under(world, (job, module), receipt, unheld, asked, true)
+}
+
+fn judge_under(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -218,7 +229,7 @@ fn judge(
         asked.set(asked.get() + 1);
         Ok(unheld.map(Text::from))
     };
-    let lane = Lane {
+    let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
         revision: &revision,
@@ -245,6 +256,9 @@ fn judge(
             unheld_gap: &unheld_gap,
         }),
     };
+    if !bounded {
+        lane.workspace = None;
+    }
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
@@ -547,6 +561,59 @@ fn the_provenance_is_judged_from_the_one_read_of_the_pins_that_checks_their_dige
     assert_eq!(campaigns(&world, &[]), []);
 }
 
+/// The provenance rule holds `pins.txt` to 4,096 lines. A receipt that lists each line of a file at
+/// the bound is credited, and one line more is the gap of the count, whatever the receipt lists.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-lines");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |text: &str, provenance: &str| {
+        fs::write(&pins, text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    let listed = |lines: usize| {
+        let listed = vec![Value::String("- pin".into()); lines];
+        judged(&"- pin\n".repeat(lines), &json::line(&Value::Array(listed)))
+    };
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 4096 lines",
+    );
+    assert_eq!(listed(4096), []);
+    assert_eq!(listed(4097), over);
+    // The line feeds stand inside the text, so the strip of both ends keeps them.
+    let flooded = format!("- first{}- last", "\n".repeat(100_000));
+    assert_eq!(judged(&flooded, r#"["- first", "- last"]"#), over);
+}
+
+#[test]
+fn a_pins_file_past_its_byte_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-bytes");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |characters: usize| {
+        let text = "\u{1}".repeat(characters);
+        fs::write(&pins, &text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let provenance = json::line(&Value::Array(vec![Value::String(text.as_str().into())]));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", &*provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    assert_eq!(judged(1 << 20), []);
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 1048576 bytes",
+    );
+    assert_eq!(judged((1 << 20) + 1), over);
+}
+
 #[test]
 fn a_record_is_credited_by_the_ok_outcome_of_each_test_and_control() {
     let world = World::new("credit-records");
@@ -795,8 +862,8 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     rebind("contract.txt", CONTRACT);
     let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
                bounds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\t4194305\n");
-    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
+    let over = rebind("peak-rss.txt", "lib-0a\texit 0\t4194305\t4194305\n");
+    let line = "the library's test process lib-0a (exit 0) peaked at 4097 MiB resident, above \
                 its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
                 within that tree's bound of 11264 MiB";
     assert_eq!(
@@ -833,6 +900,18 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
                 "{gap}: the receipt binds no run.txt that names the executables the run started"
             )
         )
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
+    let world = World::new("credit-no-bounds");
+    let receipt = honest("workspace", "null", r#""ordinary""#);
+    let lane = ("workspace", None);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    assert_eq!(
+        judged.expect_err("credit has no bounds").to_string(),
+        "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
     );
 }
 
@@ -933,4 +1012,68 @@ fn credit_keys_by_a_module_the_jobs_whose_judge_names_one() {
         })
         .collect();
     assert_eq!(held, BTreeSet::from(KEYED));
+}
+
+#[test]
+fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_the_others() {
+    use super::credit::{Refused, reply_rows};
+    let refused = |code: &'static str, record: &str, reason: &str| Refused {
+        code,
+        record: parsed(record),
+        reason: parsed(reason),
+    };
+    assert_eq!(json::line(&reply_rows(&[])), "[]");
+    let refusals = [
+        refused("missing-result", r#""R1""#, r#""a::one has no ok outcome""#),
+        refused("unbound-input", "null", r#""run.txt changed""#),
+        refused("missing-result", r#""R2""#, r#""a::two has no ok outcome""#),
+        refused("selection-refused", "null", r#"{"why": [1, 2.5, null]}"#),
+        refused(
+            "missing-result",
+            r#""R1""#,
+            r#""control a::three has no ok outcome""#,
+        ),
+    ];
+    assert_eq!(
+        json::line(&reply_rows(&refusals)),
+        concat!(
+            r#"[{"code": "missing-result", "record": "R1", "#,
+            r#""reason": "a::one has no ok outcome", "more": 2}, "#,
+            r#"{"code": "unbound-input", "record": null, "reason": "run.txt changed", "#,
+            r#""more": 0}, {"code": "selection-refused", "record": null, "#,
+            r#""reason": {"why": [1, 2.5, null]}, "more": 0}]"#
+        )
+    );
+
+    let quoted = |value: &str| {
+        let rows = reply_rows(&[refused("unqualified", value, value)]);
+        let Value::Array(rows) = rows else {
+            panic!("the rows are a list");
+        };
+        let [Value::Object(row)] = rows.as_slice() else {
+            panic!("one refusal gives one row");
+        };
+        let (record, reason) = (row.get("record").unwrap(), row.get("reason").unwrap());
+        assert_eq!(record, reason);
+        json::line(reason)
+    };
+    let text = |count: usize| format!(r#""{}""#, "\u{e9}".repeat(count));
+    let cut = |more: usize| {
+        let first = "\\u00e9".repeat(8192);
+        format!(r#""{first} (cut behind 8192 characters, {more} more)""#)
+    };
+    assert_eq!(
+        quoted(&text(8192)),
+        format!(r#""{}""#, "\\u00e9".repeat(8192))
+    );
+    assert_eq!(quoted(&text(8193)), cut(1));
+    assert_eq!(quoted(&text(70 << 20)), cut((70 << 20) - 8192));
+    // A list of 2,730 zeros is a line of 8,190 characters, and one of 2,732 a line of 8,196.
+    let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(", "));
+    assert_eq!(quoted(&zeros(2730)), zeros(2730));
+    let first: String = zeros(2732).chars().take(8192).collect();
+    assert_eq!(
+        quoted(&zeros(2732)),
+        format!(r#""{first} (cut behind 8192 characters, 4 more)""#)
+    );
 }
