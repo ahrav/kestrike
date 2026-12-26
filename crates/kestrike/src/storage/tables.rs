@@ -53,6 +53,7 @@ use super::blocks::Block;
 use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
+use super::expire::{GROUP, ZONE};
 use super::extent::{
     ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
     index_table_nodes, space_words,
@@ -152,6 +153,15 @@ pub(crate) struct PoolState {
     /// The least deadline bound or visited since the expiry cursor last
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
+    /// The least deadline bound or visited in the expiry cursor's zone since
+    /// the cursor arrived at the zone's first slot; the cursor's exit from a
+    /// zone it scanned stores it as the zone's bound.
+    pub zone_earliest: u32,
+    /// The least zone bound and deadline bound or visited in the expiry
+    /// cursor's group since the cursor arrived at the group's first slot;
+    /// the cursor's exit from a group it entered stores it as the group's
+    /// bound.
+    pub group_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The durable prefix the waiting set's marks were made under.
@@ -159,9 +169,11 @@ pub(crate) struct PoolState {
 }
 
 impl PoolState {
-    /// Folds a deadline, in whole seconds, that `bind` or a restored install
-    /// is making resident into both bounds; `true` when it lowered the
-    /// published bound.
+    /// Folds a deadline, in whole seconds, that is becoming resident into
+    /// the volume's two bounds; `true` when it lowered the published bound.
+    /// [`Tables::note_deadline`] also folds a bind's deadline into the
+    /// bounds of its zone and group, which a restore's lanes and fold lower
+    /// themselves.
     #[inline(always)]
     pub(crate) fn note_deadline(&mut self, deadline: u32) -> bool {
         self.pass_earliest = self.pass_earliest.min(deadline);
@@ -338,6 +350,10 @@ pub(crate) struct TableImage {
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
+    /// One deadline bound per zone of [`ZONE`] slots, in whole seconds, as the `expire` module states; gate-held.
+    expiry_zones: Field<u32>,
+    /// One deadline bound per group of [`GROUP`] slots, in whole seconds; gate-held.
+    expiry_groups: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
@@ -404,6 +420,10 @@ pub struct TableInventory {
     pub deadlines: (usize, usize),
     /// Offset and count of the `O` 4-byte portable lifetimes.
     pub lifetimes: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds of the expiry zones.
+    pub expiry_zones: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds of the expiry groups.
+    pub expiry_groups: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
@@ -457,6 +477,10 @@ pub(crate) struct Tables<'a> {
     deadlines: &'a mut [u64],
     /// Every slot's portable lifetime.
     lifetimes: &'a mut [u32],
+    /// Every expiry zone's deadline bound.
+    pub expiry_zones: &'a mut [u32],
+    /// Every expiry group's deadline bound.
+    pub expiry_groups: &'a mut [u32],
     /// Every slot's record generation, shared: reads load it without the gate.
     generations: &'a [AtomicU64],
     /// Every slot's cache version, shared as the generations are.
@@ -470,6 +494,24 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Folds the deadline, in whole seconds, that `bind` is making resident in `slot` into every bound over the slot:
+    /// its zone's, its group's, the running least of each where the expiry cursor stands in it, and the volume's two.
+    /// `true` when it lowered the volume's published bound.
+    #[inline(always)]
+    pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let (zone, group) = (slot / ZONE, slot / GROUP);
+        let cursor = self.state.cursor_expiry;
+        self.expiry_zones[zone] = self.expiry_zones[zone].min(deadline);
+        self.expiry_groups[group] = self.expiry_groups[group].min(deadline);
+        if zone == cursor / ZONE {
+            self.state.zone_earliest = self.state.zone_earliest.min(deadline);
+        }
+        if group == cursor / GROUP {
+            self.state.group_earliest = self.state.group_earliest.min(deadline);
+        }
+        self.state.note_deadline(deadline)
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -875,6 +917,8 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let expiry_zones = layout.field::<u32>(slot_count.div_ceil(ZONE))?;
+        let expiry_groups = layout.field::<u32>(slot_count.div_ceil(GROUP))?;
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
@@ -909,6 +953,8 @@ impl TableImage {
             keys,
             deadlines,
             lifetimes,
+            expiry_zones,
+            expiry_groups,
             generations,
             versions,
             steps,
@@ -952,6 +998,8 @@ impl TableImage {
             keys: entry(self.keys),
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
+            expiry_zones: entry(self.expiry_zones),
+            expiry_groups: entry(self.expiry_groups),
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
@@ -991,6 +1039,8 @@ impl TableImage {
                 cursor_expiry: 0,
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
+                zone_earliest: u32::MAX,
+                group_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
             });
@@ -1049,6 +1099,8 @@ impl TableImage {
             self.keys.init(control, |_| [0; 32]);
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
+            self.expiry_zones.init(control, |_| u32::MAX);
+            self.expiry_groups.init(control, |_| u32::MAX);
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
@@ -1397,6 +1449,8 @@ impl PoolAccess<'_> {
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
+                expiry_zones: &mut *image.expiry_zones.slice_ptr(control).as_ptr(),
+                expiry_groups: &mut *image.expiry_groups.slice_ptr(control).as_ptr(),
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),

@@ -6,6 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use super::super::super::allocation::AllocationId;
+use super::super::super::expire::{GROUP, ZONE};
 use super::super::super::extent::ExtentLocator;
 use super::super::super::owner::{Pool, Storage};
 use super::super::super::owner_fixture::{Shape, storage_shaped_as};
@@ -94,7 +95,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -234,6 +235,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
+        tables
+            .expiry_zones
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         vec![
             u64::from(tables.domain.head),
             u64::from(tables.domain.tail),
@@ -295,8 +301,8 @@ fn rounds(
 /// Over 1, 3, 4 and 16 lanes and seeded binding sets of up to every slot, on 1,024 slots, where 3 lanes of 384 slots
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
-/// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
-/// ledger, both deadline bounds, the insertion clock and the membership count.
+/// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the bound
+/// of every expiry zone, the slot ledger, both deadline bounds, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     let mut rng = SplitMix64::new(0x1446a);
@@ -308,6 +314,39 @@ fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
                 let (split, one) = both(slots, &restored, lanes, Plant::None);
                 assert_eq!(split, one, "{slots} slots case {case}, {lanes} lanes");
             }
+        }
+    }
+}
+
+/// Over 1, 3, 4 and 16 lanes on 5,000 slots, two expiry groups, a range-split install leaves each group's bound at or
+/// below the bound of every zone in it, and at or below the least deadline it installed in the group, so a sweep
+/// that enters a group by its bound reaches every zone an install lowered.
+#[test]
+fn a_range_split_install_leaves_each_expiry_group_at_or_below_its_zones() {
+    let mut rng = SplitMix64::new(0x20ae);
+    for count in [1, 64, 300, 5000] {
+        let restored = bindings(&mut rng, count, 5000);
+        for lanes in [1, 3, 4, 16] {
+            let storage = storage(5000);
+            let live = storage.live_pool().unwrap();
+            let mut access = live.lock().unwrap();
+            let mut tables = access.tables();
+            parallel(&mut tables, live, &restored, lanes, Plant::None);
+            for (zone, &bound) in tables.expiry_zones.iter().enumerate() {
+                let group = tables.expiry_groups[zone / ZONE];
+                assert!(
+                    group <= bound,
+                    "{count} bindings, {lanes} lanes: group bound {group} above zone {zone}'s {bound}"
+                );
+            }
+            for binding in &restored {
+                let group = tables.expiry_groups[binding.id.slot_index() / GROUP];
+                assert!(
+                    group <= binding.expires_at_s,
+                    "{count} bindings, {lanes} lanes"
+                );
+            }
+            access.release();
         }
     }
 }
