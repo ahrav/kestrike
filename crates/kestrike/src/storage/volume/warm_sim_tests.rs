@@ -216,7 +216,14 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
 pub(crate) fn storage_changed(
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
-    storage_shaped(1, None, None, (65, [32, 32]), change)
+    storage_sized(65, change)
+}
+
+pub(crate) fn storage_sized(
+    payload_units: usize,
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (payload_units, [32, 32]), change)
 }
 
 /// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
@@ -228,7 +235,7 @@ pub(crate) fn storage_with_fills(
 }
 
 /// The payload units of [`sequence_storage`].
-const SEQUENCE_UNITS: u64 = 256;
+const SEQUENCE_UNITS: u64 = 512;
 
 /// [`storage`] over [`SEQUENCE_UNITS`] payload units with a sequence arena of one root and a body cap one unit past
 /// [`EXTENT_PAYLOAD`](super::super::super::EXTENT_PAYLOAD), so a FILL whose body passes one extent's payload is
@@ -280,6 +287,169 @@ fn storage_shaped(
 ) -> Storage<TestPlatform> {
     let sizes = (payload_units, shards, [4, 4]);
     storage_built(commands, maintenance, io, sizes, shape)
+}
+
+thread_local! {
+    static CALLER_NEVER_MAINTAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The guard of [`caller_never_maintains`]; its drop restores the thread's earlier setting.
+#[must_use]
+pub(crate) struct CallerNeverMaintains(bool, std::marker::PhantomData<*const ()>);
+
+impl Drop for CallerNeverMaintains {
+    fn drop(&mut self) {
+        CALLER_NEVER_MAINTAINS.set(self.0);
+    }
+}
+
+/// The call sets [`never_maintained`] to true on this thread. Dropping the guard restores the value saved by the
+/// call.
+pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains {
+    assert!(!why.is_empty(), "a case under this guard states its reason");
+    CallerNeverMaintains(
+        CALLER_NEVER_MAINTAINS.replace(true),
+        std::marker::PhantomData,
+    )
+}
+
+/// The predicate treats `main` and names containing the test-path separator `::` as case-thread names.
+fn on_a_case_thread() -> bool {
+    let thread = std::thread::current();
+    thread
+        .name()
+        .is_some_and(|name| name == "main" || name.contains("::"))
+}
+
+/// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
+pub(crate) fn never_maintained() -> bool {
+    assert!(
+        on_a_case_thread(),
+        "the composed fixture is built on a case's own thread, where its guard stands"
+    );
+    CALLER_NEVER_MAINTAINS.get()
+}
+
+/// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
+const HOLDERS: [(&str, &str); 14] = [
+    (
+        "host/duties_capture_tests.rs",
+        "a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_and_takes_a_returned_unit_again",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replay_that_excludes_nothing_fails_the_warm_sweep",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
+    ),
+    (
+        "net/takeover_history_tests/closed_end.rs",
+        "a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
+    ),
+    (
+        "net/takeover_history_tests/closed_end.rs",
+        "a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one",
+    ),
+    (
+        "net/takeover_history_tests/failed_tail.rs",
+        "control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced",
+    ),
+    (
+        "net/takeover_history_tests/readmitted.rs",
+        "a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none",
+    ),
+];
+
+/// `holders_in` attributes each call of `caller_never_maintains` to the nearest preceding function whose `fn`
+/// starts immediately after a newline. It returns an empty name when no such function precedes the call.
+fn holders_in(text: &str) -> Vec<&str> {
+    let call = concat!("caller_never_maintains", "(");
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices(call) {
+        let ahead = &text[..at];
+        if ahead.ends_with("fn ") {
+            continue;
+        }
+        let opened = ahead.rfind("\nfn ").map(|line| line + 4);
+        let name = opened.map(|from| &ahead[from..]);
+        found.push(name.and_then(|name| name.split('(').next()).unwrap_or(""));
+    }
+    found
+}
+
+#[test]
+fn the_guard_of_an_unmaintained_owner_has_its_fourteen_holders_and_no_other() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
+    let mut held: Vec<(&str, &str)> = (sources.iter())
+        .flat_map(|(path, text)| {
+            holders_in(text)
+                .into_iter()
+                .map(|name| (path.as_str(), name))
+        })
+        .collect();
+    held.sort_unstable();
+    assert_eq!(held, HOLDERS);
+    let planted = concat!(
+        "\nfn another_case() {\n    let _never = caller_never_maintains",
+        "(\"\");\n}\n"
+    );
+    assert_eq!(holders_in(planted), ["another_case"]);
+}
+
+/// Target retired allowance for [`owner_marks`], in units, before the largest-charge and `room` bounds apply.
+const ALLOWANCE: u64 = 5;
+
+/// When `config.volume.maintenance` is `None`, [`owner_marks`] computes default watermarks for [`storage_built`]
+/// from the owner fixture's `PUTS` through `floor_marks`. `room` is the largest retired allowance whose floor
+/// stays within the placeable ceiling. The allowance is the larger of one largest charge and [`ALLOWANCE`]
+/// units, capped at `room`. When [`never_maintained`] reads true, the allowance equals `room`. [`owner_marks`]
+/// returns `None` when `room` is below one largest charge.
+fn owner_marks(
+    config: &super::super::super::config::StorageConfig,
+) -> Option<super::super::config::VolumeWatermarks> {
+    use super::super::super::owner_fixture::{PUTS, floor_marks, largest_charge};
+    let largest = largest_charge(config);
+    let ceiling = (config.validate().expect("a valid configuration")).placeable_ceiling();
+    let promised = u64::from(PUTS).checked_mul(largest)?;
+    let room = ceiling.checked_sub(config.volume.reserve_units.checked_add(promised)?)?;
+    let allowance = if never_maintained() {
+        room
+    } else {
+        room.min(largest.max(ALLOWANCE))
+    };
+    (room >= largest).then(|| floor_marks(config, PUTS, allowance))
 }
 
 /// [`storage_shaped`] whose index shards keep `fills` fill records.
@@ -371,6 +541,9 @@ fn config_built(
         ..super::super::super::publish_tests::storage_config(64)
     };
     shape(&mut config);
+    if config.volume.maintenance.is_none() {
+        config.volume.maintenance = owner_marks(&config);
+    }
     config
 }
 

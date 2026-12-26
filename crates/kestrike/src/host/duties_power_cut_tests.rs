@@ -506,6 +506,30 @@ struct Run<'r> {
     taken: Rc<RefCell<Option<Left>>>,
 }
 
+thread_local! {
+    static POOL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
+    POOL.set((0, 0));
+    let ran = run();
+    (ran, POOL.get())
+}
+
+fn rewritten(control: &crate::storage::device::sim::SimControl) -> u64 {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every write");
+    let payload = layout().units * IO_UNIT as u64;
+    let mut starts: Vec<u64> =
+        crate::storage::owner_fixture::captured_writes_from(&capture, payload)
+            .map(|(_, device)| device.start())
+            .collect();
+    let writes = starts.len();
+    starts.sort_unstable();
+    starts.dedup();
+    (writes - starts.len()) as u64
+}
+
 fn tenure(
     volume: (Shared, Media),
     start: &Held,
@@ -592,6 +616,7 @@ fn tenure(
             let turned = Cell::new(None::<u64>);
             let windowed = Cell::new(None::<u64>);
             let mut turns = 0;
+            let mut retired = 0;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -680,6 +705,11 @@ fn tenure(
                             last.borrow()
                         )));
                     }
+                    let ledger = storage.pool_report().and_then(|report| report.ledger);
+                    let now_retired = ledger.map_or(retired, |ledger| ledger.slots.retired);
+                    let (returned, again) = POOL.get();
+                    POOL.set((returned + retired.saturating_sub(now_retired) as u64, again));
+                    retired = now_retired;
                     tick_fills(storage, now);
                     publications.set(published(&duties));
                     covers_acked
@@ -806,6 +836,10 @@ fn tenure(
                     exit
                 },
             );
+            if PLANTED.get() != Some(Planted::Overflow) {
+                let (returned, again) = POOL.get();
+                POOL.set((returned, again + rewritten(&stage.rounds.control)));
+            }
             if let Some(failure) = failure.take() {
                 return Err(failure);
             }
@@ -2874,6 +2908,9 @@ fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
 /// A record from [`GROWN_SEED`] spans two delta blocks.
 #[test]
 fn a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the seed's two-block record lands its full block in a round of a tenure that reuses no slot",
+    );
     let swept = swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm);
     unmarked("grown", &swept);
     let pairs = block_pairs(&swept.rows).unwrap_or_else(|failure| panic!("{failure}"));
@@ -2964,6 +3001,12 @@ fn a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record
 
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_warm_sweep() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    for prior in [0, 1] {
+        unmarked("warm", &swept(1, prior, 4, PLAIN, Base::Warm));
+    }
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
     let unexcluded = under(plant, PLAIN);
     let failure = failure_of("warm", &unexcluded);
@@ -3019,6 +3062,13 @@ fn control_coverage_pages_rolled_back_behind_a_cut_fail_the_covered_sweep() {
 
 #[test]
 fn control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted partial record changes the served set of a tenure that reuses no slot",
+    );
+    unmarked(
+        "grown",
+        &swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm),
+    );
     let plant = Planted::Replay(ReplayPlant::PartialRecord);
     let partial = planted(plant, || {
         swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm)
@@ -3426,8 +3476,50 @@ pub(crate) fn single_reach_cuts(
 }
 
 #[test]
+fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_and_takes_a_returned_unit_again()
+ {
+    let swept = |kind| {
+        let (line, pool) = pooled(|| {
+            let cuts = single_reach(kind, 1).unwrap_or_else(|failure| panic!("{failure}"));
+            let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
+            line
+        });
+        let counts = line
+            .rsplit_once("; identity ")
+            .map(|(counts, _)| counts.to_owned());
+        (counts.expect("the line ends in its identity"), pool)
+    };
+    for kind in [INSTANCE, ATTACHED] {
+        let name = named(kind);
+        let (maintained, (returned, again)) = swept(kind);
+        let (unmaintained, idle) = {
+            let _never = crate::storage::warm_sim::caller_never_maintains(
+                "the half of the comparison whose owner makes no maintenance call",
+            );
+            swept(kind)
+        };
+        assert_eq!(
+            maintained, unmaintained,
+            "{name}the counts of the two halves"
+        );
+        assert!(
+            returned > 0 && again > 0,
+            "{name}maintained: {returned} slots returned, {again} payload units written again"
+        );
+        assert_eq!(
+            idle,
+            (0, 0),
+            "{name}unmaintained: slots returned, units written again"
+        );
+    }
+}
+
+#[test]
 fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the pinned identity folds every cut's line, which names the payload units its writes take",
+    );
     let cuts = single_reach(INSTANCE, 1).unwrap_or_else(|failure| panic!("{failure}"));
     let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
     for region in ["payload", "delta", "slot"] {
@@ -3447,6 +3539,9 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
 #[test]
 fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the pinned identity folds every cut's line, which names the payload units its writes take",
+    );
     let cuts = single_reach(ATTACHED, 1).unwrap_or_else(|failure| panic!("{failure}"));
     let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
     for region in ["payload", "delta", "slot"] {
@@ -3482,6 +3577,10 @@ fn single_reach_under(plant: Planted, prior: usize, shape: Shape) -> Swept {
 #[test]
 fn control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    unmarked("plain", &swept(1, 1, 4, PLAIN, Base::Single(INSTANCE)));
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
     let unexcluded = single_reach_under(plant, 1, PLAIN);
     let failure = failure_of("plain", &unexcluded);
