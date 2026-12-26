@@ -36,6 +36,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_of_one_instance_exits_and_names_the_instance,
     ),
     (
+        "a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance",
+        a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance,
+    ),
+    (
         "run_refuses_a_relative_state_as_a_usage_error",
         run_refuses_a_relative_state_as_a_usage_error,
     ),
@@ -1530,6 +1534,45 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
     case.wait_on(&mut second, "a runner of the freed instance", |_| {
         read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
     });
+}
+
+fn a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance() {
+    const REFUSAL: &str = "another runner serves instance i-0000000a";
+    let case = Case::new("second-text");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1
+            && stored_record(case, RECORD).is_some_and(|record| record["phase"] == "sweeping")
+    });
+    let port = case
+        .metadata
+        .address
+        .strip_prefix("127.0.0.1:")
+        .expect("the service's loopback address");
+    for (name, text) in [("b", "127.1"), ("c", "0.0.0.0")] {
+        let other_text = Metadata {
+            address: format!("{text}:{port}"),
+            id: Arc::clone(&case.metadata.id),
+            held: Arc::clone(&case.metadata.held),
+            asked: Arc::clone(&case.metadata.asked),
+        };
+        let other = case.dir.join(format!("state-{name}"));
+        let cgroup = case.dir.join(format!("cgroup-{name}"));
+        make_cgroup(&cgroup);
+        let second = case.start_at(&other, &cgroup, &other_text);
+        let (output, _) = exited(second);
+        assert_eq!(output.status.code(), Some(2), "{text}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host run: {REFUSAL}\n"),
+            "{text}"
+        );
+        let local = read_json(&other.join("health.json"));
+        assert_eq!(local["reason"], REFUSAL, "{text}: {local:#}");
+    }
+    stop(first);
 }
 
 fn run_refuses_a_relative_state_as_a_usage_error() {
