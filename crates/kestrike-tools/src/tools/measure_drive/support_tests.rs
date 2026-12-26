@@ -439,7 +439,7 @@ impl Rig {
         gets.map(|(_, key)| *key).collect()
     }
 
-    /// A samples writer that moves this rig's clock at each write it takes.
+    /// A samples writer that moves this rig's clock at each line it takes.
     pub(super) fn slow_writer(&self) -> Slow {
         Slow {
             out: Vec::new(),
@@ -496,8 +496,9 @@ impl Rig {
     }
 }
 
-/// A samples writer that takes time: each write adds one microsecond to the clock of the rig it
-/// was made for, so the sample clock moves while the driver writes a line.
+/// A samples writer that takes time: each line adds one microsecond to the clock of the rig it
+/// was made for, at its line feed and whatever writes the driver cuts the line into, so the
+/// sample clock moves while the driver writes a line.
 pub(super) struct Slow {
     pub(super) out: Vec<u8>,
     /// The microseconds the writer had added to the clock where it took the first byte of each
@@ -508,17 +509,18 @@ pub(super) struct Slow {
 
 impl Write for Slow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written_us = self.written_us.get();
         // A byte opens a line where it is the file's first or stands behind a line feed, in this
         // write or the one ahead of it.
         let mut ahead = self.out.last().copied().unwrap_or(b'\n');
         for byte in bytes {
             if ahead == b'\n' {
-                self.line_starts_us.push(written_us);
+                self.line_starts_us.push(self.written_us.get());
+            }
+            if *byte == b'\n' {
+                self.written_us.set(self.written_us.get() + 1);
             }
             ahead = *byte;
         }
-        self.written_us.set(written_us + 1);
         self.out.extend_from_slice(bytes);
         Ok(bytes.len())
     }

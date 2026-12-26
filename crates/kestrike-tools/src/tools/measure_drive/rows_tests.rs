@@ -14,7 +14,7 @@ use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
     Span, UNIX_US, WORKLOAD, content, drive, engine, owner,
 };
-use super::{Decision, Stop, TURN_US};
+use super::{Client, Decision, Stop, TURN_US};
 use crate::measure::sha256;
 
 /// The header's last member is its caller's word on its build, as `drive` is given it: the run
@@ -491,19 +491,62 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
     }
 }
 
-/// The slow writer's record of a line is the writer's time at the line's first byte, for a write
-/// that holds two lines and behind a write that holds no byte, so the case below reads a line's
-/// time whatever writes the driver makes of it.
+/// A saturation GET the client answers `busy` in the span's last sending turn is not offered
+/// again: with no request in flight the loop asks for that GET's place once more, is given it
+/// while the span is open, takes a turn and ends where the span has passed. The phase holds the
+/// rows of the turns ahead of that one. Each of them ends a turn ahead of the phase's end, which
+/// is the end of the phase's last turn, a turn that decides nothing, and not the end of its last
+/// row.
+#[test]
+fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phase_ends_behind_it() {
+    let case = Case::new();
+    let clean = case.closes(&mut Rig::default());
+    let begin_us = clean.span("saturation").begin_us;
+    // The client is busy in the last turn that sends, which starts a turn ahead of the span's
+    // end. Each turn ahead of it sends a full loop, decided in the turn behind it.
+    let last_us = begin_us + case.saturation_us - TURN_US;
+    let sent = ((case.saturation_us / TURN_US) as usize - 1) * CONCURRENCY;
+    let mut rig = Rig::default();
+    rig.busy_us = last_us..last_us + TURN_US;
+    let file = case.closes(&mut rig);
+    let saturation = file.span("saturation");
+    assert_eq!(saturation.begin_us, begin_us);
+    // The busy turn offers the loop's next request once, and nothing is offered behind it.
+    let next = case.saturation[sent % case.saturation.len()].key;
+    assert_eq!(rig.busy, [(last_us, Call::Get, next)]);
+    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+    assert_eq!((admitted.count(), saturation.rows.len()), (sent, sent));
+    let asked = case.saturation.iter().cycle();
+    for (row, asked) in saturation.rows.iter().zip(asked) {
+        holds(row, asked, "get", "hit");
+        assert!(closed_loop(row), "{}", row.line);
+    }
+    // The last rows end where the busy turn starts, and the phase a turn later, at the span's
+    // end.
+    let ended = saturation.rows.iter().map(|row| row.end_us).max();
+    let ends = (ended, saturation.end_us);
+    assert_eq!(ends, (Some(last_us), Some(last_us + TURN_US)));
+}
+
+/// The slow writer's record of a line is the writer's time at the line's first byte, and a line
+/// takes the writer one microsecond, for a write that holds two lines and behind a write that
+/// holds no byte, so the case below reads a line's time whatever writes the driver makes of it.
 #[test]
 fn the_slow_writer_records_its_time_at_the_first_byte_of_each_line() {
-    let mut slow = Rig::default().slow_writer();
+    let rig = Rig::default();
+    let mut slow = rig.slow_writer();
     let writes: [&[u8]; 4] = [b"a\nb\n", b"", b"c", b"\n"];
     for bytes in writes {
         assert_eq!(slow.write(bytes).ok(), Some(bytes.len()));
     }
     assert_eq!(
         (slow.out, slow.line_starts_us),
-        (b"a\nb\nc\n".to_vec(), vec![0, 0, 2])
+        (b"a\nb\nc\n".to_vec(), vec![0, 1, 2])
+    );
+    assert_eq!(
+        rig.now_us(),
+        ORIGIN_US + 3,
+        "three lines on the rig's clock"
     );
 }
 
@@ -511,7 +554,7 @@ fn the_slow_writer_records_its_time_at_the_first_byte_of_each_line() {
 fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     let case = Case::new();
     let mut rig = Rig::default();
-    // The writer moves the client's clock at each write, so the clock reads later behind a
+    // The writer moves the client's clock at each line, so the clock reads later behind a
     // phase's rows than at the end of the phase's last turn.
     let mut slow = rig.slow_writer();
     let ended = super::drive(&mut rig, &case.tape, false, None, &mut slow);
@@ -542,12 +585,14 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
             "phase {} ends where its last turn ends",
             span.name
         );
-        // The writer takes its time for the phase's rows, a microsecond a row at the least,
-        // between the first byte of the first row and the first byte of the phase's end line.
+        // The writer takes its time for the phase's rows, a microsecond a row whatever writes
+        // the driver makes of them, between the first byte of the first row and the first byte
+        // of the phase's end line.
         let (first, rows) = (file.line_of(&span.name, 0), span.rows.len());
         let starts_us = &slow.line_starts_us;
         let rows_us = starts_us[first + rows] - starts_us[first];
-        assert!(rows > 0 && rows_us >= rows as u64, "phase {}", span.name);
+        assert!(rows > 0, "phase {}", span.name);
+        assert_eq!(rows_us, rows as u64, "phase {}", span.name);
         // The stand-in's clock where the phase's last turn ends is its start and a turn, and
         // what the end stamp holds beside it is the writer's time by then: the time the writer
         // had taken where it took the phase's opening line, which stands ahead of the first row,
