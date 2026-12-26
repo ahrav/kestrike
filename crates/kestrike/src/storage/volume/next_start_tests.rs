@@ -7,7 +7,7 @@ use std::rc::Rc;
 use super::super::config::StorageConfig;
 use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, sim_attached};
 use super::super::device::{
-    AttachShape, BufferArena, BufferConfigError, Disk, Operation, PoolKind, PoolSpec,
+    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, Operation, PoolKind, PoolSpec,
     ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
@@ -36,6 +36,7 @@ use super::{
     AttachError, ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort,
     ServingClock, StartRefusal, TickConfig, Volume,
 };
+use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
 use crate::instrument;
 use crate::storage::ServingAuthority;
@@ -59,6 +60,8 @@ pub(crate) struct Composition {
     pub(crate) arena_budget: EngineBudget,
     pub(crate) shaped: bool,
     pub(crate) budget: EngineBudget,
+    pub(crate) owner_bytes: usize,
+    pub(crate) side_list_bytes: usize,
     /// With `Some(limits)`, the driver reports `limits` and the gate fixture derives the authority's bounds from
     /// the same value. With `None`, the gate fixture derives the bounds from its own limits.
     pub(crate) limits: Option<ReservationLimits>,
@@ -126,6 +129,8 @@ impl Composition {
             shaped: false,
             arena_budget: EngineBudget::new(usize::MAX),
             budget: EngineBudget::new(budget),
+            owner_bytes: 0,
+            side_list_bytes: 0,
             limits: None,
             queue_depth: u32::from(DEPTH),
             intervals: 4,
@@ -168,6 +173,8 @@ impl Composition {
             shaped: self.shaped,
             arena_budget: self.arena_budget,
             budget: self.budget,
+            owner_bytes: self.owner_bytes,
+            side_list_bytes: self.side_list_bytes,
             reservation: self.limits,
             queue_depth: self.queue_depth,
             bounds: gate_fixture::bounds_of(self.limits.unwrap_or(gate_fixture::limits())),
@@ -272,6 +279,19 @@ fn driver(written: &Written, queue_depth: u32) -> (SimDisk, SimControl) {
     sim_attached(config, Rc::clone(&written.media), facts(BUFFER))
 }
 
+fn wide_nvme(written: &Written, queue_depth: u32) -> SimDisk {
+    let config = SimConfig {
+        queue_depth,
+        max_transfer: 262_144,
+        ..config_for(7)
+    };
+    let facts = AttachFacts {
+        kind: DeviceKind::Nvme,
+        ..facts(262_144)
+    };
+    sim_attached(config, Rc::clone(&written.media), facts).0
+}
+
 fn reserving(disk: SimDisk, limits: ReservationLimits) -> Reserving {
     let registry = gate_fixture::registry();
     gate_fixture::reserving_as(disk, &registry, gate_fixture::own(), 1).with_limits(limits)
@@ -333,27 +353,39 @@ fn attached_over<D: Disk>(
             .map_err(StartRefusal::Shape)?;
     }
     let mut budget = next.budget;
-    let attached = Volume::attach(
+    let shares = next.owner_bytes + next.side_list_bytes;
+    let mut lent = Some(authority);
+    let attached = Volume::attach_lent(
         storage,
         arena,
         disk,
         clock_on(next.clock.scale),
-        authority,
+        &mut lent,
         next.depth,
         next.tick,
-        &mut budget,
+        (&mut budget, shares),
     );
     let volume = attached.map_err(|(refused, _)| StartRefusal::Attach(refused))?;
     let source = volume.metadata.warm_source.as_deref();
-    match source.is_some_and(|(_, plan)| plan.envelope == 0) {
-        true => Err(UNFIT),
-        false => Ok(()),
+    if source.is_some_and(|(_, plan)| plan.envelope == 0) {
+        return Err(UNFIT);
     }
+    let charged = budget.charge(shares);
+    charged.map_err(|short| StartRefusal::Attach(AttachError::Envelope(short)))
 }
 
 const UNFIT: StartRefusal = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Memory));
 
 fn started(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {
+    let (disk, _control) = driver(written, composition.queue_depth);
+    started_on(composition, written, disk)
+}
+
+fn started_on(
+    composition: &Composition,
+    written: &Written,
+    disk: SimDisk,
+) -> Result<(), StartRefusal> {
     let next = composition.start();
     let config = next.storage.validate().map_err(StartRefusal::Config)?;
     let index = next.index.expect("an indexed composition");
@@ -365,7 +397,6 @@ fn started(composition: &Composition, written: &Written) -> Result<(), StartRefu
     let mut arena_budget = next.arena_budget;
     let arena = BufferArena::initialize(&buffers, TestPlatform::heap(4096), &mut arena_budget)
         .map_err(|failure| StartRefusal::Init(failure.error))?;
-    let (disk, _control) = driver(written, next.queue_depth);
     let mut authority =
         authority(written, layout(), composition.limits).expect("the record names a checkpoint");
     authority.clock = (composition.serving.0)();
@@ -1055,21 +1086,54 @@ fn a_storage_or_arena_budget_one_byte_below_its_charge_is_refused_by_the_initial
     }
 }
 
+fn least_budget(composed: impl Fn(usize) -> Composition, written: &Written) -> usize {
+    let (mut refused, mut admits) = (0, BUDGET);
+    assert_eq!(started(&composed(admits), written), Ok(()));
+    while admits - refused > 1 {
+        let middle = refused + (admits - refused) / 2;
+        match started(&composed(middle), written) {
+            Ok(()) => admits = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    admits
+}
+
+#[test]
+fn a_budget_short_by_the_owner_s_share_or_the_side_list_alone_refuses_the_next_start() {
+    let written = written();
+    let warm = least_budget(|budget| Composition::fixture(POOLS, budget), &written);
+    let sharing = |owner: usize, side: usize, budget: usize| {
+        Composition::fixture(POOLS, budget)
+            .changed(|c| (c.owner_bytes, c.side_list_bytes) = (owner, side))
+    };
+    for (owner, side) in [(4_096, 0), (0, 512), (4_096, 512)] {
+        let held = sharing(owner, side, warm + owner + side);
+        assert_eq!(started(&held, &written), Ok(()), "{owner} and {side}");
+        assert_eq!(admitted(&held, &written), Ok(()), "{owner} and {side}");
+        let short = sharing(owner, side, warm + owner + side - 1);
+        assert_eq!(started(&short, &written), Err(UNFIT), "{owner} and {side}");
+        assert_eq!(admitted(&short, &written), Err(UNFIT), "{owner} and {side}");
+    }
+    for (owner, side) in [(warm, 0), (0, warm), (2 * warm, 0)] {
+        let neither = sharing(owner, side, warm);
+        for refused in [started(&neither, &written), admitted(&neither, &written)] {
+            assert!(
+                matches!(refused, Err(StartRefusal::Attach(AttachError::Envelope(_)))),
+                "{owner} and {side}: {refused:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_serving_clock_wider_than_the_serving_authority_s_is_charged_at_its_own_size() {
     let written = written();
     let wide = |budget: usize| {
         Composition::fixture(POOLS, budget).changed(|c| c.serving = (wide_clock, wide_clock()))
     };
-    let (mut refused, mut admits) = (0, BUDGET);
-    assert_eq!(started(&wide(admits), &written), Ok(()));
-    while admits - refused > 1 {
-        let middle = refused + (admits - refused) / 2;
-        match started(&wide(middle), &written) {
-            Ok(()) => admits = middle,
-            Err(_) => refused = middle,
-        }
-    }
+    let admits = least_budget(wide, &written);
+    let refused = admits - 1;
     assert_eq!(admitted(&wide(admits), &written), Ok(()));
     let short = started(&wide(refused), &written);
     assert_eq!(short, Err(UNFIT), "one byte below the warm plan");
@@ -1131,6 +1195,97 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
     });
     assert_eq!(started(&tall, &written), Err(refused));
     assert_eq!(admitted(&tall, &written), Err(refused));
+
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let (storage, arena) = (storage(1), arena_over(&shaped().pools));
+        let sealed = AttachFacts {
+            kind,
+            ..facts(BUFFER)
+        };
+        let (disk, _control) = sim_attached(config_for(7), Rc::clone(&written.media), sealed);
+        let refused = AttachShape::admit_serving(&storage, &arena, &disk, DEPTH).err();
+        assert_eq!(
+            refused,
+            Some(ShapeRefusal::Kind(kind)),
+            "the gate's own rule"
+        );
+        let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+        let clock = ScriptedClock::trusted();
+        let mut budget = EngineBudget::new(BUDGET);
+        let attached = Volume::attach(
+            &storage,
+            &arena,
+            disk,
+            clock,
+            authority,
+            DEPTH,
+            TICK,
+            &mut budget,
+        );
+        let volume = attached
+            .map_err(|(refused, _)| refused)
+            .expect("the kind attaches");
+        let bound = layout();
+        let admit =
+            |next: &Composition| volume.admit_start(&next.start(), Some(sourced(&written, &bound)));
+        assert_eq!(
+            admit(&shaped()),
+            Err(StartRefusal::Shape(ShapeRefusal::Kind(kind)))
+        );
+        assert_eq!(
+            admit(&shaped().changed(|c| c.shaped = false)),
+            Ok(()),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_restart_over_an_nvme_device_of_a_262_144_grant_is_admitted_in_the_kind_s_shape_alone() {
+    let written = written();
+    let shaped = |commands, buffer, depth| {
+        let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
+        Composition::over(pools, BUDGET).changed(|c| {
+            let volume = &mut c.storage.volume;
+            (volume.read_ops, volume.read_commands) = (8, commands);
+            volume.read_ahead = 1;
+            (c.depth, c.queue_depth) = (depth, u32::from(depth));
+            c.shaped = true;
+        })
+    };
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+    let attached = Volume::attach(
+        &storage,
+        &arena,
+        wide_nvme(&written, u32::from(DEPTH)),
+        ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = attached.map_err(|(refused, _)| refused);
+    let volume = volume.expect("the serving composition attaches");
+    let layout = layout();
+    let departs = StartRefusal::Shape(ShapeRefusal::Departs {
+        member: ShapeMember::ReadCommands,
+        held: 8,
+        shape: 16,
+    });
+    for (next, expected) in [
+        (shaped(16, 131_072, 24), Ok(())),
+        (shaped(8, 262_144, 16), Err(departs)),
+    ] {
+        let disk = wide_nvme(&written, next.queue_depth);
+        assert_eq!(started_on(&next, &written, disk), expected, "the start");
+        let _selected = crate::storage::device::assume_label(DeviceKind::Nvme);
+        let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+        assert_eq!(admitted, expected, "the admission of that start");
+    }
 }
 
 pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {

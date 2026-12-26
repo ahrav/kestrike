@@ -186,6 +186,9 @@ pub(super) struct Script {
     pub(super) registers: VecDeque<(u32, u32)>,
     /// The controller Identify data attach reads; `None` answers a null pointer.
     pub(super) controller: Option<Box<sys::spdk_nvme_ctrlr_data>>,
+    /// Whether a connect that answers null adds one to `kept`.
+    pub(super) keeps: bool,
+    pub(super) kept: u64,
     /// The namespace Identify data attach reads; `None` answers a null pointer.
     pub(super) namespace_data: Option<Box<sys::spdk_nvme_ns_data>>,
     /// The PCI vendor and device IDs attach reads.
@@ -604,6 +607,14 @@ impl Scripted {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
 
+    /// Subsequent scripted connects on this thread return null.
+    pub(crate) fn unconnected(keeps: bool) {
+        SCRIPT.with_borrow_mut(|script| {
+            script.controller = None;
+            script.keeps = keeps;
+        });
+    }
+
     /// `hook` runs inside this thread's next scripted disconnect, the call that starts a controller's disable,
     /// before the disconnect answers.
     pub(crate) fn on_disconnect(hook: Box<dyn FnOnce()>) {
@@ -692,8 +703,13 @@ unsafe impl Native for Scripted {
             SCRIPT.with_borrow_mut(|script| script.connected_ctrlr = Some(address));
             std::ptr::without_provenance_mut(address)
         } else {
+            SCRIPT.with_borrow_mut(|script| script.kept += u64::from(script.keeps));
             std::ptr::null_mut()
         }
+    }
+
+    fn kept_controllers() -> u64 {
+        SCRIPT.with_borrow(|script| script.kept)
     }
 
     fn one_controller() -> bool {
