@@ -14,7 +14,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recor
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader, RecordedRole,
-    ReportKey, VolumeEntry, Writer,
+    Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer, held_tenure,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
@@ -5820,66 +5820,214 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     assert_eq!(built(&unread, Some(load), completed), None);
 }
 
+const ATTEMPT_US: u64 = 1_000;
+
+fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) -> Status {
+    let entry = VolumeEntry {
+        shard: Shard::new(1).unwrap(),
+        tenure: held_tenure(target),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(outcome),
+            attempts: Some(1),
+            age_us: Some(ATTEMPT_US),
+            ..Recovery::UNAVAILABLE
+        },
+        ..bare(volume(1).as_str(), RecordedRole::Standby)
+    };
+    assert!(entry.waiting_takeover());
+    Status {
+        target: Some(target),
+        entry: Some(entry),
+        sampled_us,
+        ..status(1, Phase::Standby)
+    }
+}
+
+fn sealed_age(out: &Outputs) -> Option<Option<u64>> {
+    let report = out.report.as_ref()?;
+    let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.entries.len(), 1);
+    Some(report.entries[0].recovery.age_us)
+}
+
 #[test]
 fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at() {
-    use crate::failover::report::{
-        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
-    };
     let records = [record(1, 11, Some(OWN))];
     let target = Target::of(&records[0]);
-    let waiting = Status {
-        target: Some(target),
-        entry: Some(VolumeEntry {
-            shard: Shard::new(1).unwrap(),
-            tenure: held_tenure(target),
-            recovery: Recovery {
-                kind: Some(RecoveryKind::Takeover),
-                outcome: Some(RecoveryOutcome::Refused),
-                attempts: Some(1),
-                age_us: Some(1_000),
-                ..Recovery::UNAVAILABLE
-            },
-            ..bare(volume(1).as_str(), RecordedRole::Standby)
-        }),
-        ..status(1, Phase::Standby)
-    };
-    assert!(waiting.entry.unwrap().waiting_takeover());
     let sealed = |sampled_us: Option<u64>, turns: &[u64]| {
         let mut agent = synced(&records, &[]);
         for &turn in turns {
             at(&mut agent, turn, &[]);
         }
-        let status = Status {
-            sampled_us,
-            ..waiting
-        };
         let out = agent.turn(
             REPORT_US,
             Inputs {
-                statuses: &[status],
+                statuses: &[waiting(target, RecoveryOutcome::Running, sampled_us)],
                 clock: clock(REPORT_US),
                 ..Inputs::NONE
             },
         );
-        let report = Reader::default()
-            .accept(out.report.as_ref().unwrap(), reader_key)
-            .unwrap();
-        let ages: Vec<_> = (report.entries.iter())
-            .map(|entry| entry.recovery.age_us)
-            .collect();
-        ages
+        sealed_age(&out).expect("a report")
     };
     const STALL_US: u64 = REPORT_US / 2;
-    assert_eq!(sealed(Some(0), &[]), [Some(1_000 + REPORT_US)]);
+    assert_eq!(sealed(Some(0), &[]), Some(ATTEMPT_US + REPORT_US));
     assert_eq!(
         sealed(Some(0), &[STALL_US]),
-        [Some(1_000 + REPORT_US)],
+        Some(ATTEMPT_US + REPORT_US),
         "a turn between the sample and the publication shortens no age"
     );
-    assert_eq!(sealed(Some(STALL_US), &[]), [Some(1_000 + STALL_US)]);
+    assert_eq!(sealed(Some(STALL_US), &[]), Some(ATTEMPT_US + STALL_US));
     for unread in [None, Some(REPORT_US + 1)] {
-        assert_eq!(sealed(unread, &[]), [None], "sampled at {unread:?}");
+        assert_eq!(sealed(unread, &[]), None, "sampled at {unread:?}");
     }
+}
+
+/// Each report from 60 on: its time, the refusal's age and whether [`Watch::revalidate`] mints a witness then. `reads`
+/// gives probers 21 and 22's readings of owner 11, and `beats` its heartbeats.
+fn refused_seals(
+    until: u64,
+    reads: impl Fn(u64) -> [Reading; 2],
+    beats: impl Fn(u64) -> Option<Header>,
+) -> Vec<(u64, Option<u64>, bool)> {
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let mut agent = synced(&records, &[]);
+    let mut seals = Vec::new();
+    for now in (H..=until).step_by(H as usize) {
+        let requests: Vec<_> = agent.watch().probes().collect();
+        let votes: Vec<_> = (requests.into_iter())
+            .flat_map(|request| {
+                let voted = [21, 22].into_iter().zip(reads(now));
+                voted.map(move |(prober, read)| answer(request, prober, host(OWN), read))
+            })
+            .collect();
+        let beats: Vec<_> = (beats(now).iter())
+            .map(|beat| sealed(beat, &[], OWN))
+            .collect();
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &[waiting(target, RecoveryOutcome::Refused, Some(now))],
+                heartbeats: &slices(&beats),
+                probes: &slices(&votes),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!((&out.refused, &out.probes_refused), (&vec![], &vec![]));
+        let mints = (agent.kept.iter()).any(|kept| {
+            (agent
+                .watch
+                .revalidate(&kept.nominated, now, clock(now), true))
+            .is_some()
+        });
+        let sealed = sealed_age(&out).filter(|_| now >= 60);
+        seals.extend(sealed.map(|age| (now, age, mints)));
+    }
+    seals
+}
+
+fn lapsing(now: u64) -> [Reading; 2] {
+    match now.is_multiple_of(REPORT_US) {
+        true => [Reading::Unknown; 2],
+        false => [SILENT; 2],
+    }
+}
+
+#[test]
+fn a_silent_owner_s_refusal_keeps_its_age_at_seals_that_each_meet_a_lapsed_quorum() {
+    let seals = refused_seals(300, lapsing, |_| None);
+    let expected: Vec<_> = (60..=300)
+        .step_by(REPORT_US as usize)
+        .map(|at| (at, Some(ATTEMPT_US), false))
+        .collect();
+    assert_eq!(seals, expected);
+}
+
+#[test]
+fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
+    type Reads = fn(u64) -> [Reading; 2];
+    type Beats = fn(u64) -> Option<Header>;
+    let vetoed: Reads = |now| match now {
+        50 => [SILENT, Reading::Alive],
+        _ => [SILENT; 2],
+    };
+    let lapsed: Reads = |now| match now {
+        ..60 => [SILENT; 2],
+        _ => [Reading::Unknown; 2],
+    };
+    let healthy: Beats = |now| (now >= 50).then(|| header(11, 1, now / H));
+    let stalled: Beats = |now| {
+        let beat = header(11, 1, now / H);
+        (now >= 40).then_some(Header {
+            io: 1,
+            completions: 1,
+            ..beat
+        })
+    };
+    let returned: Beats = |now| {
+        let beat = header(11, 1, now / H);
+        [50, 70, 80].contains(&now).then_some(Header {
+            io: 1,
+            completions: 1,
+            ..beat
+        })
+    };
+    let silent: Reads = |_| [SILENT; 2];
+    let rows: [(&str, Reads, Beats, u64, Option<u64>); 5] = [
+        ("silence", silent, |_| None, 90, Some(ATTEMPT_US)),
+        ("a vote ALIVE", vetoed, |_| None, 60, None),
+        ("heartbeats with progress", silent, healthy, 90, None),
+        ("heartbeats with none", silent, stalled, 90, None),
+        (
+            "a gray suspicion with no quorum",
+            lapsed,
+            returned,
+            90,
+            None,
+        ),
+    ];
+    for (row, reads, beats, until, age) in rows {
+        let seals = refused_seals(until, reads, beats);
+        let last = seals.last().map(|&(at, age, _)| (at, age));
+        assert_eq!(last, Some((until, age)), "{row}: {seals:?}");
+    }
+}
+
+#[test]
+fn a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_attempt_keeps_its_own()
+{
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let earlier = Target {
+        attempts: target.attempts - 1,
+        ..target
+    };
+    let seals = |agent: &mut Agent, at: u64, target: Target, outcome: RecoveryOutcome| {
+        let out = agent.turn(
+            at,
+            Inputs {
+                statuses: &[waiting(target, outcome, Some(at))],
+                clock: clock(at),
+                ..Inputs::NONE
+            },
+        );
+        sealed_age(&out).expect("a report")
+    };
+    let refused = RecoveryOutcome::Refused;
+    for (row, of, age) in [
+        ("the nominated attempt", target, Some(ATTEMPT_US)),
+        ("an earlier attempt", earlier, None),
+    ] {
+        let (mut agent, _) = nominated(&records, &[status(1, Phase::Standby)]);
+        at(&mut agent, 50, &[]);
+        assert_eq!(seals(&mut agent, 60, of, refused), age, "{row}");
+    }
+    let mut agent = synced(&records, &[]);
+    assert_eq!(seals(&mut agent, REPORT_US, target, refused), None);
+    let running = seals(&mut agent, 2 * REPORT_US, target, RecoveryOutcome::Running);
+    assert_eq!(running, Some(ATTEMPT_US));
 }
 
 pub(crate) fn unheld_parked(shard: u32) -> Status {

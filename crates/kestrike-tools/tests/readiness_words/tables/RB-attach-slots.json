@@ -384,7 +384,7 @@
   {"case": "a_committed_slot_runbook_waits_for_no_step_that_stands_behind_the_gate_on_this_tree",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "E1"}, {"after": "**Timeout:**"}, {"before": "- **Deviation:**"}],
-   "in": ["two settle times once the gate opens",
+   "in": ["two settle times and two ticks once the gate opens",
           "On this tree no wait applies",
           "escalate to `{escalation_owner}` with the record and the listing"]},
   {"case": "a_committed_slot_runbook_waits_for_no_step_that_stands_behind_the_gate_on_this_tree",
