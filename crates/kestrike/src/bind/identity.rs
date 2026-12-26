@@ -4138,9 +4138,9 @@ impl<'a> Mounts<'a> {
     /// ancestor's first occurrence in `candidates`, if present. It returns
     /// the last unmarked candidate, so list order breaks a tie between
     /// candidates the links leave unordered. [Tied](Self::tied) candidates
-    /// give [`Top::Ambiguous`]. A reader that takes the mount's word for a
-    /// path holds the answer to [`over_each`](Self::over_each) over the same
-    /// candidates, as the cover rule's two readers do.
+    /// give [`Top::Ambiguous`]. [`Host::covered_at`] and [`Host::whole`]
+    /// hold the answer to [`over_each`](Self::over_each) over the same
+    /// candidates before they take the mount's word for a path.
     fn on_top(&self, candidates: &[usize]) -> Top {
         if self.tied(candidates) {
             return Top::Ambiguous;
