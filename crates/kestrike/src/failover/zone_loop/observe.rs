@@ -151,7 +151,7 @@ pub struct ShardRecords {
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
     pub replacement: Option<VolumeRecord>,
-    pub page_zero: Option<PageZero>,
+    pub page_zero: Option<Result<PageZero, StoreError>>,
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
     /// the tenure `(g, 2E)` of the shard record read in the same tick.
     pub entries: Vec<(Host, VolumeEntry)>,
@@ -458,14 +458,25 @@ fn created(record: &ShardRecord, receipt: Option<&Receipt>) -> Option<VolumeId> 
 
 fn exit_read(
     bounds: &ZoneBounds,
-    record: &ShardRecord,
-    active: &VolumeRecord,
+    (record, active): (&ShardRecord, &VolumeRecord),
     receipt: Option<&Receipt>,
+    lost: &BTreeSet<Host>,
 ) -> bool {
     let started = created_generation(record, receipt)
-        && receipt.is_some_and(|receipt| receipt.cause != Cause::Loss);
-    let due = unserved(record) && replaced(record, active, receipt);
+        && receipt.is_some_and(|receipt| receipt.cause != Cause::Loss && !receipt.held);
+    let due = unserved(record) && replaced(record, active, receipt) && lost.contains(&record.owner);
     bounds.unfenced_exit().is_some() && (started || due)
+}
+
+impl ShardRecords {
+    pub(crate) fn page(&self) -> Option<PageZero> {
+        self.page_zero.and_then(Result::ok)
+    }
+}
+
+fn page_error(shard: &ShardView) -> Option<StoreError> {
+    let records = shard.records.as_ref().ok()?.as_ref()?;
+    records.page_zero.and_then(Result::err)
 }
 
 fn tag(bytes: &[u8]) -> Option<[u8; TAG_LEN]> {
@@ -748,10 +759,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(_) => entries_by_shard(&hosts),
             Err(_) => BTreeMap::new(),
         };
-        let live: BTreeSet<Host> = (hosts.iter())
-            .filter(|view| view.verdict == HostEvidence::Live)
-            .map(|view| view.entry.host)
-            .collect();
+        let of = |verdict: HostEvidence| -> BTreeSet<Host> {
+            let read = hosts.iter().filter(|view| view.verdict == verdict);
+            read.map(|view| view.entry.host).collect()
+        };
+        let (live, lost) = (of(HostEvidence::Live), of(HostEvidence::Lost));
         let listed = directory.shards();
         let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
         let mut read = |entry: &ShardEntry| {
@@ -759,19 +771,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ShardView {
                 shard: entry.shard,
                 records: (census.as_ref().map_err(|&source| source))
-                    .and_then(|_| self.shard_records(entry.shard, held, &live)),
+                    .and_then(|_| self.shard_records(entry.shard, held, (&live, &lost))),
             }
         };
         let mut behind: Vec<ShardView> = from.iter().map(&mut read).collect();
         let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
         shards.append(&mut behind);
-        let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
+        let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
+        let store = census.is_ok() && shards.iter().all(read);
         let answered = |shard: &ShardView| {
             let records = &shard.records;
             let answer =
                 |error: &StoreError| matches!(error, StoreError::Codec(_) | StoreError::Absent);
             match records {
-                Ok(_) => true,
+                Ok(_) => page_error(shard).is_none_or(|error| answer(&error)),
                 Err(Source::Store(error)) => answer(error),
                 Err(_) => false,
             }
@@ -958,7 +971,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         shard: Shard,
         held: &[(Host, &VolumeEntry)],
-        live: &BTreeSet<Host>,
+        (live, lost): (&BTreeSet<Host>, &BTreeSet<Host>),
     ) -> Result<Option<ShardRecords>, Source> {
         let Some(record) = present(self.read::<ShardRecord>(Key::Shard(shard)))? else {
             return Ok(None);
@@ -972,9 +985,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
         let replacement = pending.map(|id| self.volume(id)).transpose()?;
-        let page_zero = match exit_read(&self.bounds, &record, &active, receipt.as_ref()) {
-            true => present(self.reconciler.read::<CoveragePage>(Key::Page(shard, 0)))?
-                .map(|page| PageZero::read(page.fence, &record)),
+        let page_zero = match exit_read(&self.bounds, (&record, &active), receipt.as_ref(), lost) {
+            true => match present(self.reconciler.read::<CoveragePage>(Key::Page(shard, 0))) {
+                Ok(page) => page.map(|page| Ok(PageZero::read(page.fence, &record))),
+                Err(Source::Store(
+                    error @ (StoreError::Unavailable | StoreError::Unknown | StoreError::Codec(_)),
+                )) => Some(Err(error)),
+                Err(source) => return Err(source),
+            },
             false => None,
         };
         let tenure = (record.attempts.checked_mul(2))
@@ -1051,6 +1069,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let record = &records.record;
             self.volumes.erring(record.active, tick)
                 || created_generation(record, records.receipt.as_ref())
+                || records.page_zero.is_some()
         });
         let (lookup, unnamed) = match needed {
             true => {
@@ -1300,7 +1319,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let at = omitted.binary_search_by_key(&shard, |held| held.shard);
         let at = at.unwrap_or_else(|at| {
-            let records = self.shard_records(shard, &[], &BTreeSet::new());
+            let none = BTreeSet::new();
+            let records = self.shard_records(shard, &[], (&none, &none));
             omitted.insert(at, ShardView { shard, records });
             at
         });

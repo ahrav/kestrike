@@ -1,10 +1,12 @@
 use crate::failover::loss::tests::{Plant, with_plant};
 use crate::failover::loss::{Cause, Health, Phase, RECEIPT_CAUSE_VERSION, Receipt, WriterHeld};
-use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
-use crate::failover::records::{CoveragePage, ShardRecord, VolumeState};
+use crate::failover::reconcile::{
+    OperatorRelease, PageZero, ReconcileError, Reconciler, StandbyGate,
+};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::verdict_at;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, layout};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::config::ZoneBounds;
@@ -12,6 +14,7 @@ use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::evidence::{
     HostEvidence, InstanceState, ListedVolumeState, VolumeStatus,
 };
+use crate::failover::zone_loop::observe::ShardRecords;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -21,7 +24,7 @@ use crate::storage::store::{Key, Refusal, StoreError};
 use super::actuate::{Cell, fence, owner, reconciler_client, shard, stored};
 use super::config::{bounds, config_of};
 use super::directory::instance;
-use super::observe::{S, condition, error, in_use, volume};
+use super::observe::{S, condition, error, in_use, reconciler, volume};
 use super::replace::{FLIP_TICKS, receipt, record_of};
 use super::spend::foreign_instance;
 use super::unfenced::{create_unstarted, round, row_of};
@@ -523,16 +526,7 @@ fn a_volume_loss_behind_the_exit_s_start_keeps_the_seal_ahead_of_every_detach() 
     for _ in 0..FLIP_TICKS {
         let (tick, outcomes) = round(&mut cell);
         if effects(&outcomes).contains(&Replaced::Sealed) {
-            let zone = tick.survey.observation().zone.as_ref().unwrap();
-            let view = zone.shards.iter().find(|view| view.shard == shard(1));
-            let judged = view
-                .unwrap()
-                .records
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .judgement;
+            let judged = read(&tick, 1).judgement;
             assert_eq!(
                 (judged.health, judged.confirmed),
                 (Some(Health::Lost), true)
@@ -696,4 +690,99 @@ fn a_volume_loss_behind_an_ended_exit_is_held_on_its_own_evidence() {
         (creates(&cell), cell.shard(1).generation),
         (made, named.generation)
     );
+}
+
+fn read(tick: &Tick, number: u32) -> &ShardRecords {
+    let zone = tick.survey.observation().zone.as_ref().unwrap();
+    let view = zone.shards.iter().find(|view| view.shard == shard(number));
+    view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
+}
+
+#[test]
+fn two_owners_lost_beside_an_unread_shard_start_no_unheld_exit_and_start_held_once_it_reads() {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    assert_ne!(named[0].owner, named[1].owner);
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    let mut lost = false;
+    for _ in 0..40 {
+        let (tick, _) = round(&mut cell);
+        lost |= read(&tick, 1).page_zero == Some(Ok(PageZero::Unfenced));
+        assert!(
+            pending(&cell, 1).is_none(),
+            "a start beside an unread shard"
+        );
+    }
+    assert!(lost, "the survey read the first shard's owner lost");
+    cell.faults.borrow_mut().unread = None;
+    for _ in 0..60 {
+        round(&mut cell);
+    }
+    for (number, named) in [1, 2].into_iter().zip(&named) {
+        let held = pending(&cell, number).expect("a held start");
+        assert_eq!((held.phase, held.held), (Phase::Open, true));
+        assert_eq!(held.cause, exit_of(named, 1));
+    }
+}
+
+#[test]
+fn an_impaired_volume_that_no_shard_names_holds_the_exit_s_start() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    let orphan = VolumeId::new("vol-0e").unwrap();
+    reconciler(cell.store())
+        .provision(orphan, layout())
+        .unwrap();
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(orphan, impaired);
+    let made = creates(&cell);
+    for _ in 0..6 {
+        let (tick, _) = round(&mut cell);
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, owner live");
+    }
+    cell.lose(named.owner.get());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let started = pending(&cell, 1).unwrap();
+    let state = (started.phase, started.held, started.cause);
+    assert_eq!(state, (Phase::Open, true, exit_of(&named, 1)));
+    for _ in 0..20 {
+        let (tick, _) = round(&mut cell);
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, receipt held");
+    }
+    assert_eq!(creates(&cell), made);
+}
+
+#[test]
+fn a_failed_read_of_page_0_keeps_the_shard_s_records_and_another_shard_s_loss_confirmed() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    let second = cell.shard(2);
+    cell.lose(named.owner.get());
+    cell.faults.borrow_mut().unread = Some(Key::Page(shard(1), 0));
+    cell.fixture.world.volume(second.active, error());
+    let mut failed = 0;
+    for _ in 0..FLIP_TICKS {
+        let (tick, _) = round(&mut cell);
+        if read(&tick, 1).page_zero == Some(Err(StoreError::Unavailable)) {
+            failed += 1;
+            assert!(!tick.survey.observation().complete.store);
+        }
+        assert!(pending(&cell, 1).is_none(), "a start with no page reading");
+        if cell.shard(2).generation > second.generation {
+            break;
+        }
+    }
+    assert!(failed > 0, "the survey asked for page 0");
+    let replaced = cell.shard(2).generation.get();
+    assert_eq!(replaced, second.generation.get() + 1);
+    cell.faults.borrow_mut().unread = None;
+    cell.run_until(2 * FLIP_TICKS, |cell| {
+        cell.shard(1).generation > named.generation
+    });
+    assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
 }

@@ -3488,7 +3488,7 @@ pub(crate) fn unfenced_exit(
     let judged = &records.judgement;
     let read = bounds.unfenced_exit().is_some()
         && judged.health == Some(Health::Available)
-        && records.page_zero == Some(PageZero::Unfenced)
+        && records.page() == Some(PageZero::Unfenced)
         && replaced(record, &records.active, records.receipt.as_ref());
     if !read {
         return Decision::Retain;
@@ -3498,6 +3498,9 @@ pub(crate) fn unfenced_exit(
     let beside =
         owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
     let hold = judged.others > 0 || beside;
+    if !hold && !judged.complete {
+        return Decision::Retain;
+    }
     loss::unfenced(record, verdict(view, record.owner), hold)
 }
 
@@ -3516,7 +3519,7 @@ fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
 }
 
 pub(crate) fn exit_admits(view: &ZoneView, records: &ShardRecords) -> bool {
-    match records.page_zero {
+    match records.page() {
         Some(PageZero::Sealed) => true,
         Some(PageZero::Unfenced) => verdict(view, records.record.owner) == HostEvidence::Lost,
         Some(PageZero::Fenced | PageZero::Unjudged) | None => false,

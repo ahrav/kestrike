@@ -537,7 +537,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.loss_kept(shard, records);
         let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
-        let page = records.page_zero.filter(|_| exit.is_some());
+        let page = records.page().filter(|_| exit.is_some());
         let bar = (exit.as_ref()).filter(|_| page == Some(PageZero::Unfenced));
         let at = (shard, target);
         if page == Some(PageZero::Fenced) {
@@ -721,7 +721,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let (verdict, replaced) = self.name((shard, target), (volume, attacher, era), budget);
             return (verdict, replaced);
         }
-        if let Some(release) = exit.filter(|_| records.page_zero != Some(PageZero::Sealed)) {
+        if let Some(release) = exit.filter(|_| records.page() != Some(PageZero::Sealed)) {
             if self.moving().holds(attacher) {
                 let verdict = Verdict::Wait(Reason::Attacher);
                 return (
