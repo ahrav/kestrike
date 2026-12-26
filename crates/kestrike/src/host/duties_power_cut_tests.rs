@@ -4331,7 +4331,12 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
     assert_eq!(held_rounds(&unstated), Vec::from_iter(33..=45), "{failure}");
     assert_eq!(
-        (holds, marked_cuts(&unstated), warm_cuts(&unstated), unstated.cuts),
+        (
+            holds,
+            marked_cuts(&unstated),
+            warm_cuts(&unstated),
+            unstated.cuts
+        ),
         (13, 13, 18, 31),
         "{failure}"
     );
@@ -4360,7 +4365,12 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
     assert_eq!(marks, HELD);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
     assert_eq!(
-        (held_cuts(&own), marked_cuts(&own), warm_cuts(&own), own.cuts),
+        (
+            held_cuts(&own),
+            marked_cuts(&own),
+            warm_cuts(&own),
+            own.cuts
+        ),
         (13, 13, 18, 31),
         "{failure}"
     );
