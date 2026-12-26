@@ -1,11 +1,11 @@
 use super::*;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::Successor;
+use crate::failover::supersede_tests::{Disk, replace};
 use crate::host::duties::Records;
 use crate::host::recover::Recovery;
 use crate::host::recover_reach_tests::recovered_under;
 use crate::host::serve::record_tests::label_tests::generation_tests::{
-    Locals, reconciler, successor, successor_inputs, successor_volume,
+    Locals, successor, successor_inputs, successor_volume,
 };
 use crate::host::serve::record_tests::no_instance;
 use crate::storage::MetadataOutcome;
@@ -442,7 +442,7 @@ enum Phase {
 }
 
 struct Plan {
-    next: Successor,
+    next: Disk,
     views: u64,
     delay: u64,
     early: Option<u8>,
@@ -608,8 +608,8 @@ fn superseded_tenure(
                         };
                         let evidence = evidence.expect("evidence of the old tenure's loss");
                         let stood = store.0.borrow().current(&Key::Shard(shard())).cloned();
-                        let started = reconciler(&store).supersede(shard(), evidence, plan.next);
-                        if !format!("{started:?}").starts_with("Ok(Started(") {
+                        let started = replace(&store, &evidence, plan.next);
+                        if !matches!(started, Ok(Some(_))) {
                             failure.replace(Some(format!("the successor write ended {started:?}")));
                         }
                         superseded = Some(turn);
@@ -963,9 +963,9 @@ fn plan_of(base: &Enrolled, draws: &mut Choices) -> Result<Plan, String> {
         acts.swap(at, pick(&[0, 1, 2, 3, 4][..=at]) as usize);
     }
     Ok(Plan {
-        next: Successor {
+        next: Disk {
             layout: layout(),
-            ..successor(&stored_record(&base.store))
+            ..successor()
         },
         views: 1 + u64::from(pick(&[0, 1])),
         delay: u64::from(pick(&[0, 1, 2, 3])),

@@ -1343,6 +1343,20 @@ fn live_then<T>(
     store: &crate::storage::store::sim::Shared,
     held: impl FnOnce(&Run) -> T,
 ) -> (Run, T) {
+    live_moving(tenure, control, store, false, held)
+}
+
+fn live_moving<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    moved: bool,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let world = World::over(store.clone());
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
@@ -1361,7 +1375,8 @@ fn live_then<T>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
+    let moving = (&world, 0, moved);
+    let run = inline(|| rise_moving(&mut owner, control, &gate, &mut renewal, moving));
     let then = held(&run);
     drop(owner);
     (run, then)

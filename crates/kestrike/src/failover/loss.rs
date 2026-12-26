@@ -159,11 +159,6 @@ fn next(record: &ShardRecord) -> Option<Request> {
 /// cloned::<Evidence>();
 /// ```
 ///
-/// ```
-/// # use kestrike::failover::loss::Evidence;
-/// let owner = Evidence::owner;
-/// ```
-///
 /// ```compile_fail,E0599
 /// # use kestrike::failover::loss::Evidence;
 /// let opened = Evidence::opened;
@@ -253,13 +248,6 @@ impl Evidence {
                 tenure: Target::of(&records.record),
             })
         })
-    }
-
-    pub fn owner(&self) -> Option<Host> {
-        match self.form {
-            Form::Opened { tenure, .. } => Some(tenure.owner),
-            Form::Instance { .. } | Form::Volume { .. } => None,
-        }
     }
 }
 
