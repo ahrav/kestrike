@@ -1,20 +1,28 @@
 //! `the_bootstrap_commands_are_timed` measures the longest bootstrap command wait on the bound device under random
 //! reads and the product's recovery share.
 //!
+//! The run's figure is the maximum `longest_wait_ns` across its spans. Count the figure only if the record's top-level
+//! `refused` is null and the test passes. Report each refused run and its reason beside the figure. `load` is the
+//! number of 4 KiB reads the driver must hold at each accepted bootstrap submit. Each attach restarts the same seeded
+//! offsets over 1 GiB filled with one byte. `load_reads` and `length_ns` cover different intervals, so their ratio
+//! misrepresents the read rate.
+//!
 //! The test writes to the bound device. Run it alone in its process as root:
 //!
 //! ```text
 //! # Bind the volume into a state directory of this run alone. The run overwrites the volume's first 4 GiB, retires
-//! # the directory's owner file and removes its soak store.
-//! # A figure counts where the record behind `observe: ` holds `"refused": null` and the test passes. A refused run
-//! # prints its record too.
+//! # the directory's owner file, removes its soak store and rewrites the volume's authorization under
+//! # /var/lib/kestrike-cell. It refuses 1d0f:cd02 before any write.
+//! # st1 and sc1 share a PCI pair: record the volume type from step 1 of RB-bind-volume beside the figure.
 //! sudo KESTRIKE_MAPPINGS=/var/lib/kestrike-deadline/mappings \
 //!     KESTRIKE_ALLOW_NO_IOMMU=<1 on a host with no IOMMU, unset on every other host> \
 //!     KESTRIKE_DEADLINE_COMMIT=<40 lowercase hexadecimal digits> \
 //!     KESTRIKE_DEADLINE_KEYS=<32768 to 131072, 32768 where unset> \
-//!     KESTRIKE_DEADLINE_BURST=<burst balance of an st1 volume, 90 to 100, unset on every other volume> \
+//!     KESTRIKE_DEADLINE_BURST=<burst balance for kind hdd, 90 to 100 in digits and a point; unset for other kinds> \
 //!     target/release/deps/kestrike-<hash> --ignored --exact --nocapture --test-threads=1 \
 //!     storage::device::spdk::hardware_tests::warm_cycle::bootstrap_deadline::the_bootstrap_commands_are_timed
+//! # Reboot the host before the next bind or run if this run parks or is killed, or if `cell-unstopped` remains in
+//! # the state directory.
 //! ```
 
 use std::cell::RefCell;
@@ -28,7 +36,7 @@ use std::time::{Duration, Instant};
 use super::super::cell::binding::{self, Host, OwnerLock};
 use super::super::cell::commands::tenure_stopped_by;
 use super::super::cell::device::{Queued, Sessions, Spdk, finish};
-use super::super::cell::measure::{Stopped, Untenured, custody_begun, custody_ended};
+use super::super::cell::measure::{Stopped, Untenured, custody_begun, custody_ended, marked};
 use super::super::cell::ops::{Class, Local, Op, Request};
 use super::super::cell::owner::{
     self, CellRig, Cpus, Cut, OpenRecord, Opened, Refused, Shape, Storages, Tenure, clean_stop,
@@ -41,7 +49,7 @@ use super::super::cell::timed::{self, Bounds, Ends, Mode, Row};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::failover::records::MAX_ROOT_UNIT;
 use crate::native::Environment;
-use crate::storage::device::{BlockWrite, assume_label};
+use crate::storage::device::{BlockWrite, assume_label, connect};
 use crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
 use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -53,8 +61,9 @@ use crate::storage::{
     AttachFacts, AttachShape, Buffer, BufferArena, BufferConfig, Classification, CommandTable,
     CommandToken, Completion, CompletionSink, CpuSet, DeviceGeometry, DeviceRange, DeviceStatus,
     Disk, DmaRange, EngineBudget, Fenced, HostShare, IO_UNIT, Operation, PersistenceProfile,
-    PoolKind, PoolSpec, QuiesceProgress, QuiesceStatus, ReadEvent, ReportError, ReservationCommand,
-    ReservationLimits, SECTOR, ServingAuthority, Storage, SubmitRefusal, Terminal, Volume,
+    PoolKind, PoolSpec, QuiesceProgress, QuiesceStatus, ReadEvent, RefusalReason, ReportError,
+    ReservationCommand, ReservationLimits, ServingAuthority, Storage, SubmitRefusal, Terminal,
+    Volume,
 };
 
 #[path = "bootstrap_deadline_tests.rs"]
@@ -62,6 +71,7 @@ mod tests;
 
 const LOAD: usize = 120;
 const QUEUE: u16 = TABLE_DEPTH + LOAD as u16;
+/// A grant of 64 leaves 56 load reads beside the volume's eight commands.
 const LEAST_QUEUE: u32 = 64;
 const LOAD_TOKEN: u64 = 1 << 63;
 const SHARE: HostShare = HostShare {
@@ -83,6 +93,7 @@ struct Span {
     least_load: Option<usize>,
     loads: u64,
     failed_loads: u64,
+    refused_loads: u64,
     queue: u32,
     area: Option<(BlockWrite, u64)>,
     submitted: u64,
@@ -149,10 +160,19 @@ struct Timing<'a, D> {
 
 impl<'a, D: Disk> Timing<'a, D> {
     fn over(disk: D, load: Option<Load<'a>>, drain: Patience) -> Self {
-        let queue = disk.geometry().queue_depth;
+        let DeviceGeometry {
+            queue_depth: queue,
+            block_size,
+            ..
+        } = disk.geometry();
+        assert!(
+            load.is_none() || (IO_UNIT as u32).is_multiple_of(block_size),
+            "a load read holds whole blocks: {block_size}"
+        );
         let area = (disk.attach_facts()).and_then(|facts| {
             let profile = PersistenceProfile::derive(facts).ok()?;
-            Some((facts.block_write, profile.unit() * SECTOR as u64))
+            let unit = profile.unit() * u64::from(profile.sector_size());
+            Some((facts.block_write, unit))
         });
         Self {
             disk,
@@ -184,6 +204,23 @@ impl<'a, D: Disk> Timing<'a, D> {
         span.began.get_or_insert(at);
         span.least_load = Some(span.least_load.map_or(loads, |least| least.min(loads)));
         self.timed.push((token, op, len, at));
+    }
+
+    fn answered(
+        &mut self,
+        command: (CommandToken, Operation, u32),
+        at: Instant,
+        sent: Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        match sent {
+            Ok(()) => self.started(command, at),
+            Err(refusal) if refusal.reason == RefusalReason::QueueFull => {}
+            Err(_) => {
+                let mut span = self.span.borrow_mut();
+                span.failed += u64::from(!span.rested);
+            }
+        }
+        sent
     }
 
     fn ended(&mut self, mut completion: Completion, at: Instant) -> Completion {
@@ -222,9 +259,10 @@ impl<'a, D: Disk> Timing<'a, D> {
             let memory = (load.buffers[at].range(IO_UNIT as u32)).expect("a buffer holds a block");
             let token = CommandToken::from_raw(LOAD_TOKEN | at as u64);
             load.flying[at] = true;
-            // SAFETY: `load` must retain buffer `at` and defer references to its bytes until the read completes or the driver confirms it has stopped. `token` must be unique among the driver's outstanding tokens.
+            // SAFETY: `load` must retain buffer `at` and defer references to its bytes until the read completes or the driver confirms it has stopped. `flying[at]` and `callers` must keep `token` unique among the driver's outstanding tokens.
             let sent = unsafe { self.disk.submit_read(token, device, memory) };
             load.flying[at] = sent.is_ok();
+            self.span.borrow_mut().refused_loads += u64::from(sent.is_err());
         }
     }
 
@@ -247,7 +285,7 @@ fn callers(token: CommandToken) {
     assert!(!load, "a caller's token carries the load's bit");
 }
 
-// SAFETY: `callers` rejects caller tokens carrying `LOAD_TOKEN` before inner submission. The caller must satisfy the inner driver's preconditions for the unchanged `token`, `device`, and `memory`. `Load` holds the buffers for reads submitted by `refill`. `ended` changes a write's status only after the inner driver returns its completion.
+// SAFETY: `callers` rejects caller tokens carrying `LOAD_TOKEN` before inner submission. The caller must satisfy the inner driver's preconditions for the unchanged `token`, `device`, and `memory`. `Load` holds the buffers for reads submitted by `refill`, and `quiesce` clears their flags only after the inner driver returns `Stopped`. `pick_completions` hands on the completions of an unwinding inner pick; a panic in its own routing loop drops the batch. `ended` changes a write's status only after the inner driver returns its completion.
 unsafe impl<D: Disk> Disk for Timing<'_, D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -262,9 +300,8 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         callers(token);
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_read(token, device, memory) }?;
-        self.started((token, Operation::Read, len), at);
-        Ok(())
+        let sent = unsafe { self.disk.submit_read(token, device, memory) };
+        self.answered((token, Operation::Read, len), at, sent)
     }
 
     unsafe fn submit_write(
@@ -276,9 +313,8 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         callers(token);
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_write(token, device, memory) }?;
-        self.started((token, Operation::Write, len), at);
-        Ok(())
+        let sent = unsafe { self.disk.submit_write(token, device, memory) };
+        self.answered((token, Operation::Write, len), at, sent)
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -373,6 +409,11 @@ trait Start<'a>: CellRig<'a> {
     const DRAIN: Patience;
 
     fn started(&mut self, authority: &ServingAuthority) -> Result<Self::Disk, Refused>;
+
+    /// Implementations may return `Ok(())` only when the driver proves that `disk` stopped.
+    fn halted(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.stop_driver(disk)
+    }
 }
 
 impl<'a> Start<'a> for Spdk<'a, '_> {
@@ -387,17 +428,14 @@ impl<'a> Start<'a> for Spdk<'a, '_> {
     }
 }
 
-fn granted<'a, R: Start<'a>>(rig: &mut R, disk: R::Disk) -> Result<R::Disk, Refused> {
-    let depth = disk.geometry().queue_depth;
-    if depth < LEAST_QUEUE {
-        let short = Refused::new(format!("queue {depth} under {LEAST_QUEUE}"));
-        return Err(short.behind(rig.stop_driver(disk)));
-    }
-    Ok(disk)
+fn window(buffer: u32, transfer: u32) -> u64 {
+    1 << buffer.min(transfer).ilog2()
 }
 
 struct TimingRig<R> {
     rig: R,
+    kind: DeviceKind,
+    now: fn() -> Instant,
     now_us: Box<dyn FnMut() -> u64>,
     load: Range<u64>,
     fails_write: bool,
@@ -407,9 +445,15 @@ struct TimingRig<R> {
 }
 
 impl<R> TimingRig<R> {
-    fn new(rig: R, now_us: impl FnMut() -> u64 + 'static, load: Range<u64>) -> Self {
+    fn new(
+        (rig, kind): (R, DeviceKind),
+        now_us: impl FnMut() -> u64 + 'static,
+        load: Range<u64>,
+    ) -> Self {
         Self {
             rig,
+            kind,
+            now: Instant::now,
             now_us: Box::new(now_us),
             load,
             fails_write: false,
@@ -430,6 +474,19 @@ impl<R> TimingRig<R> {
             .iter()
             .map(|span| span.borrow().clone())
             .collect()
+    }
+}
+
+impl<'a, R: Start<'a>> TimingRig<R> {
+    fn granted(&mut self, disk: R::Disk) -> Result<R::Disk, Refused> {
+        let depth = disk.geometry().queue_depth;
+        let write = disk.attach_facts().map(|facts| facts.block_write);
+        let why = match (self.kind, write) {
+            _ if depth < LEAST_QUEUE => format!("queue {depth} under {LEAST_QUEUE}"),
+            (DeviceKind::Nvme, Some(BlockWrite::Atomic)) => "nvme: an atomic area".to_owned(),
+            _ => return Ok(disk),
+        };
+        Err(Refused::new(why).behind(self.rig.stop_driver(disk)))
     }
 }
 
@@ -517,16 +574,17 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.rig.started(&authority)?;
-        let disk = granted(&mut self.rig, disk)?;
+        let disk = self.granted(disk)?;
         let load = match Load::new(self.arena(), &self.load, disk.geometry().queue_depth) {
             Ok(load) => load,
             Err(refused) => return Err(refused.behind(self.rig.stop_driver(disk))),
         };
         let mut disk = Timing::over(disk, Some(load), R::DRAIN);
+        disk.now = self.now;
         disk.fails_write = std::mem::take(&mut self.fails_write);
         self.spans.push(Rc::clone(&disk.span));
         let buffer = self.arena().config().pool(PoolKind::Maintenance).buffer_len;
-        let window = buffer.min(disk.geometry().max_transfer);
+        let window = window(buffer, disk.geometry().max_transfer);
         let Planner {
             table_depth,
             tick,
@@ -545,7 +603,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         match attached {
             Ok(mut volume) => {
                 *volume.recovery_io().0 =
-                    IoShare::of(SHARE, u64::from(window)).expect("the share holds a window");
+                    IoShare::of(SHARE, window).expect("the share holds a window");
                 Ok(volume)
             }
             Err((error, disk)) => {
@@ -561,7 +619,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
         let disk = self.rig.driver()?;
-        let disk = Timing::over(granted(&mut self.rig, disk)?, None, R::DRAIN);
+        let disk = Timing::over(self.granted(disk)?, None, R::DRAIN);
         disk.span.borrow_mut().rested = true;
         Ok(disk)
     }
@@ -582,7 +640,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         }
         let left = disk.loads() + disk.timed.len();
         let Timing { disk, mut load, .. } = disk;
-        let stopped = self.rig.stop_driver(disk);
+        let stopped = self.rig.halted(disk);
         if let (Ok(()), Some(load)) = (&stopped, &mut load) {
             load.flying.fill(false);
         }
@@ -606,13 +664,9 @@ const CLASS: Class = Class {
 };
 
 fn shape(kind: DeviceKind, (bytes, keys): (u64, u64), cpus: Option<Cpus>) -> Shape {
-    let buffer = match kind {
-        DeviceKind::Nvme => 131_072,
-        DeviceKind::Hdd | DeviceKind::Ebs => AttachShape::EBS.buffer_bytes,
-    };
     let concurrency = 8;
     let values = Values {
-        buffer_bytes: buffer,
+        buffer_bytes: AttachShape::expected(kind, owner::CHUNK_LEN).buffer_bytes,
         ..Values::absent(concurrency)
     };
     let record = serde_json::to_vec(&values).expect("whole numbers");
@@ -673,32 +727,29 @@ fn write<'a, R: CellRig<'a>>(
     };
     let buffer = arena.config().pool(PoolKind::ReceiveWrite).buffer_len;
     let most = buffer.min(table.geometry().max_transfer()) as usize;
-    let pieces = pieces.into_iter().flat_map(|(at, bytes)| {
-        let parts = bytes.chunks(most).zip((at..).step_by(most));
-        let parts = parts.map(|(part, at)| (at, part.to_vec()));
-        parts.collect::<Vec<_>>()
-    });
     let (mut out, mut fault) = (Vec::with_capacity(1), None);
-    for (at, bytes) in pieces {
-        let mut buffer = arena
-            .acquire(PoolKind::ReceiveWrite)
-            .expect("a free buffer");
-        buffer.bytes_mut()[..bytes.len()].copy_from_slice(&bytes);
-        let range = DeviceRange::new(at, bytes.len() as u32).expect("a piece of whole blocks");
-        if let Err(rejected) = table.submit_write(buffer, range) {
-            fault = Some(Cut::new(format!("write {at} {:?}", rejected.refusal)));
-            break;
-        }
-        let (began, mut polls) = (Instant::now(), 0);
-        while out.is_empty() && R::PATIENCE.allows(polls, began.elapsed()) {
-            rig.service();
-            table.poll(&mut out);
-            polls += 1;
-        }
-        let ended = out.pop();
-        if !matches!(ended, Some(Terminal::Written { .. })) {
-            fault = Some(Cut::new(format!("write {at} ended {ended:?}")));
-            break;
+    'pieces: for (at, bytes) in pieces {
+        for (part, at) in bytes.chunks(most).zip((at..).step_by(most)) {
+            let mut buffer = arena
+                .acquire(PoolKind::ReceiveWrite)
+                .expect("a free buffer");
+            buffer.bytes_mut()[..part.len()].copy_from_slice(part);
+            let range = DeviceRange::new(at, part.len() as u32).expect("a piece of whole blocks");
+            if let Err(rejected) = table.submit_write(buffer, range) {
+                fault = Some(Cut::new(format!("write {at} {:?}", rejected.refusal)));
+                break 'pieces;
+            }
+            let (began, mut polls) = (Instant::now(), 0);
+            while out.is_empty() && R::PATIENCE.allows(polls, began.elapsed()) {
+                rig.service();
+                table.poll(&mut out);
+                polls += 1;
+            }
+            let ended = out.pop();
+            if !matches!(ended, Some(Terminal::Written { .. })) {
+                fault = Some(Cut::new(format!("write {at} ended {ended:?}")));
+                break 'pieces;
+            }
         }
     }
     let stopped = match table.release_idle() {
@@ -779,7 +830,26 @@ fn heads() -> impl Iterator<Item = (u64, Vec<u8>)> {
     })
 }
 
-const SPANS: [&str; 4] = ["cold", "warm", "refused", "fallback"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attach {
+    Cold,
+    Warm,
+    Refused,
+    Fallback,
+}
+
+impl Attach {
+    const ALL: [Self; 4] = [Self::Cold, Self::Warm, Self::Refused, Self::Fallback];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cold => "cold",
+            Self::Warm => "warm",
+            Self::Refused => "refused",
+            Self::Fallback => "fallback",
+        }
+    }
+}
 
 fn opened<'s, 'a, R: Start<'a>>(
     rig: &mut TimingRig<R>,
@@ -840,6 +910,7 @@ const RESETS: u64 = 2;
 const RETRIES: u64 = 1;
 const HEADS: [u64; 3] = [2, 3, 4];
 
+/// The first count is for a cold open; the second is for a fallback open.
 fn counts(kind: DeviceKind, (write, unit): (BlockWrite, u64)) -> Result<(u64, u64), String> {
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
@@ -860,21 +931,21 @@ fn counts(kind: DeviceKind, (write, unit): (BlockWrite, u64)) -> Result<(u64, u6
 }
 
 fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
-    if spans.len() != SPANS.len() {
+    if spans.len() != Attach::ALL.len() {
         return Err(format!("{} attaches", spans.len()));
     }
-    for (at, (name, span)) in SPANS.into_iter().zip(spans).enumerate() {
+    for (attach, span) in Attach::ALL.into_iter().zip(spans) {
+        let name = attach.name();
         let area = span
             .area
             .ok_or_else(|| format!("{name}: no attach facts"))?;
         let (cold, fallback) = counts(kind, area).map_err(|why| format!("{name}: {why}"))?;
-        let (count, loaded) = [
-            (Some(cold), false),
-            (None, true),
-            (None, true),
-            (Some(fallback), false),
-        ][at];
-        let confirms = name == "refused" && area.0 == BlockWrite::Sealed;
+        let (count, loaded, confirms) = match attach {
+            Attach::Cold => (Some(cold), false, false),
+            Attach::Warm => (None, true, false),
+            Attach::Refused => (None, true, area.0 == BlockWrite::Sealed),
+            Attach::Fallback => (Some(fallback), false, false),
+        };
         let failed = [
             (
                 count.map_or(span.commands == 0, |count| span.commands != count),
@@ -884,12 +955,16 @@ fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
                 (span.submitted, span.returned) != (span.commands, span.commands),
                 "the timed count differs from the volume's",
             ),
-            (span.failed > 0, "the device failed a timed command"),
+            (
+                span.failed > 0,
+                "a timed command failed or was refused for good",
+            ),
             (
                 span.least_load != Some(load_under(span.queue)),
                 "a submit met fewer load reads",
             ),
             (span.failed_loads > 0, "a load read failed"),
+            (span.refused_loads > 0, "the driver refused a load read"),
             (
                 span.stale > 0,
                 "a completion of no command reached the volume",
@@ -938,15 +1013,55 @@ fn run<'a, R: Start<'a>>(
 fn tenured<T>(
     (held, boot): (&Path, &str),
     tenure: impl FnOnce() -> (T, Stopped),
-) -> Result<(T, Result<(), String>), Untenured> {
+) -> Result<(T, Stopped), Untenured> {
     custody_begun(held, boot, true)?;
-    let (ran, stopped) = tenure();
-    let (ran, stopped) = custody_ended(held, boot, true, Ok((ran, stopped)))?;
+    let ended = tenure();
+    custody_ended(held, boot, true, Ok(ended))
+}
+
+fn admitted<T>(
+    (held, boot): (&Path, &str),
+    (var, nvme): (impl Fn(&str) -> Option<String>, &NvmeBinding),
+    start: impl FnOnce(Shape) -> T,
+) -> Result<(Given, T), String> {
+    marked(held, boot)?;
+    let given = Given::read(var, nvme)?;
+    let shape = shape(nvme.kind, (BYTES, given.keys), None);
+    dry_checked(&shape, Arena::Cell)?;
+    Ok((given, start(shape)))
+}
+
+struct HoldOnUnwind;
+
+impl Drop for HoldOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            connect::hold("the timed run unwound with its driver's stop unproven");
+        }
+    }
+}
+
+fn reported(
+    (given, nvme, shape): (&Given, &NvmeBinding, &Shape),
+    (spans, verdict): (Vec<Span>, Result<(), String>),
+    stopped: Stopped,
+    print: impl FnOnce(String),
+) -> Result<(), String> {
+    let unproven = matches!(stopped, Stopped::Unproven(_));
     let torn = match stopped {
         Stopped::Clean => Ok(()),
         left => Err(format!("{left:?}")),
     };
-    Ok((ran, torn))
+    let verdict = match (verdict, torn) {
+        (Err(why), Err(torn)) => Err(format!("{why}; {torn}")),
+        (verdict, torn) => verdict.and(torn),
+    };
+    let record = given.record(nvme, (shape, &spans), &verdict);
+    print(format!("\nobserve: {record}"));
+    if unproven {
+        connect::hold("the timed run's driver stop is unproven");
+    }
+    verdict
 }
 
 struct Given {
@@ -996,15 +1111,14 @@ impl Given {
         (shape, spans): (&Shape, &[Span]),
         verdict: &Result<(), String>,
     ) -> serde_json::Value {
-        let whole = spans.len() == SPANS.len();
-        let spans = SPANS.into_iter().zip(1..).zip(spans);
-        let spans = spans.map(|((name, attach), span)| {
+        let whole = spans.len() == Attach::ALL.len();
+        let spans = spans.iter().enumerate().map(|(at, span)| {
             serde_json::json!({
-                "span": whole.then_some(name),
-                "attach": attach,
+                "span": whole.then(|| Attach::ALL[at].name()),
+                "attach": at + 1,
                 "commands": span.commands,
                 "returned": span.returned,
-                "longest_wait_ns": span.longest.as_nanos() as u64,
+                "longest_wait_ns": (span.returned > 0).then_some(span.longest.as_nanos() as u64),
                 "length_ns": span.length.as_nanos() as u64,
                 "throttled_windows": span.throttled,
                 "queue_granted": span.queue,
@@ -1012,6 +1126,7 @@ impl Given {
                 "least_load": span.least_load,
                 "load_reads": span.loads,
                 "failed_loads": span.failed_loads,
+                "refused_loads": span.refused_loads,
             })
         });
         serde_json::json!({
@@ -1036,7 +1151,7 @@ impl Given {
 }
 
 fn cell<'a, 'l>(
-    (env, arena, serial): (&'a Environment, &'a BufferArena<TestPlatform>, &str),
+    (env, arena, nvme): (&'a Environment, &'a BufferArena<TestPlatform>, &NvmeBinding),
     lock: &'l OwnerLock,
     authorities: VecDeque<Result<Queued, Refused>>,
     (began, load): (Instant, Range<u64>),
@@ -1052,7 +1167,7 @@ fn cell<'a, 'l>(
         records: None,
         failed: None,
         closed: 0,
-        serial: serial.to_owned(),
+        serial: nvme.serial.clone(),
         run: "bootstrap-deadline".to_owned(),
         cycle: 1,
         bytes: BYTES,
@@ -1062,37 +1177,37 @@ fn cell<'a, 'l>(
         started: Vec::new(),
         limits: None,
     };
-    TimingRig::new(cell, move || began.elapsed().as_micros() as u64, load)
+    let now_us = move || began.elapsed().as_micros() as u64;
+    TimingRig::new((cell, nvme.kind), now_us, load)
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable volume whose first 4 GiB the run overwrites, bound by kestrike-bind into a state directory of this run alone, whose owner file and soak store the run removes, named by KESTRIKE_MAPPINGS, and the KESTRIKE_DEADLINE_* values of the module's text"]
+#[ignore = "needs a cell: root, a disposable volume whose first 4 GiB the run overwrites, bound by kestrike-bind into a state directory of this run alone, whose owner file and soak store the run removes, named by KESTRIKE_MAPPINGS, the KESTRIKE_DEADLINE_* values of the module's text, and a reboot of the host behind a run that parks or is killed"]
 fn the_bootstrap_commands_are_timed() {
     let permitted = CpuSet::current();
-    let (lock, env) = super::super::bound();
-    // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
-    let core = unsafe { libc::sched_getcpu() };
-    let cpus = cpus_of(
-        permitted,
-        Ok(u32::try_from(core).expect("this thread's CPU")),
-    )
-    .unwrap();
-    let nvme = (lock.mappings().unwrap().nvme).expect("the mappings record a volume");
-    let var = |name: &str| std::env::var_os(name).map(|text| text.to_string_lossy().into_owned());
-    let given = Given::read(var, &nvme).unwrap();
-    let shape = shape(nvme.kind, (BYTES, given.keys), Some(cpus));
-    dry_checked(&shape, Arena::Cell).unwrap();
-    let load = load_span(&shape, LOADED).unwrap();
-    let _label = assume_label(nvme.kind);
-    let _gated = crate::storage::gated();
-    let arena = arena(&shape, TestPlatform::linux()).unwrap();
+    let (lock, mappings) = super::super::locked();
+    let nvme = (mappings.nvme.clone()).expect("the mappings record a volume");
     let mut lock = OwnerLock(lock);
     let held = binding::held_state(&lock);
     let (_, boot) = Host::system().instance_and_boot().expect("the boot ID");
+    let _label = assume_label(nvme.kind);
+    let _gated = crate::storage::gated();
+    let var = |name: &str| std::env::var_os(name).map(|text| text.to_string_lossy().into_owned());
+    let start = |mut shape: Shape| {
+        let env = super::super::started(&mappings);
+        // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
+        let core = unsafe { libc::sched_getcpu() };
+        let core = u32::try_from(core).expect("this thread's CPU");
+        shape.cpus = Some(cpus_of(permitted, Ok(core)).unwrap());
+        let arena = arena(&shape, TestPlatform::linux()).unwrap();
+        (shape, env, arena)
+    };
+    let (given, (shape, env, arena)) = admitted((&held, &boot), (var, &nvme), start).unwrap();
+    let load = load_span(&shape, LOADED).unwrap();
     let tenure = || {
-        let guard = super::super::AbortOnUnwind;
+        let guard = HoldOnUnwind;
         let began = Instant::now();
-        let stand = (&env, &arena, nvme.serial.as_str());
+        let stand = (&env, &arena, &nvme);
         let mut sessions = Sessions::new(&mut lock);
         let lock = &*sessions.lock;
         let mut rig = cell(stand, lock, VecDeque::new(), (began, load.clone()));
@@ -1114,9 +1229,7 @@ fn the_bootstrap_commands_are_timed() {
         let ended = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));
         (ran, ended)
     };
-    let ((spans, verdict), torn) = tenured((&held, &boot), tenure).unwrap();
-    let verdict = verdict.and(torn);
-    let record = given.record(&nvme, (&shape, &spans), &verdict);
-    println!("\nobserve: {record}");
-    verdict.unwrap();
+    let (ran, stopped) = tenured((&held, &boot), tenure).unwrap();
+    let print = |line| println!("{line}");
+    reported((&given, &nvme, &shape), ran, stopped, print).unwrap();
 }
