@@ -4,7 +4,8 @@
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
 //! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it, and the slot list by the request driver's own rule, [`slots_stand`], over the clients, which its build runs again on the list this runtime passes it; a declared number of zero is no shard number by the shard's own constructor, and this module writes no comparison of the rule. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's fetch core takes any ladder, and its client any but a retry time of zero, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
-//! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
+//! - THE WHOLE IS HELD AT LOAD: the last check of [`Config::validate`] compares the stated limit, `dataplane.engine_bytes`, with the checked sum of what the start charges, the sum [`Config::engine_bytes_needed`] gives a service before it sets that limit. The sum is the build's own charge functions composed, each the function its part's constructor charges by, with none of their arithmetic copied, and it counts each part and each shared storage once. The parts are added in the order the start charges them, in the form of the activation envelope's check: a limit short of the sum is refused naming `dataplane.engine_bytes`, with the limit, the bytes of the parts ahead of the first part past it and the bytes needed from that part on, which together are the sum, and that part's name; a running sum past `usize` is refused the same way, naming the part whose addition passed it. The check is a comparison and no debit, it stands ahead of the reservation, of the arena's map and of every stage, for the public start, the client program's and the C interface's alike, and its one call into the native library computes an object's size. Every stage keeps its own charge behind it, so a budget the sum admits is one the start's charges fit, and nothing is refused at a stage for the budget's shortage that the sum counted. No value of the limit means unlimited.
+//! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: behind that check [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with `entries` as the first part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it. [`watchable`] states the rule once.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
@@ -21,9 +22,10 @@ use super::super::dataplane::SOURCE_PORTS;
 use super::super::dma::DmaPolicy;
 use super::super::ena::{EnaPort, holds_frame};
 use super::super::env::hugedir;
-use super::super::mempool::mbuf_room;
-use super::super::wire::ports_in_range;
+use super::super::mempool::{PacketMempool, mbuf_room};
+use super::super::wire::{Wire, ports_in_range, stations_charge};
 use super::lock::WAITER_BYTES;
+use super::runtime::{Polling, driver_charge, route_places, source_slots};
 use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::driver::{
     self, DriverError, INVALIDATED_INBOX, Limits, SessionPolicy, slots_stand,
@@ -31,11 +33,12 @@ use crate::net::driver::{
 use crate::net::ownership::Shard;
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    FRAGMENT_LEN, FetchLadderError, PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, FetchCore, FetchLadderError, KeyRing, PacketPoolError, Releases, Sessions,
+    ShardRoutes, ValidEndpointConfig, sources_charge,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
-    PoolKind, PoolSpec,
+    PoolKind, PoolSpec, ValidatedBufferConfig,
 };
 
 /// The dataplane's bring-up value, owned: the fields of [`DataplaneConfig`], whose receive ring's bound is the count of the packet receive pool, and the limit of the budget the bring-up's stages charge.
@@ -61,7 +64,7 @@ pub struct Dataplane {
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
-    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process.
+    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. A start is admitted only where the limit holds the whole, the sum [`Config::engine_bytes_needed`] gives; a service sizes by that call. It limits what the runtime charges, not the memory of the process.
     pub engine_bytes: usize,
 }
 
@@ -180,7 +183,7 @@ impl KeyFunction {
 
 /// What one hosted client starts from.
 ///
-/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. The budget limits what the runtime charges, not the memory of the process.
+/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`. A budget that is short of the entries' total, or of any part the start charges behind it, is refused at load as a configuration error that names `dataplane.engine_bytes`, with the limit, the bytes needed and the first part past the limit, `entries` where the entries are it: the whole of what the start charges is held against the budget ahead of the reservation, by the sum [`Config::engine_bytes_needed`] gives. The budget limits what the runtime charges, not the memory of the process.
 #[derive(Clone)]
 pub struct Config {
     pub dataplane: Dataplane,
@@ -289,7 +292,7 @@ pub enum ConfigError {
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
-    /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's entries, their buffers, records and waiters, are it.
+    /// The start's budget is short: `dataplane.engine_bytes` does not hold the whole of what the start charges, the sum [`Config::engine_bytes_needed`] gives. `exceeded` holds the stated limit, as `used` the bytes of the parts ahead of `part`, which the limit holds, and as `requested` the bytes the start needs from `part` on, so `used` and `requested` together are the bytes needed, the sum. `part` names the first part of the start's charges past the limit, in the order the start charges them: `entries` where the completion table's entries, their buffers, records and waiters, are it. Where the running sum of the parts passes `usize`, `part` names the part whose addition passed it and `requested` reads `usize::MAX`: the bytes needed cannot be counted. The entries' own debit, called on a budget of its own, gives the same variant with that budget's own refusal.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
         part: &'static str,
@@ -362,6 +365,70 @@ thread_local! {
 /// The fixed bytes of one entry beside its buffer: its record in the table and its waiter in the lock, each at the size its own module states.
 const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
 
+/// What a start charges its one budget: each part's name and its bytes, in the order the start charges them.
+type Parts = [(&'static str, usize); 21];
+
+/// The sum of `parts`, where `limit` holds it. The parts are added in the start's order, in the form of the activation envelope's check: the first part whose running sum passes `limit` is named, and so is a part whose addition passes `usize`.
+///
+/// # Errors
+///
+/// `EngineBytes` naming the first part past `limit`, with `limit`, the bytes of the parts ahead of that part as `used`, and the bytes needed from that part on as `requested`, so the two together are the sum; or, where the running sum passes `usize`, naming the part whose addition passed it, with the bytes ahead of it as `used` and `requested` at `usize::MAX`, a sum that cannot be counted.
+fn held(parts: &Parts, limit: usize) -> Result<usize, ConfigError> {
+    let mut sum = 0_usize;
+    // The first part past the limit, with the bytes of the parts ahead of it.
+    let mut short = None;
+    for &(part, bytes) in parts {
+        let Some(through) = sum.checked_add(bytes) else {
+            let exceeded = EngineBudgetExceeded {
+                limit,
+                used: sum,
+                requested: usize::MAX,
+            };
+            return Err(ConfigError::EngineBytes { exceeded, part });
+        };
+        if through > limit && short.is_none() {
+            short = Some((part, sum));
+        }
+        sum = through;
+    }
+    let Some((part, used)) = short else {
+        return Ok(sum);
+    };
+    let exceeded = EngineBudgetExceeded {
+        limit,
+        used,
+        requested: sum - used,
+    };
+    Err(ConfigError::EngineBytes { exceeded, part })
+}
+
+/// The name under which a negative control drops the entries' fixed bytes from the sum, which are no part of their own.
+#[cfg(test)]
+pub(super) const FIXED_BYTES: &str = "entries' fixed bytes";
+
+#[cfg(test)]
+thread_local! {
+    /// What a negative control on this thread drops from the sum: a part by its name, or the entries' fixed bytes by [`FIXED_BYTES`].
+    pub(super) static DROPPED: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// A negative control's planted defect: `parts` with what the control on this thread names left out of the sum, the fixed bytes of `entries` entries where it names them. The start's stages charge as they do without the control.
+#[cfg(test)]
+fn dropped(mut parts: Parts, entries: u32) -> Parts {
+    let Some(name) = DROPPED.get() else {
+        return parts;
+    };
+    for (part, bytes) in &mut parts {
+        if *part == name {
+            *bytes = 0;
+        }
+    }
+    if name == FIXED_BYTES {
+        parts[0].1 -= entries as usize * ENTRY_FIXED_BYTES;
+    }
+    parts
+}
+
 impl Valid {
     /// The checked configuration, for a case's reads.
     #[cfg(test)]
@@ -414,12 +481,41 @@ impl Config {
         borrowed.collect()
     }
 
-    /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads.
+    /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads. THE WHOLE IS HELD AT LOAD is the last check: the sum of the start's parts is compared with the stated limit, `dataplane.engine_bytes`, and nothing is debited for it; the entries' one debit follows on the budget built from that limit.
     ///
     /// # Errors
     ///
     /// The first failing check, in the order of [`ConfigError`]'s variants.
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
+        let (endpoint, parts) = self.checked()?;
+        // THE WHOLE IS HELD AT LOAD: a comparison and no debit, ahead of the reservation, the arena's map and the environment's start. Each stage keeps its own charge behind it.
+        held(&parts, self.dataplane.engine_bytes)?;
+        // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
+        let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
+        self.charge_entries(&mut budget)?;
+        Ok(Valid {
+            config: self,
+            endpoint,
+            budget,
+        })
+    }
+
+    /// The bytes a start from this value charges its one budget, as one checked sum: the least `dataplane.engine_bytes` the value's start is admitted with. A service calls it before it sets its limit: the value's own `dataplane.engine_bytes` is not read, and every other field is, since each sizes a part.
+    ///
+    /// The sum is the build's own charge functions composed, each the function its part's constructor charges by, in the order a start charges: the completion table's entries (their buffers, and for each entry its record in the table and its waiter in the lock), the arena's backing, the arena's pool records, the header pool, the payload pool, the receive pool, the wire, the peers' station table, the burst, the release board, the polling side's storage, the source slots, the shard routes, and the request driver's eight: its own records with its waiting queue, the client's request table, the key ring, the sessions, the client's scratch, its wire slots, the fetch core and the upload core. It counts one build of each part and shared storage once: the arena's backing, the receive view and the shard routes. A start builds no part a second time behind its return, so no charge follows the sum.
+    ///
+    /// The sum is a limit on what the runtime charges and no bound on the process's memory: it leaves out the native library's own allocations, the environment's hugepages, thread stacks, allocator overhead, and the storage a start allocates without a charge. Its one call into the native library is the computation of an object's size, which reserves, maps and initializes nothing. A part whose own function gives no size, as a payload pool of no descriptor, is counted at no byte: its stage refuses that value, as it did before the sum.
+    ///
+    /// # Errors
+    ///
+    /// The first failing check of the value other than the budget's, as a start refuses it; `EntryBytes`, naming `entries`, where the entries' bytes cannot be formed; and `EngineBytes`, naming `dataplane.engine_bytes` and the overflowing part, where the running sum of the parts passes `usize`.
+    pub fn engine_bytes_needed(&self) -> Result<usize, ConfigError> {
+        let (_, parts) = self.checked()?;
+        held(&parts, usize::MAX)
+    }
+
+    /// Every check of the value but the budget's, in the order of [`ConfigError`]'s variants, with the endpoint's validated shape and the parts of what the value's start charges.
+    fn checked(&self) -> Result<(ValidEndpointConfig<ClientRequest>, Parts), ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
         // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
         if !watchable(self.dataplane.recovery) {
@@ -444,9 +540,9 @@ impl Config {
         // The burst's payload descriptors reference the `ReadResponse` pool, so its retained state is sized by that pool's count, the peers and the batch; the burst's own charge says whether it can be formed.
         let translations = arena.pool(PoolKind::ReadResponse).count as usize;
         let (peers, batch) = (self.dataplane.peers.len(), self.dataplane.batch);
-        if Burst::<EnaPort<'_>>::charge(translations, peers, batch).is_none() {
+        let Some(burst) = Burst::<EnaPort<'_>>::charge(translations, peers, batch) else {
             return Err(ConfigError::DataplaneBatch);
-        }
+        };
         if !self.mappings.is_absolute() || !crate::soak::names_mappings(&self.mappings) {
             let refusal = format!(
                 "{:?} is no absolute path of a `mappings` file",
@@ -535,14 +631,75 @@ impl Config {
         if self.entries < client.caps.slots {
             return Err(ConfigError::Entries);
         }
-        // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
-        let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
-        self.charge_entries(&mut budget)?;
-        Ok(Valid {
-            config: self,
-            endpoint,
-            budget,
-        })
+        let parts = self.parts(&arena, &shape, &endpoint, burst)?;
+        Ok((endpoint, parts))
+    }
+
+    /// What a start from this value charges its one budget, part by part in the order the start charges them, each under the name a refusal gives it. CALLED, NOT COPIED: each part's bytes come from the size function its own constructor charges by, and no arithmetic of a charge stands here. `arena` is the validated arena's part, `shape` and `endpoint` the endpoint's shape as given and as validated, and `burst` the burst's charge, which the checks formed. A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE: where a part's own function gives no size, the part is counted at no byte, and the stage that builds it refuses the value as it does without this sum.
+    ///
+    /// # Errors
+    ///
+    /// `EntryBytes` where the entries' bytes cannot be formed, as [`charge_entries`](Self::charge_entries) refuses them against a new budget of the stated limit.
+    fn parts(
+        &self,
+        arena: &ValidatedBufferConfig,
+        shape: &EndpointConfig,
+        endpoint: &ValidEndpointConfig<ClientRequest>,
+        burst: usize,
+    ) -> Result<Parts, ConfigError> {
+        let Some(entries) = self.entry_bytes() else {
+            return Err(ConfigError::EntryBytes(EngineBudgetExceeded {
+                limit: self.dataplane.engine_bytes,
+                used: 0,
+                requested: usize::MAX,
+            }));
+        };
+        let client = &self.clients[0];
+        let [backing, pools] = arena.charges();
+        let peers = self.dataplane.peers.len();
+        let (slots, shares, share) = (shape.request_slots, shape.peers, shape.peer_requests);
+        let (scratch, wires, upload) = client.charges(slots, shares, share);
+        let sized = |size: Option<usize>| size.unwrap_or(0);
+        let payload = PacketMempool::payload_charge(self.dataplane.descriptors);
+        let parts = [
+            ("entries", entries),
+            ("arena backing", backing),
+            ("arena pool records", pools),
+            ("header pool", PacketMempool::ARENA_CHARGE),
+            ("payload pool", sized(payload)),
+            ("receive pool", PacketMempool::ARENA_CHARGE),
+            ("wire", sized(Wire::charge(peers))),
+            ("station table", stations_charge(peers)),
+            ("burst", burst),
+            ("release board", Releases::charge(client.caps.slots)),
+            ("polling side", sized(Polling::bytes(self.entries))),
+            ("source slots", sources_charge(source_slots(arena))),
+            ("shard routes", ShardRoutes::charge(route_places(self))),
+            ("driver", driver_charge(self)),
+            ("request table", endpoint.charge()),
+            // The engine's client holds the key of its one principal and the sessions of its one owner.
+            ("key ring", KeyRing::charge(1)),
+            ("sessions", Sessions::charge(1, client.caps.window)),
+            ("client scratch", scratch),
+            ("wire slots", sized(wires)),
+            ("fetch core", sized(FetchCore::charge(&client.fetch, slots))),
+            ("upload core", upload),
+        ];
+        #[cfg(test)]
+        let parts = dropped(parts, self.entries);
+        Ok(parts)
+    }
+
+    /// The bytes of the completion table's entries, formed by checked arithmetic: the buffers' `entries × (metadata_cap + body_cap)` bytes, exact and first, then the entries' fixed bytes, a record and a waiter for each, then their sum. `None` where the product, the fixed bytes, their sum or its conversion overflows. The entries' one debit and the sum of the start's parts both read it.
+    fn entry_bytes(&self) -> Option<usize> {
+        let entries = u64::from(self.entries);
+        let room = u64::from(self.metadata_cap) + u64::from(self.body_cap);
+        let buffers = room.checked_mul(entries);
+        let fixed =
+            (u64::try_from(ENTRY_FIXED_BYTES).ok()).and_then(|fixed| fixed.checked_mul(entries));
+        (buffers.zip(fixed))
+            .and_then(|(buffers, fixed)| buffers.checked_add(fixed))
+            .and_then(|bytes| usize::try_from(bytes).ok())
     }
 
     /// Debits `budget` once with the bytes of the completion table's entries, formed by checked arithmetic: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes, a record and a waiter for each, then their sum.
@@ -551,17 +708,9 @@ impl Config {
     ///
     /// `EntryBytes` for a debit that cannot be formed, where the product, the fixed bytes, their sum or its conversion overflows, and `EngineBytes` with the part `entries` for one that passes what `budget` has left; `budget` is unchanged.
     pub(crate) fn charge_entries(&self, budget: &mut EngineBudget) -> Result<(), ConfigError> {
-        let entries = u64::from(self.entries);
-        let room = u64::from(self.metadata_cap) + u64::from(self.body_cap);
         // ONE DEBIT: the buffers' product first and exact, then the entries' fixed bytes, then their sum, each step checked. The budget refunds nothing, so it is debited once, with the sum.
-        let buffers = room.checked_mul(entries);
-        let fixed =
-            (u64::try_from(ENTRY_FIXED_BYTES).ok()).and_then(|fixed| fixed.checked_mul(entries));
-        let bytes = (buffers.zip(fixed))
-            .and_then(|(buffers, fixed)| buffers.checked_add(fixed))
-            .and_then(|bytes| usize::try_from(bytes).ok());
         // A debit that cannot be formed is refused uncharged, as a request for the largest count.
-        let Some(bytes) = bytes else {
+        let Some(bytes) = self.entry_bytes() else {
             return Err(ConfigError::EntryBytes(EngineBudgetExceeded {
                 limit: budget.limit(),
                 used: budget.used(),

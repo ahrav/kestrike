@@ -44,7 +44,7 @@ use crate::records::Records;
 use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
-use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
+use super::client::{AdmissionRefusals, Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
 
@@ -166,6 +166,19 @@ pub struct Driver<'m, D> {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
+    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots and its stops of a turn's offers. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation.
+    pub fn charge(clients: &[ClientConfig], entries: u32, slots: usize) -> usize {
+        let endpoints = clients.len();
+        Records::<Operation>::metadata_bytes(entries)
+            .saturating_add(Occupied::bytes(entries))
+            .saturating_add((entries as usize).saturating_mul(size_of::<u32>()))
+            .saturating_add(Invalidates::bytes(entries))
+            .saturating_add(Hub::<D>::bytes(hub_batch(clients)))
+            .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
+            .saturating_add(Router::bytes(slots, endpoints))
+            .saturating_add(Stops::bytes(endpoints))
+    }
+
     /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` and a boot nonce filled by `nonce`, and a table of `config.entries` operations, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
     ///
     /// The receive view is shared: the clients' fetch boxes are held together to its data capacity, and its control reserve once, by each client's own check, to the transport's receive ring plus that client's own batch, so to the ring plus the largest batch where the clients' batches differ. The clients add no second ring and no second batch, since the hub receives once a turn for the least batch of the clients and holds no received lease behind a turn.
@@ -207,18 +220,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             return Err(DriverError::Routes);
         }
         let entries = config.entries as usize;
-        // ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
-        let batch = (config.clients.iter().map(|client| client.batch).min()).unwrap_or(0);
+        let batch = hub_batch(config.clients);
         let mut staged = *budget;
-        // The table, the set of its occupied entries, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, and what the driver holds of each endpoint: its client, its row of the router and its stops of a turn's offers.
-        let table = Records::<Operation>::metadata_bytes(config.entries)
-            .saturating_add(Occupied::bytes(config.entries))
-            .saturating_add(entries.saturating_mul(size_of::<u32>()))
-            .saturating_add(Invalidates::bytes(config.entries))
-            .saturating_add(Hub::<D>::bytes(batch))
-            .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
-            .saturating_add(Router::bytes(config.slots.len(), endpoints))
-            .saturating_add(Stops::bytes(endpoints));
+        // The driver's own records are one debit, sized by the function a caller sums them with.
+        let table = Self::charge(config.clients, config.entries, config.slots.len());
         staged.charge(table).map_err(DriverError::Budget)?;
         let hub = Hub::new(transport, memory.receive, batch, endpoints as u16);
         // Each nonce the fill handed out, so a fill that hands two clients one nonce is refused.
@@ -725,6 +730,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
     }
+}
+
+/// ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
+fn hub_batch(clients: &[ClientConfig]) -> u32 {
+    (clients.iter().map(|client| client.batch).min()).unwrap_or(0)
 }
 
 /// JOINS WHERE ITS OFFER IS SENT: files `at`, the entry of `operation`, which an engine call has just admitted, in the index of sent pending invalidates where the operation is an invalidate, whose admission is the send of its INVALIDATE. An entry is offered only while its operation waits, so it is admitted, and filed, once.

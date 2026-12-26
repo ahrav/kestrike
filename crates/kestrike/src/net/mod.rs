@@ -546,7 +546,8 @@ pub use geometry::{
     GeometryRefusal,
 };
 pub use memory::{
-    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
+    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
+    sources, sources_charge,
 };
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,

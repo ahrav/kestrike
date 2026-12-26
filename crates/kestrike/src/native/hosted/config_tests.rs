@@ -363,7 +363,25 @@ pub(super) const ROWS: &[Row] = &[
             config.dataplane.engine_bytes = entry_bytes(config) + fixed_bytes(config) - 1;
         },
     },
+    Row {
+        bound: "a budget one byte short of the whole of what the start charges",
+        field: "dataplane.engine_bytes",
+        change: |config| config.dataplane.engine_bytes = whole(config) - 1,
+    },
+    Row {
+        bound: "parts whose sum passes the largest count",
+        field: "dataplane.engine_bytes",
+        change: largest_entries,
+    },
 ];
+
+/// Gives `config` entries whose bytes are the largest count exactly, under the largest limit: 2^32 - 1 entries of 2^32 + 1 bytes each, a record, a waiter and the rest in the metadata limit, which multiply to 2^64 - 1. The entries' bytes can be formed, and the next part's addition passes the count.
+fn largest_entries(config: &mut Config) {
+    let room = (1_u64 << 32) + 1 - (RECORD_BYTES + WAITER_BYTES) as u64;
+    let room = u32::try_from(room).expect("a record and a waiter hold two bytes or more");
+    (config.entries, config.metadata_cap, config.body_cap) = (u32::MAX, room, 0);
+    config.dataplane.engine_bytes = usize::MAX;
+}
 
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
 pub(super) fn entry_bytes(config: &Config) -> usize {
@@ -980,6 +998,36 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
 }
 
+/// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. The refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as the two cases above this one hold.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sum_of_the_parts_that_overflows_names_engine_bytes_and_the_overflowing_part() {
+    let mut config = config();
+    largest_entries(&mut config);
+    let entries = entry_bytes(&config).checked_add(fixed_bytes(&config));
+    assert_eq!(
+        entries,
+        Some(usize::MAX),
+        "the entries' bytes can be formed"
+    );
+    let exceeded = EngineBudgetExceeded {
+        limit: usize::MAX,
+        used: usize::MAX,
+        requested: usize::MAX,
+    };
+    let overflow = ConfigError::EngineBytes {
+        exceeded,
+        part: "arena backing",
+    };
+    assert_eq!(config.engine_bytes_needed(), Err(overflow.clone()));
+    let refused = config.validate().expect_err("the sum cannot be counted");
+    assert_eq!(refused, overflow);
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
+}
+
 /// The two byte limits are refused at zero together and at no other value: both at zero are refused as the entries' room, naming `body_cap`, and one byte in the body's limit alone or in the metadata's alone passes. The refusal stands in its place among the checks: both limits zero with fewer entries than request slots read the room's refusal, which comes first, and both zero with a packet buffer whose room the native code refuses read that buffer's refusal, which comes ahead of the room's.
 #[cfg_attr(
     miri,
@@ -1046,7 +1094,7 @@ fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for
     );
 }
 
-/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
+/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the limit, `entries` as the first part past it and, as the bytes needed, the whole of what that count's start charges, the public sum, which the entries' bytes alone already pass the limit by. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1066,11 +1114,11 @@ fn the_largest_count_of_entries_is_refused_for_its_room_at_no_byte_and_as_the_bu
     let needed = fixed.and_then(|fixed| fixed.checked_add(entry_bytes(&largest)));
     let needed = needed.expect("the bytes of the largest count can be formed");
     assert!(needed > limit, "and they pass the fixture's budget");
-    let (refused, heap) = refusal_and_its_heap(largest);
+    let (refused, heap) = refusal_and_its_heap(largest.clone());
     let exceeded = EngineBudgetExceeded {
         limit,
         used: 0,
-        requested: needed,
+        requested: whole(&largest),
     };
     let short_of = |exceeded| ConfigError::EngineBytes {
         exceeded,
@@ -1247,7 +1295,7 @@ fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initia
     );
 }
 
-/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the checks and the next is refused naming `dataplane.batch`. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
+/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the batch's own check and the next is refused naming `dataplane.batch`. That largest batch is refused behind it for the budget alone: its retained state takes the sum of the start's parts past the largest count, so the refusal names `dataplane.engine_bytes` and the burst, and never the batch. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1280,7 +1328,10 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
         config.dataplane.batch = batch;
         config.validate().map(drop)
     };
-    assert_eq!(loaded(largest), Ok(()));
+    let budget_s = loaded(largest).expect_err("the burst's bytes pass every budget");
+    let named = matches!(budget_s, ConfigError::EngineBytes { part: "burst", .. });
+    assert!(named, "the batch's own check passes: {budget_s:?}");
+    assert_eq!(budget_s.field(), "dataplane.engine_bytes");
     let refused = loaded(past).expect_err("the first batch the burst cannot size");
     assert_eq!(refused, ConfigError::DataplaneBatch);
     assert_eq!(refused.field(), "dataplane.batch");

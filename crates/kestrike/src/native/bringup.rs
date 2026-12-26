@@ -141,7 +141,7 @@ use super::registration::{
     Unregistered,
 };
 use super::watchdog::{Supervisor, Watchdog};
-use super::wire::{Station, Wire, WireError};
+use super::wire::{Station, Wire, WireError, stations_charge};
 use crate::bind::{Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
@@ -1539,7 +1539,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             peers = table.into_boxed_slice();
             let mut staged = *budget;
             let wire = stages.wire(local, &peers, &mut staged).and_then(|wire| {
-                let table = size_of_val::<[Station]>(&peers);
+                let table = stations_charge(peers.len());
                 staged.charge(table).map_err(WireError::Budget)?;
                 Ok(wire)
             });

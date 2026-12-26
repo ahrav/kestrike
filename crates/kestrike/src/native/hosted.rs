@@ -568,17 +568,19 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes the start may charge. The first charge is the entries
-    /// of the start's completion table, each its buffer, its record and
-    /// its waiter, which the configuration's checks debit ahead of every
-    /// stage: a budget short of it is refused as the configuration's, with
+    /// The bytes the start may charge. The configuration's checks hold the
+    /// whole of what the start charges against it ahead of every stage, by
+    /// the hosted configuration's own sum: a budget short of any part is
+    /// refused as the configuration's, naming the first part past it, with
     /// no stage called and no release to run, and the end record's `failed`
-    /// reads `unstarted`. Behind it come the arena's page-rounded
+    /// reads `unstarted`. The first charge is the entries of the start's
+    /// completion table, each its buffer, its record and its waiter, which
+    /// those checks debit. Behind it come the arena's page-rounded
     /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
     /// behind the stages the program's own client, its release board, its
-    /// source slots, its routes and its driver. A
-    /// stage whose charge passes it refuses, and the one release runs. It
+    /// polling side's storage, its source slots, its routes and its driver.
+    /// Each stage keeps its own charge behind the check. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
     pub recovery: Duration,

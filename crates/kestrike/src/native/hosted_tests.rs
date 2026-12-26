@@ -5455,8 +5455,11 @@ fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runti
     // What the entries and the bring-up's stages charge: the entries by the configuration's own debit, and the stages by the bring-up cases' own figures for the same dataplane and its one peer.
     let state = scratch("staged");
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
-    let checked = roomy.hosted(&credential()).validate();
-    let (_, charged) = checked.expect("the fixture's words pass").table();
+    let hosted = roomy.hosted(&credential());
+    let sum = hosted.engine_bytes_needed();
+    let (_, charged) = (hosted.validate())
+        .expect("the fixture's words pass")
+        .table();
     let stages = charged.budget.used() + bringup_tests::charges(1).iter().sum::<usize>();
     let _ = std::fs::remove_dir_all(&state);
     // The least budget whose start comes up, which every larger budget does too.
@@ -5470,6 +5473,11 @@ fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runti
         }
     }
     let whole = low;
+    assert_eq!(
+        sum,
+        Ok(whole),
+        "the public sum is the least budget that comes up"
+    );
     let (failed, said) = failed_under(stages);
     assert_eq!(failed, "unstarted", "a budget of {stages}");
     let refusal = format!("EngineBudgetExceeded {{ limit: {stages}, used: {stages}, ");

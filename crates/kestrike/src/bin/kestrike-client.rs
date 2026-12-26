@@ -150,16 +150,16 @@
 //! --hugepage-dir <dir>            the hugepage mount of the environment
 //! --engine-bytes <bytes>          the bytes the start may charge: first the
 //!                                 entries of the start's table, each its buffer,
-//!                                 its record and its waiter, which
-//!                                 the configuration's checks debit ahead of
-//!                                 every stage, so a budget short of them is a
-//!                                 word those checks refuse; then the arena's
+//!                                 its record and its waiter; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
 //!                                 charge grows with the count of read-response
-//!                                 buffers; a stage whose charge passes it
-//!                                 refuses the start
+//!                                 buffers; the configuration's checks hold the
+//!                                 whole against it ahead of every stage, so a
+//!                                 budget short of any part is a word those
+//!                                 checks refuse, with the bytes needed and the
+//!                                 first part past it
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port; zero is refused
 //! --teardown-ms <n>               the deadline of the release's watched steps; zero is refused
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU

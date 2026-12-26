@@ -138,6 +138,11 @@ pub(crate) fn ports_in_range(port: u16, ports: u16) -> bool {
     ports > 0 && port.checked_add(ports - 1).is_some()
 }
 
+/// The bytes the boxed station table of `peers` peers holds: what the wire's stage of the bring-up charges for the table, behind the wire's own state.
+pub(crate) fn stations_charge(peers: usize) -> usize {
+    peers * size_of::<Station>()
+}
+
 impl<'c> Wire<'c> {
     /// The addressing of `local` and its `peers`, indexed by [`PeerId`],
     /// charging its source table and header templates to `budget`.

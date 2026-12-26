@@ -53,7 +53,12 @@ pub struct ClientNamespace<'p, R: ClientRecord> {
 impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     /// Bytes construction charges beyond the table, or `None` when they overflow `usize`.
     pub fn charge(table: &RequestTable<R>) -> Option<usize> {
-        Wires::charge(table.peers(), Wires::width(table))
+        Self::charge_of(table.peers(), table.peer_cap(), table.slots())
+    }
+
+    /// [`charge`](Self::charge) ahead of the table's build, for a table of `slots` request slots over `peers` peers that each hold at most `peer_cap` live requests.
+    pub fn charge_of(peers: u16, peer_cap: u32, slots: u32) -> Option<usize> {
+        Wires::charge(peers, Wires::width(peer_cap, slots))
     }
 
     /// A namespace over the empty `table` and the board `releases`, charging [`charge`](Self::charge) bytes.
@@ -72,7 +77,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
             .charge(Self::charge(&table).unwrap_or(usize::MAX))
             .map_err(FetchCoreError::Budget)?;
         releases.attach();
-        let wires = Wires::new(table.peers(), Wires::width(&table));
+        let wires = Wires::new(table.peers(), Wires::width(table.peer_cap(), table.slots()));
         Ok(Self {
             table,
             wires,
@@ -290,9 +295,9 @@ struct Wires {
 }
 
 impl Wires {
-    /// Wire slots per peer: as many as one peer's live requests can hold.
-    fn width<R>(table: &RequestTable<R>) -> u32 {
-        table.peer_cap().min(table.slots())
+    /// Wire slots per peer: as many as one peer's live requests can hold, in a table of `slots` request slots whose peers each hold at most `peer_cap`.
+    fn width(peer_cap: u32, slots: u32) -> u32 {
+        peer_cap.min(slots)
     }
 
     fn charge(peers: u16, width: u32) -> Option<usize> {

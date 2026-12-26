@@ -21,7 +21,7 @@ use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
-use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
+use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
@@ -719,7 +719,7 @@ fn link_start(
                 releases,
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), sources);
+            assert_eq!(source_slots(arena.config()), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -1456,14 +1456,129 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The bytes a start from `config` charges its one budget, from the table's entries to the driver's last charge: the use the start's budget reads where a start over the scripted stages returns, under the fixture's limit, which holds every part.
+/// The bytes a start from `config` charges its one budget, from the table's entries to the driver's last charge: the public sum, [`Config::engine_bytes_needed`].
 pub(super) fn whole(config: &Config) -> usize {
+    let sum = config.engine_bytes_needed();
+    sum.expect("the parts of a valid configuration sum")
+}
+
+/// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition.
+fn started_at_its_sum(mut config: Config) {
+    let sum = whole(&config);
+    config.dataplane.engine_bytes = sum;
     let scene = Scripted::new();
-    let runtime = scene.start(config.clone(), None, None);
-    let runtime = runtime.expect("the fixture's limit holds every part");
+    let runtime = match scene.start(config, None, None) {
+        Ok(runtime) => runtime,
+        Err(refused) => panic!("a start at the sum comes up: {refused:?}"),
+    };
     let charged = runtime.charged();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
-    charged
+    assert_eq!(charged, sum, "the start's budget reads the sum as used");
+}
+
+/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a table of other entries and limits, whose parts differ in size.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_at_the_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
+    started_at_its_sum(config());
+    let mut other = config();
+    (other.entries, other.metadata_cap, other.body_cap) = (7, 0, 1);
+    started_at_its_sum(other);
+}
+
+/// Negative control of the equality: a sum that leaves out the entries' fixed bytes, their records and their waiters, states less than the start charges, so the start at that sum is refused at the stage whose charge passes it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a start at the sum comes up: Stage(")]
+fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the_sum() {
+    DROPPED.set(Some(FIXED_BYTES));
+    started_at_its_sum(config());
+}
+
+/// Negative control of the equality: a sum that leaves out one part of the driver's eight, the client's request table, states less than the start charges, so the start at that sum is refused at the stage whose charge passes it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a start at the sum comes up: Stage(")]
+fn negative_control_a_sum_without_the_driver_s_request_table_fails_the_start_at_the_sum() {
+    DROPPED.set(Some("request table"));
+    started_at_its_sum(config());
+}
+
+/// The parts of what a start charges, in the order the start charges them, as a refusal names them: the case's own list, read from the start's body.
+const PARTS: [&str; 21] = [
+    "entries",
+    "arena backing",
+    "arena pool records",
+    "header pool",
+    "payload pool",
+    "receive pool",
+    "wire",
+    "station table",
+    "burst",
+    "release board",
+    "polling side",
+    "source slots",
+    "shard routes",
+    "driver",
+    "request table",
+    "key ring",
+    "sessions",
+    "client scratch",
+    "wire slots",
+    "fetch core",
+    "upload core",
+];
+
+/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it. Two sums of the walk are held to figures formed apart from the sum: through the entries, the case's own arithmetic, and through the burst, the bring-up cases' figures for the stages.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_order() {
+    let config = config();
+    let sum = whole(&config);
+    let entries = config_tests::entry_bytes(&config) + config_tests::fixed_bytes(&config);
+    let stages: usize = bringup_tests::charges(config.dataplane.peers.len())
+        .iter()
+        .sum();
+    let mut through = sum;
+    for part in PARTS.iter().rev() {
+        match *part {
+            "entries" => assert_eq!(through, entries, "the sum through the entries"),
+            "burst" => assert_eq!(through, entries + stages, "the sum through the burst"),
+            _ => {}
+        }
+        let mut short = config.clone();
+        short.dataplane.engine_bytes = through - 1;
+        let refused = short.validate();
+        let refused = refused.expect_err("a limit under the sum is refused");
+        let ConfigError::EngineBytes {
+            exceeded,
+            part: named,
+        } = refused
+        else {
+            panic!("a limit of {}: {refused:?}", through - 1);
+        };
+        assert_eq!(named, *part, "a limit of {}", through - 1);
+        assert_eq!(
+            (exceeded.limit, exceeded.used + exceeded.requested),
+            (through - 1, sum),
+            "{part}: the limit and the bytes needed"
+        );
+        assert!(exceeded.used < through, "{part} holds a byte");
+        through = exceeded.used;
+    }
+    assert_eq!(through, 0, "no part stands ahead of the first");
 }
 
 /// One byte short of the whole: a start whose `dataplane.engine_bytes` is one byte less than what the start charges is refused at load as the configuration's, naming `dataplane.engine_bytes` with the bytes needed, the limit and the first part past the limit, which is the start's last charge, the upload core's. The refusal stands ahead of the reservation, which is not asked for, and no polling thread reaches a stage, so nothing is mapped. The same process then starts with the whole as its limit, and the start's budget reads the whole as used.
