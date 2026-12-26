@@ -394,6 +394,14 @@ fn a_relative_input_named_from_a_working_directory_below_the_evidence_directory_
     case.package = case.evidence.join(COPY);
     assert_eq!(case.run(), 0, "{}", case.output());
 
+    let mut case = Case::new("inside-below");
+    below(&case);
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(PathBuf::from("operator.json"));
+    refused_with_no_call(&mut case, "the operator file", INSIDE);
+    assert!(case.evidence.join("kept/operator.json").is_file());
+
     let mut case = Case::new("record-below");
     let (path, review) = case.aborted_run();
     super::restoring::write_json(&path, &review);
