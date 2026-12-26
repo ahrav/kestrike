@@ -623,9 +623,10 @@ fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_d
 /// as the state's path; `then` leaves no regular file at the mappings path. The lane fails
 /// nothing for it: the role ends credited by the lane's own word, with no first failure, and the
 /// case records the digest of the file it started over, computed here from the case's own copy,
-/// its exit and a null digest behind its run. The judge credits no such receipt, and its line
-/// names the digest at the case's end as the one reason, so the run's files beside the receipt
-/// leave it none. A lane that records the first digest again where its second read finds no file
+/// its exit and a null digest behind its run. The judge credits no such receipt: its line names
+/// the first defect of the receipt's own values, the digest at the case's end, and the judge then
+/// reads no file of the run. The observer's log stands at its default place so that a lane which
+/// records the first digest again where its second read finds no file meets no other refusal and
 /// earns the judge's credit.
 fn ends_with_no_mappings_file(then: &str) {
     let (mut state, reset, root) = reset_role();

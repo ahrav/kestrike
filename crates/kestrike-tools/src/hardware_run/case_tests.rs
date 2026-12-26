@@ -20,8 +20,6 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
-
 use super::super::entry::{Prepared, RoleHost, cases, object};
 use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
@@ -427,6 +425,11 @@ const LONG_EVIDENCE: &str =
 /// reads through.
 const HOLE: u64 = 64 << 20;
 
+/// The SHA-256 of the long evidence file's 67,108,893 bytes: the line `sha256sum` printed for a
+/// file made of the line `the owner died`, the hole that `truncate -s 67108879` left behind it,
+/// which is [`HOLE`] bytes long, and the line `its last line` appended.
+const LONG_SHA256: &str = "0d29a0f0479367118c49bb9dee5dd9b3bc0e16b310deab10f29a8c38f523f718";
+
 /// The peak resident memory of this process in bytes, `VmHWM` of `/proc/self/status`.
 fn peak() -> u64 {
     let status = fs::read_to_string("/proc/self/status").expect("the process's status reads");
@@ -440,9 +443,9 @@ fn peak() -> u64 {
 }
 
 /// The evidence file is a first line, a hole of [`HOLE`] bytes that reads as zeros and costs no
-/// disk, and a last line. The entry's `evidence` holds the digest of every byte, which the case
-/// computes itself over the same bytes in pieces of 64 KiB, so a lane that digests the first block
-/// it reads records another digest. The case runs in a process of its own, first over a file with
+/// disk, and a last line. The entry's `evidence` holds the digest of every byte, [`LONG_SHA256`],
+/// which another program printed for the same bytes, so a lane that digests the first block it
+/// reads records another digest. The case runs in a process of its own, first over a file with
 /// no hole, so that the process's peak resident memory, `VmHWM`, holds what a case's run takes of
 /// itself, and then over the long file. Over that second run the peak grows by less than a quarter
 /// of the hole; a second reading below the first counts as no growth. A lane that reads the file
@@ -460,14 +463,6 @@ fn the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fix
         return;
     }
     let (first, last) = ("the owner died\n", "its last line\n");
-    let mut every = Sha256::new();
-    every.update(first);
-    let zeros = [0_u8; 1 << 16];
-    for _ in 0..HOLE >> 16 {
-        every.update(zeros);
-    }
-    every.update(last);
-    let digest = crate::python::hex(&every.finalize());
     let mut gated = plain();
     gated.insert("evidence", text("KESTRIKE_ABRUPT_DEATH_EVIDENCE"));
     let named = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "{root}/evidence")];
@@ -497,7 +492,7 @@ fn the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fix
         evidence.get("path"),
         Some(&text(&format!("{}/evidence", ran.root)))
     );
-    assert_eq!(evidence.get("sha256"), Some(&text(&digest)));
+    assert_eq!(evidence.get("sha256"), Some(&text(LONG_SHA256)));
     assert!(
         grown < HOLE / 4,
         "the lane's peak resident memory grew by {grown} bytes"
