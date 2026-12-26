@@ -2873,8 +2873,9 @@ pub(crate) mod tests {
 
     /// The kernel admits one listener among a thread's filters, so one
     /// filter reports every system call of `calls` to `answer`. The
-    /// listener serves until the filter's last task exits. Returns the
-    /// listener's descriptor number.
+    /// listener serves until the filter's last task exits. `calls` leaves
+    /// out `futex`, by which the caller hands the listener over. Returns
+    /// the listener's descriptor number.
     pub(crate) fn answered_each(
         calls: &[libc::c_long],
         mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
@@ -2882,8 +2883,9 @@ pub(crate) mod tests {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
         // The C library's `fork` holds the allocator's locks through its
-        // `clone`. The listener makes its last allocation ahead of this
-        // barrier, so it can answer that call.
+        // `clone`. The listener's own allocations end ahead of this
+        // barrier, so it can answer that call where `answer` allocates
+        // nothing.
         let serving = std::sync::Arc::new(std::sync::Barrier::new(2));
         let served = std::sync::Arc::clone(&serving);
         std::thread::spawn(move || {
@@ -2900,7 +2902,8 @@ pub(crate) mod tests {
                     revents: 0,
                 };
                 // SAFETY: `ready` is writable storage for one `pollfd`.
-                if unsafe { libc::poll(&raw mut ready, 1, -1) } < 0 {
+                let polled = unsafe { libc::poll(&raw mut ready, 1, -1) };
+                if polled < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
                 if ready.revents & libc::POLLIN == 0 {
