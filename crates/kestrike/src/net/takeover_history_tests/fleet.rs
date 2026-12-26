@@ -3025,6 +3025,7 @@ struct Cell {
     planned: Vec<(Host, bool)>,
     /// Each member whose restart or takeover of the shard holds, with the recovery its reports state.
     held: Vec<(usize, volumes::Held)>,
+    handed: Vec<(usize, volumes::Held)>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
     /// The recovery status of each host's owner process on the cell's volume since that host booted, as
@@ -3260,6 +3261,7 @@ impl Cell {
             fresh_unread: None,
             planned: Vec::new(),
             held: Vec::new(),
+            handed: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
