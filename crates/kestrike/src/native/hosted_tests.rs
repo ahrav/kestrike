@@ -4658,6 +4658,7 @@ fn written_by_the_echo(terminal: File) -> i32 {
 type BackgroundWriter = fn(File) -> i32;
 
 fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 {
+    crate::exact_child::child_only();
     let mut name = [0 as libc::c_char; 64];
     // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
     // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
