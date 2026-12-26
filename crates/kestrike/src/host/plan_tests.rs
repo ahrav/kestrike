@@ -1945,3 +1945,6 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
     }
 }
+
+#[path = "outside_used_media_tests.rs"]
+mod outside_used_media;
