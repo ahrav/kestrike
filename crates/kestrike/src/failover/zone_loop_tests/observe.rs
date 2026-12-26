@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
-use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
@@ -68,7 +68,7 @@ pub(super) fn condition(state: ListedVolumeState, status: VolumeStatus) -> Volum
     VolumeCondition { state, status }
 }
 
-pub(super) fn in_use() -> VolumeCondition {
+pub(crate) fn in_use() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Ok)
 }
 
@@ -76,7 +76,7 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
-fn period() -> NonZeroU64 {
+pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
 
@@ -123,13 +123,16 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
+    pub(crate) health: BTreeMap<u64, crate::failover::report::Health>,
+    pub(crate) stated: BTreeMap<u64, InstanceId>,
     /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
     /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
     pub(crate) waiting: bool,
     /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
-    pub(crate) unhealthy: std::collections::BTreeSet<u64>,
+    pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
@@ -193,9 +196,11 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
-            waiting: false,
+            health: BTreeMap::new(),
+            stated: BTreeMap::new(),
+            waiting: true,
             stopped: std::collections::BTreeSet::new(),
-            unhealthy: std::collections::BTreeSet::new(),
+            refusing: std::collections::BTreeSet::new(),
             owners_serve: false,
             writers,
             elapsed: 0,
@@ -215,12 +220,11 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
-        if self.unhealthy.contains(&number) {
-            state.health = Some(crate::failover::report::Health::Unhealthy);
-        }
+        state.instance = self.stated.get(&number).copied();
+        state.health = self.health.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
-        // A host seals one entry a volume: an entry of `entries` stands in place of the wait's for its shard and
-        // volume.
+        // The host preserves all supplied `entries`. For each remaining volume, a serving entry takes precedence over
+        // a wait across shards.
         let mut sealed = entries.to_vec();
         let waits = if self.waiting {
             self.waits(number)
@@ -232,10 +236,10 @@ impl Fixture {
         } else {
             Vec::new()
         };
+        let owned = |wait: &VolumeEntry| serves.iter().any(|entry| entry.volume == wait.volume);
+        let waits: Vec<VolumeEntry> = waits.into_iter().filter(|wait| !owned(wait)).collect();
         for wait in waits.into_iter().chain(serves) {
-            let held =
-                |entry: &VolumeEntry| (entry.shard, entry.volume) == (wait.shard, wait.volume);
-            if !sealed.iter().any(held) {
+            if !sealed.iter().any(|entry| entry.volume == wait.volume) {
                 sealed.push(wait);
             }
         }
@@ -287,6 +291,7 @@ impl Fixture {
                 (&holder, record.shard, run),
                 (volume, &record),
                 None,
+                self.refusing.contains(&(number, shard)),
             );
             entries.push(VolumeEntry {
                 phase: Some(status.phase),
@@ -602,6 +607,30 @@ fn a_tick_that_ends_at_the_directory_counts_as_an_unanswered_read() {
     assert_eq!(verdict(&observation, 1), HostEvidence::Unknown);
     let observation = fixture.observe(START + 160 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Lost);
+}
+
+#[test]
+fn the_second_report_behind_a_survey_pause_is_measured_and_one_behind_a_failed_read_is_not() {
+    use crate::failover::zone_loop::evidence::LISTING_GAP_TICKS;
+    let gap = |observation: &Observation| zone(observation).hosts[0].gap_us;
+    let mut fixture = Fixture::new(1, 1);
+    let tick_us = fixture.zone.bounds.config().tick_us;
+    fixture.observe(START);
+    let resumed = START + (LISTING_GAP_TICKS + 1) * tick_us;
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(resumed)), None, "the first report");
+    fixture.publish(1, &[]);
+    let second = resumed + tick_us;
+    assert_eq!(gap(&fixture.observe(second)), Some(tick_us));
+
+    fixture.world.faults.reports.insert(host(1));
+    assert_eq!(gap(&fixture.observe(second)), None, "the failed read");
+    fixture.world.faults.reports.clear();
+    fixture.publish(1, &[]);
+    let third = second + tick_us;
+    assert_eq!(gap(&fixture.observe(third)), None, "behind the failed read");
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(third + tick_us)), Some(tick_us));
 }
 
 #[test]

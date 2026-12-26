@@ -21,8 +21,11 @@
 //! status 0 succeeds whatever its standard error holds, unless it is a
 //! listing run ([`Running::listing`]), which standard error judges as
 //! well: a listing run that ends with status 0 fails where the read of its
-//! standard error failed, and where what it captured there holds
-//! [`DUMP_INTERRUPTED`] or [`DUMP_TERMINATED`]. A tool past either bound is killed, then awaited for
+//! standard error failed, and where it captured any byte there. `ip`
+//! prints on its standard error, ahead of an exit with status 0, that the
+//! kernel flagged a listing as interrupted, that a dump ended early and
+//! that a reply reached it cut short, and a listing beside any text there
+//! may lack an entry. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -138,6 +141,8 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::time::{Duration, Instant};
 
+use super::descriptor;
+
 /// The envelope one tool run stays inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
@@ -160,19 +165,8 @@ pub(crate) const LIMITS: Limits = Limits {
     cleanup: Duration::from_secs(5),
 };
 
-/// The sentence `ip` prints on its standard error, ahead of an exit with
-/// status 0, for a listing in which the kernel flagged a reply as
-/// interrupted: what the listing reads changed between two of its replies,
-/// and an entry that stood throughout may be missing from it. The words
-/// are those of iproute2 6.10.0.
-pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
-
-/// The words `ip` prints on its standard error where a listing's dump
-/// ended with an error ahead of its last reply. Most of its commands then
-/// fail; the link and address listings of iproute2 6.10.0 print the words,
-/// print no line of that listing and end with status 0, and a batch goes on
-/// to its next command.
-pub(crate) const DUMP_TERMINATED: &str = "Dump terminated";
+/// The most bytes of a listing run's standard error its refusal shows.
+const SHOWN: usize = 240;
 
 /// The bound a stopped tool passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,11 +353,10 @@ impl<T: AsRawFd> Pipe<T> {
 /// # Errors
 ///
 /// The `fcntl` error.
-fn nonblocking(fd: RawFd) -> io::Result<()> {
+pub(super) fn nonblocking(fd: RawFd) -> io::Result<()> {
     let mut flags = 0;
-    // SAFETY: `fd` is a pipe descriptor the caller's `ChildStd*` owns for
-    // the call's duration; `F_GETFL` reads its status flags and touches no
-    // memory.
+    // SAFETY: `fd` is a descriptor the caller holds open for the call's
+    // duration; `F_GETFL` reads its status flags and touches no memory.
     // `F_GETFL` returns status flags, but `wrapped` expects 0 on success.
     kept_threads::descriptor::wrapped("fcntl", || unsafe {
         let read = raw(
@@ -379,7 +372,7 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
         }
     })?;
     let set = Word::from(flags | libc::O_NONBLOCK);
-    // SAFETY: `fd` is the same pipe descriptor; `F_SETFL` takes the flags
+    // SAFETY: `fd` is the same descriptor; `F_SETFL` takes the flags
     // by value and touches no memory.
     kept_threads::descriptor::wrapped("fcntl", || unsafe {
         raw(
@@ -421,13 +414,19 @@ impl Running {
 
     /// This tool with its run a listing run: a run of `ip` whose standard
     /// output the caller judges as a listing of the kernel's state. Such a
-    /// run that ends with status 0 fails where its standard error holds
-    /// [`DUMP_INTERRUPTED`] or [`DUMP_TERMINATED`], and where the read of its standard error
-    /// failed, which leaves that sentence unread if `ip` printed it. It
+    /// run that ends with status 0 fails where its standard error holds any
+    /// byte, and where the read of its standard error failed, which leaves
+    /// unread what `ip` printed there. `ip` prints there that the kernel
+    /// flagged a reply of the listing as interrupted (`Dump was interrupted
+    /// and may be inconsistent.`), that a dump ended ahead of its last
+    /// reply (`Dump terminated`, behind which its link and address listings
+    /// print no entry and still end with status 0) and that a reply reached
+    /// it cut short (`Message truncated`): in each the listing may lack an
+    /// entry that stood throughout. The run
     /// also fails where its standard output is no valid UTF-8: the caller
     /// compares the listing's words, and a decode that replaced such bytes
     /// would make one word of two names `ip` printed apart. A run
-    /// of `ip` that writes is no listing run: the sentence behind its
+    /// of `ip` that writes is no listing run: a text behind its
     /// commands does not undo them.
     pub(crate) fn listing(mut self) -> Self {
         self.listing = true;
@@ -488,9 +487,8 @@ impl Running {
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
     /// read, wait or signal error. For a [listing](Self::listing) run that
     /// ends with status 0, the error of a failed read of its standard
-    /// error, `InvalidData` naming [`DUMP_INTERRUPTED`] or
-    /// [`DUMP_TERMINATED`] where its
-    /// captured standard error holds that sentence, and `InvalidData` where
+    /// error, `InvalidData` with the first [`SHOWN`] bytes of its standard
+    /// error where it captured any byte there, and `InvalidData` where
     /// its standard output is no valid UTF-8. Every other run returns such
     /// an output with the replacement character in the place of each byte
     /// sequence that is no UTF-8.
@@ -530,18 +528,16 @@ impl Running {
             ));
         }
         if self.listing {
-            // The sentence may stand in what a failed read left unread.
+            // What `ip` printed may stand in what a failed read left unread.
             if let Some(error) = unread {
                 return Err(error);
             }
-            // Either sentence tells of a listing that is not whole behind a status of 0.
-            let flag = [DUMP_INTERRUPTED, DUMP_TERMINATED]
-                .into_iter()
-                .find(|flag| memchr::memmem::find(&stderr, flag.as_bytes()).is_some());
-            if let Some(flag) = flag {
+            // Any text there tells of a listing that may not be whole behind a status of 0.
+            if !stderr.is_empty() {
+                let shown = String::from_utf8_lossy(&stderr[..stderr.len().min(SHOWN)]);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("`ip` flagged its listing: {flag}"),
+                    format!("the listing run wrote to its standard error: {shown:?}"),
                 ));
             }
         }
@@ -1011,18 +1007,12 @@ fn blocked(error: &io::Error) -> bool {
     )
 }
 
-/// `SLICE` is the longest `ppoll` timeout of [`poll`], in milliseconds.
-/// A `ppoll` that a stop of the process interrupts resumes with the
-/// timeout it had left at the stop, at most `SLICE`.
-const SLICE: libc::c_int = 1000;
-
-/// Waits up to `left` for any of `fds` to be ready for its event, and
-/// returns which are ready; a closed or failed descriptor counts as ready,
-/// so its next read or write reports it, and an absent one never is.
+/// [`descriptor::poll`] over `fds`, with the timeout that function asks for `left`: which of them are ready
+/// for their events.
 ///
 /// # Errors
 ///
-/// The `poll` error other than `EINTR`, which returns no descriptor ready.
+/// The errors of [`descriptor::poll`]; `EINTR` returns no descriptor ready.
 fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
@@ -1031,51 +1021,7 @@ fn poll<const N: usize>(
     if let Some(errno) = refused_poll() {
         return Err(io::Error::from_raw_os_error(errno));
     }
-    let mut polled = fds.map(|(fd, events)| libc::pollfd {
-        fd: fd.unwrap_or(-1),
-        events,
-        revents: 0,
-    });
-    let millis =
-        libc::c_int::try_from(left.as_millis().max(1)).map_or(SLICE, |millis| millis.min(SLICE));
-    let mut timeout = libc::timespec {
-        tv_sec: libc::time_t::from(millis / 1000),
-        tv_nsec: libc::c_long::from(millis % 1000) * 1_000_000,
-    };
-    let descriptors = Word::try_from(N).map_err(io::Error::other)?;
-    let mut count = 0;
-    // SAFETY: `polled` is an initialized array of `N` `pollfd` records that
-    // outlives the call, and `ppoll` writes only their `revents`. Each
-    // nonnegative descriptor is owned by the `Input`, a `Pipe` or an
-    // `OwnedFd` the caller holds across the call; `ppoll` skips a negative
-    // one. `timeout` is a `timespec` that outlives the call, which reads it
-    // and writes the time left to it. The fourth word is a null signal
-    // mask, which `ppoll` reads as absent.
-    // `ppoll` returns a count of ready entries, and `wrapped` takes 0 as
-    // success: `min(0)` maps each count to 0 and keeps a negative result.
-    let decoded = kept_threads::descriptor::wrapped("ppoll", || unsafe {
-        count = raw(
-            libc::SYS_ppoll,
-            [
-                polled.as_mut_ptr().expose_provenance() as Word,
-                descriptors,
-                (&raw mut timeout).expose_provenance() as Word,
-                0,
-                0,
-                0,
-            ],
-        );
-        count.min(0)
-    });
-    match decoded {
-        Ok(()) if count > descriptors => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("`ppoll` returned {count} for {N} descriptors"),
-        )),
-        Ok(()) => Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0)),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok([false; N]),
-        Err(error) => Err(error),
-    }
+    descriptor::poll(fds, left)
 }
 
 /// `confirm` calls [`pidfd`], then performs one nonblocking wait by PID.
@@ -1182,35 +1128,20 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     opened
 }
 
-/// `signal` sends `SIGKILL` to the process that `descriptor` names. Success
-/// means the kernel accepted the signal. [`wait`] observes the process's
-/// exit and reaps it. The send by PID is [`kill_by_pid`].
-/// `pidfd_send_signal` needs Linux 5.1 or later, below the 5.3 that
-/// `pidfd_open` needs.
+/// `signal` sends `SIGKILL` to the process that `descriptor` names, through
+/// [`descriptor::signal`], whose rule on the calling thread's descriptor
+/// table holds here. Success means the kernel accepted the signal.
+/// [`wait`] observes the process's exit and reaps it. The send by PID is
+/// [`kill_by_pid`]. `pidfd_send_signal` needs Linux 5.1 or later, below the
+/// 5.3 that `pidfd_open` needs.
 ///
 /// # Errors
 ///
-/// The error `pidfd_send_signal` reports.
+/// The errors of [`descriptor::signal`].
 pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));
-    // SAFETY: `pidfd_send_signal` takes each argument by value: the
-    // descriptor, the signal, a null `info` pointer, which it reads as
-    // absent, and zero flags. The borrow keeps `descriptor` open across the
-    // call, and the signal goes to the process `descriptor` names.
-    kept_threads::descriptor::wrapped("pidfd_send_signal", || unsafe {
-        raw(
-            libc::SYS_pidfd_send_signal,
-            [
-                Word::from(descriptor.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                0,
-                0,
-                0,
-                0,
-            ],
-        )
-    })
+    descriptor::signal(descriptor, libc::SIGKILL)
 }
 
 fn wait(
@@ -1239,88 +1170,21 @@ fn wait(
     waited
 }
 
+/// One wait for `child`'s exit: through `descriptor` where the caller passes
+/// one ([`descriptor::wait`]), and by the tool's PID where it passes none
+/// ([`descriptor::wait_by_pid`]),
+/// the path that is this runner's alone. [`confirm`] passes none behind an
+/// open that succeeded, since its wait by PID is what confirms the
+/// descriptor, and so does each wait for a tool whose open was refused.
 fn exited(
     child: &Child,
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
-    let options = if block {
-        libc::WEXITED
-    } else {
-        libc::WEXITED | libc::WNOHANG
-    };
-    let (kind, id) = match descriptor {
-        Some(descriptor) => (
-            libc::P_PIDFD,
-            libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?,
-        ),
-        None => (libc::P_PID, child.id()),
-    };
-    loop {
-        // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
-        // bytes are a value of it.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        info.si_signo = kept_threads::descriptor::UNWRITTEN;
-        // SAFETY: `info` is a `siginfo_t` that outlives the call, and
-        // `waitid` writes only to it. A descriptor in `id` is one the caller
-        // owns across the call. The fifth word is a null usage record, which
-        // `waitid` reads as absent.
-        let waited = kept_threads::descriptor::wrapped("waitid", || unsafe {
-            raw(
-                libc::SYS_waitid,
-                [
-                    Word::from(kind),
-                    Word::from(id),
-                    (&raw mut info).expose_provenance() as Word,
-                    Word::from(options),
-                    0,
-                    0,
-                ],
-            )
-        });
-        if let Err(error) = waited {
-            if block && error.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            return Err(error);
-        }
-        if info.si_signo != 0 && info.si_signo != libc::SIGCHLD {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "`waitid` returned 0 and wrote no record",
-            ));
-        }
-        // SAFETY: a `waitid` for `WEXITED` writes the child fields of the
-        // record, and a zero `si_pid` shows that no child had a report.
-        let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
-        if pid == 0 && block {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a blocking `waitid` returned 0 and reported no child",
-            ));
-        }
-        if pid == 0 {
-            return Ok(None);
-        }
-        match exit_status(info.si_code, status) {
-            Some(status) => return Ok(Some(status)),
-            None if block => {}
-            None => return Ok(None),
-        }
+    match descriptor {
+        Some(descriptor) => descriptor::wait(descriptor, block),
+        None => descriptor::wait_by_pid(child, block),
     }
-}
-
-/// `exit_status` converts `waitid` child status fields to the Unix wait
-/// status encoding; `None` for a stop, trace or continue report.
-fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
-    use std::os::unix::process::ExitStatusExt;
-    let raw = match code {
-        libc::CLD_EXITED => status << 8,
-        libc::CLD_KILLED => status,
-        libc::CLD_DUMPED => status | 0x80,
-        _ => return None,
-    };
-    Some(ExitStatus::from_raw(raw))
 }
 
 /// Whether the kernel keeps each exited child of this process until a wait

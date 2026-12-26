@@ -151,10 +151,12 @@ bash scripts/tool.sh judge-tlc pins --evidence evidence
 
 `pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
 The TLC lane writes the runner evidence, identity and command records. `pins`
-reads the profile from `tlc.argv`, applies every check of
-`judge` except the comparisons with the `cases` map, and prints each entry,
+reads the profile from `tlc.argv`, judges the run as `judge` does except for
+the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
-those checks credit. Every other section of the registry must already hold,
+that judgment credits. It reads none of the inputs that `judge` binds in its
+receipt alone, `pins.txt` and the lane's `commit.txt` among them, so `judge` can
+refuse a run that `pins` prints. Every other section of the registry must already hold,
 so a new case is in its tier's `profiles` list before `pins` prints its entry.
 Every case is in the `pr` tier, so a `pr` run prints every entry.
 
@@ -231,9 +233,12 @@ TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. The runner bounds each Java start. The lane gives the runner command the time left from twice
-`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace
-and judgment follow that command. The constant records the longest scheduled
+earns no TLC credit. The runner bounds each Java start, and a start that passes
+its bound ends the runner with 124, which the judge reads as an interrupted run.
+The lane gives the runner command the time left from twice
+`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace,
+the judgment and the closing checks of the lock and the checkout
+follow that command. The constant records the longest scheduled
 run used to set the allowance.
 
 ### Unreached spans
@@ -355,7 +360,7 @@ grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
-under current authority. An ended fill drains until its own writes end. Device
+under current authority on a volume that is not lost. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
@@ -369,7 +374,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 
@@ -403,7 +408,7 @@ whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
 |---|---|
-| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict and current authority. |
+| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict, current authority and a volume that is not lost. |
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
@@ -429,7 +434,7 @@ after an accepted submit, a header-only publication, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, issue a
+authority or on a lost volume, hand off an unverified chunk or a chunk after `Done`, issue a
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
@@ -1164,8 +1169,9 @@ The model abstracts these things, and each bounds what a pass shows:
   relisted owner's process released the device before a listing omitted it,
   so each device read of its tenure precedes the flip and the spare's first
   acknowledged INVALIDATE: a GET that it answers behind the flip reads no
-  device and hands out no byte. Where that premise fails, the relisted owner
-  can serve older bytes, for as long as the relisting limit below says.
+  device and hands out no byte. Where that premise fails, and behind a forced
+  detach, which it does not cover, the relisted owner can serve older bytes,
+  for as long as the relisting limit below says.
 - The return-to-post-pass window. A return of the step behind the named
   spare that writes no barrier (`Bare`) leaves the barrier to the tick's
   post-pass (`ZoneLoop::unplanned_barriers`); `LfNoLandBehindReturn` reaches
@@ -1382,10 +1388,11 @@ The model abstracts these things, and each bounds what a pass shows:
     process released the device before a listing omitted it, so each device
     read of its tenure precedes the flip and the spare's first acknowledged
     INVALIDATE: a GET that it answers behind the flip reads no device and hands
-    out no byte. Where that premise fails, the relisted owner can serve older
-    bytes behind the spare's first acknowledged INVALIDATE: for at most one
-    Report window behind the flip while each of its store calls returns within
-    its deadline and its lane and owner threads run, since its first view due
+    out no byte. Where that premise fails, and behind a forced detach, which it
+    does not cover, the relisted owner can serve older bytes behind the spare's
+    first acknowledged INVALIDATE: for at most one Report window behind the
+    flip while each of its store reads succeeds within its deadline and its
+    lane and owner threads run, since its first view due
     behind the flip reads the shard record inside that window
     (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, which
     `Periods::within` holds each period to) and deposes it, and otherwise until
@@ -1397,6 +1404,13 @@ The model abstracts these things, and each bounds what a pass shows:
   since the stored witness refuses it, or over a witness read for the
   barrier alone where the loop holds no fence. A stored witness that binds
   no listed instance writes no barrier.
+- A barrier with no request. The fence step's barrier stands over the
+  survey's rows and its fresh listing together, and the code asks a detach
+  for the due instances of the fresh listing alone, so a row that the fresh
+  listing omits takes the barrier and no request. The model sends a request
+  for each listed instance (`Send`), and its loop then keeps that request in
+  memory, owes the barrier behind its return and raises its origin at the next
+  survey. A pass shows nothing of a flip behind a barrier with no request.
 - `FlipBehindDetaches` reads every detach any loop sent. A fence made fresh
   after a peer's request returned reads that request through its floor alone,
   the making survey's time plus a tick; the reclaim detaches and the attach
@@ -1412,9 +1426,11 @@ The model abstracts these things, and each bounds what a pass shows:
   other loops' reading of the first plus a tick, the limit
   `docs/durability-guarantees.md` states. The barrier behind a stamped return
   is written on the step that reaches the fence (`Bar`) and by a wait's
-  barrier that commits its receipt write-back; a wait ahead of the fence over
-  a clean listing leaves the return unwritten until the loop's next step that
-  reaches the fence, as a stopped loop does, and the other loops' settle then
+  barrier that commits its receipt write-back; the model's wait ahead of the
+  fence over a clean listing leaves the return unwritten until the loop's next
+  step that reaches the fence, as a stopped loop does, where the code writes
+  the owed barrier in that wait or in the tick's post-pass
+  (`ZoneLoop::sighting_bar`), and in the model the other loops' settle then
   counts from their reading of the first barrier plus a tick. At the model's
   tick that reading covers the stamp of every return that moved the shard
   version, so the barrier behind a return carries no case of its own here;
@@ -1459,8 +1475,9 @@ The model abstracts these things, and each bounds what a pass shows:
   `AlarmAtBound` by a lasso whose cycle is `Look`, `Bare` and `Post`, a loop
   that returns behind the named spare at every survey.
 - On a tick whose budgets are spent the code's `Replace` step runs only behind
-  a standing fence that is overdue or sighted, or past the loss stage's bound,
-  and the tick's post-pass writes the barrier for each shard no step barred
+  a standing fence that is overdue or sighted, past the loss stage's bound, or
+  where `ZoneLoop::free` admits it, as for a due hold, whose two writes it
+  makes, and the tick's post-pass writes the barrier for each shard no step barred
   (`ZoneLoop::unplanned_barriers`); the model's budget is unbounded, and its
   post-pass follows `Bare` and a survey that read the receipt held. The
   post-pass of a shard the tick's plan gives no `Replace` step, as under a zone
@@ -1523,8 +1540,9 @@ The model abstracts these things, and each bounds what a pass shows:
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
   between the survey and its witness's read is outside every other case. No
-  run holds the pending origin beside a binder and a wait ahead of the fence
-  at once.
+  case holds the pending origin beside a binder, an abandon or a wait ahead of
+  the fence, so no case runs the two branches of `Sighted` that leave an
+  origin pending.
 - At a settle period of one tick with one survey a tick, the second clean
   listing stands a settle period behind the first by the tick structure;
   no control removes that spacing alone.
@@ -1601,7 +1619,8 @@ other seven are abstractions, each with its reason in its row. The
 tick, the one case that shows what a refused barrier's second write is for;
 `loss-fence-late` checks `Safety` where a step can outlast its tick ahead of
 its witness's read as well, and covers no action of the binder, the abandon
-or a wait ahead of the fence; `loss-fence-live` checks `AlarmAtBound` under
+or a wait ahead of the fence, and neither `Reread` nor `Foreign`, which need
+the binder's instance; `loss-fence-live` checks `AlarmAtBound` under
 `FairSpec` with `-lncheck final` and no symmetry, checks `TypeOK` alone and
 is held to the actions `LOSS_FENCE_LIVE_ACTIONS` names, every action but
 `Foreign`, `Reread` and the binder's five. The witnesses in

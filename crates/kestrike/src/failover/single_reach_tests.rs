@@ -6,6 +6,7 @@ use crate::failover::fresh::tests as fresh_fixture;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
+use crate::failover::restart::tests::fences;
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
@@ -1846,7 +1847,10 @@ fn a_single_reach_statement_that_maps_no_reach_ends_each_sequence_with_neither()
     assert_eq!(script.calls(), ["start", "ready"]);
 }
 
-fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
+pub(crate) fn restart_refuses(
+    store: &Shared,
+    local: &impl HoldSource,
+) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
         .run(&mut client(store), local, &mut script)
@@ -3233,11 +3237,6 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         };
         other.replace(&read, suffixed).unwrap();
     });
-    let fences = |store: &Shared| {
-        (0..shard_now(store).pages.get())
-            .map(|page| page_fence(store, page))
-            .collect::<Vec<_>>()
-    };
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
     let seen = std::rc::Rc::clone(&raced);
@@ -3975,12 +3974,6 @@ fn a_bump_the_store_committed_and_the_watermark_log_refused_yields_no_mint_and_n
     }
 }
 
-fn fences(store: &Shared) -> Vec<u64> {
-    (0..shard_now(store).pages.get())
-        .map(|page| page_fence(store, page))
-        .collect()
-}
-
 fn coverage_refusal_then_boundary(
     store: &Shared,
     holder: Holder,
@@ -4203,8 +4196,11 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
  {
     use crate::failover::records::LabelState;
     use crate::host::{Exit, Role};
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::FormatId;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let parks = |refused: &Refused, role| {
         crate::host::recover::single_exit(refused, role).0
             == Exit::Refused(crate::host::Refusal::SingleReach(refused.check.clone()))
@@ -4220,6 +4216,7 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     };
     let store = restart_store(restart);
     let past = ending_at(restart, LSN_LIMIT + 9);
+    let wide_restart = past;
     plant_chain(&store, &past);
     let unwritten = restart_fixture::writes(&store);
     let mut script = restart_script();
@@ -4313,15 +4310,44 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
         SingleReachCheck::Named,
         "fresh, a cut at the last LSN's successor: the limit check passes and the named checkpoint refuses"
     );
+
+    drop(narrow);
+    let store = restart_store(restart);
+    plant_chain(&store, &wide_restart);
+    let mut script = restart_script();
+    let outcome = restarted(&store, &mut script).map(drop);
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (
+            bumped.attempts,
+            bumped.version(),
+            bumped.cut,
+            bumped.ancestry
+        ),
+        (4, 7, wide_restart.cut, wide_restart.ancestry),
+        "this build's restart bumps the same chain in the wide version of its length: {outcome:?}"
+    );
+    let store = fresh_store(fresh);
+    plant_chain(&store, &past);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "this build's fresh acquisition passes the same cut through the limit check"
+    );
 }
 
 #[test]
 fn negative_control_a_single_reach_restart_without_the_limit_check_calls_the_device_and_holds_on_its_bump()
  {
     use crate::failover::records::{CodecError, LabelState, UNLIMITED};
+    use crate::storage::FormatId;
     use crate::storage::store::StoreError;
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let _narrow = narrow_writer();
     let committed = Label {
         state: LabelState::Committed,
         id: FormatId([0x5a; 16]),

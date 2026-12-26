@@ -1,5 +1,5 @@
-//! The resume cases follow the tenure row order in `added_cases.json`. The tests check each case's argv and
-//! `case.qnt` SHA-256 digest. `tenure_tests.rs` verifies that `ALL[500..]` equals the resume case sequence.
+//! The resume cases close the tenure family's listing and the tenure rows of `added_cases.json`, in their built
+//! order. The tests check each case's argv and `case.qnt` SHA-256 digest.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -69,7 +69,10 @@ fn the_added_rows_place_the_resume_s_cases_in_their_built_order_behind_the_repla
     let built = built();
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
+    let family = super::cases::family_cases().unwrap();
+    assert_eq!(family[family.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();
+    let rows = &rows[rows.len() - names.len()..];
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(names, added);
     let after: Vec<&str> = rows.iter().map(|row| row.after.as_str()).collect();

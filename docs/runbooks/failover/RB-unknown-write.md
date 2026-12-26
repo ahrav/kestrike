@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
-| Entry conditions | Alarm `unknown-recovery-write`, the blocker `RestartHeld` on a shard's row, or a planned exit that reads `restarting-transfer-unknown`. |
+| Entry conditions | Alarm `unknown-recovery-write`, the blocker `RestartHeld` on a shard's row, a planned exit that reads `restarting-transfer-unknown`, or the referral of [RB-zone-return step 2](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a held restart's entry that the owner's report holds behind another blocker of the shard's row. |
 | Global abort | A step would retry the write, issue a device command, or act on a record read issued before the unknown reply. Stop and escalate. |
 | Required access | Read access to the host reports (`{report_viewer}`) and to the store table `{store_table}` (`{store_read_role}`). |
 | Decision authority | `{oncall}` decides every step; every step is READ-ONLY. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; a second engineer may observe. |
 | Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; where step 3 or step 4's watch established that the writer's former standby took the shard over, behind a restart's unknown bump, a restart that step 4's first branch watched or a fresh acquisition's unknown confirm, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md), with the entry still parked on its request while the record holds the read `E`, or with a record read that names this host owner at `E + 1`, behind which the park ends and the restart's retained refusal is RB-retirement's to rule; for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
 | Escalation | `{escalation_store}` |
-| Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.exit.status` `restarting-transfer-unknown` (seen through `exit-restarting`, the deploy route's row). |
+| Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.exit.status` `restarting-transfer-unknown` (seen through `exit-restarting`, the deploy route's row); RB-zone-return step 2's Deviation, with the owner's report entry it read. |
 | Evidence | What opened the procedure, as it was read (the alarm record, the blocker's row or the report entry that was seen); the shard record's raw item with its `ver` and its read time, for each read of it, or the reply as it came with its read time and any `ver` where it held no usable item; and the host report entry where it was read, all kept with step 1's operator times and order of observations, request issues and replies in `{evidence_store}`. |
 
 The recorded-holder exit in [step 4](#step-4-follow-the-record-to-its-host) rests on the restart's lineage arm
@@ -51,14 +51,17 @@ this runbook reads exists before the change that ships one ([RB-activation](RB-a
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
-(HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
+(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
-`StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
+`StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. For a standby with no
+wait entry the loop makes that
 reading only beside an owner whose report does not read `health` `unhealthy`, which a held owner's host seals
 (HOST-HEALTH in `host/agent.rs`), so the blocker stands beside a held restart only in a report whose health
-reading has yet to follow its entry; the owner's entry and the page show the hold there. The entry's tenure is the `(g, 2E)` of the record the restart read and
+reading has yet to follow its entry. For a standby whose host reads `health` `unhealthy` on its
+last three accepted reports the loop makes the reading whatever the owner's report reads, so the blocker stands
+beside a held restart for as long as that count stands. The owner's entry and the page show the hold in both. The entry's tenure is the `(g, 2E)` of the record the restart read and
 names no session. Where the shard record names a standby on another host, the host-health rule reads the latched
 process held, the host's health bit reads false, and that standby's waiting process takes the shard over once
 ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host);
@@ -175,10 +178,13 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 ### Step 1: Identify the write
 
 - **Effect:** READ-ONLY
-- **Precondition:** an `unknown-recovery-write` alarm, a shard row whose blocker reads `RestartHeld`, or a report
-  entry whose `entries.exit.status` reads `restarting-transfer-unknown`.
+- **Precondition:** an `unknown-recovery-write` alarm, a shard row whose blocker reads `RestartHeld`, a report
+  entry whose `entries.exit.status` reads `restarting-transfer-unknown`, or RB-zone-return step 2's referral
+  with the held restart's entry it read in the owner's report.
 - **Target proof:** the alarm's series names the writer host, the shard and the volume; for the blocker, the
   shard's row names the shard, and the host and volume are the owner and active volume its shard record names;
+  for the entry of RB-zone-return step 2's referral, the shard and the volume are the entry's and the host is
+  its report's writer;
   for a planned transfer seen in a report entry with no alarm, the entry names the shard (`entries.shard`) and
   the volume (`entries.volume`), and its report names the writer host.
 - **Action:** this step reads the record, then the report entry, then the record again. First read the record
@@ -253,7 +259,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or a new incarnation's start),
+  the agent's latch cleared (an agent restart, or the end of the next incarnation),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
@@ -315,14 +321,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   step 1. Apply its missing- or unmatched-entry rule where needed and judge step 1's Deviation again.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
-- **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
-  return here when reads succeed; the commands print `read failed` for it. They print `key refused`
+- **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's
+  deadline: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
+  return here when reads succeed. They print `read failed` with any other message: the fault is of the
+  operator's side, a file the capture could not create or write, a profile that does not resolve or credentials
+  that have expired among them, and the record is unread; correct the fault, and read again. They print `key refused`
   or `no decoder`: the record is unread; correct the key or the decoder's build, and read again. On any
   shard-record read, distinguish an absent item from a malformed one: the commands print `no item` where no shard
-  record stands under the key, and they print `item unreadable`, or the decoder ends with another status than 0,
+  record stands under the key, and they print `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's,
   where the record is not decoded. For either, keep every reply, decide no tenure and stop at the header's
   Escalation, `{escalation_store}`, with the printed lines, the decoder's message among them and the `ver:` and
-  `val:` lines where the decoder refused the value, as
+  `val:` lines where the commands printed them, as
   [the store guide](RB-route-store.md#a-record-that-does-not-decode) does. The reply replaces no saved
   item, and no earlier item decides a tenure behind it. If a value fails to decode or names another shard, record
   which happened, keep the raw item with its read time and `ver`, and choose no entry from it. If a decode, target
@@ -331,7 +340,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   [RB-store-degraded](RB-store-degraded.md) if a restore is planned independently or its step 1 found a withdrawal
   that it routes there.
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
-  evidence. A read made again after `key refused` or `no decoder` is made twice at most; where the
+  evidence. A read made again after `key refused`, `no decoder` or a `read failed` of the operator's side is made twice at most; where the
   third read leaves the record unread, whatever it prints, escalate to `{escalation_store}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the read time of each saved item or reply with no usable item, its `ver` where present and, for each item
@@ -504,7 +513,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation;
     for a different role follow step 3 on the new record. Keep the earlier takeover evidence as read.
     After a bump that held, the writer's latched entry can stand beside it until its agent's sync lists the
-    moved record (HELD-RESTART-LATCH in `host/agent.rs`); a coverage hold latches none. The writer's next
+    moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
@@ -517,10 +526,14 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   enters its standby wait; a former owner the record no longer names reads `Role::Unnamed` and runs no restart,
   a restart already running refuses `Deposed`, and a tenure withdrawn for a transfer of unknown outcome ends
   `Deposed` once its view shows the later tenure. When the
-  predecessor's recorded registration still holds the reservation, the record-named owner's restart takes the
-  lineage arm where the predecessor's attach is live or its ended entry has the takeover fence's mark behind it,
-  refuses `unfenced` where that latest entry is ended with no mark, and otherwise refuses `recorded-holder` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)). The arm bumps, registers its own pair when Report #1 did not list it, preempts the holder's key and
-  confirms with Report #2, with no operator step. At a full registrant table with its own pair unlisted the arm
+  predecessor's recorded registration still holds the reservation, and the volume record pins its pair to the
+  predecessor's live attach or to the ended entry the takeover fence marked, the record-named owner's restart
+  takes the lineage arm: it bumps, registers its own pair when Report #1 did not list it, preempts the holder's
+  key and confirms with Report #2, with no operator step. Where the record pins that pair to the predecessor's
+  latest entry, ended with no mark, the restart refuses `unfenced` at Report #1 and holds. Where the record
+  pins that pair to any other entry, the
+  restart refuses `recorded-holder` at Report #1 and holds
+  ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)). At a full registrant table with its own pair unlisted the arm
   refuses before its bump (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`).
 - **Timeout:** `{restart_wait}`, a parameter of the operator file: `TBD - BLOCKS EXECUTION` until the owner sets the
   supervisor's rerun period (no supervisor ships on this tree; see [RB-activation](RB-activation.md)).
@@ -560,9 +573,8 @@ fresh host designated over that tenure holds on `Lineage::Full` with no retireme
 `hold-recorded-holder`
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
 designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
-checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
-the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
-attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
+checks admit every row. That refusal hands the host agent its final status, so `hold-device` pages on it
+([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 
 A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
 parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on

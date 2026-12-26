@@ -974,16 +974,10 @@ fn joined<C, A>(
     case: std::thread::ScopedJoinHandle<'_, C>,
     answers: std::thread::ScopedJoinHandle<'_, A>,
 ) -> (C, A) {
-    match (case.join(), answers.join()) {
-        (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), answers) => {
-            // Dropping the answering thread's panic payload during the
-            // case's unwind could trigger a second panic.
-            forget_payload(answers);
-            std::panic::resume_unwind(panic)
-        }
-        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
-    }
+    joining(answers, || {
+        case.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 struct Unruly;

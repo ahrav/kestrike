@@ -93,7 +93,7 @@ pub(crate) fn query_body(
     body
 }
 
-/// A version 3 header of `kind` carrying peer `peer`'s session fields and a body of `len` bytes.
+/// The header uses `peer`'s session fields and records `len` as the body length in bytes.
 pub(crate) fn session_header(
     scene: &mut Scene<'_, '_>,
     peer: usize,
@@ -1399,11 +1399,10 @@ fn a_probe_counts_under_the_check_that_refused_it() {
     }
 }
 
-/// An authentic HELLO recast to version 2 reaches the owner and is dropped at parse as an unknown version: the
-/// peer's bootstrap state, the session report and the reply queue are unchanged and nothing is sent. The same HELLO
-/// at version 3 takes a fresh pending handshake and queues its CHALLENGE.
+/// The owner drops an authentic HELLO recast to version 2, 3 or 5 at parse and counts it under `DropReason::Version` alone. The peer's bootstrap state, the session report, the reply queue and the sent count stay unchanged. The version 4 HELLO then takes a pending handshake and queues its CHALLENGE.
 #[test]
-fn a_version_2_hello_is_refused_before_any_session_change() {
+fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
+    use crate::net::DropReason;
     scene(&PRINCIPALS, |mut scene| {
         let peer = PeerId(0);
         let hello = Header {
@@ -1413,56 +1412,60 @@ fn a_version_2_hello_is_refused_before_any_session_change() {
             ..session_header(&mut scene, 0, Kind::Hello, crate::net::BOOTSTRAP_BODY_LEN)
         };
         let body = scene.owner.config.caps.body();
-        let v3 = sealed(&scene, 0, &hello, &body, true, Direction::ClientToOwner);
-        let v2 = crate::net::frame_tests::recast_to_version_2(
-            &scene.rings[0],
-            PeerId(0),
-            scene.owner.config.endpoint,
-            &v3,
-            Direction::ClientToOwner,
-        );
-        assert_eq!(
-            parse(scene.owner.crc, &v2, false).err(),
-            Some(crate::net::FrameError::Version { found: 2 })
-        );
+        let canonical = sealed(&scene, 0, &hello, &body, true, Direction::ClientToOwner);
         let view = scene.owner.sessions.view(peer);
         let sessions = scene.owner.sessions.report();
-        let (received, dropped, sent) = (
-            scene.owner.report.received,
-            scene.owner.report.dropped,
-            scene.owner.report.sent,
-        );
         let waiting = scene.owner.waiting;
-        scene.nets[0].borrow_mut().inject(1, &v2);
-        scene.nets[0].borrow_mut().advance(scene.turn);
-        scene.owner.receive_batch(scene.turn * 100);
-        assert_eq!(
-            (scene.owner.report.received, scene.owner.report.dropped),
-            (received + 1, dropped + 1),
-            "the version 2 HELLO reaches the owner and is dropped"
-        );
-        assert_eq!(scene.owner.sessions.view(peer), view);
-        assert_eq!(scene.owner.sessions.report(), sessions);
-        assert_eq!(scene.owner.waiting, waiting);
-        assert_eq!(scene.owner.report.sent, sent);
-        scene.nets[0].borrow_mut().inject(1, &v3);
+        for other in [2u16, 3, 5] {
+            let recast = crate::net::frame_tests::recast_to_version(
+                &scene.rings[0],
+                PeerId(0),
+                scene.owner.config.endpoint,
+                &canonical,
+                Direction::ClientToOwner,
+                other,
+            );
+            assert_eq!(
+                parse(scene.owner.crc, &recast, false).err(),
+                Some(crate::net::FrameError::Version { found: other })
+            );
+            let before = scene.owner.report;
+            scene.nets[0].borrow_mut().inject(1, &recast);
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(scene.turn * 100);
+            let after = scene.owner.report;
+            assert_eq!(
+                (after.received, after.dropped, after.sent),
+                (before.received + 1, before.dropped + 1, before.sent),
+                "the version {other} HELLO reaches the owner and is dropped"
+            );
+            let mut counted = before.dropped_by;
+            counted[DropReason::Version as usize] += 1;
+            assert_eq!(
+                after.dropped_by, counted,
+                "the version {other} HELLO counts under Version alone"
+            );
+            assert_eq!(scene.owner.sessions.view(peer), view);
+            assert_eq!(scene.owner.sessions.report(), sessions);
+            assert_eq!(scene.owner.waiting, waiting);
+        }
+        scene.nets[0].borrow_mut().inject(1, &canonical);
         scene.nets[0].borrow_mut().advance(scene.turn);
         scene.owner.receive_batch(scene.turn * 100);
         assert_eq!(
             scene.owner.waiting,
             waiting + 1,
-            "the version 3 HELLO's CHALLENGE is queued"
+            "the version 4 HELLO's CHALLENGE is queued"
         );
         assert_ne!(scene.owner.sessions.view(peer).pending, view.pending);
     });
 }
 
-/// An authentic Heartbeat naming a higher tenure, recast to version 2, reaches the client and is dropped at parse:
-/// the shard route stays Bound to the session's tenure and the session stays active. The same Heartbeat at version 3
-/// raises the route to a Candidate of the higher tenure.
+/// For an authentic Heartbeat recast to version 2, 3, or 5, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
 #[test]
-fn a_version_2_ownership_reply_leaves_the_client_route_and_session_unchanged() {
+fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
     use crate::failover::route::HighWater;
+    use crate::net::OtherVersion;
     scene(&PRINCIPALS, |mut scene| {
         serve_at(&mut scene, 3, 2);
         let own = tenure_of(token(&scene));
@@ -1486,40 +1489,57 @@ fn a_version_2_ownership_reply_leaves_the_client_route_and_session_unchanged() {
         reply.encode(Kind::Heartbeat, &mut body).unwrap();
         let mut header = session_header(&mut scene, 0, Kind::Heartbeat, body.len());
         header.sequence = scene.owner.sessions.next_sequence(PeerId(0)).unwrap();
-        let v3 = sealed(&scene, 0, &header, &body, true, Direction::OwnerToClient);
-        let v2 = crate::net::frame_tests::recast_to_version_2(
-            &scene.rings[0],
-            PeerId(0),
-            scene.owner.config.endpoint,
-            &v3,
-            Direction::OwnerToClient,
-        );
-        assert_eq!(
-            parse(scene.owner.crc, &v2, false).err(),
-            Some(crate::net::FrameError::Version { found: 2 })
-        );
+        let canonical = sealed(&scene, 0, &header, &body, true, Direction::OwnerToClient);
         let active = scene.clients[0].session_epoch();
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(own))
         );
-        scene.nets[0].borrow_mut().inject(0, &v2);
+        for other in [2u16, 3, 5] {
+            let recast = crate::net::frame_tests::recast_to_version(
+                &scene.rings[0],
+                PeerId(0),
+                scene.owner.config.endpoint,
+                &canonical,
+                Direction::OwnerToClient,
+                other,
+            );
+            assert_eq!(
+                parse(scene.owner.crc, &recast, false).err(),
+                Some(crate::net::FrameError::Version { found: other })
+            );
+            scene.nets[0].borrow_mut().inject(0, &recast);
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            let report = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!((report.received, report.dropped), (1, 1));
+            let named = OtherVersion {
+                found: other,
+                spoken: 4,
+            };
+            assert_eq!(report.other_version, Some(named));
+            assert_eq!(
+                named.to_string(),
+                format!(
+                    "received a frame of wire version {other}; this endpoint speaks wire version 4"
+                )
+            );
+            assert_eq!(
+                scene.clients[0].routes().route(shard),
+                Some(HighWater::Bound(own)),
+                "the version {other} reply leaves the route Bound"
+            );
+            assert_eq!(scene.clients[0].session_epoch(), active);
+            let silent = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!((silent.received, silent.other_version), (0, None));
+        }
+        scene.nets[0].borrow_mut().inject(0, &canonical);
         scene.nets[0].borrow_mut().advance(scene.turn);
         let report = scene.clients[0].poll(scene.turn * 100);
-        assert_eq!((report.received, report.dropped), (1, 1));
-        assert_eq!(
-            scene.clients[0].routes().route(shard),
-            Some(HighWater::Bound(own)),
-            "the version 2 reply leaves the route Bound"
-        );
-        assert_eq!(scene.clients[0].session_epoch(), active);
-        scene.nets[0].borrow_mut().inject(0, &v3);
-        scene.nets[0].borrow_mut().advance(scene.turn);
-        scene.clients[0].poll(scene.turn * 100);
+        assert_eq!(report.other_version, None);
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Candidate(above)),
-            "the version 3 reply raises the route"
+            "the version 4 reply raises the route"
         );
     });
 }
@@ -1561,10 +1581,7 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
         &receive,
         vec![owner_end],
         (crate::net::owner_tests::OWNER, &[]),
-        |bytes| {
-            *bytes = [77; 16];
-            Ok(())
-        },
+        crate::entropy::fixed_draws([77; 16]),
     )
     .unwrap();
     let mut client = crate::net::owner_tests::client(0, &client_pool, &releases, client_end);

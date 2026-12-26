@@ -141,7 +141,8 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| family_cases().unwrap());
+static ALL: LazyLock<Vec<Case>> =
+    LazyLock::new(|| cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap());
 
 fn subject(row: &Value) -> Case {
     let Value::String(name) = field(row, "case") else {
@@ -230,7 +231,7 @@ fn the_recording_names_the_tree_s_family_modules_and_model_by_their_blobs() {
 
 #[test]
 fn the_tenure_cases_equal_their_rows() {
-    assert_eq!(names(&ALL[..500]), texts(&Value::Array(member("order"))));
+    assert_eq!(names(&ALL), texts(&Value::Array(member("order"))));
     let arm = arm_root_cases(
         ARM_ROOT,
         ARM_TURNS,
@@ -252,9 +253,7 @@ fn the_tenure_cases_equal_their_rows() {
     assert_eq!(ALL[133..141], arm);
     assert_eq!(ALL[196..425], reclaim);
     assert_eq!(ALL[425..499], handoff);
-    let resume = resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS).unwrap();
-    assert_eq!(ALL[500..], resume);
-    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[499..500]].concat();
+    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[499..]].concat();
     let recorded: Vec<Case> = member("cases")
         .iter()
         .map(|row| {
@@ -268,7 +267,7 @@ fn the_tenure_cases_equal_their_rows() {
     }
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "tenure");
-    assert_eq!(listed, *ALL);
+    assert_eq!(listed, family_cases().unwrap());
 }
 
 #[test]
@@ -282,7 +281,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     let rows = member("argv");
     assert_eq!(
         row_names(&rows),
-        names(&ALL[..500]),
+        names(&ALL),
         "one argv row for each case, in order"
     );
     let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
@@ -294,7 +293,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         assert_eq!(os_texts(&found.unwrap()), texts(recorded), "{name:?}");
     }
     let rows = member("inputs");
-    let read: Vec<&str> = names(&ALL[..500])
+    let read: Vec<&str> = names(&ALL)
         .into_iter()
         .filter(|name| *name != "tenure-replay")
         .collect();

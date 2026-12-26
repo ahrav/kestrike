@@ -441,8 +441,12 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
     assert!(text.contains("spelled()"), "{text}");
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
-    let listed = listing_walk(first(), &["leaf"], &mut Declared::default());
-    assert_eq!(listed.unwrap(), [""]);
+    let refused = listing_walk(first(), &["leaf"], &mut Declared::default()).unwrap_err();
+    assert_eq!(refused.path(), tests.join("probe.rs"));
+    let words = refused.error().to_string();
+    let unread = "the module leaf on the way to the test is declared with a path attribute \
+                  the reader does not read: ";
+    assert!(words.starts_with(unread), "{words}");
     let read = walk(first(), &["leaf"], &mut Declared::default());
     assert_eq!(read.unwrap(), [spelled]);
 }
@@ -956,8 +960,14 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     for name in ["nested", "cut", "twice"] {
-        let listed = listing_walk(first(), &[name], &mut Declared::default());
-        assert_eq!(listed.unwrap(), [""], "{name}");
+        let refused = listing_walk(first(), &[name], &mut Declared::default()).unwrap_err();
+        assert_eq!(refused.path(), tests.join("probe.rs"), "{name}");
+        let words = refused.error().to_string();
+        let unread = format!(
+            "the module {name} on the way to the test is declared with a path attribute the \
+             reader does not read: "
+        );
+        assert!(words.starts_with(&unread), "{name}: {words}");
     }
     let listed = listing_walk(first(), &["direct"], &mut Declared::default());
     assert_eq!(listed.unwrap(), std::slice::from_ref(&other));
@@ -1070,6 +1080,8 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);
     assert!(5 * selected < limit);
     over_limit(lengths(nested.repeat(5), &way), &root);
+    let longer = format!("{}mod outer {{{outer} }}\n", nested.repeat(3));
+    over_limit(lengths(longer, &way), &root);
 }
 
 #[test]
@@ -1115,6 +1127,22 @@ fn the_constant_gate_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
     ] {
         assert_eq!(constant_gate(run), answer, "{run}");
     }
+}
+
+#[test]
+fn a_walk_over_a_package_s_roots_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
+    let body = "\n    #[test]\n    fn t() {}\n";
+    let root = format!(
+        "#[doc = stringify!(#[cfg(any())])]\nmod kept {{{body}}}\n#[cfg(any())]\nmod never {{{body}}}\n#[doc = \"a\"] #[cfg( any ( ) )]\nmod beside {{{body}}}\n"
+    );
+    let top = planted("walk-roots-nested-cfg", &[("crates/k/src/lib.rs", &root)]);
+    let texts = |id: &str| -> Vec<String> {
+        let scopes = module_scopes(&top.0, id, OsStr::new("k")).unwrap();
+        scopes.into_iter().map(|scope| scope.text).collect()
+    };
+    assert_eq!(texts("kept::t"), [body]);
+    assert!(texts("never::t").is_empty());
+    assert!(texts("beside::t").is_empty());
 }
 
 #[test]

@@ -390,7 +390,7 @@ fn refused_with_no_retention_stored(world: &mut World) -> crate::failover::retir
         (false, Ok(local_record()), 1),
         "the state directory stored no retention and kept the local record"
     );
-    refused.retirement(holder().volume).unwrap()
+    refused.retirement(shard(), holder().volume).unwrap()
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn a_confirm_of_the_resume_that_the_store_refuses_requests_no_flip_and_the_resta
             "{name}"
         );
         assert!(refused.check.restarts(), "{name}: the hint names a restart");
-        assert_eq!(refused.retirement(holder().volume), None, "{name}");
+        assert_eq!(refused.retirement(shard(), holder().volume), None, "{name}");
         assert_eq!(
             trace.last().map(String::as_str),
             Some("store shard"),

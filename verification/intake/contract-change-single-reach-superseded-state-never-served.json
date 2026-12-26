@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-superseded-state-never-served",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-superseded-state-never-served gains one clause behind the clause on the live owner of g, and no word of its other clauses changes. That clause says that the owner withdraws at its next view, sent inside its record window, and admits nothing from that view, and the record's reference said that no check excludes a GET the owner serves between the successor's acknowledgment and that view, which reads as if the next view bounded the exposure. The new clause states the bound the code gives: behind the successor write and ahead of that withdrawal the owner can still admit GETs, until it takes the answer or the failure of its next view sent behind that write, and, where a view read stays in flight or waits behind another store request of the owner, until the end of its own record window, [sent_at, sent_at + delta) of its last naming read (RECORD-WINDOW in crates/kestrike/src/host/renewal.rs and crates/kestrike/src/failover/serving.rs, and view and viewed in crates/kestrike/src/host/duties.rs). The reference states the same bound with its places, that no case of the record holds a view in flight to the window's end, that the window bounds the displaced owner alone and the successor's side holds no wait on it today, and that no production composition reaches the path. The record's property, transition, tests and controls stand as they were.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change states a wider exposure and adds no property: no rule, model, test or code changes, and the clause says until when the displaced owner can admit GETs, where the record named its next view alone. The window's bounds are the ones that single-reach-window-renews-on-the-record-read states and checks."
+  }
+}

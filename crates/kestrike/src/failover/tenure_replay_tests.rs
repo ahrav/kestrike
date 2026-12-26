@@ -1263,7 +1263,15 @@ impl Replay {
         let record = self.stored()?;
         let standby = record.standby.ok_or("the stored record names no standby")?;
         let witness = reconciler
-            .deposition(&gate, shard(), Target::of(&record), standby, host(h), &[])
+            .deposition(
+                &gate,
+                shard(),
+                Target::of(&record),
+                standby,
+                host(h),
+                &[],
+                &[],
+            )
             .map_err(|error| format!("the fence's witness: {error:?}"))?;
         let written = if mark {
             let listings = [1, 2].map(|at| Listing { at, instances: &[] });
@@ -1271,16 +1279,17 @@ impl Replay {
                 requested: 0,
                 settle: 1,
             };
-            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
+            let newest = || Ok(takeover_tests::standby_rows(&self.store, shard()));
+            reconciler.mark_deposed(&gate, &witness, &[], &listings, &[], timing, newest)
         } else {
             let lookup = Some(takeover_tests::instance_of(host(h)));
             let instance = takeover_tests::instance_of(standby);
-            let peers = [crate::failover::attachments::Peer {
-                host: standby,
-                instance,
-            }];
+            let peers = [0, 1, 2].map(|h| crate::failover::attachments::Peer {
+                host: host(h),
+                instance: takeover_tests::instance_of(host(h)),
+            });
             let shown = [instance.as_str().to_owned()];
-            reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown)
+            reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown, (&[], &[]))
         };
         written.map_err(|error| format!("the fence's write: {error:?}"))
     }

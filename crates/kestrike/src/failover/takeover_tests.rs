@@ -195,6 +195,20 @@ pub(crate) fn marked_set(volume: VolumeRecord) -> VolumeRecord {
     marked_for(marked(volume), b_host())
 }
 
+pub(crate) fn standby_rows(store: &Shared, shard: crate::net::ownership::Shard) -> Vec<String> {
+    let record = restart_tests::shard_now_of(store, shard);
+    let held = crate::storage::store_tests::client(store)
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap()
+        .into_value();
+    let live = record.standby.and_then(|standby| held.live(standby));
+    let bound = live.and_then(|seq| held.event(seq)?.instance);
+    bound
+        .iter()
+        .map(|bound| bound.as_str().to_owned())
+        .collect()
+}
+
 /// The fixture uses the production takeover fence.
 pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     fence_among(store, shard, |_| true);
@@ -211,14 +225,16 @@ pub(crate) fn fence_among(
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
-    let peers = [crate::failover::attachments::Peer {
-        host: standby,
-        instance: instance_of(standby),
-    }];
     let held = crate::storage::store_tests::client(store)
         .read::<VolumeRecord>(Key::Volume(record.active))
         .unwrap()
         .into_value();
+    let peers: Vec<_> = (held.hosts_with_attach_event())
+        .map(|host| crate::failover::attachments::Peer {
+            host,
+            instance: instance_of(host),
+        })
+        .collect();
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     let displaced = |host: Host| {
@@ -239,23 +255,35 @@ pub(crate) fn fence_among(
             continue;
         }
         let witness = steps
-            .deposition(&gate, shard, target, standby, host, &[])
+            .deposition(&gate, shard, target, standby, host, &[], &[])
             .unwrap();
         let lookup = Some(instance_of(host));
         steps
-            .end_deposed(&gate, &witness, lookup, &peers, &shown)
+            .end_deposed(&gate, &witness, lookup, &peers, &shown, (&[], &[]))
             .unwrap();
         let witness = steps
-            .deposition(&gate, shard, target, standby, host, &[])
+            .deposition(&gate, shard, target, standby, host, &[], &[])
             .unwrap();
         if witness.ended().is_some() {
+            let newest = || Ok(standby_rows(store, shard));
             steps
-                .mark_deposed(&gate, &witness, &[], &listings, timing)
+                .mark_deposed(&gate, &witness, &[], &listings, &[], timing, newest)
                 .unwrap();
         } else {
-            let ended = steps.detachable(&record, record.active, host, &[]).unwrap();
+            let ended = steps
+                .detachable(
+                    crate::failover::standbys::Zone(1),
+                    &record,
+                    record.active,
+                    host,
+                    &[],
+                    &[],
+                )
+                .unwrap();
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[])
+                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], || {
+                    Ok(Vec::new())
+                })
                 .unwrap();
         }
     }
@@ -269,7 +297,7 @@ pub(crate) fn end_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
     let witness = steps
-        .deposition(&gate, shard, target, standby, record.owner, &[])
+        .deposition(&gate, shard, target, standby, record.owner, &[], &[])
         .unwrap();
     let lookup = Some(instance_of(record.owner));
     let peers = [crate::failover::attachments::Peer {
@@ -283,7 +311,7 @@ pub(crate) fn end_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     steps
-        .end_deposed(&gate, &witness, lookup, &peers, &shown)
+        .end_deposed(&gate, &witness, lookup, &peers, &shown, (&[], &[]))
         .unwrap();
 }
 
@@ -295,15 +323,16 @@ pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
     let witness = steps
-        .deposition(&gate, shard, target, standby, record.owner, &[])
+        .deposition(&gate, shard, target, standby, record.owner, &[], &[])
         .unwrap();
     let listings = [1, 2].map(|at| Listing { at, instances: &[] });
     let timing = Settle {
         requested: 0,
         settle: 1,
     };
+    let newest = || Ok(standby_rows(store, shard));
     steps
-        .mark_deposed(&gate, &witness, &[], &listings, timing)
+        .mark_deposed(&gate, &witness, &[], &listings, &[], timing, newest)
         .unwrap();
 }
 
@@ -1229,6 +1258,7 @@ fn two_successor_requests_yield_one_tenure() {
         vec![registrant(c_pair(), 2, true)]
     );
     let stale = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         Target::of(&shard_record()),
@@ -1370,14 +1400,14 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
         let mut steps = open();
         let target = Target::of(&shard_record());
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), target.owner, &[])
+            .deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])
             .unwrap();
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
             store.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
         assert_eq!(
-            steps.end_deposed(&gate, &fence, owner_s, &[], &[]),
+            steps.end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[])),
             Err(ReconcileError::Store(StoreError::Unknown)),
             "commit {commit}"
         );
@@ -1398,20 +1428,23 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
 
         let mut steps = open();
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), target.owner, &[])
+            .deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])
             .unwrap();
-        steps.end_deposed(&gate, &fence, owner_s, &[], &[]).unwrap();
+        steps
+            .end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[]))
+            .unwrap();
         assert_eq!(writes(), before + 1, "commit {commit}");
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), target.owner, &[])
+            .deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])
             .unwrap();
         let listings = [1, 2].map(|at| Listing { at, instances: &[] });
         let timing = Settle {
             requested: 0,
             settle: 1,
         };
+        let newest = || Ok(standby_rows(&store, shard()));
         steps
-            .mark_deposed(&gate, &fence, &[], &listings, timing)
+            .mark_deposed(&gate, &fence, &[], &listings, &[], timing, newest)
             .unwrap();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         takeover_of(&store, c_host())
@@ -1524,22 +1557,23 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuse
         let mut steps = Reconciler::new(client);
         let target = Target::of(&shard_record());
         let fence =
-            (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[])).unwrap();
+            (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
-        let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[]);
+        let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[]));
         assert_eq!(ended, Err(ReconcileError::Store(StoreError::Unknown)));
         let fence =
-            (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[])).unwrap();
+            (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])).unwrap();
         let listings = [1, 2].map(|at| Listing { at, instances: &[] });
         let timing = Settle {
             requested: 0,
             settle: 1,
         };
-        (steps.mark_deposed(&gate, &fence, &[], &listings, timing)).unwrap();
+        let newest = || Ok(standby_rows(&st, shard()));
+        (steps.mark_deposed(&gate, &fence, &[], &listings, &[], timing, newest)).unwrap();
         let writes = st.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(writes, 1, "no write-back of the shard record commits");
         bump()
@@ -2361,18 +2395,21 @@ fn nominated_through_the_fencer(
 /// A Report #1 whose reservation type is a value NVMe reserves refuses `Unparsed(Unreadable)`. A holds and C is
 /// registered, so the Report is whole and passes the driver's identity check, which reads no type; the takeover's
 /// own parse refuses it. The takeover issues that one Report and no preempt, names its tenure as the recovery and
-/// leaves the registrations as they were.
-#[test]
-fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+/// leaves the registrations as they were. `returned` stands between the takeover's run and the assertion on its
+/// value: the case hands the value on as the run returned it, and a control plants a changed one.
+fn a_first_report_of_a_reserved_type_refuses_unparsed(
+    returned: impl FnOnce(Result<(), Refused>) -> Result<(), Refused>,
+) {
     let registry = a_holds_c_registered();
     registry.borrow_mut().rtype = RESERVED_TYPE;
     let (run, store) = nominated_through_the_fencer(&registry);
     assert_eq!(
-        run,
+        returned(run),
         Err(Refused {
             check: Check::Unparsed(NotSole::Unreadable),
             recovery: Some(own_target()),
-        })
+        }),
+        "the takeover returned another value than the typed refusal of its first parse"
     );
     assert_eq!(commands(&registry), ["report"], "one Report and no preempt");
     assert_eq!(
@@ -2383,6 +2420,59 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
         ]
     );
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+#[test]
+fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| run);
+}
+
+/// The value the takeover returns over a first Report of a reserved type: the refusal of its first parse, with
+/// its tenure as the recovery. Each control requires it of the run ahead of its plant, so a control that meets
+/// another value fails at this premise and not at the case's assertion.
+fn refused_at_the_first_parse(run: &Result<(), Refused>) {
+    assert_eq!(
+        run,
+        &Err(Refused {
+            check: Check::Unparsed(NotSole::Unreadable),
+            recovery: Some(own_target()),
+        }),
+        "premise: the run that the control plants on is refused at its first parse"
+    );
+}
+
+/// The planted mutation: the refusal of the first parse suppressed, so the run over the reserved type returns as a
+/// takeover that acquired its tenure. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on
+/// the returned value fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Ok(())"
+)]
+fn negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
+        Ok(())
+    });
+}
+
+/// The planted mutation: the refusal of the first parse recoded as the second parse's, with its reason and its
+/// recovery kept. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on the returned value
+/// fails on it.
+#[test]
+#[should_panic(
+    expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Err(Refused { check: SecondUnparsed(Unreadable)"
+)]
+fn negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion() {
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
+        run.map_err(|refused| match refused.check {
+            Check::Unparsed(refusal) => Refused {
+                check: Check::SecondUnparsed(refusal),
+                ..refused
+            },
+            _ => refused,
+        })
+    });
 }
 
 /// A Report #2 whose reservation type is a value NVMe reserves refuses `SecondUnparsed(Unreadable)`. Report #1
@@ -3862,7 +3952,7 @@ pub(crate) fn try_designate_fresh_host(
             crate::storage::store_tests::target_now(store, shard()),
             &roomy(d_host()),
             |_| None,
-            |h| h != d_host(),
+            |_, _, h| h != d_host(),
         )
         .unwrap();
     assert_eq!(slot.target(), Target::of(&shard_now(store)));
@@ -4317,8 +4407,10 @@ fn a_page_cap_at_the_empty_page_passes_step_one() {
 
 #[test]
 fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap() {
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = restart_tests::store(shard_record(), with_c());
     let past = ending_at(shard_record(), LSN_LIMIT + 9);
     plant_chain(&store, &past);
@@ -4375,6 +4467,23 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
         .expect("a chain that ends at the last LSN's successor passes step 1");
     assert_eq!(taken.session().target(), own_target());
     assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+
+    drop(narrow);
+    let store = restart_tests::store(shard_record(), with_c());
+    plant_chain(&store, &past);
+    fence_owner(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect("this build takes the same chain over");
+    assert_eq!(taken.session().target(), own_target());
+    let written = shard_now(&store);
+    assert_eq!(
+        (written.version(), written.cut, written.ancestry),
+        (5, past.cut, past.ancestry),
+        "the compare-and-swap stores the chain in the wide version of the record's new length"
+    );
     assert_eq!(card.log, FULL);
 }
 
@@ -4477,6 +4586,101 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
             unwritten,
             "row {at}: no compare-and-swap and no page write is sent"
         );
+    }
+}
+
+/// C's takeover of [`shard_record`] over a shard record that a writer outside the host replaces with `replace` of
+/// it at Report #2: an exact-version write at the tenure the takeover's compare-and-swap made, behind that write,
+/// the tenure read ahead of the preempt and the preempt, and ahead of the last tenure read. `None` leaves the record
+/// as the compare-and-swap wrote it.
+fn taken_over_with(
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    if let Some(replace) = replace {
+        let stored = store.clone();
+        card.on_second = Some(Box::new(move || rewrite(&stored, replace)));
+    }
+    let result = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+    (result, card, store)
+}
+
+/// The takeover judges the shard record of its last tenure read, the one its completion fences and reads the warm
+/// source from, by the two checks step 1 makes of the named checkpoint and of the page cap (`completable`). A
+/// record put in place at the takeover's own tenure behind its compare-and-swap that names a checkpoint of a later
+/// identity at the volume layout's slot count refuses `Named`, and so does one that names it in the layout's last
+/// slot with one unit past a slot's units, which a judgment by the slot alone would pass. One whose page cap lies
+/// one byte below the encoded empty page refuses `Coverage`. Each refusal names the own tenure as the recovery
+/// hint, so the next step is C's same-host restart, follows Report #2 with no further command and leaves every
+/// coverage page at the fence it was seeded with.
+#[test]
+fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its_completion() {
+    let outside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots);
+    let wide: fn(ShardRecord) -> ShardRecord = |record| {
+        let layout = with_c().layout;
+        restart_tests::named_later_of(record, layout.slots - 1, layout.slot_units + 1)
+    };
+    let narrow: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..record
+    };
+    let page_cap = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCap,
+    ));
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let rows = [
+        (outside, Check::Named),
+        (wide, Check::Named),
+        (narrow, page_cap),
+    ];
+    for (at, (replace, check)) in rows.into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(Some(replace));
+        let refused =
+            result.expect_err("the last read's record is refused ahead of the completion");
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (check, Some(own_target())),
+            "row {at}"
+        );
+        assert!(
+            matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+            "row {at}: the next step is C's same-host restart"
+        );
+        assert_eq!(card.log, FULL, "row {at}: no command after Report #2");
+        assert_eq!(
+            restart_tests::fences(&store),
+            unfenced,
+            "row {at}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the last read's judgment: the same takeover over a record the layout holds completes at the own
+/// tenure behind the same commands, with every coverage page fenced under its session and the checkpoint its last
+/// read named as the returned read's and the warm source's. Row 0 leaves the record as the compare-and-swap wrote
+/// it. Row 1 replaces it at the same hook with one that names a later checkpoint in the layout's last slot, which
+/// a judgment that refused every changed checkpoint would refuse and a completion on an earlier read would not
+/// return.
+#[test]
+fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
+    let inside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots - 1);
+    let later = inside(shard_record()).checkpoint;
+    let rows = [(None, shard_record().checkpoint), (Some(inside), later)];
+    for (at, (replace, named)) in rows.into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(replace);
+        let taken = result.expect("the takeover completes over a record the layout holds");
+        assert_eq!(taken.session().target(), own_target(), "row {at}");
+        assert_eq!(card.log, FULL, "row {at}");
+        let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+        assert_eq!(restart_tests::fences(&store), fenced, "row {at}");
+        assert_eq!(taken.read().value().checkpoint, named, "row {at}");
+        let warm = taken.warm().map(|source| source.named());
+        assert_eq!(warm, named, "row {at}: the warm source");
     }
 }
 
@@ -5431,7 +5635,7 @@ fn negative_control_a_volume_first_step_1_strands_the_shard() {
                 crate::storage::store_tests::target_now(&store, shard()),
                 &roomy(d_host()),
                 |_| None,
-                |h| h != d_host(),
+                |_, _, h| h != d_host(),
             )
             .unwrap();
         assert_eq!(
@@ -5643,7 +5847,14 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         writer.replace(&read, dropped).unwrap();
         if gone {
             let witness = reconciler
-                .detachable(&shard_now(&store), volume_id(), b_host(), &[])
+                .detachable(
+                    crate::failover::standbys::Zone(1),
+                    &shard_now(&store),
+                    volume_id(),
+                    b_host(),
+                    &[],
+                    &[],
+                )
                 .unwrap();
             let others: Vec<String> = [owner_host(), c_host()]
                 .map(|host| instance_of(host).as_str().to_owned())
@@ -5663,7 +5874,16 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 settle: 300,
             };
             reconciler
-                .release_attach(&gate, &shard_now(&store), &witness, &listings, settle, &[])
+                .release_attach(
+                    &gate,
+                    &shard_now(&store),
+                    &witness,
+                    &listings,
+                    settle,
+                    &[],
+                    &[],
+                    || Ok(Vec::new()),
+                )
                 .unwrap();
             fence_owner(&store);
         }

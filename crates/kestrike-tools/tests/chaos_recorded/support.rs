@@ -616,14 +616,15 @@ const GIT: [(&str, &str); 11] = [
 ];
 
 fn git(root: &Path, words: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(words)
-        .env_clear()
-        .envs(GIT)
-        .output()
-        .expect("git starts");
+    let output =
+        crate::git_support::unmaintained(&mut Command::new(crate::git_support::git_under(&GIT)))
+            .arg("-C")
+            .arg(root)
+            .args(words)
+            .env_clear()
+            .envs(GIT)
+            .output()
+            .expect("git starts");
     assert!(output.status.success(), "git {words:?}: {output:?}");
     String::from_utf8(output.stdout).expect("git prints UTF-8")
 }

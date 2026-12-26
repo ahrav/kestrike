@@ -6,7 +6,7 @@
 //! its tool provenance, counts executions, and holds an `ok` outcome for each test and control
 //! of each record.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -20,10 +20,11 @@ use super::envelope::{
 };
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
-use super::peak::peak_gap;
-use super::shared::READ_LIMIT;
+use super::lane_end::end_gap;
+use super::peak::{peak_gap, run_gap};
+use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
-use super::workspace::{contract_passed, raw_gaps};
+use super::workspace::{bound_bytes, contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
 use crate::qualified_envelope::{Domain, archive_rows_gap};
 use crate::text::text;
@@ -33,6 +34,7 @@ use crate::{python, tla_check};
 const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
 
 const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
+const UNREAD_BOUNDS: &str = "the workspace lane is credited with no bounds of scripts/rust-lane.sh";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -91,7 +93,8 @@ pub struct Lane<'a> {
     pub qualified: &'a [Text],
     /// The inventory's qualified fuzz lanes.
     pub fuzz: &'a [Text],
-    pub workspace: Workspace<'a>,
+    /// The bounds of the workspace lane, which `credit` reads for that job alone.
+    pub workspace: Option<Workspace<'a>>,
 }
 
 /// One refusal of [`credit`]: its code, the record it names or null, and its reason, a text or
@@ -112,6 +115,47 @@ impl Refused {
         row.insert("reason", self.reason.clone());
         Value::Object(row)
     }
+}
+
+/// `quoted` returns `value` where it is a text of at most [`QUOTED`] code points or its line by
+/// [`crate::json::line`] holds at most that many. Otherwise it returns the first [`QUOTED`] code
+/// points of the text or of the line, as a text that ends in [`cut_note`].
+fn quoted(value: &Value) -> Value {
+    let part = match value {
+        Value::String(text) => cut(text, QUOTED),
+        other => line_cut(other, QUOTED),
+    };
+    match part {
+        Some((first, more)) => Value::String(text!(first, cut_note(more))),
+        None => value.clone(),
+    }
+}
+
+/// `reply_rows` returns one row for each distinct code of `refusals`, in the order of the
+/// codes' first refusals. A row holds the `code` and, of the code's first refusal, the `record`
+/// and the `reason`. `reply_rows` applies [`quoted`] to both, and `more` counts the later
+/// refusals of the code.
+pub(super) fn reply_rows(refusals: &[Refused]) -> Value {
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut firsts: Vec<(&Refused, usize)> = Vec::new();
+    for refused in refusals {
+        match places.get(refused.code) {
+            Some(&place) => firsts[place].1 += 1,
+            None => {
+                places.insert(refused.code, firsts.len());
+                firsts.push((refused, 0));
+            }
+        }
+    }
+    let row = |(first, more): (&Refused, usize)| {
+        let mut row = Object::new();
+        row.insert("code", Value::String(Text::from(first.code)));
+        row.insert("record", quoted(&first.record));
+        row.insert("reason", quoted(&first.reason));
+        row.insert("more", Value::Integer(Integer::from(more)));
+        Value::Object(row)
+    };
+    Value::Array(firsts.into_iter().map(row).collect())
 }
 
 #[derive(Default)]
@@ -425,11 +469,7 @@ fn selection_refusals(
 }
 
 /// `provenance_gap` uses the same `pins.txt` bytes that [`input_refusals`] verified.
-fn provenance_gap(
-    receipt: &Object,
-    evidence: &Path,
-    pins: Read,
-) -> Result<Option<&'static str>, Fault> {
+fn provenance_gap(receipt: &Object, evidence: &Path, pins: Read) -> Result<Option<Text>, Fault> {
     let tool = match receipt.get("tool") {
         Some(tool) if python::truthy(tool) => Some(members(tool)?),
         _ => None,
@@ -438,22 +478,28 @@ fn provenance_gap(
         .and_then(|tool| tool.get("provenance"))
         .filter(|provenance| python::truthy(provenance));
     let Some(provenance) = provenance else {
-        return Ok(Some(
+        return Ok(Some(Text::from(
             "the receipt names no tool provenance; the lane wrote no pins",
-        ));
+        )));
     };
     let pins = match pins {
         Read::Bound(bytes) => evidence_text(evidence, "pins.txt", bytes)?,
         Read::Refused => return Ok(None),
         Read::Unnamed => {
             let stands = opened(evidence, "pins.txt")?.is_some();
-            return Ok(stands.then_some("the receipt binds no digest of the lane's pins.txt"));
+            let unbound = || Text::from("the receipt binds no digest of the lane's pins.txt");
+            return Ok(stands.then(unbound));
         }
     };
-    let lines = Text::from(pins).strip().splitlines();
-    let lines = Value::Array(lines.into_iter().map(Value::String).collect());
-    Ok((!python::equal(provenance, &lines))
-        .then_some("the receipt's tool provenance differs from the lane's pins.txt"))
+    let lines = match pin_lines(&pins, true, |bound| {
+        text!("the lane's pins.txt holds ", bound)
+    }) {
+        Ok(lines) => lines.into_iter().map(Value::String).collect(),
+        Err(gap) => return Ok(Some(gap)),
+    };
+    let differs = !python::equal(provenance, &Value::Array(lines));
+    Ok(differs
+        .then(|| Text::from("the receipt's tool provenance differs from the lane's pins.txt")))
 }
 
 /// `record_refusals` records, under the record's id, `missing-result` for each test of
@@ -588,7 +634,9 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    receipt, its evidence files. A Quint receipt that binds `quint-shards.json` binds
 ///    [`QUINT_JOIN`] in their place.
 /// 4. For a receipt that neither completed nor met a violation, its completion's code with the
-///    receipt's `detail`; else the refusals of `selection_refusals`.
+///    receipt's `detail`; else the refusals of `selection_refusals`. If those rules add no
+///    refusal to a completed receipt, `tool-failure` for the gap of [`end_gap`]. A completed
+///    Loom receipt triggers a `tool-failure` refusal if it binds a nonempty `loom-env.txt`.
 /// 5. `raw-failed` for a Python-truthy `failed`, `missing-provenance` by `provenance_gap`, and
 ///    `zero-executions` for a Python-falsy `executions`.
 /// 6. For a completed workspace receipt, `missing-result` for a contract case with no passing
@@ -676,7 +724,8 @@ pub fn credit<'a>(
     let inputs = bound_inputs(held)?;
     let bound = members(&inputs)?;
     let join: Vec<Text> = QUINT_JOIN.into_iter().map(Text::from).collect();
-    let files = match job == "quint" && bound.get(QUINT_JOIN[2]).is_some() {
+    let joined = job == "quint" && bound.get(QUINT_JOIN[2]).is_some();
+    let files = match joined {
         true => join.as_slice(),
         false => lane.evidence_files,
     };
@@ -684,7 +733,22 @@ pub fn credit<'a>(
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
     let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
     if completed || violation {
+        let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
+        if completed
+            && refusals.0.len() == ahead
+            && let Some(reason) = end_gap(job, joined, lane.evidence)?
+        {
+            refusals.refuse("tool-failure", reason);
+        }
+        if completed
+            && job == "loom"
+            && bound_bytes(lane.evidence, &inputs, "loom-env.txt")?
+                .is_some_and(|kept| !kept.is_empty())
+        {
+            let reason = "loom-env.txt holds a LOOM_ variable that the lane's environment kept";
+            refusals.refuse("tool-failure", reason);
+        }
     } else {
         let detail = held.get("detail").filter(|detail| python::truthy(detail));
         let reason = detail
@@ -703,26 +767,30 @@ pub fn credit<'a>(
         refusals.refuse("zero-executions", "the receipt counts no executions");
     }
     let executed = Executed::of(held)?;
-    let workspace = job == "workspace" && completed;
-    let Workspace {
-        contract_case,
-        processes,
-        peak_mib,
-        tree_mib,
-        unheld_gap,
-    } = lane.workspace;
-    if workspace && !contract_passed(lane.evidence, &inputs, contract_case)? {
+    let workspace = match lane.workspace {
+        _ if job != "workspace" => None,
+        Some(bounds) => completed.then_some(bounds),
+        None => return Err(Fault::new("AttributeError", UNREAD_BOUNDS)),
+    };
+    if let Some(Workspace { contract_case, .. }) = workspace
+        && !contract_passed(lane.evidence, &inputs, contract_case)?
+    {
         let reason = text!(
             "the protocol contract case ",
-            *contract_case,
+            contract_case,
             " has no passing line in the contract.txt the receipt binds"
         );
         refusals.refuse("missing-result", reason);
     }
-    if workspace
-        && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib, tree_mib)?
-    {
-        refusals.refuse("missing-result", reason);
+    if let Some(bounds) = workspace {
+        let (peak_mib, tree_mib) = (bounds.peak_mib, bounds.tree_mib);
+        let gap = match peak_gap(lane.evidence, &inputs, bounds.processes, peak_mib, tree_mib)? {
+            None => run_gap(lane.evidence, &inputs, bounds.processes)?,
+            gap => gap,
+        };
+        if let Some(reason) = gap {
+            refusals.refuse("missing-result", reason);
+        }
     }
     if job == "qemu" {
         let ids = namespace_ids(inventory)?;
@@ -754,7 +822,9 @@ pub fn credit<'a>(
             refusals.refuse("missing-result", reason);
         }
     }
-    if workspace && let Some(reason) = unheld_gap(lane.evidence, &inputs)? {
+    if let Some(bounds) = workspace
+        && let Some(reason) = (bounds.unheld_gap)(lane.evidence, &inputs)?
+    {
         refusals.refuse("missing-result", reason);
     }
     for record in &records {
