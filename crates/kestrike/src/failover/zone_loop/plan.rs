@@ -1493,7 +1493,11 @@ impl<'a> Zone<'a> {
         records: &ShardRecords,
         host_side: Option<Blocker>,
     ) -> Option<Blocker> {
-        match self.quorum_unreachable(&records.record) {
+        let record = &records.record;
+        if record.reach != Reach::Shared && self.lost(record.owner) {
+            return Some(Blocker::NoEligibleHost);
+        }
+        match self.quorum_unreachable(record) {
             true => self
                 .standby_side(records)
                 .or(Some(Blocker::QuorumUnreachable)),

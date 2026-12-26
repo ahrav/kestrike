@@ -56,7 +56,9 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
 use crate::failover::zone_loop::plan::need_of;
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
+use crate::failover::zone_loop::status::{
+    Blocker, EnrollPhase, ShardState, ShardStatus, ZoneStatus,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
@@ -551,9 +553,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The shard's class (ONE-CLASSIFICATION): the survey's fixed classes first; then a lost owner reads `Fresh`;
-    /// then, while the owner's report is fresh, a held restart's diagnostic entry in it ([`held_entry`]) reads
-    /// `Blocked` and otherwise the owner's entry at the record's tenure decides; every other shard reads `Silent`.
+    /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
+    /// `Blocked` where the row is `StandbyUnknown` with `LossUnconfirmed` or `Protected` with `NoEligibleHost`, and
+    /// `Fresh` otherwise. Then, while the owner's report is fresh, a held restart's diagnostic entry in it
+    /// ([`held_entry`]) reads `Blocked` and otherwise the owner's entry at the record's tenure decides; every other
+    /// shard reads `Silent`.
     fn class(&self, status: &ShardStatus, records: Option<&ShardRecords>) -> Class {
         if let Some(class) = status.state.class() {
             return class;
@@ -564,7 +568,15 @@ impl<'a> Builder<'a> {
         let owner = records.record.owner;
         let seen = self.hosts.get(&owner);
         if seen.is_some_and(|seen| seen.verdict == HostEvidence::Lost) {
-            return Class::Fresh;
+            let stranded = matches!(
+                (status.state, status.blocker),
+                (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed))
+                    | (ShardState::Protected, Some(Blocker::NoEligibleHost))
+            );
+            return match stranded {
+                true => Class::Blocked,
+                false => Class::Fresh,
+            };
         }
         let Some(report) = seen.and_then(|seen| seen.fresh) else {
             return Class::Silent;
