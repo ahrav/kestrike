@@ -156,6 +156,21 @@ fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() 
     assert_eq!(listing(&case.evidence), [COPY]);
 }
 
+pub(crate) fn stall_before_the_requests_wall_reading(case: &Case, stall: f64) {
+    let readings = Cell::new(0);
+    case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
+        let quiet = state.log.last().is_some_and(|l| {
+            l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
+        });
+        if quiet && state.stops().is_empty() {
+            readings.set(readings.get() + 1);
+            if readings.get() == 3 {
+                state.t += stall;
+            }
+        }
+    }));
+}
+
 /// A stall of 3 s between the request's monotonic reading and its wall reading moves the window
 /// that shows the stop 3 s later: a user's shutdown dated 4 s before the stop call's second shows
 /// the stop without the stall, and with it the run aborts with cause `stop-not-shown`.
@@ -164,18 +179,7 @@ fn a_stall_before_the_requests_wall_reading_moves_the_window_later() {
     for stall in [0.0, 3.0] {
         let mut case = Case::new("window-stall");
         case.plane.borrow_mut().transition_offset = -4;
-        let readings = Cell::new(0);
-        case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
-            let quiet = state.log.last().is_some_and(|l| {
-                l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
-            });
-            if quiet && state.stops().is_empty() {
-                readings.set(readings.get() + 1);
-                if readings.get() == 3 {
-                    state.t += stall;
-                }
-            }
-        }));
+        stall_before_the_requests_wall_reading(&case, stall);
         if stall == 0.0 {
             let code = case.run();
             assert_eq!(code, 0, "{}", case.output());

@@ -452,8 +452,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let request_at = self.monotonic();
         self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
-        let requested = self.ready()?;
-        self.requested = Some(requested);
+        let (requested, checked_at) = self.ready()?;
+        self.requested = Some((requested, checked_at));
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
         request.insert("time", Value::Float(requested));
@@ -759,14 +759,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
-    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
-    /// seconds since `request_at`.
     fn abort_time(&self) -> f64 {
         let wall = self.wall();
-        match (self.sent, self.requested, self.request_at) {
-            (true, Some(requested), Some(request_at)) => {
-                wall.max(requested + (self.monotonic() - request_at))
+        match (self.sent, self.requested) {
+            (true, Some((requested, checked_at))) => {
+                wall.max(requested + (self.monotonic() - checked_at))
             }
             _ => wall,
         }
