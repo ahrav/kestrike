@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,806 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,811 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -918,13 +918,13 @@ runs from an active attempt whose FB is recorded. The write history includes
 | `ReplacedSpareNeverActive` | A spare the reconciler replaced or the standby's check retired before a flip activated it is active in no generation. |
 | `AttachOutsideDesiredStateRetires` | Every poll that keeps its volume serving read a listing that holds the owner's attachment and otherwise only hosts whose attach event the volume record held and the caller bound at that poll, as the `kept` ghost records them, and left the volume unretired; and the free scheduler's poll or fresh check that read any other listing retired the volume in its step, as did a reclaim poll whose listing held an instance outside the owner and the retained entries. A reclaim poll whose listing holds no such instance retires nothing, whether or not the listing holds the owner: it keeps serving, ends with no verdict (`pollUnobserved`) or, when the owner's own entry is ended or gone, withdraws (`pollWithdrawn`; `missingOwnerPollWithdraws` withdraws on a listing that lacks the owner). This property checks that for the first two, and `EndedAttachNeverRetires` for the withdrawal. `poll-ignores-listing`, `poll-never-retires`, `poll-retires-kept`, whose poll retires on every listing, the kept ones included, `poll-filters-listing`, whose poll judges only the listed attachments with a recorded attach event, `poll-admits-unbound-attach`, whose poll admits every recorded attach event whether its caller binds the host or not, `admitted-set-ignores-binding`, the same widening in the admitted set's definition, and `admitted-set-ignores-events`, whose caller binds a host with no recorded attach event and whose admitted set drops the recorded event, each break it. |
 | `RecordedAttachRetiresNothing` | No poll retires a volume whose judged listing holds the owner's attachment and otherwise only hosts whose attach the protocol requested and has not detached. The judged listing is the reclaim poll's listing read, which its retiring verdict records (`rc.judged`), or the free scheduler's current listing, which `poll` reads in its own step. The reclaim schedule starts with the owner's own attach requested, so a takeover leaves the deposed owner inside the premise, and `detachDone` ends a request. `attach-request-before-record`, whose request needs no attach event, `attach-before-caller-binding`, whose request follows the attach event and precedes the caller's binding, `bind-without-attach-event`, whose caller binds a host with no recorded attach event, so the request follows with no event recorded, `poll-requires-every-standby`, whose poll requires the listing to equal the admitted set, and `poll-judges-recorded-events`, whose poll also requires the caller to bind every recorded attach event, each break it. |
-| `FreshIsEmpty` | Every fresh check that passes finds its volume unwritten by any foreign attachment, and every fresh FB has such a check. The admission of a resume is a fresh check, and the FB of a restart on the resume has one. |
+| `FreshIsEmpty` | Every fresh check that passes finds its volume unwritten by any foreign attachment, and every fresh FB has such a check. The admission of a resume is a fresh check, which the first clause judges. |
 | `NoPreemptOfForeignKey` | Every preempt the issuance rule admits names its issuer's key or the key of a host whose tenure a committed takeover by its current attach succeeded, each by a Preempt-and-Abort; from the record-named owner past its FB an ended key of another attach than its own that does not hold, by a Preempt with no abort (the ended form of the reclaim schedule, amendment A1); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the bumped form, amendment A1), by a Preempt-and-Abort, and every issued preempt carries admitted key evidence: a self preempt names its issuer's own key, an ended-key preempt, recorded at its decision (`endedPreempt`), names an ended key of another attach than the issuer's that does not hold from the record-named owner past its FB (`endedEvidence`, read from the attach entries), which `reclaim-ended-preempt-live-key`, `reclaim-ended-preempt-holder-key`, `reclaim-ended-preempt-before-fb` and `reclaim-ended-preempt-own-key` each break by dropping one condition of its issuance, a lineage preempt names the recorded pair of another host that the issuing restart's Report #1 showed holding, after that restart's own acknowledged bump and a reread that named the tenure the bump activated (`armKey`, which reads the `shown` ghost of that Report #1, and `rc.rereads`, fixed at that Report and at the reread, so a preempt that lands after the record moved or after the holder's pair was dropped keeps its evidence, as the reclaim run `armPreemptAfterHolderPairDropped` shows), and a takeover preempt names a host whose tenure the issuing attempt's own committed and acknowledged CAS succeeded, directly or through earlier committed takeover writes at any depth the model's bounds admit, and through the key link of each committed bump that changed the key of its owner's tenure, a restart under a newer attach of its host (`deposedBy`, which reads `lineage` and `rc.rekeys`, and `supersedes`). The first clause checks the rule's definition alone, since no action reads `preemptAdmitted`, and `cross-host-preempt`, `foreign-key-preempt` and `takeover-preempt-any-key` rewrite that definition. `takeoverReport1` reads the record, the Report and the process's own attach entry: it admits a recorded holder other than the issuer while the record names the issuer's tenure and that entry is live. `takeover-preempts-unrecorded-holder` lets it admit a holder outside the recorded hosts, and the `pausedSuccessorRefusesLaterHolder-skips-tenure-check` run drops the tenure check and the test of the own entry, which the later takeover's fence ended, so a paused successor captures the key of a later tenure; each names a key no takeover of the issuer succeeded and breaks the second clause. The lineage arm's `armRereadRefusesMovedRecord-skips-reread`, `armAdmitsUnrecordedHolder`, `armPreemptsUnshownKey`, whose Report #1 captures a recorded pair it did not show holding, and `armPreemptsBeforeBump`, whose Register and reread follow Report #1 with no bump, each break the second clause at the arm's preempt. `preempts` holds a takeover or lineage preempt once the device takes it, an ended-key preempt at its decision and a self preempt when issued, so two further clauses judge the lineage preempt and the takeover preempt in the state their action leaves, whether the device took the command or refused it for a lost registration: the key the command named carries the bumped form's evidence or the takeover's. `armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key`, whose refused lineage preempt names `h3`'s key, which Report #1 did not show, and `preemptAfterOwnKeyRemovedRefuses-names-later-key`, whose refused takeover preempt names `h3`'s key, the key of a later tenure that no takeover of its issuer succeeded, each break their clause. A further clause requires of the arm's failed lineage preempt, `restartDeviceFail` from `reread`, whose event is `restartLineagePreemptFailed`, the evidence of a taken one: a reread that named the attempt's tenure with its attach live and the key `armKey` admits. `armFailedPreemptNamesUnshownKey`, whose failed lineage preempt names `h3`'s key, `armRereadRefusesMovedRecord-skips-reread-preempt-fails`, whose failed preempt follows a reread that showed a takeover moved the record, and `reclaim-arm-failed-preempt-after-ended-attach`, whose failed preempt follows a reread that passed with the arm's own attach ended, each break it. A last clause judges the key of the arm's failed Report #2 after a reread that named its tenure, which names the key of the preempt before it. |
 | `NamedStandbyTakesOver` | Every committed takeover's and planned transfer's successor is the standby the record named when its write committed; `takeover-unnamed-standby` drops the standby from the start and the CAS condition and breaks it. The takeover schedules check it for the takeover; the handoff roots and the handoff runs check it for the planned transfer, within `safety`. |
 | `TakeoverBehindFence` | Every takeover CAS is submitted behind the fence over the set, as `takeoverStart` reads it for the request's own host. The mark stands behind the predecessor's newest entry, which is ended and keeps its recorded pair (`deposed`, `VolumeRecord::deposed`), and every host other than the submitting one with an attach entry is fenced (`fencedBeside`, `VolumeRecord::fenced_beside`): its newest entry is gone, or is ended with the mark behind it, with or without its pair. The set is every host other than the successor whose newest entry is live or ended. The property reads the state the start leaves: the step changes no attach entry and no field of the record, so that state shows both as the step read them, and the start of an unnamed host submits nothing. It states an order: for each host of the set, `fenceEnd(h)` and `fenceMark(h)`, or the reclaim schedule's gone mark, precede the takeover's write, and the takeover's device steps and preempt follow its own acknowledged CAS. The property reads the submission alone. A host whose entry is gone can attach again while the CAS stands outstanding: `goneHostAttachesBehindOutstandingTakeover` reaches that state eleven turns from `reclaimInit`, where `h3` is live and `fencedBeside("h2")` is false under `h2`'s outstanding CAS, and the form that reads every outstanding CAS fails there. Rust rereads the volume record behind Report #1 and behind Report #2 and refuses `Check::Unfenced` where the reread shows another fence than step 1 read (`Takeover::reread`), ahead of the takeover's preempt; the model has no step for that reread, so the model's takeover goes on from that state where Rust refuses. The successor's own reclaim can also drop the pair behind the predecessor's mark while a CAS that the record has left stands outstanding, which the store refuses: `secondTakeoverRequestOutlivesMark` and `timedOutTakeoverRequestOutlivesMark` reach that state. A restart's Report #1 reads the mark of the holder it shows (`ArmCapturesLiveOrMarked`); no other Report, Register, preempt or tenure command of the model reads a mark, so the property closes no clause of I3 by itself. `standbyBind` and `standbyAttach` read the host's attach event and no entry, so under the free scheduler they can list a host again behind its mark; no registered case holds the fence's steps and those two actions together, so the model holds the order up to the mark and stops short of a relist behind it. That no command of an instance reaches the volume once two settled listings omit it is the provider's premise, which the model does not assume; the record `takeover-reservation-provider-premises` states it for a graceful and a forced detach, holds it unverified, and records what the forced-detach exercises on a held device have read. Checked within `safety` and in its own case under the takeover schedules (`tenure-takeover-TakeoverBehindFence`). `takeover-skips-fence` and `reclaim-takeover-skips-fence`, whose start drops the guard, `takeover-fence-on-end-alone`, whose guard reads the owner's newest entry ended with no mark, and `reclaim-takeover-fences-owner-alone`, whose guard reads the owner's mark and no other host, each break it. |
 | `MarkFollowsEnd` | Every entry whose attach request reads `deposed` is ended: the fence's end write precedes its detach and its mark (END-RECORDED-FIRST). `reclaim-fence-marks-live-entry`, whose `fenceMark` drops its guard on the ended entry, marks the owner's live entry and breaks it at its first turn. Checked within `safety`. |
 | `FenceUnderEnrolledStandby` | The fence's end and its mark each step while the record names a standby whose newest attach is live and enrolled. Neither step changes the standby's entry, so the state a step leaves shows the standby as the step read it. The property holds for the model's step: each of `fenceEnd` and `fenceMark` takes the deposition witness's read and the write behind it as one step, and Rust checks the standby at that read (`Reconciler::deposition`), and its End rereads the standby's enrollment on the volume record that its exact-version write replaces (`Reconciler::end_deposed`), so a standby end between the read and the End's write refuses the End. The mark's write reads the shard record and the owner's entry again and no enrollment of the standby, so a standby end that lands between the read and the mark's write is outside this property; the record it leaves equals one the model reaches with the standby's end after the fence step. The zone loop asks for the End only where the report it holds of a live standby carries that standby's nomination, a judgment the model leaves to the scheduler. `reclaim-fence-ignores-standby-attach`, whose `fenceable` drops the standby's live and enrolled attach, ends the owner while the named standby's entry is ended and breaks it. Checked within `safety`. |
-| `EndedRestartRefusesAtReport1` | A restart's Report #1 passes only while the restart's own entry is live, so the volume read after the Report refuses a restart that the fence's end reached first. `reclaim-restart-report1-ignores-ended-entry`, whose Report #1 drops that refusal, takes the lineage arm over the ended entry of `h2` and breaks it. Checked within `safety`. |
+| `EndedRestartRefusesAtReport1` | A restart's Report #1 passes, on its own path, on the arm or on the resume, only while the restart's own entry is live, so the volume read after the Report refuses a restart that the fence's end reached first. `reclaim-restart-report1-ignores-ended-entry`, whose Report #1 drops that refusal, takes the lineage arm over the ended entry of `h2` and breaks it. Checked within `safety`. |
 | `ArmCapturesLiveOrMarked` | A restart's Report #1 captures a holder's key for its lineage preempt only where the holder's entry is live, or is ended, keeps its pair and stands behind the fence's mark (`preemptable`, `VolumeRecord::preemptable`), so the lineage arm preempts no recorded holder whose entry is ended with no mark. A Report #1 that shows such a holder refuses `refusedUnfenced` with no retirement and no captured key, as `Restart::admit` refuses `Check::Unfenced`, and the restart's host starts again once a fence marked the holder: in `handoffTargetArmWaitsForHolderMark` the handoff target's first restart refuses while `h1`'s entry is ended and unmarked, and its second, behind `fenceMark("h1")`, takes the arm to its FB. The property reads the state Report #1 leaves, and the step changes no attach entry. An end that lands between that read and the arm's preempt is outside the property, as it is outside Rust's check. `reclaim-arm-takes-unmarked-holder`, whose arm takes every recorded holder of another host, breaks it at the tenth state of its recipe, and `armAdmitsUnrecordedHolder` drops the rule beside the recorded-pair test it widens. Checked within `safety`. |
 | `TakeoverCasBeforeDevice` | Every takeover process that issued a device command activated through its own acknowledged CAS; `takeover-device-before-cas` admits Report #1 while the CAS reply is outstanding and breaks it. Checked under the takeover schedules. |
 | `TakeoverIssuesNoBump` | Every outstanding bump of `E` is a fresh attempt's or a restart's: a takeover's one store write is its CAS, and `restartBump` admits restart processes alone. `takeoverBumpsAfterReport1`, whose `restartBump` admits a takeover that its Report #1 left `reported`, breaks it. Checked within `safety`: from the arm root, from the reclaim roots, of which `serving`, `takenOver` and `ended` reach a takeover that its Report #1 left `reported`, and on every run. |
@@ -1134,9 +1134,9 @@ flip on its own: a flip that drops only the generation term breaks no property
 at these bounds, and the control removes the whole flip condition. These are
 finite checks at the stated bounds.
 
-The family lists thirteen further cases after `tenure-replay`, for the resume
-of a first acquisition: one property, three witnesses and one mutant under
-`restartStep`, five runs and three controls. They stand in
+The family lists eighteen further cases after `tenure-replay`, for the resume
+of a first acquisition: three witnesses and one mutant under `restartStep`,
+eight runs and six controls. They stand in
 `crates/kestrike-tools/src/quint_check/added_cases.json`, and
 [Resume of a first acquisition](#resume-of-a-first-acquisition) states each.
 
@@ -1284,7 +1284,7 @@ before that Report. In the model the owner's own restart after a timed-out
 fresh bump also reaches nobody holding; it stands for a Rust fresh process that
 stopped after its bump, since a Rust fresh bump with an unknown outcome refuses
 its restart at the local-record step with the flip. That restart takes the
-resume where `resumable` holds (see
+resume where `resumeAdmitted` holds (see
 [Resume of a first acquisition](#resume-of-a-first-acquisition)) and refuses
 `refusedUnheld` elsewhere, as every restart of a takeover's successor does:
 from `init` the volume record's attach events hold `h1` alone, and from
@@ -1459,7 +1459,11 @@ lineage preempt) or `preempted` (Report #2), with the command
 issued, into `refusedDevice`: no FB and no retirement. A failed Register or
 preempt is an issued fencing command, which `fencing` records. A hold from
 `bumped`, `reread` or `preempted` follows the activation of its acknowledged
-bump, and no rerun reuses that activation. A bump
+bump, and no rerun reuses that activation. A restart on the resume of a
+first acquisition takes no step of it behind its Report #1: its failed
+Register and Acquire refuse through `resumeFail`, since the code requests a
+flip there (see
+[Resume of a first acquisition](#resume-of-a-first-acquisition)). A bump
 without an acknowledged success already ends `refused` through `reply` or
 `timeout`, which retire nothing. Both schedules hold the action, and
 `restartRecords` admits a rerun after `refusedDevice`. The hold ends by a rerun
@@ -1587,68 +1591,95 @@ A first acquisition can end between its committed bump and its Acquire. The
 shard record then names the host owner at `E > 0` with nobody holding, and
 every restart's Report #1 refuses `refusedUnheld`. `Fresh::resume`
 (`failover/fresh_resume.rs`) completes such an acquisition, and the model
-takes the same path through the restart's processes.
+takes the same path through the restart's processes. `host::recover` calls
+`Fresh::resume` only while the test build's switch `host::recover::RESUMES`
+is set. A build that runs on a host holds that switch at the constant
+`false` and parks on the `Unheld` refusal. The model's cases change no
+switch.
 
-`restartReport1` gives a Report with nobody holding the phase
-`reportedUnheld` where `resumable` holds. The step stands for the restart's
-Report #1 and for the resume's own admission after it, which reads the
-records, the listing and a Report again. Every other Report #1 with nobody
-holding refuses `refusedUnheld`, as before.
+`restartReport1` refuses a restart whose own attach entry ended (`refused`)
+ahead of every other branch. On a live entry it gives a Report with nobody
+holding the phase `reportedUnheld` where `resumeAdmitted` holds. The step
+stands for the restart's Report #1 and for the resume's own admission after
+it, which reads the records, the listing and a Report again. Every other
+Report #1 with nobody holding on a live entry refuses `refusedUnheld`, as
+before.
 
-| Term of `resumable` | Model | `Fresh::admitted` |
+| Term of `resumeAdmitted` | Model | `Fresh::admitted` |
 | --- | --- | --- |
-| The record names the restart's tenure at `E > 0`. | `rec` holds the generation, volume, owner and `E` that `restartRecords` read. | The shard record names this host owner of this active volume at `E > 0`. |
+| The record names the restart's host at `E > 0`. | `rec` holds the generation, volume and owner that `restartRecords` read, at an `E` above 0 and below `EMAX`. | The shard record, read again, names this host owner of this active volume at `E > 0`. |
 | The listing is exactly the owner's attachment. | `listed` of the volume is the host alone. | `poll::resumed` over the control plane's listing. |
 | The volume record holds the owner's attach alone. | `events` of the volume is the host alone. | The volume record's whole history is the host's one attach. |
 | Page 0 holds an earlier generation's fence. | `fb` holds no attempt of the record's generation. | The fence of page 0 names a generation below the record's. |
 
+The admission takes the `E` the record holds at the Report for its bump,
+as the code's admission reads the shard record again. A bump of an earlier
+attempt that commits between the restart's step 1 and its Report #1
+therefore moves the resume's bump with it.
+
 The model holds no coverage page. It reads `fb` as the stand-in for a fence
 of page 0, the stand-in `standbyRecord` reads. An attempt fences page 0
-after its FB, so the model's admission is the stricter one: where an attempt
-of the record's generation reached its FB and none fenced page 0, the code
-admits the resume and the model refuses it. Those are the states a first
-acquisition or a resume leaves when it ends between its fresh Report and its
-coverage fence and its reservation is then lost: a reset drops the
-registration, or a later restart's self preempt unregisters its caller, which
-is the `Unheld` refusal of Report #2 that the code's resume also runs
-after. The checks below show nothing for a resume there.
+after its FB, so on this term the model's admission is the stricter one:
+where an attempt of the record's generation reached its FB and none fenced
+page 0, the code admits the resume and the model refuses it. Those are the
+states a first acquisition or a resume leaves when it ends between its fresh
+Report and its coverage fence and its reservation is then lost: a reset
+drops the registration, or a later restart's self preempt unregisters its
+caller, which is the `Unheld` refusal of Report #2 that the code's resume
+also runs after. The checks below show nothing for a resume there. The
+strictness holds for this term alone: the code's admission reads further
+terms that the model holds no state for, which the limits below list.
 
 The steps after the admission:
 
-- `restartBump` bumps `E` on the step-1 read, as on the own path and on the
-  arm, and the session is that bump's alone.
+- `restartBump` bumps the `E` the admission read, and the session is that
+  bump's alone.
 - `restartRegister` registers the own key where the admission's Report listed
   it unregistered, the condition the lineage arm uses, and issues no command
   where the Report listed it.
 - `resumeReport` is `freshReport`'s form at `E > 0`: the type-2 Acquire, the
   fresh Report as FB, and the volume record's reread before the activation
-  write, as one step. The Acquire refuses while another key holds. The reread
-  refuses where the restart's own attach entry ended, after the Acquire left
-  the own pair holding. Each refusal ends the attempt with no FB and no
-  medium write.
+  write, as one step. The Acquire takes effect only from a registered key
+  and refuses while another key holds. The reread refuses where the
+  restart's own attach entry ended, after the Acquire left the own pair
+  holding. Each refusal ends the attempt with no medium write. The model
+  records `fb` once the reread passes. In the code the fresh Report is
+  already the fencing boundary, so a reread that refuses there is a refusal
+  after FB and before every medium write.
 - `freshWrite` is the first medium write.
 
 The Register and the Acquire are the resume's only fencing commands: it
-sends no Preempt-and-Abort. `restartDeviceFail` fails the Register from
-`bumped` and the Acquire from `registered`. After a failed Acquire the
-reservation stays unheld and the next restart's admission lists the own key.
-The code requests the flip of
-the bumped tenure after a failed Register or Acquire. That request is
-outside the model, as a first acquisition's refusals after its bump are.
+sends no Preempt-and-Abort. `resumeFail` ends either of them with a failing
+status and no effect, and the attempt refuses (`refused`) with its bump
+consumed. The code requests the flip of the bumped tenure there, so the
+step stands apart from DEVICE-FAILURE-HOLD: a restart on the resume takes no
+step of `restartDeviceFail` behind its Report #1, and
+`DeviceFailureRetainsVolume` reads none of its failures. The flip request
+itself is outside the model, as a first acquisition's refusals after its
+bump are. After a failed Acquire the model's reservation stays unheld and
+the next restart's admission lists the own key. An Acquire that ends with no
+completion and lands after the refusal is a Rust test boundary
+(`a_late_acquire_of_the_ended_process_leaves_the_own_pair_the_one_holder_wherever_it_lands`).
 
 | Property | How it holds at the resume | Check |
 | --- | --- | --- |
-| `NoEpochReuse`, `OwnBumpBeforeFB`, `BumpAtOwnGeneration` | The resume activates through its own acknowledged bump, conditioned on the record its step 1 read. | The restart searches, and the takeover searches of the first two. |
+| `NoEpochReuse`, `OwnBumpBeforeFB`, `BumpAtOwnGeneration` | The resume activates through its own acknowledged bump, conditioned on the record its admission read. | The restart searches, and the takeover searches of the first two. |
 | `RecordsBeforeDevice` | Every command of the resume follows the record read of `restartRecords`. | The restart and takeover searches. |
 | `NoWriteBeforeFB` | `freshWrite` admits a restart on the resume only after its FB. | The restart search. |
-| `FreshIsEmpty` | The admission records a fresh check of the volume, and the FB of a restart on the resume requires one that found the volume unwritten. | `tenure-restart-FreshIsEmpty`; `resumeRefusesBehindSecondAttach-ignores-listing` breaks it. |
+| `FreshIsEmpty` | The admission records a fresh check of the volume, and the property requires every recorded check to have found the volume unwritten. | `resumeRefusesBehindSecondAttach` and `resumeRefusesBehindUnrecordedAttach` hold it; their controls `-ignores-attachments` and `-ignores-listing` break it. |
 | `NoPredecessorEffectAfterFB` | Every write of an ended incarnation comes from `midTenure`, which follows that incarnation's FB, and that FB keeps the resume off its generation. The restart and takeover schedules start no attempt at a second generation. | `tenure-NoPredecessorEffectAfterFB`; `resume-ignores-page-fence` breaks it. |
 | `EndedGrantsNothing` | The reread refuses a restart whose own entry ended, so `rc.grants` holds no FB of an ended attach. | `resumeRereadRefusesBehindFence`; its `-skips-reread` control breaks it. |
+
+No schedule steps a foreign attachment beside a restart: `foreignAttach` and
+`foreignWrite` belong to `step`, whose attempts never restart. `FreshIsEmpty`
+at the resume's check therefore rests on the two directed runs and their
+controls, and no search covers it.
 
 `NoPredecessorEffectAfterFB` is the property that rests on the admission.
 The own path of a restart aborts the outstanding write of a reset by its self
 Preempt-and-Abort, and the resume sends none. With the page-0 term disabled,
-the restart search finds the trace in 16 states: a first acquisition reaches
+the restart search finds a trace of 16 states, whose last step is turn 15 of
+`BOUND = 15`, after 6,242,533 distinct states: a first acquisition reaches
 FB, a reset ends it with one write card-held and one outstanding and drops
 its registration, the restart's ready wait drains the card-held write, the
 resume reaches FB, and the outstanding write lands. The code closes that
@@ -1661,9 +1692,9 @@ that reached its FB and ended before its coverage fence can leave its
 activation write outstanding. Where its reservation is gone, the code admits
 the resume and that write can land after the resume's FB. The model refuses
 that resume, so this case rests on ACTIVATION-INERT in `failover/fresh.rs`
-alone: the activation unit carries no authority, a late write that lands
-before the resume's read-back refuses the resume with no flip, and the
-restart sequence reads no activation unit.
+alone: the activation unit carries no authority, a resume whose read-back
+returns the ended process's bytes refuses with no flip, and the restart
+sequence reads no activation unit.
 
 The model's ended first acquisition is an attempt whose bump's reply was
 lost. It issues no later command, and the model holds no coverage page, no
@@ -1674,48 +1705,79 @@ process therefore rest on the code alone, on the cases the obligation record
 | Late write of the ended process | What the Rust cases hold | Model |
 | --- | --- | --- |
 | Acquire | It leaves the own pair the one holder wherever it lands, and the device refuses it for an unregistered pair. | No step. |
-| Activation write | Where it lands before the resume's read-back, the resume refuses with no flip and the restart opens. | No step. The paragraph above names what stays open. |
-| Confirm | It meets the exact version of the shard record, which the resume's bump moved. | The model conditions on fields and holds no version. |
-| Page fence | The resume's session fences over it, or it meets the page's exact version. | The model holds no coverage page. |
+| Activation write | Where the resume's read-back returns it, the resume refuses with no flip and the restart opens. `Fresh::activate` writes its own record ahead of the read-back, so one that lands before that write is overwritten; no Rust case plants that order. | No step. The paragraph above names what stays open. |
+| Confirm | Where the resume's bump commits first, the Confirm fails on the exact version of the shard record. Where the Confirm commits between the admission's read and the bump, the bump fails on that version with no flip, and the next resume activates. | The model conditions on fields and holds no version. |
+| Page fence | Where it commits ahead of the resume's own fence, the resume's session fences over it. Behind that fence it fails on the page's exact version. | The model holds no coverage page. |
 
-The restart schedule and the takeover schedule step the resume's actions.
+A page-0 fence of the ended process can commit after the resume's admission
+and before the resume fences page 0. Page 0 then reads fenced at the
+generation, so the code can record and enroll a standby while the resume
+runs. The Rust case above shows the resume fencing over that write; no case
+runs a standby's admission in the interval, and the model, whose `fb` moves
+only at an attempt's own FB, holds no such state. The resume's exact-version
+bump, its reread behind the fresh Report and its Confirm decide what follows
+there, in the code alone.
+
+The restart schedule and the takeover schedule step the resume through
+`resumeReport` and `resumeFail`, and the restart schedule alone steps its
+first medium write, `freshWrite`.
 From `init`, `events` holds the owner's attach alone while `RC0` holds the
 standbys' entries, so under the takeover schedule the admission passes
 beside a named standby. That state is an abstract witness, as the takeover
 before the owner's fresh Report is: Rust records a standby's entry only after
-page 0 holds the generation's fence (OWNER-FENCED-BEFORE-STANDBY). The
+page 0 holds the generation's fence (OWNER-FENCED-BEFORE-STANDBY), apart from
+the interval the paragraph above names. The
 takeover schedule's fence can end the owner's entry between the resume's
 admission and its Acquire, which is the state the reread decides
-(`resumeRereadRefusesBehindFence`). The reclaim and handoff schedules start
+(`resumeRereadRefusesBehindFence`). Under that schedule the owner's restart
+after a timed-out fresh bump takes the resume. The trace of
+`tenure-reach-witnessRerunAfterUnheldRefusal` reaches a `refusedUnheld`
+through a successor's restart, at turn 12 of `BOUND = 14`, and the rerun at
+turn 13. That witness and
+`tenure-mutant-restart-retires-unheld-observation` still end in their
+violations. The reclaim and handoff schedules start
 from `reclaimInit`, whose FB at generation 1 and whose three attach events
 refuse every resume, so their searches and runs keep their state counts.
 
 [The resume's tables](../crates/kestrike-tools/src/quint_check/tenure/resume.rs)
-declare thirteen cases, which the family lists after `tenure-replay`:
+declare eighteen cases, which the family lists after `tenure-replay`:
 
 | Case | Outcome |
 | --- | --- |
-| `tenure-restart-FreshIsEmpty` | `FreshIsEmpty` holds under the restart schedule. |
-| `tenure-reach-witnessResumeFb` | A restart on the resume reaches FB after a first acquisition whose bump committed and whose process ended before its Acquire. Its shortest trace holds 12 states. |
-| `tenure-reach-witnessResumeWrite` | That restart writes the medium. Its shortest trace holds 13 states. |
-| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation reached FB, with every other term passing. Its shortest trace holds 10 states. |
+| `tenure-reach-witnessResumeFb` | A restart on the resume reaches FB after a first acquisition whose bump committed and whose process ended before its Acquire. |
+| `tenure-reach-witnessResumeWrite` | That restart writes the medium. |
+| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation reached FB, with every other term passing. |
 | `tenure-mutant-resume-ignores-page-fence` | The admission with its page-0 term disabled breaks `NoPredecessorEffectAfterFB`. |
 | `tenure-run-resumeReachesFb` | The resume registers, acquires, reaches FB at `E = 2` and writes. |
-| `tenure-run-resumeRerunIssuesNoRegister` | The Acquire fails after the Register, and the next restart's resume finds its key listed, sends no Register and reaches FB at `E = 3`. |
+| `tenure-run-resumeRerunIssuesNoRegister` | The Acquire fails after the Register (`resumeFail`), and the next restart's resume finds its key listed and reaches FB at `E = 3`. |
+| `tenure-run-resumeRerunRegisterIssuesNothing` | The same rerun through its Register step: `fencing` holds the first resume alone, so the rerun sent no Register. |
 | `tenure-run-resumeRereadRefusesBehindFence` | The fence ends the owner's entry after the Register. The Acquire leaves the own pair holding, the reread refuses, and the run holds `EndedGrantsNothing` beside `safety`. |
 | `tenure-run-resumeRefusesBehindSecondAttach` | A stale foreign attachment attaches and writes the volume before the restart. The Report #1 refuses on a volume record that holds a second attach event (`witnessResumeRefusedAttached`). |
+| `tenure-run-resumeRefusesBehindUnrecordedAttach` | An unrecorded foreign attachment attaches and writes the volume before the restart. The volume record holds the owner's event alone, and the Report #1 refuses on the listing. |
+| `tenure-run-resumeAdmitsBehindEarlierGeneration` | Generation 1 reaches FB, a reset ends it and both of its writes land, the flip commits generation 2 on `h2`, and the first acquisition of `h2` loses its bump's reply. The restart of `h2` takes the resume beside the FB of generation 1. |
 | `tenure-run-resumeAcquireRefusesBehindHolder` | The unrecorded attachment takes the unheld reservation after the resume's Register, and the Acquire refuses (`witnessResumeRefusedHolder`). |
 | `tenure-run-resumeRereadRefusesBehindFence-skips-reread` | The resume with its reread disabled reaches FB on the ended entry and breaks `EndedGrantsNothing`. |
-| `tenure-run-resumeRefusesBehindSecondAttach-ignores-listing` | The admission with its listing and attach-event term disabled passes beside the foreign write and breaks `FreshIsEmpty`. |
+| `tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments` | The admission with its listing and attach-event terms disabled passes beside the foreign write and breaks `FreshIsEmpty`. |
+| `tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing` | The admission that reads the attach events alone passes beside the unrecorded attachment's write and breaks `FreshIsEmpty`. |
+| `tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation` | An admission that requires an empty `fb` refuses behind the earlier generation's FB and misses the run's end. |
+| `tenure-run-resumeRerunRegisterIssuesNothing-registers` | A Register step that always issues puts the rerun into `fencing` and misses the run's end. |
 | `tenure-run-resumeAcquireRefusesBehindHolder-acquires` | An Acquire that takes a held reservation misses the run's end. |
+
+The obligation record `tenure-resume-unfenced-model` cites the eighteen.
 
 What these checks reach, and what stays with the code:
 
 - The attach-event term decides no state alone. `standbyRecord` writes a
-  standby's event only after an FB of the generation, and a stale foreign
-  attachment is listed, so each reached state with a second attach event
-  also fails the page-0 term or the listing term.
-  `witnessResumeRefusedAttached` is reached with the stale attachment listed.
+  standby's event only after an FB of the generation, and a foreign
+  attachment the volume record holds an event of stays listed, so each
+  reached state with a second attach event also fails the page-0 term or the
+  listing term, and no case rejects an admission that drops the attach-event
+  term alone. `witnessResumeRefusedAttached` is reached with the stale
+  attachment listed.
+- The restart and takeover schedules start no attempt at a second
+  generation, so their searches admit a resume only with `fb` empty. The
+  generation comparison of the page-0 term is held on its admitting side by
+  the one run `resumeAdmitsBehindEarlierGeneration` and its control.
 - The schedulers reach no holder between a resume's admission and its
   Acquire: the fresh Report and `resumeReport` acquire under the owner's own
   key, and a preempt moves a reservation that is held. `foreignAcquire`, an
@@ -1723,19 +1785,27 @@ What these checks reach, and what stays with the code:
   every scheduler, and the one run above names it.
 - The model reads whether the admission's Report listed the own key. The
   code's admission also refuses on a registrant other than the own pair, a
-  shard record that names a checkpoint or a suffix, a volume record of
-  another origin and a host-local record with a refusal marker. Those terms
-  are Rust test boundaries.
+  shard record of another reach, with a checkpoint or a suffix, with
+  exhausted counters or with a page cap below the empty page, a volume record
+  that names another shard, is unprovisioned or holds a lineage, a host-local
+  record with a refusal marker or an unenrolled pair, and a page 0 that
+  fails to read, to decode or to pass the fence's form check. The reread
+  behind the fresh Report also refuses on a volume record that names another
+  shard, reads retired or modified, or enrolls another pair. Those terms are
+  Rust test boundaries; the obligation record
+  `fresh-acquisition-resume-unfenced` states them in full.
 - `resumeReport` joins the Acquire, the fresh Report and the reread. A fresh
   Report that fails after the Acquire, and a flip that commits between the
   resume's bump and its Acquire, which the code's Confirm refuses as
   superseded, are Rust test boundaries.
 - The replay against the fencer holds no trace of the resume.
 
-With the resume, the restart schedule's seven passing searches report
-6,327,485 distinct states where six reported 6,322,245, and the takeover
-schedule's twelve report 8,397,493 where they reported 8,381,889. Every
-other pinned count of the family stands.
+With the resume, the restart schedule's six searches report 6,327,461
+distinct states where they reported 6,322,245, and the takeover schedule's
+twelve report 8,397,440 where they reported 8,381,889. Every other pinned
+count of the family stands. One run of the family's 499 TLC cases over this
+model gave each of them its registered outcome and each of the 167 pinned
+counts; the Quint lane's paragraph of `docs/agents/ci.md` states that run.
 
 ### Reclaim schedule
 
@@ -2645,10 +2715,14 @@ leaves out:
   link shows the order of the fencer's own calls and its release alone;
 - the branches of Report #1 no committed trace reaches: nobody holding, an
   unrecorded holder and a recorded pair of the host's own earlier attach;
-- the resume of a first acquisition: `resumeReport` and `foreignAcquire` are
-  outside the generator's actions, so no trace drives `Fresh::resume`, and
-  the cases of the obligation record `fresh-acquisition-resume-unfenced`
-  hold the code's side;
+- the resume of a first acquisition: `resumeReport`, `resumeFail` and
+  `foreignAcquire` are outside the generator's actions, so no trace drives
+  `Fresh::resume`. The resume's admission, bump, Register and first write are
+  branches of actions a recipe may name (`restartReport1`, `restartBump`,
+  `restartRegister` and `freshWrite`); the replay answers those actions with
+  `Restart::run` and `Fresh::run` and maps no stand to `reportedUnheld`, so
+  no recipe of the resume replays. The cases of the obligation record
+  `fresh-acquisition-resume-unfenced` hold the code's side;
 - a command that never completes: a failed call completes with a status, so
   the fencer's release with a command outstanding is reached only by the
   control that plants one;

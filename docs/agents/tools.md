@@ -721,7 +721,7 @@ traces were laid this way under the 500 tenure rows of
 `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
-recording is `quint_check/tenure/writer_recorded.json`. The thirteen cases of the resume stand in
+recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
 `added_cases.json` and take no row of these recordings;
 `crates/kestrike-tools/src/quint_check/tenure/resume_tests.rs` holds each of them to its argv and to
 the SHA-256 of its `case.qnt`.
