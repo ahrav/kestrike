@@ -1041,27 +1041,37 @@ fn an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end() {
 
 #[test]
 fn a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_attach_entry() {
+    use super::super::super::ParkShard;
     use crate::failover::standbys::Census;
     use crate::failover::zone_loop::plan::Step;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::{AsReconciler, MemLog};
     let (mut cell, lost, _) = barrier_due();
     let third = free_host(&cell, &[]);
     assert_eq!(turn(&mut cell).detaches.len(), 2);
-    let store = cell.store().clone();
-    let version = || {
-        let read = reconciler_client(&store).read::<Receipt>(Key::Replacement(shard(1)));
-        read.unwrap().version()
-    };
     cell.fixture.world.volume(lost.active, in_use());
-    let detached = version();
-    turn(&mut cell);
-    assert_eq!(version(), detached, "the loop's survey read this version");
     let mut census = reconciler_client(cell.store());
     let zone = super::super::super::super::super::observe::ZONE;
     let read = census.read::<Census>(Key::Standbys(zone)).unwrap();
     let moved = crate::failover::standbys::tests::rehosted(read.value(), shard(1), third);
     census.replace(&read, moved.unwrap()).unwrap();
-    rejects(cell.store().clone())();
-    assert_eq!(version(), detached, "the rejection leaves the receipt");
+    let store = cell.store().clone();
+    let record = cell.shard(1);
+    let request = Retirement::new(
+        record.spare.unwrap().0,
+        Role::Spare,
+        Target::of(&record),
+        Trigger::VolumeState,
+    );
+    let client = Client::open(AsReconciler(ParkShard(store.clone())), MemLog::default());
+    let rejected = Reconciler::new(client.unwrap()).retire_spare(shard(1), &request.unwrap());
+    let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+    assert_eq!(rejected.map(drop), unknown, "the removal is parked");
+    cell.survey();
+    let left = receipt(&cell, 1);
+    assert!(matches!(store.release()[..], [Written::Committed(_)]));
+    assert_eq!((cell.shard(1).spare, receipt(&cell, 1)), (None, left));
+    cell.now_us += TICK_US;
     for pending in [true, false] {
         let survey = cell.survey();
         let due = survey.plan().steps.iter().any(|step| {
