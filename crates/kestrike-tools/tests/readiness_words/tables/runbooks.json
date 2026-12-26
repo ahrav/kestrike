@@ -31,7 +31,7 @@
   {"case": "a_committed_unserved_procedure_reads_each_stop_of_the_clock_and_proves_service_by_the_directory_it_counted_under",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"step": "4", "field": "Expected invariant"}],
-   "in": ["both carry the `started_us` and the `directory_version` of the document that showed the count"]},
+   "in": ["both are of the run of the document that showed the count and carry its `directory_version`.", "An equal `started_us` shows no run, since each run counts it from its own start."]},
   {"case": "a_committed_unserved_procedure_reads_each_stop_of_the_clock_and_proves_service_by_the_directory_it_counted_under",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"step": "4", "field": "Deviation"}],

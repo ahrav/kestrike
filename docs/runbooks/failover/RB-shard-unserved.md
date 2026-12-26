@@ -178,7 +178,7 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Action:** read the row in two documents of `status.json` whose `tick` differs.
 - **Expected invariant:** both are of the run of the document that showed the count and carry its `directory_version`.
   They are of one run where `observed_at_us - observed_us` stands within 1 s of that document's and `tick` is higher.
-  An equal `started_us` shows no run, since each run counts it from its own start. In both,
+  An equal `started_us` shows no run, since each run counts it from its own start.
   `unserved_us` reads null in both, and `part.events.alarms.unserved` stands still between them where no other shard is
   past the bound. While
   `unserved_us` is a number that stands still, fewer than 30 surveys have read the shard served: read on until it reads
