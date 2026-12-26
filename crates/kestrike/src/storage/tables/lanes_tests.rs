@@ -371,3 +371,57 @@ fn a_misaligned_lane_length_refuses_the_split() {
     let capture = live.capture_lock().unwrap();
     let _ = tables.lanes(live, &capture, 72, &[0, 0]).count();
 }
+
+/// A lane's install into the zone the expiry cursor rests in, behind the cursor, is the sweep's candidate within one
+/// pass once the sample reaches its deadline. The cursor rests at the eighth slot of the third zone, which holds no
+/// resident, and a lane installs a binding of deadline 300 at that zone's third slot. The fold lowers the running
+/// least of the cursor's zone with the lanes' earliest deadline, so the visit that leaves the zone stores a bound of
+/// 300, and the pass behind the wrap walks the zone to the installed slot.
+///
+/// `omit` puts the running least back to what it was before the fold. The visit that leaves the zone then stores the
+/// bound of a zone with no resident, the pass behind the wrap skips the zone, and the sweep names no candidate.
+fn install_behind_the_resting_cursor(omit: bool) {
+    use super::super::super::expire::{ExpiryReport, ZONE_SLOTS, sweep};
+    const DEADLINE: u32 = 300;
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let (slot, cursor) = (2 * ZONE_SLOTS + 2, 2 * ZONE_SLOTS + 7);
+    tables.rest_expiry_cursor(cursor);
+    let mut restored = bindings(&mut SplitMix64::new(0x2a5e), 1, SLOTS)[0];
+    restored.id = AllocationId::of_record_tag((slot as u64) << 32 | 1);
+    restored.locator = ExtentLocator::new(slot as u64, 1).unwrap().ending_at(4096);
+    restored.expires_at_s = DEADLINE;
+    let before = *tables.zone_earliest;
+    parallel(&mut tables, live, &[restored], 4, Plant::None);
+    assert_eq!(
+        tables.expiry_zones[2], DEADLINE,
+        "the lane lowered its zone's bound"
+    );
+    if omit {
+        *tables.zone_earliest = before;
+    }
+    let sample = u64::from(DEADLINE) * 1_000_000_000;
+    let (mut report, mut next) = (ExpiryReport::default(), None);
+    let chosen = sweep(&mut tables, live, sample, SLOTS, &mut report, &mut next);
+    assert_eq!(
+        chosen.map(|victim| victim.id.slot_index()),
+        Some(slot),
+        "the install behind the resting cursor was not the sweep's candidate within one pass"
+    );
+    access.release();
+}
+
+#[test]
+fn a_lane_s_install_behind_the_resting_expiry_cursor_is_swept_within_one_pass() {
+    install_behind_the_resting_cursor(false);
+}
+
+#[test]
+#[should_panic(
+    expected = "the install behind the resting cursor was not the sweep's candidate within one pass"
+)]
+fn negative_control_a_fold_that_leaves_the_cursor_zone_s_running_least_hides_the_install() {
+    install_behind_the_resting_cursor(true);
+}
