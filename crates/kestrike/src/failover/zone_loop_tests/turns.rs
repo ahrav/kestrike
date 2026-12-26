@@ -2427,8 +2427,7 @@ fn an_overdue_created_stage_whose_attach_the_clock_refuses_takes_the_next_tick_s
     assert!(spaced, "{turns:?}");
 }
 
-#[test]
-fn an_overdue_fence_whose_detach_the_clock_refuses_takes_the_next_tick_s_first_call() {
+fn overdue_fence_with_listed_instances() -> (Cell, VolumeId) {
     let (mut cell, before, _) = two_attaches_requesting();
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     lose_volume(&mut cell, &before);
@@ -2459,6 +2458,12 @@ fn an_overdue_fence_whose_detach_the_clock_refuses_takes_the_next_tick_s_first_c
         }
     }
     assert!(overdue, "a detach goes out under the fence's alarm");
+    (cell, lost)
+}
+
+#[test]
+fn an_overdue_fence_whose_detach_the_clock_refuses_takes_the_next_tick_s_first_call() {
+    let (mut cell, lost) = overdue_fence_with_listed_instances();
     let config = cell.bounds.config();
     let settle_ticks = config.detach_settle_us / config.tick_us;
     for _ in 1..settle_ticks {
@@ -2472,6 +2477,40 @@ fn an_overdue_fence_whose_detach_the_clock_refuses_takes_the_next_tick_s_first_c
     let (_, outcomes) = cell.tick();
     let sent = (replaced(&outcomes, 3).0, detaches(&cell, lost) - earlier);
     assert_eq!(sent, (Some(FENCE), 1));
+}
+
+#[test]
+fn a_fence_with_two_due_instances_sends_one_detach_on_its_early_turn_and_leaves_an_attach_its_call()
+{
+    let (mut cell, lost) = overdue_fence_with_listed_instances();
+    let config = cell.bounds.config().clone();
+    let settle_ticks = config.detach_settle_us / config.tick_us;
+    assert_eq!(cell.listed(3).len(), 2, "two instances stay listed");
+    cell.stall_us = Some(config.tick_us);
+    let earlier = detaches(&cell, lost);
+    for _ in 0..2 * settle_ticks + 1 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replaced(&outcomes, 3).0, Some(FENCE), "{outcomes:?}");
+    }
+    assert_eq!(
+        detaches(&cell, lost),
+        earlier,
+        "the clock refuses every spend"
+    );
+    cell.stall_us = Some(0);
+    let from = cell.fixture.world.events().len();
+    let (_, outcomes) = cell.tick();
+    let calls: Vec<bool> = (cell.fixture.world.events()[from..].iter())
+        .filter_map(|event| match event {
+            Event::Detach(volume, _) => Some(*volume == lost),
+            Event::Attach(..) => Some(false),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [true, false], "{outcomes:?}");
+    assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1, "{outcomes:?}");
+    cell.tick();
+    assert_eq!(detaches(&cell, lost) - earlier, 2);
 }
 
 fn two_replacements_requesting() -> (Cell, [VolumeId; 2]) {
