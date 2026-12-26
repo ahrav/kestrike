@@ -319,6 +319,25 @@ fn a_report_that_skips_a_read_under_ticks_that_ran_over_nominates_nothing_until_
     cell.clean();
 }
 
+#[test]
+fn a_report_that_skips_reads_at_short_ticks_behind_one_long_tick_nominates_nothing() {
+    let (mut cell, owner, standby) = planning(TICK);
+    let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+    spaced(&mut cell, LONG, nominate);
+    let behind = spaced(&mut cell, TICK, nominate);
+    let measured = (Some(LONG), true);
+    assert_eq!(reading(&behind, owner, standby), measured, "the long tick");
+    cell.silent.push(standby.get());
+    for _ in 0..2 {
+        spaced(&mut cell, TICK, nominate);
+    }
+    cell.silent.clear();
+    let late = spaced(&mut cell, TICK, nominate);
+    let unread = (Some(3 * TICK), false);
+    assert_eq!(reading(&late, owner, standby), unread, "the late advance");
+    cell.clean();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
     Repeated,
@@ -691,5 +710,28 @@ fn the_bound_follows_the_configured_tick_and_report_period() {
         let row = format!("a tick period of {tick_us}, ticks of {}", last + 1);
         assert_eq!(steps(&seen), [None; 4], "{row}");
         assert_eq!((seen.measured, seen.live), (90, 90), "{row}");
+    }
+}
+
+#[test]
+fn the_gap_s_excess_counts_above_one_report_period_and_one_tick_where_the_two_differ() {
+    for report_period_us in [30 * S, 50 * S] {
+        let (mut cell, owner) = cell_at(TICK, report_period_us);
+        let standby = cell.shard(1).standby.unwrap();
+        let silent_us = cell.bounds.silent_us();
+        assert_eq!(silent_us, 6 * report_period_us);
+        cell.ends = false;
+        let last = report_period_us + TICK + silent_us - FRESH_US.unwrap();
+        for (spacing_us, ends) in [(last, true), (last + 1, false)] {
+            for _ in 0..3 {
+                spaced(&mut cell, spacing_us, Cell::tick);
+            }
+            let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+            let survey = spaced(&mut cell, spacing_us, nominate);
+            let row = format!("a report period of {report_period_us}, ticks of {spacing_us}");
+            let expected = (Some(spacing_us), ends);
+            assert_eq!(reading(&survey, owner, standby), expected, "{row}");
+        }
+        cell.clean();
     }
 }
