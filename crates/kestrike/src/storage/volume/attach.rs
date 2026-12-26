@@ -1034,6 +1034,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit: window.input as u32,
             });
         }
+        debug_assert!(
+            plan.shared() <= recovery.input_bytes.saturating_add(recovery.output_bytes),
+            "the plan's shared bytes pass the recovery limits' bytes"
+        );
         Ok(plan)
     }
 

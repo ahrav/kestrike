@@ -338,7 +338,7 @@ impl Planned {
         self.read_len
     }
 
-    /// The live jobs a warm read needs: every window it holds and one job per destination.
+    /// A warm read needs one live job per held window, up to [`WINDOWS`], and one job per destination.
     pub(super) fn jobs(&self) -> usize {
         WINDOWS + self.destinations
     }
