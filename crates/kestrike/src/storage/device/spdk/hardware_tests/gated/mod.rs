@@ -6,6 +6,8 @@ macro_rules! unit_test {
 
 mod authority;
 mod authority_tests;
+pub(super) mod boundary;
+mod boundary_tests;
 mod check;
 mod check_tests;
 pub(super) mod commands;
