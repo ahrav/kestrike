@@ -442,16 +442,9 @@ fn main() {
     // must match the SHA-256 digest in its row.
     let rows = lane_rows(measured.as_deref()).unwrap_or_else(|reason| fail(&reason));
     if let Some(rows) = rows.filter(|_| withheld) {
-        for (copy, name) in &copies {
-            let archive = fs::read(copy).unwrap_or_else(|error| {
-                fail(&format!(
-                    "reading the copy of {}: {error}",
-                    libdir.join(name).display()
-                ))
-            });
-            let digest = sha256::hex(&archive);
-            select::measured(&rows, &libdir, name, &digest).unwrap_or_else(|reason| fail(&reason));
-        }
+        let digest = |copy: &Path| fs::read(copy).map(|archive| sha256::hex(&archive));
+        select::each_measured(&rows, &libdir, &copies, digest)
+            .unwrap_or_else(|reason| fail(&reason));
     }
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {

@@ -311,12 +311,7 @@ fn a_root_whose_range_runs_backwards_is_invalid() {
     let crc = Crc32c::detect();
     let mut bytes = block(FORMAT, &golden(10..10), Slot::A);
     bytes[88..96].copy_from_slice(&9u64.to_le_bytes());
-    let mut running = crc.start();
-    running.update(&bytes[..64]);
-    running.update(&[0; 4]);
-    running.update(&bytes[68..]);
-    let sum = running.finish();
-    bytes[64..68].copy_from_slice(&sum.to_le_bytes());
+    reseal(&mut bytes);
     assert_eq!(
         decode(crc, LAYOUT, &bytes, Slot::A),
         Err(Undecodable::Invalid)
@@ -808,9 +803,7 @@ fn a_sealed_root_reads_whole_and_a_root_of_another_version_reads_foreign() {
 
     let mut other_role = PREVIOUS[0].to_vec();
     other_role[10] = 2;
-    other_role[64..68].fill(0);
-    let crc = Crc32c::detect().checksum(&other_role);
-    other_role[64..68].copy_from_slice(&crc.to_le_bytes());
+    reseal(&mut other_role);
     let mut area = root_area(&[(0, &other_role), (4096, PREVIOUS[1])]);
     let read = slots(&area);
     assert_eq!(read.a, Err(Undecodable::Unsupported { version: 0x8003 }));

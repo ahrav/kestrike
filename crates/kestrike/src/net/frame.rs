@@ -1,13 +1,17 @@
 //! The canonical frame: a 192-byte big-endian header, the body at offset 192, and the checks that accept exactly the canonical encodings.
 //!
-//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 3; kind `u8` at 10; flags `u8` at 11, holding 0; header length `u16` at 12, holding 192, and a zero `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and a zero `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
+//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 4; kind `u8` at 10; flags `u8` at 11, holding 0; header length `u16` at 12, holding 192, and a zero `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and a zero `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
 //!
 //! Invariants owned by this module:
 //!
 //! - [`parse`] reads only the received bytes, at fixed offsets, with no alignment or layout assumption, and allocates nothing. It checks, in order: the receive's truncation flag and the 192-byte minimum; magic and header length; version, kind, flags and reserved fields; the datagram body length against the bytes received; every field constraint of the kind, with arithmetic widened to `u64` so no sum or product overflows; then the header crc over `[0, 176)` with its own field read as zero. It returns the first failure. A header that passes every check also passes on a branch-light path that tests the same constraints in one combined pass, and that path accepts only headers the ordered checks accept.
 //! - A parsed [`Frame`] leaves the body crc to [`Frame::check_body`], and callers check it only after the frame's tag verifies under [`KeyRing::authenticate`](super::KeyRing::authenticate), so they trust no unauthenticated body byte.
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
-//! - The MAC input is a 16-byte domain block (the owner endpoint identifier, the direction, eleven zero bytes), the canonical header bytes `[0, 176)`, then the covered body: the whole declared body of every kind except DATA, and for DATA the 16-byte digest of its body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). Parsing bounds every length before the tag, so the MAC reads only bytes the header declares.
+//! - For DATA's or PUT DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
+//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
+//! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
+//! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
+//! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
 //! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
@@ -27,7 +31,7 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 pub const MAGIC: [u8; 8] = *b"IMGNET01";
 
 /// The wire version every frame carries.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 /// Header bytes the header crc and the MAC cover: everything before the tag.
 pub const AUTHENTICATED_LEN: usize = 176;
@@ -66,14 +70,14 @@ const BODY_AT: usize = 92;
 pub(crate) const INDEX_AT: usize = 96;
 const COUNT_AT: usize = 100;
 const OFFSET_AT: usize = 104;
-const DATAGRAM_AT: usize = 112;
+pub(super) const DATAGRAM_AT: usize = 112;
 const GRANT_AT: usize = 116;
 const STATUS_AT: usize = 120;
 const STATUS_RESERVED_AT: usize = 122;
 const REMAINING_AT: usize = 124;
 pub(super) const KEY_AT: usize = 128;
 const HEADER_CRC_AT: usize = 160;
-const BODY_CRC_AT: usize = 164;
+pub(super) const BODY_CRC_AT: usize = 164;
 const EPOCH_AT: usize = 168;
 const TAG_AT: usize = 176;
 
@@ -345,6 +349,17 @@ pub enum Direction {
     OwnerToClient = 2,
 }
 
+#[inline(always)]
+pub(super) fn digest_direction(kind: u8) -> Option<Direction> {
+    const DATA: u8 = Kind::Data as u8;
+    const PUT_DATA: u8 = Kind::PutData as u8;
+    match kind {
+        DATA => Some(Direction::OwnerToClient),
+        PUT_DATA => Some(Direction::ClientToOwner),
+        _ => None,
+    }
+}
+
 /// Every variable header field; [`encode`] writes the fixed fields and computes both crcs, and [`parse`] checks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -447,6 +462,25 @@ pub enum FrameError {
         computed: u32,
     },
 }
+
+/// `found` records the received frame's wire version; `spoken` records [`VERSION`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherVersion {
+    pub found: u16,
+    pub spoken: u16,
+}
+
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "received a frame of wire version {}; this endpoint speaks wire version {}",
+            self.found, self.spoken
+        )
+    }
+}
+
+impl std::error::Error for OtherVersion {}
 
 /// A datagram whose header passed every check through the header crc, and its body, whose crc is still unchecked.
 ///
@@ -1186,9 +1220,9 @@ impl<'b> Frame<'b> {
             .expect("a bootstrap kind's body holds its caps")
     }
 
-    /// The bytes the tag covers, for `endpoint` and `direction`: the domain block, the header's first 176 bytes and the whole body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
+    /// The MAC input for `endpoint` and `direction`, with the frame's whole body as the covered body. `None` for DATA, whose covered body is the universal hash of its body under its session's data key; [`KeyRing::authenticate`](super::KeyRing::authenticate) builds that input.
     pub fn mac_input(&self, endpoint: u32, direction: Direction) -> Option<MacInput<'b>> {
-        if self.kind == Kind::Data {
+        if digest_direction(self.kind as u8).is_some() {
             return None;
         }
         Some(MacInput {
@@ -1228,7 +1262,7 @@ impl<'b> Frame<'b> {
     }
 }
 
-/// The bytes a frame's tag covers, in order: the 16-byte domain block, the header's first 176 bytes and the covered body, the concatenation of `body`'s slices.
+/// The inputs to a frame's tag: the owner endpoint, the direction, the header's first 176 bytes and the covered body, which is the concatenation of `body`'s slices. [`suffix`](Self::suffix) selects the MAC input layout.
 #[derive(Debug, Clone, Copy)]
 pub struct MacInput<'b> {
     /// The owner endpoint identifier, the first four bytes of the domain block big-endian.
@@ -1239,19 +1273,53 @@ pub struct MacInput<'b> {
     pub body: [&'b [u8]; MAX_PAYLOAD_SLICES],
 }
 
-impl MacInput<'_> {
+impl<'b> MacInput<'b> {
     /// Bytes of the covered body.
     pub fn body_len(&self) -> usize {
         self.body[0].len() + self.body[1].len()
     }
 
-    /// The MAC domain block: the owner endpoint identifier big-endian, the direction byte, then eleven zero bytes.
+    /// The MAC domain block: the owner endpoint identifier big-endian, the direction byte, the peer session epoch from header bytes `[168, 176)`, then three zero bytes.
+    #[inline(always)]
     pub fn domain(&self) -> [u8; 16] {
         let mut block = [0; 16];
         block[..4].copy_from_slice(&self.endpoint.to_be_bytes());
         block[4] = self.direction as u8;
+        block[5..13].copy_from_slice(&self.header[EPOCH_AT..EPOCH_AT + 8]);
         block
     }
+
+    #[inline(always)]
+    pub(super) fn suffix(&self) -> Suffix {
+        let [first, second] = self.body;
+        if digest_direction(self.header[KIND_AT]).is_some() {
+            return match <&[u8; DATA_DIGEST_LEN]>::try_from(first) {
+                Ok(digest) if second.is_empty() => Suffix::Digest(*digest),
+                _ if self.body_len() == DATA_DIGEST_LEN => {
+                    let mut digest = [0; DATA_DIGEST_LEN];
+                    digest[..first.len()].copy_from_slice(first);
+                    digest[first.len()..].copy_from_slice(second);
+                    Suffix::Digest(digest)
+                }
+                _ => Suffix::Body,
+            };
+        }
+        if first.is_empty() && second.is_empty() {
+            Suffix::Header
+        } else {
+            Suffix::Body
+        }
+    }
+}
+
+/// The MAC input bytes after header bytes `[0, 112)`.
+#[derive(Clone, Copy)]
+pub(super) enum Suffix {
+    /// For a non-DATA kind byte, when both body slices are empty, the suffix contains header bytes `[112, 160)`, then the body CRC `[164, 168)`.
+    Header,
+    Digest([u8; DATA_DIGEST_LEN]),
+    /// For every other input, the suffix contains header bytes `[112, 176)`, then both body slices.
+    Body,
 }
 
 fn pair(first: [u8; 4], second: [u8; 4]) -> [u8; 8] {
@@ -1540,7 +1608,7 @@ fn encode_header(
     out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&crc.to_be_bytes());
 }
 
-/// The MAC input of an encoded header sent with `payload`, the slices [`encode`] took: the domain block, `encoded[..176]` and `payload`, the covered body.
+/// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
 ///
 /// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA, whose covered body is the universal hash of its body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.
 #[inline]
@@ -1550,7 +1618,7 @@ pub fn mac_input_for<'b>(
     endpoint: u32,
     direction: Direction,
 ) -> Option<MacInput<'b>> {
-    Kind::from_wire(encoded[KIND_AT]).filter(|&kind| kind != Kind::Data)?;
+    Kind::from_wire(encoded[KIND_AT]).filter(|&kind| digest_direction(kind as u8).is_none())?;
     let declared = usize::try_from(be32(encoded, DATAGRAM_AT)).ok()?;
     if be16(encoded, VERSION_AT) != VERSION || payload[0].len() + payload[1].len() != declared {
         return None;
@@ -1580,7 +1648,7 @@ pub(super) fn data_session(
     Some((nonce(OWNER_NONCE_AT), nonce(CLIENT_NONCE_AT)))
 }
 
-/// The MAC input of a DATA frame whose first 176 header bytes are `header`: the domain block, `header` and, as the covered body, `digest`, the 16-byte universal hash of the frame's body under its session's data key.
+/// The MAC input of a DATA frame whose first 176 header bytes are `header`, with `digest` as the covered body: the 16-byte universal hash of the frame's body under its session's data key.
 pub(super) fn data_mac_input<'b>(
     header: &'b [u8; AUTHENTICATED_LEN],
     digest: &'b [u8; DATA_DIGEST_LEN],

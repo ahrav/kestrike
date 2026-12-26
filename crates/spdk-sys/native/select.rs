@@ -523,6 +523,24 @@ pub fn measured(rows: &str, libdir: &Path, name: &str, digest: &str) -> Result<(
     }
 }
 
+/// `copies` pairs each staged path with its archive's installed file name. `digest` receives the
+/// staged path, and [`measured`] receives the staged file's digest under the archive's installed
+/// name.
+pub fn each_measured(
+    rows: &str,
+    libdir: &Path,
+    copies: &[(PathBuf, String)],
+    digest: impl Fn(&Path) -> io::Result<String>,
+) -> Result<(), String> {
+    for (copy, name) in copies {
+        let archive = libdir.join(name);
+        let digest = digest(copy)
+            .map_err(|error| std::format!("reading the copy of {}: {error}", archive.display()))?;
+        measured(rows, libdir, name, &digest)?;
+    }
+    Ok(())
+}
+
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of
