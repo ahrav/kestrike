@@ -1386,7 +1386,8 @@ fn a_refused_search_hashes_nothing_and_a_served_one_hashes_once() {
 /// upload and leaves nothing, and under one step less the join runs out.
 /// Tables of two and seven records at depth zero give 7 + 14 + 15 = 36 in
 /// either order, the largest table's figure and not the sum's, the first's
-/// or the last's, and a storage without an index gives none.
+/// or the last's; an index that keeps no fill table gives 14 + 15 = 29 at
+/// depth zero, and a storage without an index gives none.
 #[test]
 fn the_join_minimum_funds_exactly_one_search_that_joins() {
     use super::publish_tests::{PAGE, index_config, storage_config, storage_from};
@@ -1424,6 +1425,7 @@ fn the_join_minimum_funds_exactly_one_search_that_joins() {
     }
     assert_eq!(built(&[4, 4], &[2, 7], 0).join_minimum(), Some(36));
     assert_eq!(built(&[4, 4], &[7, 2], 0).join_minimum(), Some(36));
+    assert_eq!(built(&[8], &[0], 0).join_minimum(), Some(29));
     assert_eq!(super::owner_fixture::unindexed(8).join_minimum(), None);
 }
 

@@ -4280,16 +4280,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
                 peer_followers: 2,
             }),
         ),
-        (
-            260,
-            FollowConfig {
-                followers: 1,
-                peer_followers: 1,
-                ..OWNER.follow
-            },
-            ONE_REPLY_RING.serve,
-            refused,
-        ),
+        (260, joins(1, 1), ONE_REPLY_RING.serve, refused),
     ];
     for (lookup_work, follow, serve, refusal) in rows {
         let config = OwnerConfig {
