@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-stated-standby-on-a-marked-host-s-listed-instance",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance in the clause on the fenced end's proof of the standby by its statement. The fenced end takes the standby's stated instance as its proof ahead of every guard that it asks of the standby's row. Where a marked host's ended entry binds that instance and the listing still shows it, the owner's end committed and the owner's mark then refused Conflict on every call, since the mark writes nothing while a listing shows the instance of a marked host. The set's bar (reconcile::set_barred) now refuses every end of the fence while the listing shows, under a marked host's entry, the instance that a standby whose entry binds none states. The plan reads the same function. The clause ended \"since that entry takes no mark while the statement holds its detach and a fenced end commits nothing beside such an entry\". It ends \"since that entry takes no mark while the statement holds its detach and a fenced end commits nothing beside such an entry, and refusing Conflict with no write as well where the other host's entry stands marked and the listing still shows the stated instance, since the owner's mark writes nothing while a listing shows the instance of a marked host (reconcile::shows_marked) and the set's bar asks that of the instance the standby states\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the reading in \"where the other host's entry stands marked and the listing still shows the stated instance\". The listed case failover::reconcile_deposition_tests::a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlisted_one gains a third scene, another host's ended entry on the stated instance behind its detach mark: reconcile::standby_listed holds under the statement, and the end refuses Conflict with no write. Ahead of the change that scene read a committed end, one run on an aarch64 host. LIMITS: the case runs the reconciler's step over a store double; no case of the zone loop's world holds the plan's reading of the bar for this scene."
+  }
+}

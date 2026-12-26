@@ -2514,7 +2514,12 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
     let rows = [row(owner, own), row(c, named)];
     let listing = rows_of(&[own, stated]);
     let report = [row(c, stated)];
-    for (binder, commits_end) in [(c, true), (d_host(), false)] {
+    let scenes = [
+        (c, false, true),
+        (d_host(), false, false),
+        (d_host(), true, false),
+    ];
+    for (binder, marked, commits_end) in scenes {
         let (store, mut steps, read) = first_witness();
         rewrite_volume(&store, |volume| {
             let seq = volume.live(c).unwrap();
@@ -2529,6 +2534,9 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
                 entry.instance = None;
                 volume.push(EventKind::Ended, binder, ERA).unwrap();
                 volume.events.last_mut().unwrap().instance = Some(stated);
+                if marked {
+                    volume.push(EventKind::Detach, binder, ERA).unwrap();
+                }
             }
         });
         let written = commits(&store);
@@ -2537,17 +2545,17 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
             let own = Some(own);
             crate::failover::reconcile::standby_listed(&held, c, own, &rows, &listing, report)
         };
-        assert!(proves(&report) && !proves(&[]), "{binder:?}");
+        assert!(proves(&report) && !proves(&[]), "{binder:?} {marked}");
         let said = (&report[..], &report[..]);
         let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing, said);
         let expected = commits_end.then_some(()).ok_or(ReconcileError::Conflict);
-        assert_eq!(ended, expected, "{binder:?}");
+        assert_eq!(ended, expected, "{binder:?} {marked}");
         let after = written.map(|commits| commits + usize::from(commits_end));
-        assert_eq!(commits(&store), after, "{binder:?}");
+        assert_eq!(commits(&store), after, "{binder:?} {marked}");
         assert_eq!(
             volume_now(&store).live(owner).is_none(),
             commits_end,
-            "{binder:?}"
+            "{binder:?} {marked}"
         );
     }
 }
