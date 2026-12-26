@@ -828,11 +828,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
         let replacement = pending.map(|id| self.volume(id)).transpose()?;
         let page_zero = match exit_read(&self.bounds, &record, &active, receipt.as_ref()) {
-            true => {
-                let page = self.reconciler.read::<CoveragePage>(Key::Page(shard, 0));
-                let page = page.map_err(Source::Store)?;
-                Some(PageZero::read(page.value().fence, &record))
-            }
+            true => present(self.reconciler.read::<CoveragePage>(Key::Page(shard, 0)))?
+                .map(|page| PageZero::read(page.fence, &record)),
             false => None,
         };
         let tenure = (record.attempts.checked_mul(2))

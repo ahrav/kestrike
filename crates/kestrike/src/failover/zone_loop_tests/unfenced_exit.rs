@@ -465,3 +465,30 @@ fn a_fence_of_the_generation_ahead_of_the_seal_ends_the_exit_and_withdraws_the_s
     );
     assert_eq!(untouched, (made, 0, fenced));
 }
+
+#[test]
+fn an_exit_whose_owner_returns_unfenced_waits_and_pages_past_the_loss_stage_s_bound() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Created(Ok(())));
+    let from_us = cell.now_us;
+    until(&mut cell, Replaced::Named);
+    returns(&mut cell, named.owner.get());
+    let (fenced, bound_us) = (page_fence(&cell, 1), cell.bounds.fence_us());
+    let mut paged = None;
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    let record = cell.shard(1);
+    assert_eq!(record.generation, named.generation);
+    assert!(record.spare.is_some());
+    assert_eq!((detaches(&cell, &named), page_fence(&cell, 1)), (0, fenced));
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
+}

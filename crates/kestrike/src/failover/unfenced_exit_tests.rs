@@ -30,6 +30,7 @@ use super::restart::{self, Failed};
 use super::retire::Target;
 use super::sim::{Plane, layout};
 use crate::failover::evidence::Pair;
+use crate::net::ownership::ShardGeneration;
 use crate::storage::activation::{Activation, RECORD_LEN};
 use crate::storage::page_coverage::{
     Entry, FenceRefused, Interval, Progress, Withdraw, decode_entries, encode_entries,
@@ -37,7 +38,6 @@ use crate::storage::page_coverage::{
 use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Read, Refusal, Store, StoreError};
 use crate::storage::store_tests::{client, shard};
-use crate::net::ownership::ShardGeneration;
 use crate::storage::{CacheVersion, Crc32c, Fenced, Session, session_at};
 
 const GENERATION: u64 = 3;
@@ -836,7 +836,10 @@ fn the_seal_refuses_a_replacement_whose_receipt_states_a_volume_loss() {
     client(&store).replace(&made, lost).unwrap();
     let before = versions(&store);
     assert_eq!(seal(&store), Err(ReconcileError::Conflict));
-    assert_eq!((versions(&store), page_now(&store).fence), (before, EARLIER));
+    assert_eq!(
+        (versions(&store), page_now(&store).fence),
+        (before, EARLIER)
+    );
 }
 
 #[path = "unfenced_replay_tests.rs"]
