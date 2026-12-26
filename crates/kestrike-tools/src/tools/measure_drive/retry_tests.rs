@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::support_tests::POPULATION;
 use super::{Admission, Client, Decided, StandIn};
 use super::{client, content, samples, span_tests, tape};
 
@@ -43,7 +44,7 @@ mod closed;
 mod driver;
 
 /// The fills of the load of the cases' workload, each admitted at its first offer.
-const LOADED: usize = 12;
+const LOADED: usize = POPULATION as usize;
 
 /// The stand-in behind a client that answers the first PUT behind the load `busy`, and records
 /// the key and the bytes of each PUT behind the load.

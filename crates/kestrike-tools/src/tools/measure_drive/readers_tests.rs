@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 
-use super::support_tests::tape_text;
+use super::support_tests::{POPULATION, tape_text};
 use super::{Plan, Tape};
 
 /// The plan of the cases' workload: its last line holds the SHA-256 of `support_tests::WORKLOAD`,
@@ -19,8 +19,7 @@ pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_b
                                workload_sha256 \
                                fb9e92120ec17a561cee016a1bf84891e86649063cea2a0232cf1c33b83fb221\n";
 
-/// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
-const LOADED: u64 = 12;
+/// The steady phase's requests at the rate of the cases' workload.
 const STEADY: usize = 60;
 
 fn plan() -> Plan {
@@ -197,8 +196,8 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
         read.steady().len(),
         read.saturation().len(),
     );
-    assert_eq!(rows, (LOADED as usize, STEADY, LOADED as usize));
-    let other_class = |key: u64, class: u64| (key < LOADED).then_some((key, (class + 1) % 4));
+    assert_eq!(rows, (POPULATION as usize, STEADY, POPULATION as usize));
+    let other_class = |key: u64, class: u64| (key < POPULATION).then_some((key, (class + 1) % 4));
     let two_classes = "a class other than the class of its key's fill";
     let out_of_order = "a new key that is not the next key above the load's";
     // A row behind the steady phase's is held to the same rules as a row the phase takes.
@@ -222,14 +221,14 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
         (
             "a skipped new key",
             edited(&tape, "open", |key, class| {
-                (key >= LOADED).then_some((key + 1, class))
+                (key >= POPULATION).then_some((key + 1, class))
             }),
             out_of_order,
         ),
         (
             "a repeated new key",
             edited(&tape, "open", |key, class| {
-                (key == LOADED + 1).then_some((LOADED, class))
+                (key == POPULATION + 1).then_some((POPULATION, class))
             }),
             out_of_order,
         ),
@@ -287,7 +286,10 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             .and_then(|key| key.parse::<u64>().ok())
     };
     let rows = tape.lines().filter(|line| line.starts_with('['));
-    let fresh = rows.filter_map(key_of).filter(|key| *key >= LOADED).count() as u64;
+    let fresh = rows
+        .filter_map(key_of)
+        .filter(|key| *key >= POPULATION)
+        .count() as u64;
     assert!(fresh > 0, "the open section names new keys");
     let written = |from: &str, to: &str| tape.replacen(from, to, 1);
     let row = "a row outside the form of its section";
@@ -386,7 +388,7 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         (
             "a saturation GET of the next new key",
             edited(&tape, "saturation", |_, class| {
-                Some((LOADED + fresh, class))
+                Some((POPULATION + fresh, class))
             }),
             row,
         ),

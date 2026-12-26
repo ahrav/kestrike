@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use super::readers_tests::PLAN;
-use super::support_tests::{Case, File, ORIGIN_US, Rig, tape_text};
+use super::support_tests::{Case, File, ORIGIN_US, POPULATION, Rig, tape_text};
 use super::{Admission, Bound, Client, Decided, Phase, Plan, StandIn, Stop, Tape, drive};
 
 /// The text of `file`, a samples file the cases' reader took.
@@ -19,7 +19,7 @@ fn text(file: &File) -> String {
 }
 
 /// The fills of the load of the cases' workload, one decision each.
-const LOADED: usize = 12;
+const LOADED: usize = POPULATION as usize;
 
 /// The tape of the cases' workload under the cases' plan.
 pub(super) fn tape() -> Tape {

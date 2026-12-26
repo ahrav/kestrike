@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::support_tests::{Call, File, Sample};
+use super::support_tests::{Call, File, POPULATION, Sample};
 use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use super::{client, samples, span_tests, tape};
 
@@ -61,18 +61,16 @@ mod driver;
 #[path = "steady.rs"]
 mod steady;
 
-/// The keys of the load of the cases' workload. A key from here on is new: its GET misses until
-/// its fill is published, and its PUT is a steady fill.
-const LOADED: u64 = 12;
-
 /// The count of contents the driver has generated for the keys `of` takes.
 fn generated(of: impl Fn(u64) -> bool) -> usize {
     let counted = |event: &&Event| matches!(event, Event::Generated(key, _) if of(*key));
     TRACE.with_borrow(|trace| trace.iter().filter(counted).count())
 }
 
+/// Whether `key` is new: a key from the load's count on, whose GET misses until its fill is
+/// published and whose PUT is a steady fill.
 fn new(key: u64) -> bool {
-    key >= LOADED
+    key >= POPULATION
 }
 
 /// The place in `trace` of the generation of the fill of the new key `key`, the key's first
@@ -248,7 +246,8 @@ fn a_fill_generated_into_a_shorter_spare_buffer_stands_in_exactly_its_content_s_
     // first two wait together, the first with the load's buffer and the second with one of its
     // own, and are admitted in that order, so the second's buffer is the run's spare one as the
     // third fill is generated.
-    let [first, second, third, fourth] = [LOADED, LOADED + 1, LOADED + 2, LOADED + 3];
+    let [first, second, third, fourth] =
+        [POPULATION, POPULATION + 1, POPULATION + 2, POPULATION + 3];
     let (_, trace) = runs(Shut {
         open_us: 650_000,
         ..Shut::default()
@@ -275,8 +274,8 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     // fill of a new key until 0.65 seconds, so the fills of the first two wait together and are
     // admitted together, and none again from 0.7 seconds to one second, so the next two wait
     // together as well.
-    let first = [LOADED, LOADED + 1];
-    let next = [LOADED + 2, LOADED + 3];
+    let first = [POPULATION, POPULATION + 1];
+    let next = [POPULATION + 2, POPULATION + 3];
     let (client, trace) = runs(Shut {
         open_us: 650_000,
         shut_us: 700_000..1_000_000,
@@ -403,7 +402,7 @@ fn slowly(mut client: Timed) -> (Timed, File) {
     TRACE.with_borrow_mut(Vec::clear);
     GENERATED_US.set(0);
     COST_US.set(SLOW_US);
-    COSTS_FROM.set(LOADED);
+    COSTS_FROM.set(POPULATION);
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
