@@ -246,20 +246,23 @@ fn a_channel_case_that_sends_no_request_is_uncredited_for_its_missing_exchange()
     assert_eq!(failure(&ran.section()), sentence);
 }
 
-const RELEASE: &str = "prerequisites";
-const RELEASE_CASE: &str = "bind::group_hardware_tests::a_device_only_holder_refuses_release";
+pub(super) const RELEASE: &str = "prerequisites";
+pub(super) const RELEASE_CASE: &str =
+    "bind::group_hardware_tests::a_device_only_holder_refuses_release";
 
 /// The mappings record of the release state's directory.
 const RECORD: &str = "format=4\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n";
 
 /// The SHA-256 of [`RECORD`]'s bytes, as `sha256sum` gives it.
-const RECORD_SHA256: &str = "3ce86b42c12d8078c16f6813508b6e414390d675984c614bc299ff01de07da21";
+pub(super) const RECORD_SHA256: &str =
+    "3ce86b42c12d8078c16f6813508b6e414390d675984c614bc299ff01de07da21";
 
 /// The bytes of another record, which a bind behind a release leaves at the same path.
 const OTHER: &str = "format=4\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\n";
 
 /// The SHA-256 of [`OTHER`]'s bytes, as `sha256sum` gives it.
-const OTHER_SHA256: &str = "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
+pub(super) const OTHER_SHA256: &str =
+    "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
 
 /// `release_state` returns a state whose profile `prerequisites` runs on [`ROW`] with one role,
 /// `owner`, that holds the committed manifest's release case alone, which names
@@ -270,7 +273,7 @@ const OTHER_SHA256: &str = "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d39
 /// file as it then reads, and `replace`, which writes [`OTHER`] over it, as a release and a bind of
 /// another record do; a step that sets `selected` and `released` has both printed as the case's two
 /// `observe: ` lines on standard error, the second behind the unlink.
-fn release_state(steps: &str) -> State {
+pub(super) fn release_state(steps: &str) -> State {
     let mut state = State::new();
     let roles = at(at(at(&mut state.manifest, "profiles"), RELEASE), "roles");
     let Some(Value::Object(mut owner)) = roles.remove("host") else {
