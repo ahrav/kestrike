@@ -62,7 +62,9 @@
 //! such line of the two transcripts into the log, and the reads repeat the relay's reading of a
 //! line here, by [`observation`], since the relay's module is built on Linux alone. A run that
 //! printed no such line earns no credit by another run's events in the log. A writer who changes
-//! the transcripts as well as the receipt is not refused.
+//! the transcripts as well as the receipt is not refused. The end digest `mappings_after` and the
+//! recorded `mappings.sha256` are the receipt's own word: no file of the run states either, so a
+//! writer who changes one of them in the receipt alone is not refused.
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
