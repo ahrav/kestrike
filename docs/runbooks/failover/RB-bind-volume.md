@@ -374,12 +374,45 @@ These stay an operator's acts: the first bind of a state directory and a bind be
 release (step 3's Rollback), a bind behind the unit's last refused start, a bind of a disk whose serial
 changed, and each start of the unit by hand.
 
+**The conditions of the install.** `{oncall}` answers both ahead of the install's item 5 and keeps each answer
+with its reason in `{evidence_store}`. Where one of them is answered no, or cannot be answered, leave the unit
+disabled and bind by hand behind each reboot, by steps 1 to 3.
+
+1. From the start of each boot until `systemctl show kestrike-bind.service -p ActiveState` prints
+   `ActiveState=active`, nothing outside the units of the install's item 4 opens the volume's namespace, a
+   partition of it, or the character device of its controller or of its namespace: no foreground run, no timer,
+   no job of a scheduler and no unit that item 4 leaves out, through the pauses between the unit's starts as
+   well. The unit makes no read of step 2, and this condition stands in that read's place. For itself the tool
+   has its check, which it makes up to four times for each of a bind's two checks where a reading has no
+   answer, and its count (What the code does). All three miss a process that opens the namespace behind the
+   count's last open, and a process that holds a character device of the controller or of the namespace where
+   the check's readings do not show it. The count finds a holder whose open file stands in a mapping alone,
+   which the check does not read, and the run refuses; the count's set of the block size can still drop a store
+   that this holder makes meanwhile (What the count costs a holder), at each start that reaches the count, four
+   in a boot at the most.
+2. Every directory on the path of the unit, the tool, `/etc/kestrike/bind.env`, the drop-in and `{wc_manifest}`
+   is root's and writable by root alone, as each of those files is. The service manager reads the unit, the
+   drop-in and the environment file as root ahead of the tool's first instruction, and the tool checks the
+   paths of its manifest and of its state directory alone. Read them with one command:
+
+   ```sh
+   LC_ALL=C namei -l /usr/local/lib/systemd/system/kestrike-bind.service /usr/local/bin/kestrike-bind /etc/kestrike/bind.env /etc/systemd/system/kestrike-bind.service.d/order.conf {wc_manifest}
+   ```
+
+   It prints one line for each name on each path, with its mode, its owner and its group, and follows each
+   link. The answer is yes where every line names `root` as the owner and holds no `w` in the group's place or
+   in the others' place, the line of a link apart, whose mode begins with `l`. On a host that needs no drop-in,
+   leave its path out of the command. Where a directory is another user's, or group or others can write it,
+   change nothing of it under this runbook: its owner rules, and the answer is no until then.
+
 **The install.** As root on `{bind_host}`, under `{oncall}`, on a host whose state directory holds the record
 of a bind that an operator made, by step 3 for a volume of kind `ebs`:
 
 1. Copy the unit, as the commit that `kestrike-bind` was built from holds it, to
-   `/etc/systemd/system/kestrike-bind.service`, and the tool to `/usr/local/bin/kestrike-bind`, each as a file
-   root owns and alone can write.
+   `/usr/local/lib/systemd/system/kestrike-bind.service`, and the tool to `/usr/local/bin/kestrike-bind`, each
+   as a file root owns and alone can write. Where the host lacks that unit directory, make it as root's with
+   mode 0755. The unit's name under `/etc/systemd/system` stays free, where `systemctl mask` sets its link
+   (step 3's item on a kept staging entry).
 2. Write `/etc/kestrike/bind.env`, as a file root owns and alone can write, with these seven lines, each value
    as that bind gave it:
 
@@ -412,9 +445,10 @@ of a bind that an operator made, by step 3 for a volume of kind `ebs`:
    this unit that exited 0, and each start of this unit queues its start again. A unit that names this one in
    `Requires=` beside that `WantedBy=` takes two of this unit's four starts at each of them on systemd 252 (What
    has been run), so write `Requisite=`.
-5. Run `systemctl daemon-reload`, then `systemd-analyze verify /etc/systemd/system/kestrike-bind.service`, which
-   prints no line that names `kestrike-bind.service`, then `systemctl enable kestrike-bind.service`. Start the
-   unit in no way in the boot of its install: the record there is of this boot, and a start refuses it.
+5. Where both conditions of the install are answered yes: run `systemctl daemon-reload`, then
+   `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`, which prints no line that names
+   `kestrike-bind.service`, then `systemctl enable kestrike-bind.service`. Start the unit in no way in the boot
+   of its install: the record there is of this boot, and a start refuses it.
 
 **The read-back.** `systemctl is-enabled kestrike-bind.service` prints `enabled`.
 `systemctl show kestrike-bind.service -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus`
@@ -484,7 +518,8 @@ as for step 3. The first command also returns the unit's four starts. The unit r
 
 **Taking the unit off.** `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and
 `WantedBy=` lines of the install's item 4 out of each unit that holds them, and disable and enable each such
-unit under the target it then names. Remove `/etc/systemd/system/kestrike-bind.service`, its drop-in directory and
+unit under the target it then names. Remove `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in
+directory `/etc/systemd/system/kestrike-bind.service.d` and
 `/etc/kestrike/bind.env`, and run `systemctl daemon-reload`. Make no stop of the unit. The devices stay bound and
 the record stays. At the next boot nothing binds them, and a bind by hand then meets `AlreadyBound`, whose item
 in step 3's Deviation states the release of a record of another boot.

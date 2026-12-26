@@ -14,6 +14,9 @@
 # An owner's unit names this unit in Requisite= and After=, and its [Install] section holds
 # WantedBy=kestrike-bind.service. The owner then starts only behind a run that exited 0, and each start of
 # this unit, a start behind a refusal among them, queues the owner's start again.
+#
+# No run of this unit reads the processes that hold the volume's namespace. Enable it only on a host where, from
+# the boot until this unit reads active, only the units that name it in Requisite= open that namespace.
 
 [Unit]
 Description=Kestrike bind of the cache devices that the record of the earlier boot names
