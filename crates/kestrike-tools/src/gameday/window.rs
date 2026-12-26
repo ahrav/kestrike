@@ -512,7 +512,18 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             Some(true) => {}
         }
     }
-    let mut returned = Vec::new();
+    let (served, returned) = stopped_answers(observed, facts);
+    wrong.extend(served);
+    let mut unknown = facts.never().to_vec();
+    unknown.extend(unhit(observed, facts));
+    unknown.extend(unsure);
+    unknown.extend(returned);
+    let held = said!("each witness key is first hit on its successor with its pinned digest");
+    found_or_held(wrong, held, false, unknown)
+}
+
+fn stopped_answers(observed: &Observed<'_>, facts: &Facts) -> (Vec<Text>, Vec<Text>) {
+    let (mut served, mut returned) = (Vec::new(), Vec::new());
     let answers = facts
         .stop()
         .map(|stop| (stop, rows(observed, "witness.jsonl")));
@@ -538,17 +549,16 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             ", the stopped host"
         );
         match later(at, stop, facts.error()) {
-            Some(true) => wrong.push(said!(detail, ", behind its stop")),
+            Some(true) => served.push(said!(detail, ", behind its stop")),
             None => returned.push(said!(detail, ", within the clock error of its stop")),
             Some(false) => {}
         }
     }
-    let mut unknown = facts.never().to_vec();
-    unknown.extend(unhit(observed, facts));
-    unknown.extend(unsure);
-    unknown.extend(returned);
-    let held = said!("each witness key is first hit on its successor with its pinned digest");
-    found_or_held(wrong, held, false, unknown)
+    (served, returned)
+}
+
+pub fn answered_behind_stop(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
+    stopped_answers(observed, facts).0
 }
 
 /// `no_origin_before_hit` reads each row of `origin.jsonl` for a key the facts hold requested against the
