@@ -2295,7 +2295,9 @@ Prepare the host once, as root unless a step says otherwise:
    form that `crates/spdk-sys/native/answer.rs` states as a table, words
    of the bytes `0x21` to `0x7E` without the backslash, and refuses an
    install whose metadata prints another byte by a line that names the
-   query and the row. An
+   query and the row. SPDK's libraries name the tree the install was
+   built in, so the `TMPDIR` of `install.sh build` is held to the same
+   form. An
    install whose headers differ in a byte outside the quoted lead of a
    path at its prefix has another digest, and
    step 3's archive build then fails and names that digest and the
