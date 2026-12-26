@@ -9478,10 +9478,11 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
 /// turn then takes two final statuses that latch. Shard 5's is a restart held at a named check, of the incarnation
 /// of its volume's row, so it leaves that row as it stood: its latch stands behind the rows of the pass, where the
 /// cap leaves it out, and the row gives no candidate. Shard 7's is a hold on a collided load, of the next
-/// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5, with
-/// the hold's final entry for shard 7. A seal that puts the refusal's latch at its row's place holds shard 5 and
-/// leaves the last row out, and a seal that chains every latch behind the rows of its pass holds shard 5's latch
-/// and no entry of shard 7.
+/// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5 in the
+/// rows' order, with the hold's final entry for shard 7 between the entries of shards 6 and 8. A seal that puts the
+/// refusal's latch at its row's place holds shard 5 and leaves the last row out, a seal that chains every latch
+/// behind the rows of its pass holds shard 5's latch and no entry of shard 7, and a seal that puts the hold's latch
+/// behind the rows and ahead of the refusal's seals shard 7's entry last.
 #[test]
 fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_a_full_report() {
     let cut = MAX_ENTRIES as u32 + 1;
@@ -9492,15 +9493,46 @@ fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_
     let refused = first_report(&record(5, OWN, None), rows[4].pid);
     let collided = collided_load_final(&record(7, OWN, None), run(rows[6].pid + 1));
     let entries = sealed_entries(&mut agent, REPORT_US, &[refused, collided], None);
+    let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
     assert_eq!(
-        shards_held(&entries),
+        sealed,
         (1..5).chain(6..=cut).collect::<Vec<_>>(),
-        "the rows of the pass and the hold's latch, and not the refusal's latch"
+        "the rows of the pass with the hold's latch at its row, and not the refusal's latch"
     );
     let own = entries.iter().find(|entry| entry.volume == collided.volume);
-    assert!(
-        own.is_some_and(|entry| entry.held_unrefused_load()),
-        "{own:?}"
+    assert_eq!(own.copied(), collided.entry, "the hold's final entry");
+}
+
+/// A refusal's latch stands behind the rows of its own pass and ahead of the next pass's rows. An agent syncs
+/// records that list shards 1 to [`MAX_ENTRIES`] and holds a fresh row for each of shards 1 to [`MAX_ENTRIES`] + 1,
+/// in that order, each with an entry that seals: the report holds the listed shards and leaves the unlisted row's
+/// entry out. Shard 5's restart then ends held at a named check, in the incarnation of its volume's row, so its
+/// final status leaves that row as it stood and latches. The report of the turn that takes it holds the other
+/// listed rows' entries in their order, then the latch's final entry, and leaves the unlisted row's out. A seal
+/// that puts the refusal's latch behind the rows of both passes seals the unlisted row's entry and none of shard 5,
+/// and a seal that puts it at its row's place seals shard 5's entry between the entries of shards 4 and 6.
+#[test]
+fn a_refusal_s_latch_stands_behind_its_listed_pass_and_ahead_of_an_unlisted_row_in_a_full_report() {
+    let listed = MAX_ENTRIES as u32;
+    let records: Vec<ShardRecord> = (1..=listed)
+        .map(|shard| record(shard, OWN, Some(11)))
+        .collect();
+    let rows: Vec<Status> = (1..=listed + 1).map(reporting_status).collect();
+    let mut agent = wide_agent();
+    let full = sealed_entries(&mut agent, 0, &rows, Some(&records));
+    assert_eq!(shards_held(&full), (1..=listed).collect::<Vec<_>>());
+    let refused = first_report(&records[4], rows[4].pid);
+    let entries = sealed_entries(&mut agent, REPORT_US, &[refused], None);
+    let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+    assert_eq!(
+        sealed,
+        (1..5).chain(6..=listed).chain([5]).collect::<Vec<_>>(),
+        "the listed rows, then the refusal's latch, and not the unlisted row"
+    );
+    assert_eq!(
+        entries.last().copied(),
+        refused.entry,
+        "the refusal's final entry"
     );
 }
 
