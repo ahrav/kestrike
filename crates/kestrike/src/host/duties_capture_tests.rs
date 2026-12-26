@@ -4544,3 +4544,6 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
 
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;
+
+#[path = "duties_capture_wait_tests.rs"]
+mod wait_tests;

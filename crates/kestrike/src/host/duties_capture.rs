@@ -79,6 +79,11 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
+    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back.
+    /// At either site the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block
+    /// write staged or outstanding, its result not yet taken, or a sealed block that waits. The count rises for as
+    /// long as records keep the suffix sealing blocks ahead of the pass.
+    pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
     /// The last Publish's refusal.
@@ -297,6 +302,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             refused: 0,
             abandoned: 0,
             side_list: false,
+            busy: 0,
             #[cfg(test)]
             published: 0,
             #[cfg(test)]
@@ -652,9 +658,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn. A failed command and a unit that read back unequal are staged again, at most [`UNIT_RETRIES`]
-    /// times a unit; past that, and on any other refusal, the pass ends abandoned. Units go in order, so every unit
-    /// below the one read back is verified and the read-back checks that unit's flag alone.
+    /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`. A failed command and
+    /// a unit that read back unequal are staged again, at most [`UNIT_RETRIES`] times a unit; past that, and on any
+    /// other refusal, the pass ends abandoned. Units go in order, so every unit below the one read back is verified
+    /// and the read-back checks that unit's flag alone.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -679,8 +686,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 retry
             })
         };
-        let kept = |refused: UnitRefused| match refused {
-            UnitRefused::Busy | UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
+        let mut busy = false;
+        let mut kept = |refused: UnitRefused| match refused {
+            UnitRefused::Busy => {
+                busy = true;
+                Some(unit)
+            }
+            UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
             UnitRefused::Unreserved
             | UnitRefused::Range
             | UnitRefused::Encoding
@@ -743,6 +755,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             },
         };
+        if busy {
+            self.counts().busy += 1;
+        }
         match next {
             Some(unit) => Pass::Writing {
                 counter,
