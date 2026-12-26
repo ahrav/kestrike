@@ -285,6 +285,63 @@ pub(crate) fn own_suffix(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// A replacement of the stored shard record by a writer outside the host: the record that takes the place of the
+/// one it is given.
+pub(crate) type Replace = fn(ShardRecord) -> ShardRecord;
+
+/// A record that no writer of the tree leaves at a sequence's own tenure behind its first write: one row of the
+/// cases that hold a takeover's and a lineage restart's last shard read to the record that write committed.
+pub(crate) struct Replaced {
+    /// The record that takes the place of the one the sequence's own write committed.
+    pub(crate) replace: Replace,
+    /// Whether the sequence's first record names a checkpoint. The replacement that names suffixes and no
+    /// checkpoint starts from a first record that names none: the store client admits it only where the
+    /// sequence's own write named none.
+    pub(crate) named: bool,
+    /// Whether `Record::succeeds` alone admits the replacement after the committed record.
+    pub(crate) admitted: bool,
+    /// The check by which step 1 of the restart that follows the refusal refuses the record, for the `E` the
+    /// sequence's own write committed, or `None` where that step passes the record.
+    pub(crate) rerun: Option<fn(u32) -> Check>,
+}
+
+/// The rows both sequences run, each over its own first records and with its own refusals: a page count lowered
+/// by one, the single-reach form, a suffix-only record, a record past the journal's bound, and an in-bounds
+/// suffix of the sequence's own session behind a named checkpoint. A case joins the rows to an array of its
+/// expectations of this length.
+pub(crate) const REPLACED: [Replaced; 5] = [
+    Replaced {
+        replace: one_page_fewer,
+        named: true,
+        admitted: false,
+        rerun: None,
+    },
+    Replaced {
+        replace: crate::storage::store_tests::instance_reach,
+        named: true,
+        admitted: false,
+        rerun: Some(|_| Check::Reach(Reach::Instance)),
+    },
+    Replaced {
+        replace: suffix_only,
+        named: false,
+        admitted: true,
+        rerun: Some(|_| Check::SuffixOnly),
+    },
+    Replaced {
+        replace: past_the_limit,
+        named: true,
+        admitted: true,
+        rerun: Some(|attempts| Check::PastLimit(past_limit(attempts))),
+    },
+    Replaced {
+        replace: own_suffix,
+        named: true,
+        admitted: true,
+        rerun: None,
+    },
+];
+
 /// The fence of each of the fixture shard's two coverage pages, each read by its own index from the store's
 /// committed state. [`fences`] takes its page count from the stored shard record, so it reads no page past a count
 /// that a replaced record lowered.
