@@ -22,7 +22,8 @@
 //!   host's designation wins the shard record's write. A host whose pair is enrolled on the active volume is a
 //!   candidate, and takes the designation, only while its held report holds its own wait entry
 //!   (`Zone::waits`). From the volume checks on, the shard's row carries `Blocker::StandbySilent` for as long as the
-//!   standby reads silent, and reads `StandbySilent` where no host holds or takes the census slot
+//!   standby reads silent, or `Blocker::ForeignVolume` where the active volume's record names another shard, and reads
+//!   `StandbySilent` where no host holds or takes the census slot
 //!   (`ShardPlan::name_silent`). The rule ends no attach.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
@@ -352,6 +353,7 @@ use crate::failover::zone_loop::sources::{
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
+use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, StoreError, WatermarkLog};
 
@@ -450,6 +452,42 @@ impl ShardPlan {
         self.blocker = Some(Blocker::StandbySilent);
         if !matches!(self.state, ShardState::Enrolling { .. }) {
             (self.state, self.closed) = (ShardState::StandbySilent, None);
+        }
+    }
+}
+
+impl ShardPlan {
+    fn name_foreign(&mut self, records: &ShardRecords) {
+        let named = match self.blocker {
+            None
+            | Some(
+                Blocker::CensusFull
+                | Blocker::NoEligibleHost
+                | Blocker::AttachClosed
+                | Blocker::Headroom
+                | Blocker::OwnerNotReady
+                | Blocker::Placement
+                | Blocker::PerHostCap
+                | Blocker::StandbySilent,
+            ) => true,
+            Some(
+                Blocker::ControlPlaneUnavailable
+                | Blocker::StoreUnavailable
+                | Blocker::SelfSuspect
+                | Blocker::RecordedHolderHold
+                | Blocker::DeviceFailureHold
+                | Blocker::VolumeImpaired
+                | Blocker::CorrelatedHold
+                | Blocker::RetirementRequested
+                | Blocker::LossUnconfirmed
+                | Blocker::ReplacementExhausted
+                | Blocker::QuorumUnreachable
+                | Blocker::RestartHeld
+                | Blocker::ForeignVolume,
+            ) => false,
+        };
+        if named && foreign(&records.active, records.record.shard) {
+            (self.blocker, self.closed) = (Some(Blocker::ForeignVolume), None);
         }
     }
 }
@@ -3370,7 +3408,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 unit: Unit::Absent,
             }),
             Ok(Some(records)) if !records.record.storable() => {
-                shards.push(zone.unwritten(records));
+                let mut plan = zone.unwritten(records);
+                plan.name_foreign(records);
+                shards.push(plan);
                 zone.sightings(records, &[]);
             }
             Ok(Some(records)) => {
@@ -3445,6 +3485,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 if silent {
                     plan.name_silent();
                 }
+                plan.name_foreign(records);
                 let shard = records.record.shard;
                 let fenced = zone.fences(records, &ends);
                 let planned: &[Step] = if holds.warm_up { &[] } else { &fenced };
@@ -3651,6 +3692,7 @@ pub(crate) struct Memory {
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
+    pub(super) unserved: Clocks,
     /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
@@ -3798,6 +3840,7 @@ impl Memory {
                 .is_ok()
         };
         self.exposure.retain(listed);
+        self.unserved.retain(listed);
     }
 }
 
@@ -3960,6 +4003,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .own(record.shard, Target::of(record), now_us);
             }
         }
+        let window = (self.bounds.fresh_us(), now_us);
+        (memory.unserved).survey(&observation, &self.reports, warming, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;
@@ -3975,6 +4020,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 closed: shard.closed,
                 exposure_us,
                 overdue: exposure_us.is_some_and(|exposure| exposure > config.standby_target_us),
+                unserved: (memory.unserved).of(shard.shard, self.bounds.unserved_us(), now_us),
             });
         }
         let (verdicts, census) = match &observation.zone {

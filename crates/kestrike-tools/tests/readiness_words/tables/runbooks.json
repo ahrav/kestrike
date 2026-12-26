@@ -2,7 +2,7 @@
   {"case": "every_committed_runbook_states_its_effect_in_the_header_table_under_its_title",
    "hand": "effects",
    "words": {"index": "docs/runbooks/failover/index.json",
-             "counts": {"mild": 12, "risky": 17}}},
+             "counts": {"mild": 13, "risky": 17}}},
   {"case": "a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number",
    "hand": "citations",
    "words": {"directory": "docs/runbooks/failover",

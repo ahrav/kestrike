@@ -531,6 +531,10 @@ impl ReportMemory {
         }
     }
 
+    pub(crate) fn read_at(&self, host: Host, now_us: u64) -> bool {
+        (self.hosts.get(&host)).is_none_or(|seen| seen.read_us == Some(now_us))
+    }
+
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.preceded_us
     }

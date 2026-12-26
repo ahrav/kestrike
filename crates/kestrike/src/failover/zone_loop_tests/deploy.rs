@@ -5964,50 +5964,57 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 /// survey's label.
 #[test]
 fn a_device_hold_the_survey_names_for_another_attached_host_halts_a_watched_transfer() {
-    let mut cell = shared_candidate();
-    cell.zone.command(handoff_of(&cell, 1)).unwrap();
-    turn_over(&mut cell, None);
-    turn_over(&mut cell, None);
-    assert_eq!(unreleased_of(&cell), 1);
-    let record = cell.shard(1);
-    let held = VolumeEntry {
-        shard: record.shard,
-        phase: Some(crate::failover::report::Phase::Held),
-        ..bare(record.active.as_str(), RecordedRole::Standby)
-    };
-    cell.fixture.publish(1, &[held]);
-    cell.lose(1);
-    let mut served = owner_tick(&mut cell, None);
-    for _ in 0..12 {
+    for foreign in [false, true] {
+        let mut cell = shared_candidate();
+        cell.zone.command(handoff_of(&cell, 1)).unwrap();
+        turn_over(&mut cell, None);
+        turn_over(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
+        let record = cell.shard(1);
+        let held = VolumeEntry {
+            shard: record.shard,
+            phase: Some(crate::failover::report::Phase::Held),
+            ..bare(record.active.as_str(), RecordedRole::Standby)
+        };
+        cell.fixture.publish(1, &[held]);
+        cell.lose(1);
+        let mut served = owner_tick(&mut cell, None);
+        for _ in 0..12 {
+            assert_eq!(
+                (served.held, served.gate),
+                (false, (State::Verifying, None))
+            );
+            if served.row == UNPLACED {
+                break;
+            }
+            served = owner_tick(&mut cell, None);
+        }
+        assert_eq!(served.row, UNPLACED);
+        let starting = VolumeEntry {
+            serving: None,
+            ..entry(
+                record.active.as_str(),
+                1,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        if foreign {
+            super::actuate::plant_volume(&cell, 1, |held| {
+                held.shard = Some(super::actuate::shard(9));
+            });
+        }
+        let guarded = owner_tick(&mut cell, Some(starting));
         assert_eq!(
-            (served.held, served.gate),
-            (false, (State::Verifying, None))
+            guarded,
+            OwnerTick {
+                row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+                held: false,
+                gate: (State::Halted, Some(Reason::RestartRefused)),
+            }
         );
-        if served.row == UNPLACED {
-            break;
-        }
-        served = owner_tick(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
     }
-    assert_eq!(served.row, UNPLACED);
-    let starting = VolumeEntry {
-        serving: None,
-        ..entry(
-            record.active.as_str(),
-            1,
-            record.generation.get(),
-            record.attempts,
-        )
-    };
-    let guarded = owner_tick(&mut cell, Some(starting));
-    assert_eq!(
-        guarded,
-        OwnerTick {
-            row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
-            held: false,
-            gate: (State::Halted, Some(Reason::RestartRefused)),
-        }
-    );
-    assert_eq!(unreleased_of(&cell), 1);
 }
 
 /// HOLD-DUE on a shard with no watched action: a replacing shard whose correlated hold comes due halts the gate
