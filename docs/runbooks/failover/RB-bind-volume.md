@@ -2252,8 +2252,8 @@ What the read does not see:
     accepts, make the release as step 4 makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still runs, bars it, as
-    step 4's Deviation states, the owner's operator confirms the
-    attach's detach and the process's own exit within `{bind_wait}`, and every result of the release goes
+    step 4's Deviation states, the owner's operator's confirmation and account, and the vouch for the
+    directory, come as step 4 asks them, inside its clock's bound, and every result of the release goes
     where that step sends it, by the confirmed time of its return first. Where the release
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
     output, since another bind's record may stand in the directory by then. Only behind a release that
