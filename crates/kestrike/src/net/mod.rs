@@ -255,6 +255,8 @@ mod observe;
 #[cfg(test)]
 mod orphan_lease_tests;
 #[cfg(test)]
+mod owner_purge_tests;
+#[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 #[cfg(test)]
 mod owner_repeat_tests;

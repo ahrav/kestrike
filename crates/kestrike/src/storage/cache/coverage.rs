@@ -673,6 +673,14 @@ pub struct Coverage {
 /// A slot's control byte from the table's build until an insertion fills the slot, and after a removal from a group
 /// that holds another [`EMPTY`] byte.
 const EMPTY: u8 = 0xFF;
+
+/// `on_page` counts the page's intervals after the predicted change and before [`Coverage::add_on`] checks the
+/// page byte limit.
+enum Adding {
+    Held,
+    Hull { hull: Interval, on_page: usize },
+    Beside { inside: bool, on_page: usize },
+}
 /// A slot's control byte after its entry was removed from a group that held no [`EMPTY`] byte.
 const DELETED: u8 = 0x80;
 const LANES: u64 = 0x0101_0101_0101_0101;
@@ -1300,43 +1308,78 @@ impl Coverage {
         if self.saturated[at] {
             return;
         }
-        let (mut held, mut kept, mut hull, mut inside) = (0, 0, interval, false);
-        if self
-            .find(&key, hash, |other| {
-                held += 1;
-                hull = hull.hull(other);
-                if other.within(interval) {
-                    inside = true;
-                } else {
-                    kept += 1;
-                }
-                interval.within(other)
-            })
-            .is_some()
-        {
-            return;
-        }
-        let after = if kept + 1 > self.limits.intervals {
-            while let Some(slot) = self.find(&key, hash, |_| true) {
-                self.remove(slot);
-            }
-            self.reserve(1);
-            self.place((key, hull), hash);
-            1
-        } else {
-            if inside {
-                while let Some(slot) = self.find(&key, hash, |other| other.within(interval)) {
+        let on_page = match self.adding(at, &key, hash, interval) {
+            Adding::Held => return,
+            Adding::Hull { hull, on_page } => {
+                while let Some(slot) = self.find(&key, hash, |_| true) {
                     self.remove(slot);
                 }
+                self.reserve(1);
+                self.place((key, hull), hash);
+                on_page
             }
-            self.reserve(1);
-            self.place((key, interval), hash);
-            kept + 1
+            Adding::Beside { inside, on_page } => {
+                if inside {
+                    while let Some(slot) = self.find(&key, hash, |other| other.within(interval)) {
+                        self.remove(slot);
+                    }
+                }
+                self.reserve(1);
+                self.place((key, interval), hash);
+                on_page
+            }
         };
-        self.on_page[at] = self.on_page[at] - held + after;
-        if page_len(self.on_page[at]) > self.limits.page_bytes {
+        self.on_page[at] = on_page;
+        if page_len(on_page) > self.limits.page_bytes {
             self.saturate(page);
         }
+    }
+
+    fn adding(&self, at: usize, key: &[u8; 32], hash: KeyHash, interval: Interval) -> Adding {
+        let (mut held, mut kept, mut hull, mut inside) = (0, 0, interval, false);
+        let contained = self.find(key, hash, |other| {
+            held += 1;
+            hull = hull.hull(other);
+            if other.within(interval) {
+                inside = true;
+            } else {
+                kept += 1;
+            }
+            interval.within(other)
+        });
+        if contained.is_some() {
+            Adding::Held
+        } else if kept + 1 > self.limits.intervals {
+            Adding::Hull {
+                hull,
+                on_page: self.on_page[at] - held + 1,
+            }
+        } else {
+            Adding::Beside {
+                inside,
+                on_page: self.on_page[at] - held + kept + 1,
+            }
+        }
+    }
+
+    /// `admits_with` predicts admission for `version` of `key` after [`Coverage::add`] adds `(key, interval)`.
+    /// Version 0, a saturated page of `key` and a version inside one of the key's resulting intervals each
+    /// return `false`.
+    pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
+        let at = usize::from(page_of(&key, self.pages));
+        if version == CacheVersion(0) || self.saturated[at] {
+            return false;
+        }
+        let hash = self.hash(&key);
+        let (outside, on_page) = match self.adding(at, &key, hash, interval) {
+            Adding::Held => return !self.covers(&key, version),
+            Adding::Hull { hull, on_page } => (!hull.contains(version), on_page),
+            Adding::Beside { on_page, .. } => {
+                let kept = self.find(&key, hash, |other| other.contains(version));
+                (!interval.contains(version) && kept.is_none(), on_page)
+            }
+        };
+        outside && page_len(on_page) <= self.limits.page_bytes
     }
 
     fn saturate(&mut self, page: u16) {
@@ -2443,6 +2486,15 @@ impl Fencing {
     /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
     pub fn hold(&mut self, (key, interval): Entry) {
         self.coverage.add(key, interval);
+    }
+
+    /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
+    /// returns `Some`, and the coverage with `entry` [held](Fencing::hold) admits `version` of the entry's key
+    /// ([`Coverage::admits_with`]). An INVALIDATE of `entry` leaves a resident and a fill of such a version in
+    /// place.
+    pub fn spares(&self, entry: Entry, version: CacheVersion) -> bool {
+        version > entry.1.high()
+            && (self.coverage()).is_some_and(|coverage| coverage.admits_with(entry, version))
     }
 
     /// Whether FILL admission may admit `version` of `key`: every page is fenced, the tenure is not withdrawn, and

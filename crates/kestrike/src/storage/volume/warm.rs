@@ -61,7 +61,7 @@
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
 //!   `(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage
 //!   touches, since FILL admission admits version 0 only while no interval of its key is held and an INVALIDATE of
-//!   any interval removes every version of its key. The omission applies alike to a checkpoint entry and to a
+//!   any interval removes an object of version 0 of its key. The omission applies alike to a checkpoint entry and to a
 //!   certified suffix's insert. The conversion identifies the absent pair from the stored pair alone.
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it

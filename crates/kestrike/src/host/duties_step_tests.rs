@@ -30,7 +30,7 @@ use crate::storage::checkpoint::{
     WriteRefused,
 };
 use crate::storage::device::sim::Media;
-use crate::storage::owner_fixture::{set_clock, try_reserve_at};
+use crate::storage::owner_fixture::{reserve_at, set_clock, try_reserve_at};
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -452,6 +452,9 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
         let mut bound = None;
         let mut at_bound = None;
         let mut counted = None;
+        let mut above: Filling<'_> = None;
+        let (mut above_published, mut above_at_bound) = (false, None);
+        let mut refused_at_bound = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 gets.step(rounds, ended.get());
@@ -467,7 +470,20 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                 if duties.open != Open::Opened {
                     return exit;
                 }
-                churn.step(owner, storage, now);
+                if above_published {
+                    churn.step(owner, storage, now);
+                } else {
+                    tick_fills(storage, now);
+                    if above.is_none() {
+                        let reserved = reserve_at(storage, &object_key(61), CacheVersion(7), 4, 40);
+                        above = reserved.ok().map(|fill| (fill, 0));
+                    }
+                    if above.is_some() {
+                        let ended = fill(owner, storage, &mut above, (61, &content(61, 61)));
+                        assert!(ended.is_none_or(|published| published.is_ok()));
+                        above_published = ended.is_some();
+                    }
+                }
                 // A turn adopts at most one completion: a Publish, or the step that held the set.
                 let adopted = was_stepping && (!duties.stepping || duties.step_at != at);
                 if published(&duties) != seen_published {
@@ -511,6 +527,20 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                         report.invalidations_unrecorded - before,
                         report.invalidations_full,
                     ));
+                    let mapped = |n: u8| {
+                        storage.register().is_ok_and(|mut reader| {
+                            let mut budget = WorkBudget::new(1 << 16);
+                            reader.lookup(&object_key(n), 4, &mut budget).is_ok()
+                        })
+                    };
+                    let fencing = owner.coverage_mut().expect("the tenure's fencing");
+                    let admitted = fencing.admits(&object_key(1), CacheVersion(4));
+                    refused_at_bound = Some((mapped(1), admitted, owner.held_invalidations()));
+                    let kept = owner.invalidate_interval(&object_key(61), interval, 4, &mut budget);
+                    let kept = kept.map(|held| held.map(|ended| ended.removed.is_none()));
+                    let unrecorded =
+                        owner.report().invalidations_unrecorded - report.invalidations_unrecorded;
+                    above_at_bound = Some((kept, unrecorded, mapped(61)));
                 }
                 ended.set(at_bound.is_some());
                 exit
@@ -540,6 +570,18 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             counted,
             Some((Some(InvalidateError::History), 1, 0)),
             "the owner counts the held INVALIDATE that the suffix refused, apart from a full held list"
+        );
+        assert_eq!(
+            refused_at_bound,
+            Some((true, true, 0)),
+            "the refused INVALIDATE of versions 3 to 5 leaves object 1 mapped, version 4 of its key admitted and no \
+             pair held"
+        );
+        assert_eq!(
+            above_at_bound,
+            Some((Ok(Some(true)), 0, true)),
+            "at the bound an INVALIDATE of versions 3 to 5 over a resident at version 7 is held: it removes nothing, \
+             appends no record and is not counted as refused"
         );
         let (head, start) = bound.unwrap();
         assert!(
