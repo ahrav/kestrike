@@ -8524,6 +8524,36 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
             format!("-p kestrike --test cell_unit -- {CELL_MODULE}"),
             vec![],
         ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::plan_tests::"),
+            vec![format!(
+                "the test {CELL_MODULE}::plan_tests:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {GATED_MODULE}::crash::"),
+            vec![format!(
+                "the test {GATED_MODULE}::crash:: of {GATED_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {BATCH_MODULE}::judged"),
+            vec![format!(
+                "the test {BATCH_MODULE}::judged of {BATCH_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}::plan_tests::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib --test cell_unit -- {GATED_MODULE}::crash::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored {COMMAND}"),
+            vec![],
+        ),
     ];
     let found: Vec<_> = rows
         .iter()
