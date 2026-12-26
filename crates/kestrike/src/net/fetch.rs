@@ -1810,9 +1810,6 @@ fn send_left(
         }
         sent += 1;
     }
-    if requests.left_due() {
-        requests.mark_left();
-    }
     (sent, true)
 }
 

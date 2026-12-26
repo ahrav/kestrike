@@ -224,10 +224,6 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         }
     }
 
-    pub(super) fn mark_left(&self) {
-        self.releases.mark_left(self.table.slots());
-    }
-
     pub(super) fn forget_left(&mut self) {
         self.wires.forget();
     }
