@@ -73,8 +73,7 @@
 //!   its request's answer still queued is answered by that one. A full
 //!   ring drops an answer with the count. A sent, a shared and a dropped
 //!   answer alike change neither the request, its deadline nor its
-//!   follower. A GET frame of a request that is bound to a read, ended or
-//!   refused draws none, and so does one taken at or past the deadline. A
+//!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
 //!   spends a pacing token ahead of its START or ERROR. Each GET frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
@@ -143,8 +142,8 @@
 //!   follows finds a joinable fill of the key. While it is parked it holds
 //!   one place in each of the three follower counts, which a wake that
 //!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry, its slot of the session's
-//!   wire slots and one request of its peer's share last until the request
+//!   follower releases. Its request-table entry and one request of its
+//!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
 //!   An ended request drains once the ERROR it ends with, if any, has left
@@ -281,9 +280,7 @@ pub struct ParkedReport {
     pub fill_saturated: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
-    /// PARKED answers the reply rings took: one for each GET frame the owner
-    /// took for a request it held parked ahead of its deadline, less the
-    /// shared and the dropped ones.
+    /// PARKED answers the reply rings took.
     pub answers: u64,
     /// GET frames of a parked request that found the request's PARKED answer
     /// still queued on the ring, which answers them too.
@@ -996,13 +993,14 @@ pub(super) enum Plant {
     /// The owner leaves a GET frame that found its request's answer queued
     /// out of its counts.
     SharedUncounted,
-    /// The owner answers every duplicate GET of a live request with PARKED,
-    /// whether or not it holds the request parked.
     AnswerEvery,
     /// A PARKED frame restarts the count of unanswered resends of every
     /// undecided GET of its session that has no manifest, whichever request
     /// it names.
     AnswerRestartsAll,
+    StartedUncounted,
+    AnswerUnspaced,
+    RingUnchecked,
 }
 
 #[cfg(test)]
