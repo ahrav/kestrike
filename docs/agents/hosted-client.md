@@ -250,7 +250,7 @@ The budget limits what the runtime charges, not the memory of the process: the d
 
 ### Sizing the budget
 
-One public call gives the bytes a start charges: `Config::engine_bytes_needed` returns the checked sum for a configuration, and a service calls it before it sets `dataplane.engine_bytes`. The call reads every field but that one. The sum is the build's own charge functions composed, each the function its part's constructor charges by, so this guide gives no number for it and none is published elsewhere.
+One public call gives the bytes a start charges: `Config::engine_bytes_needed` returns the checked sum for a configuration, and a service calls it before it sets `dataplane.engine_bytes`. The call does not read that field, and the sum depends on the fields that size a part alone. The sum is the build's own charge functions composed, each the function its part's constructor charges by, so this guide gives no number for it and none is published elsewhere.
 
 The parts, in the order the start charges them, which is the order that names the first part past a limit:
 
