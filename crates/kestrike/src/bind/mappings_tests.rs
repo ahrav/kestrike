@@ -788,8 +788,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
     });
 }
 
-/// After name validation, a record write attempts to unlink `<name>.tmp` before creating its staging file there.
-/// A write to `backup` can therefore unlink a record named `backup.tmp`, or `backup.TMP` in a case-folding directory.
 /// Each writer refuses a name ending in the suffix, in any ASCII case, with `InvalidInput` ahead of its first step.
 #[test]
 fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
@@ -859,6 +857,43 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
          text, the inode) of the entries at the name and at its staging name)"
     );
 
+    fn undeviced() -> Mappings {
+        Mappings {
+            nvme: None,
+            ..sample(None)
+        }
+    }
+    fn counted(dir: &Path) -> usize {
+        let entries: Result<Vec<_>, _> = fs::read_dir(dir).unwrap().collect();
+        entries.unwrap().len()
+    }
+    let encoders: [(&str, Writer); 2] = [
+        ("write", |dir, name| undeviced().write(&dir.join(name))),
+        ("write_in", |dir, name| {
+            undeviced().write_in(&HeldDirectory::open(dir)?, OsStr::new(name))
+        }),
+    ];
+    let seen = encoders.map(|(writer, write)| {
+        let dir = scratch("staging-name-unencoded");
+        let refusals = ["backup.tmp", "backup"].map(|name| {
+            write(&dir, name)
+                .map_err(|error| (error.kind(), error.to_string().contains("\".tmp\"")))
+        });
+        let entries = counted(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        (writer, refusals, entries)
+    });
+    let refusals = [
+        Err((ErrorKind::InvalidInput, true)),
+        Err((ErrorKind::InvalidInput, false)),
+    ];
+    assert_eq!(
+        seen,
+        [("write", refusals, 0), ("write_in", refusals, 0)],
+        "(the writer, a record with no device at a staging name and at a record's name: the error's kind \
+         and whether it names the suffix, the directory's entries)"
+    );
+
     let mut seen = Vec::new();
     let mut expected = Vec::new();
     for (writer, write) in writers {
@@ -874,18 +909,16 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());
-            let names: Vec<_> = fs::read_dir(&dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
+            let entries = counted(&dir);
+            let named = fs::symlink_metadata(dir.join(name)).is_ok_and(|entry| entry.is_file());
             fs::remove_dir_all(&dir).unwrap();
-            seen.push((writer, name, written, names));
-            expected.push((writer, name, Ok(()), vec![name.into()]));
+            seen.push((writer, name, written, entries, named));
+            expected.push((writer, name, Ok(()), 1, true));
         }
     }
     assert_eq!(
         seen, expected,
-        "(the writer, the name, the write, the directory's entries)"
+        "(the writer, the name, the write, the directory's entries, a regular file answers the name)"
     );
 
     let dir = scratch("absent-parent");
@@ -1030,7 +1063,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStrExt;
-    let staging = OsStr::from_bytes(b"backup\xff.tmp");
+    let staging = OsStr::from_bytes(b"backup.t\xffmp\xff");
     let record = OsStr::from_bytes(b"backup\xff.tm");
     let mut seen = Vec::new();
     for held in [true, false] {
@@ -1065,8 +1098,6 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
 }
 
 /// Reserving `.tmp` in every ASCII case keeps record names distinct from staging names.
-/// Writing `backup` attempts to unlink `backup.tmp` even when the directory is empty.
-/// Reserving staging names protects published records from another write's staging unlink.
 #[test]
 fn serial_writes_of_a_staging_name_and_of_its_record_leave_every_published_record_standing() {
     use super::held_directory::HeldDirectory;
