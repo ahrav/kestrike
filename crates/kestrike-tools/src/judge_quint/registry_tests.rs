@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 13] = [
+const CITED: [(&str, &str, &str); 14] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -638,6 +638,11 @@ const CITED: [(&str, &str, &str); 13] = [
         "join-coverage-ack-recovered-membership-model",
         "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
         "violation InvalidationNotReinstated",
+    ),
+    (
+        "preserve-takeover-chain-model",
+        "preserve-mutant-total-eviction-behind-a-fenced-crash",
+        "violation LossIsFaultLocal",
     ),
 ];
 

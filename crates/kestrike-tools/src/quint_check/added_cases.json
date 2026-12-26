@@ -137,6 +137,7 @@
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1},
-{"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence", "outcome": "violation InvalidationNotReinstated", "shard": 0}
+{"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence", "outcome": "violation InvalidationNotReinstated", "shard": 0},
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction", "outcome": "violation LossIsFaultLocal", "shard": 1}
 ]
 }

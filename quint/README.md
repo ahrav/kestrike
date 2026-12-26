@@ -3334,7 +3334,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 95 cases. `preserve-safety`
+[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 96 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,566,049
 distinct states, 5,318,276 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -3441,6 +3441,7 @@ per recipe step.
 | `run-warmTakeover-no-end`, `run-chainABC-no-end`, `run-fencedCrash-no-end` | 9, 10, 12 | With `END = false`: `Retained`, `LossIsFaultLocal`, `NoResurrection`, `RecoveredInstalled` and the outcome hold. |
 | `run-faultLocal-no-end`, `run-faultLocalRow-no-end`, `run-faultLocalTwo-no-end`, `run-faultRepaired-no-end` | 10, 10, 11, 11 | With `END = false`: `LossIsFaultLocal`, `RecoveredInstalled`, the outcome and the intermediate checks hold. |
 | `mutant-total-eviction` | 9 | Recovery loading nothing breaks `LossIsFaultLocal`. |
+| `mutant-total-eviction-behind-a-fenced-crash` | 12 | The same recovery on the `fencedCrash` recipe: C loads nothing of the named cut at tenure 3, which breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load` | 10 | Recovery that loads nothing when a payload unit is damaged breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-row` | 10 | The same recovery with a damaged row unit breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-two` | 11 | The same recovery with two damaged units breaks `LossIsFaultLocal`. |
@@ -3526,7 +3527,9 @@ credits P9 and R1 through `warmTakeover`, `chainABC` and `fencedCrash`: warm
 recovery after host loss at tenure 2 and, after a successor crashes before
 or after its fence, at tenure 3; their `-no-end` twins check retention, the
 installed index and each outcome with `END = false`, so that record carries
-no fence clause. The fault-local record credits R3's loss locality without
+no fence clause. Its control `total-eviction-behind-a-fenced-crash` runs the
+`fencedCrash` recipe with a recovery that loads nothing, and its replacement
+names the whole model line with its indentation. The fault-local record credits R3's loss locality without
 `END`: `LossIsFaultLocal`, `RecoveredInstalled`, each outcome and each
 intermediate check hold on `faultLocal`, `faultLocalRow`, `faultLocalTwo` and
 `faultRepaired` with `END = false`.

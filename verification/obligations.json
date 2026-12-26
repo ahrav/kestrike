@@ -19272,7 +19272,12 @@
         "preserve-run-fencedCrash-no-end",
         "preserve-reach-witnessChain"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "preserve-mutant-total-eviction-behind-a-fenced-crash",
+          "violation": "violation LossIsFaultLocal"
+        }
+      ],
       "reference": "quint/preserve.qnt at the BOUND crates/kestrike-tools/src/quint_check/preserve.rs states, with each run's BOUND its recipe length; END, NEW-EXCLUSION, DURABLE and EXPIRY-CLOCK are premises the model assumes and does not establish; C reads A's registrant from tenure arithmetic, and the durable lineage registrant set is a premise of the takeover record; every run adopts the predecessor's volume at recovery, as the tenure model's takeover CAS does, which tenure-takeover-InterruptedTakeoverRetainsVolume checks at the record level, with tenure-run-interruptedTakeoverFreshHostRecovers the witness of an interrupted takeover, whose recovery is the fresh host's takeover preempting the earlier owner; runtime refinement gap: the preservation model fence ends every lineage registration, while the Rust takeover preempts only the Report holder key and retains other recorded registrants, the stopped middle successor's included; END and this all-registrant refinement remain explicit premises, and attachment-key reuse is an availability residual of U4: the deposed owner's next restart preempts the stale holder through its lineage arm while the record still names it owner (restart-lineage-arm-preempts-after-its-own-bump), and the fresh-host attach recovers the volume when that host is lost or a step of the arm fails, and a tenure-unique key lifecycle removes it"
     },
     {

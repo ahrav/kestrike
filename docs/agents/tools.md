@@ -732,6 +732,10 @@ fields, argv and input texts. The mint family's case takes them from the recorde
 cases whose search and whose mutation the added case shares. The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the frozen `quint/join_check.py` over the recorded `joins.qnt`.
+The preserve family's case takes its
+fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
+copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
+indentation of its model line, and holds its `case.qnt` to a digest of its own.
 
 A recorded run keeps its outcome, since its row is recorded. Where a check asks more of such a
 run's last state, an added run of the same recipe carries it:
