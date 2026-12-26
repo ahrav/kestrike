@@ -380,9 +380,9 @@ impl Drop for Ended<'_> {
 /// `watched` relays a matching record only when `session` is `Some(record.session)`.
 ///
 /// `watched` requires `sent` before reading a record, and takes `word`, the fill's [`Noted::word`], before writing
-/// either line. It takes `word` for a matching record alone. Once `limit` holds a reading of the host's clock, the
-/// end of the fill's wait for the relay, it reads that clock behind each matching record and relays none that it
-/// read at or behind the limit.
+/// either line. It takes `word` for a matching record alone. Once `limit` holds the end of the fill's wait for the
+/// relay, a reading of the clock `now`, it reads `now` behind each matching record and relays none that it read at
+/// or behind the limit; a clock that gives no reading reads as behind it. `filling` hands it the host's clock.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
 /// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
 /// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call's
@@ -395,7 +395,8 @@ pub(super) fn watched(
     (dir, base, ordinal): At<'_>,
     (instant, session): (Instant, Option<u64>),
     (asked, sent): (&AtomicU64, &AtomicBool),
-    (done, word, limit): (&AtomicBool, &OnceLock<Word>, &OnceLock<u64>),
+    (done, word): (&AtomicBool, &OnceLock<Word>),
+    (limit, now): (&OnceLock<u64>, &mut dyn FnMut() -> Option<u64>),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
@@ -413,7 +414,7 @@ pub(super) fn watched(
             false => None,
         };
         if let Some(record) = read {
-            let late = limit.get().is_some_and(|end| !inside(clock_us(), *end));
+            let late = limit.get().is_some_and(|end| !inside(now(), *end));
             if late || word.set(Word::Taken).is_err() {
                 return Ok(false);
             }
@@ -747,9 +748,16 @@ pub(super) fn filling_with<C: Call>(
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done, word);
         let watcher = (given.instant).map(|instant| {
-            let (asks, ends) = ((asking, sent), (done, word, limit));
+            let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
-                let relayed = watched(at, (instant, session), asks, ends, out);
+                let relayed = watched(
+                    at,
+                    (instant, session),
+                    asks,
+                    ends,
+                    (limit, &mut clock_us),
+                    out,
+                );
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
