@@ -495,7 +495,19 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
 
 #[test]
 fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
-    let sealed = package().join("../../verification/measurement/targets/workload-ebs.json");
+    sealed_job_is_the_ebs_golden("ebs");
+}
+
+#[test]
+fn fio_job_prints_the_ebs_workload_s_golden_job_file_for_the_nvme_workload() {
+    sealed_job_is_the_ebs_golden("nvme");
+}
+
+fn sealed_job_is_the_ebs_golden(kind: &str) {
+    let name = format!("../../verification/measurement/targets/workload-{kind}.json");
+    let sealed = package().join(name);
+    let read_kind = Workload::read(&read(&sealed)).expect("the sealed workload reads");
+    assert_eq!(read_kind.kind(), kind);
     let workload = sealed.to_str().expect("UTF-8");
     let run = tool(&["fio-job", "--workload", workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));

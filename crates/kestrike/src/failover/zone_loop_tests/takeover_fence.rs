@@ -3027,6 +3027,53 @@ fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
 }
 
 #[test]
+fn a_host_with_two_marks_in_the_record_alarms_fence_once_on_a_tick_that_lists_it() {
+    use crate::failover::records::{ERA, attachment_key};
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{ALARMS, Alarmed};
+    let (mut cell, deposed) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(deposed.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), deposed)
+    });
+    assert!(marked(&cell.volume(1), deposed));
+    cell.drops = false;
+    take_over(&cell, 1);
+    plant_volume(&cell, 1, |held| {
+        let (first, _) = held.latest_entry(deposed).unwrap();
+        let second = held.push(EventKind::Attach, deposed, ERA).unwrap();
+        for entry in &mut held.events {
+            if entry.seq == first {
+                entry.kind = EventKind::Gone;
+            } else if entry.seq == second {
+                entry.kind = EventKind::Ended;
+                entry.instance = Some(instance(deposed.get()));
+            }
+        }
+        held.push(EventKind::Detach, deposed, ERA).unwrap();
+        let pair = held.pairs.iter_mut().find(|pair| pair.host == deposed);
+        let pair = pair.unwrap();
+        pair.attach = second;
+        pair.pair.key = attachment_key(second).unwrap();
+    });
+    let held = cell.volume(1);
+    let mark = |kind: EventKind, bound: bool| kind == EventKind::Detach && !bound;
+    let marks = held.events.iter().filter(|entry| entry.host == deposed);
+    let marks = marks.filter(|entry| mark(entry.kind, entry.instance.is_some()));
+    assert_eq!(marks.count(), 2);
+    assert!(marked(&held, deposed));
+    attachments(&mut cell).push(instance(deposed.get()).as_str().to_owned());
+    let counted = |cell: &Cell| cell.zone.telemetry.events.alarms[slot(ALARMS, Alarmed::Fence)];
+    let before = counted(&cell);
+    let (_, outcomes) = cell.tick();
+    let alarms = (outcomes.iter()).filter(|outcome| alarmed(deposed, Reason::Fence)(outcome));
+    assert_eq!(alarms.count(), 1, "{outcomes:?}");
+    assert_eq!(counted(&cell), before + 1);
+    cell.clean();
+}
+
+#[test]
 fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     use crate::net::takeover_history_tests::fleet::degraded::{Kind, Logged};
     let behind = |survey: &Survey, outcomes: &[Outcome]| -> Vec<(Kind, u32)> {
