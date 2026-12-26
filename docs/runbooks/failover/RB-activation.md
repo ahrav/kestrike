@@ -196,45 +196,44 @@ blocked for a host that lacks one of the three conditions of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 4's detector window | Step 4 | 387 | the read of the detector window a host agent is built with |
-| Steps 7, 9 and 10's conditions | Step 7 | 596 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 793 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 842 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 897 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 606 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 615 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 7 | 590 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 787 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 836 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 891 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 600 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 609 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 947 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 941 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1109 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1103 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 950 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1016 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1141 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1168 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1195 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1203 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1205 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1212 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1154 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1038 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1216 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1329 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1530 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 944 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1010 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1135 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1162 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1189 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1197 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1199 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1206 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1148 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1032 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1210 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1323 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1524 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1523 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1524 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1545 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1558 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1572 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1473 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1486 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1517 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1518 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1539 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1552 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1566 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1467 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1480 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1584 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1601 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1659 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1669 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1578 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1595 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1653 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1663 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -381,31 +380,26 @@ blocked for a host that lacks one of the three conditions of its Pass.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate.
-- **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`; the `detector_window_us`
-  each zone's service runs with, from the line of the times in force that its run prints at its start; and the
-  detector window (`h` of the `DetectBounds` in its `WatchBounds`) that each host agent of the zone is built with.
-  The read of an agent's window is `TBD - BLOCKS EXECUTION`: no production build on this tree constructs an agent, so
-  the change that ships one names the read.
+- **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`, and the path from a host
+  agent's seal to that source's read, in the source of each part.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
   `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`): every
   active or draining host reads `Unknown`, `complete.reports` stays false, the warm-up hold stays on for a run whose
   every admitted directory listed a host in the zone, and no candidate is ever chosen.
-  Then compare each zone's `detector_window_us`, in microseconds, with the window of each of its host agents. The loop
-  tells a standing nomination from an ended one by it (`ZoneBounds::nomination_us` in `failover/zone_loop/config.rs`),
-  and neither the loop nor an agent compares the two. Below the agents' window the loop can read a standing nomination
-  as ended and start no takeover fence: a shard whose owner is lost then keeps no owner, its row names no blocker, and
-  `fence-overdue` pages only once the end has waited three detach settle times
-  ([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)). Above it an owner that is heard again
-  can lose its attach for longer.
-- **Expected invariant:** a report source that answers the zone's hosts, and one detector window in each zone, the same
-  in its service and in every agent of its hosts.
+  Then confirm that each read of the source returns the newest report its host has sealed. The loop dates a
+  standby's nomination by the spacing of its own reads and does not check this premise. A source that serves each
+  report late, in order and evenly keeps that spacing short, so a nomination that ended long ago can start a
+  takeover fence and end the attach of an owner that serves ([the reconciler
+  guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+- **Expected invariant:** a report source that answers the zone's hosts, each read with the newest report the host
+  has sealed.
 - **Timeout:** none.
-- **Deviation:** the service still runs `NoReports`, an agent's window differs from its zone's `detector_window_us`, or
-  one of the two is not read: the gate stays closed.
+- **Deviation:** the service still runs `NoReports`, a read can return an earlier report while a newer sealed one
+  waits, or the source of the path does not settle that: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the source the change installs, or the one an earlier change installed for the service, and each zone's
-  `detector_window_us` beside the window of each of its agents.
+- **Evidence:** the source the change installs, or the one an earlier change installed for the service, and the
+  lines of the path that show that a read returns the newest sealed report.
 
 ### Step 5: Operator commands exist for the gated steps
 
