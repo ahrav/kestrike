@@ -1493,8 +1493,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
     the host's time source is corrected later. Confirm, from the same record, that across that lineage each host
     that wrote that state was an x86-64 host whose daemon executable and whose owner executables met the two
     conditions of checks 12.13 and 12.14, or an AArch64 host that met the three conditions of check 12.12's
-    Pass: a pair formed behind a writer that no reading in machine order covers,
-    or through a reader without the repair, keeps its deadline when the executables are replaced later. Confirm,
+    Pass, and that on each such host the evidence of check 12.11's Pass bound each owner reader's paths to the daemon's segment and the hypervisor's device: a pair formed behind a writer that no reading in machine order covers,
+    through a reader without the repair, or through a reader on another segment or marker device, keeps its deadline when the executables or the paths are replaced later. Confirm,
     from the same record, that across that lineage each owner process that formed a retained expiry pair ran in
     the time namespace of its host's clock daemon: the comparison of links that check 12.2 makes names the run
     at hand alone, and a pair formed by a reader whose monotonic clock was not the daemon's keeps its deadline
@@ -1503,7 +1503,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     - Pass: the record shows the contract unchanged across each shard's retained lineage for as long as a
       carried pair can survive, each writing host's time source and leap-second policy following its scale,
       each writing host an AArch64 host that met the conditions of check 12.12 or an x86-64 host that met the
-      conditions of checks 12.13 and 12.14 across it, and each
+      conditions of checks 12.13 and 12.14 across it, each writing host's owner readers bound across it to the daemon's segment and the hypervisor's device as check 12.11's Pass states, and each
       owner process that formed a retained expiry pair in the time namespace of its host's clock daemon.
     - Blocked: the read of that record: `TBD - BLOCKS EXECUTION`; the read of that record for the writers'
       time namespaces: `TBD - BLOCKS EXECUTION`.
