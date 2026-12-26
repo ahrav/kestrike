@@ -28,7 +28,7 @@ use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
     stations, stop_functions, stop_port,
 };
-use super::dataplane_tests::{COVERS, MOUNTS, bound, host, mappings};
+use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -134,6 +134,8 @@ pub(super) enum Plant {
     Late(ReleaseStage),
     /// The teardown watchdog cannot start.
     NoWatchdog,
+    /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
+    NoRecoveryWorker,
     /// The calling thread's core is unreadable.
     Coreless,
     /// The header pool's release returns its proof and leaves its kind served.
@@ -839,6 +841,12 @@ impl Stages<TestPlatform> for Scripted {
             config().recovery,
             "the recovery's deadline"
         );
+        // Under the plant the stage's real check gets a watch whose worker's start failed, in place of the bring-up's own.
+        let watch = if self.script.plants(Plant::NoRecoveryWorker) {
+            mock::unarmed_watch()
+        } else {
+            watch
+        };
         Burst::over(port, wire, pools, registration, watch, batch, budget)
     }
 
@@ -1607,16 +1615,27 @@ fn planted(stage: Stage) -> StartError<Refused> {
     }
 }
 
-/// A start whose `stage` fails, under `plant`: the error is that stage's
-/// variant with the planted error, and names the stage, which is the last
+/// A start whose `stage` the script fails, under `plant`: [`refused_start`]
+/// with the error the script plants at that stage.
+fn failed_start(stage: Stage, plant: Option<Plant>) {
+    refused_start(stage, Some(stage), plant, planted(stage));
+}
+
+/// A start that ends at `stage` with `refused`, where the script fails
+/// `fail` under `plant`: the error names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
 /// acquired, in order, so the arena is released, with its one unmap, and
 /// the environment finished; and nothing asks for containment.
-fn failed_start(stage: Stage, plant: Option<Plant>) {
+fn refused_start(
+    stage: Stage,
+    fail: Option<Stage>,
+    plant: Option<Plant>,
+    refused: StartError<Refused>,
+) {
     let mut process = Process::new();
-    let (ended, log) = process.served(Some(stage), plant);
+    let (ended, log) = process.served(fail, plant);
     let error = ended.body.expect_err("the start failed");
-    assert_eq!(error, planted(stage));
+    assert_eq!(error, refused);
     assert_eq!(error.stage(), Some(stage), "{error:?}");
     let at = UP.iter().position(|up| *up == stage).unwrap();
     assert_eq!(ups(&log), UP[..=at], "no stage behind {stage:?} ran");
@@ -1675,6 +1694,25 @@ fn each_failed_stage_ends_with_its_error_the_arena_released_and_the_environment_
 #[should_panic(expected = "the release held at ArenaRelease: ReleaseBlocked")]
 fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_arena() {
     failed_start(Stage::Burst, Some(Plant::KeptPool));
+}
+
+/// A start whose recovery worker cannot start is refused at its burst stage
+/// by the stage's own check, with no stage failed by the script: the start
+/// returns [`BurstError::Watch`] ahead of its body, and its release is a
+/// failed start's, over every stage it acquired, in order, with no
+/// containment asked.
+///
+/// The case rejects a burst stage that takes a watch with no worker: that
+/// start reaches its body.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_recovery_worker_cannot_start_is_refused_at_its_burst_stage_ahead_of_its_body() {
+    let unwatched = StartError::Burst(BurstError::Watch);
+    let plant = Some(Plant::NoRecoveryWorker);
+    refused_start(Stage::Burst, None, plant, unwatched);
 }
 
 /// The bring-up cases' configuration under a policy that admits a host with
@@ -2192,12 +2230,16 @@ fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
     released(later.release);
 }
 
-/// An inventory of another instance or another boot, and a host whose
-/// identity is unreadable, each refuse the start ahead of everything: no
-/// stage is called, so no environment probes a device the inventory names,
-/// nothing is mapped, the release has nothing to run, and the process's one
-/// environment is not reserved, so a start with this boot's inventory runs
-/// behind the refusal.
+/// An inventory of another instance or another boot, and a host that does
+/// not show its instance and boot IDs, each refuse the start ahead of
+/// everything: no stage is called, so no environment probes a device the
+/// inventory names, nothing is mapped, the release has nothing to run, and
+/// the process's one environment is not reserved, so a start with this
+/// boot's inventory runs behind a stale inventory's refusal. A host shows
+/// no IDs where the boot ID's file cannot be read and, with both files
+/// reading as the inventory records them, under each state of [`UNSHOWN`].
+/// Under a check that passes one of those states, the start runs its
+/// stages over an inventory that is not shown to be this boot's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2257,6 +2299,22 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");
+    let recorded = mappings(false);
+    let recorded = Some((recorded.instance, recorded.boot));
+    for (state, enter) in UNSHOWN {
+        let mut process = Process::new();
+        enter(&process.stages.host.0);
+        let files = process.stages.host.0.instance_and_boot();
+        assert_eq!(files, recorded, "premise: {state}");
+        let (ended, log) = process.served(None, None);
+        assert_eq!(ended.body, Err(unread()), "{state}");
+        let unreleased = Ok(super::ReleaseReport::default());
+        assert_eq!(ended.release, unreleased, "{state}");
+        assert_eq!(log, [], "{state}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{state}: nothing was mapped");
+        assert!(!process.latched(), "{state}: the start reserved nothing");
+    }
 }
 
 /// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
@@ -3409,9 +3467,9 @@ fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base(
 /// latch back. Once an environment's attempt spent the latch, a start over
 /// this host's own inventory is refused as a second start. No start here
 /// calls the platform, charges the budget or runs its body. Where the
-/// host's instance or boot ID cannot be read or stands under a mount, the
-/// inventory's check refuses every start, and the case ends behind its
-/// first part.
+/// host's instance or boot ID cannot be read or stands under a mount, or
+/// the mount table cannot be read or fails its check, the inventory's
+/// check refuses every start, and the case ends behind its first part.
 #[test]
 fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
     let id = concat!(

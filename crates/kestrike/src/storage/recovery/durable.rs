@@ -29,7 +29,7 @@ pub const LSN_READ_LIMIT: u64 = 0xFFFF_FFFF_FFFE;
 
 /// The highest LSN a tenure's journal issues, at most [`LSN_READ_LIMIT`].
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub const LSN_LIMIT: u64 = 0xFFFF_FFFE;
+pub const LSN_LIMIT: u64 = 0xFFFF_FFFF_FFFE;
 
 /// For `lsn <= LSN_READ_LIMIT`, the packed position identifies record `index` in block `lsn` and lies below [`RESERVED`].
 #[cfg_attr(verus_keep_ghost, verus_spec(packed =>

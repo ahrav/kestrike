@@ -417,8 +417,8 @@ fn status_fields_and_fixtures() {
     assert_eq!(LSN_END_MAX, LSN_LIMIT + 1);
     assert_eq!(part::LSN_END_LIMITS, [(1 << 32) - 1, (1 << 48) - 1]);
     let own = "a reader refuses any other limit";
-    let either = "a reader admits this limit and 2^48 - 1, one past the last LSN a position names, and refuses \
-                  any other limit";
+    let either = "a reader admits this limit and 2^32 - 1, the limit of a status sealed by a build whose journal \
+                  ends at 2^32 - 2, and refuses any other limit";
     for (budget, name, limit, readers) in [
         ("attempts", "ATTEMPTS_MAX", u64::from(ATTEMPTS_MAX), own),
         ("generation", "GENERATION_MAX", part::GENERATION_MAX, own),
@@ -453,7 +453,7 @@ fn status_fields_and_fixtures() {
         units["zones.budgets.generation.used"],
         "the highest generation, capped at GENERATION_MAX"
     );
-    let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^32 - 1: per shard record the end of its last suffix, or \
+    let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^48 - 1: per shard record the end of its last suffix, or \
                 its cut where it holds none, ";
     assert!(
         (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.starts_with(next)),
@@ -461,7 +461,8 @@ fn status_fields_and_fixtures() {
     );
     assert_eq!(
         units["zones.budgets.lsn.used"],
-        "the highest next LSN, capped at the limit"
+        "the highest next LSN, capped at the limit; it passes 2^32 - 1, the limit of a status sealed by a build \
+         whose journal ends at 2^32 - 2, once a record's chain does"
     );
     for (name, refusal) in contract["refusals"].as_object().unwrap() {
         let bytes = unhex(refusal["bytes"].as_str().unwrap());
@@ -975,16 +976,26 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         known(30, LSN_LIMIT + 1),
         "the second zone keeps its own LSN budget"
     );
+    const NARROW_END: u64 = (1 << 32) - 1;
     const READ_END: u64 = (1 << 48) - 1;
-    for (used, why) in [(READ_END, "at its limit"), (30, "below it")] {
+    for (used, why) in [(NARROW_END, "at its limit"), (30, "below it")] {
         let mut zones = vec![sample(1, 3), sample(2, 2)];
-        zones[1].budgets.lsn = known(used, READ_END);
+        zones[1].budgets.lsn = known(used, NARROW_END);
         assert_eq!(
             writer().seal(&zones, SEALED, 0),
             field,
-            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^48 - 1, {why}"
+            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^32 - 1, {why}"
         );
     }
+    let crossed = refused(|z| z[0].budgets.lsn = known(NARROW_END + 9, READ_END));
+    let accepted = StatusReader::default()
+        .accept(&crossed.unwrap(), key_of)
+        .unwrap();
+    assert_eq!(
+        accepted.zones[0].budgets.lsn,
+        known(NARROW_END + 9, READ_END),
+        "a next LSN past 2^32 - 1 seals and accepts under the limit 2^48 - 1"
+    );
     for (limit, why) in [
         (READ_END + 1, "an LSN budget of limit 2^48"),
         (READ_END - 1, "an LSN budget of limit 2^48 - 2"),
@@ -1084,7 +1095,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 34] = [
+    let cases: [Edit<'_>; 35] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
@@ -1225,26 +1236,32 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             ReportError::Field,
         ),
         (
-            "an LSN budget of limit LSN_LIMIT + 1 + 2^32",
-            &[(lsn + 12, 0x01)],
+            "an LSN budget of limit 2^32 - 1 + 2^40",
+            &[(lsn + 11, 0x01), (lsn + 12, 0x00)],
             0,
             ReportError::Field,
         ),
         (
             "an LSN budget of limit 2^40 - 1",
-            &[(lsn + 12, 0xFF)],
+            &[(lsn + 11, 0x00)],
             0,
             ReportError::Field,
         ),
         (
             "an LSN budget of limit 2^49 - 1",
-            &[(lsn + 10, 0x01), (lsn + 11, 0xFF), (lsn + 12, 0xFF)],
+            &[(lsn + 10, 0x01)],
             0,
             ReportError::Field,
         ),
         (
-            "an LSN budget whose next LSN, 2^32 + 30, passes its limit",
-            &[(lsn + 4, 0x01)],
+            "an LSN budget whose next LSN, 2^48 + 30, passes its limit",
+            &[(lsn + 2, 0x01)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "an LSN budget whose next LSN, 2^32 + 30, passes the limit 2^32 - 1",
+            &[(lsn + 11, 0x00), (lsn + 12, 0x00), (lsn + 4, 0x01)],
             0,
             ReportError::Field,
         ),
@@ -1306,20 +1323,21 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         "bytes after the last part"
     );
     assert!(edited(&[], 0).is_ok());
-    let wide = edited(&[(lsn + 11, 0xFF), (lsn + 12, 0xFF)], 0)
-        .expect("an LSN budget of limit 2^48 - 1 accepts");
-    assert_eq!(wide.zones[0].budgets.lsn, known(30, (1 << 48) - 1));
-    let limit = [(lsn + 11, 0xFF), (lsn + 12, 0xFF)];
+    let narrow = edited(&[(lsn + 11, 0x00), (lsn + 12, 0x00)], 0)
+        .expect("an LSN budget of limit 2^32 - 1 accepts");
+    assert_eq!(narrow.zones[0].budgets.lsn, known(30, (1 << 32) - 1));
+    let crossed = edited(&[(lsn + 4, 0x01)], 0)
+        .expect("a next LSN of 2^32 + 30 under the limit 2^48 - 1 accepts");
+    assert_eq!(
+        crossed.zones[0].budgets.lsn,
+        known((1 << 32) + 30, (1 << 48) - 1)
+    );
     let low: Vec<(usize, u8)> = (3..9).map(|at| (lsn + at, 0xFF)).collect();
-    let spent = edited(&[&limit[..], &low].concat(), 0)
-        .expect("an LSN budget at the limit 2^48 - 1 accepts");
+    let spent = edited(&low, 0).expect("an LSN budget at the limit 2^48 - 1 accepts");
     let end = (1 << 48) - 1;
     assert_eq!(spent.zones[0].budgets.lsn, known(end, end));
     assert_eq!(
-        edited(
-            &[&limit[..], &[(lsn + 2, 0x01), (lsn + 8, 0x00)]].concat(),
-            0
-        ),
+        edited(&[(lsn + 2, 0x01), (lsn + 8, 0x00)], 0),
         Err(ReportError::Field),
         "a next LSN of 2^48 under the limit 2^48 - 1"
     );

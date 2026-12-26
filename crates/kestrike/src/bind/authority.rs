@@ -1068,12 +1068,13 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             self.lock
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
         };
-        let write = || stands().and_then(|_| self.lock.write_record_file(&name, record));
-        let mut retained = write();
-        // A directory open or sync can fail after the rename makes the marker visible. If the marker is still
-        // present, retry the full write once.
+        let write = || self.lock.write_record_file(&name, record);
+        let mut retained = stands().and_then(|_| write());
+        // The rename makes a marker visible ahead of the directory open and sync, either of which can fail the
+        // write. After `stands()` confirms the marker, the retry proceeds directly to `write()`, and `retained`
+        // keeps the first attempt's error when that write fails.
         if retained.is_err() && stands() == Ok(true) {
-            retained = write();
+            retained = write().or(retained);
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.
