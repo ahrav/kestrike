@@ -237,7 +237,7 @@ fn a_stage_that_ends_by_its_flip_ahead_of_the_bound_raises_no_fence_alarm() {
 fn an_unconfirmed_wait_behind_an_unnamed_created_spare_alarms_fence_at_the_stage_s_bound() {
     let (mut cell, lost) = lost_zone();
     created(&mut cell, 1);
-    cell.fixture.world.volume(lost.active, in_use());
+    cell.fixture.world.volume(lost.active, unvalued());
     let bound = stage_bound(&cell);
     let unconfirmed = Verdict::Wait(Reason::Unconfirmed);
     let through = (bound, bound + 3 * TICK_US);

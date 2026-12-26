@@ -156,6 +156,12 @@ fn an_owed_abandon_runs_on_a_tick_whose_overdue_detach_of_the_owner_alarms_fence
     assert_eq!(step, ABANDONED, "{outcomes:?}");
 }
 
+fn finishing(cell: &Cell) -> [Key; 3] {
+    let active = cell.shard(1).active;
+    let (record, receipt) = (Key::Shard(shard(1)), Key::Replacement(shard(1)));
+    [Key::Volume(active), record, receipt]
+}
+
 /// A restarted loop starts with an empty `owed` and reads the receipt over the retired record as a rejection:
 /// its step raises `Foreign`, the write log stays empty, and the receipt keeps attempt 1 for the operator. Once
 /// the replacement lists `error` again, ABANDON-ENTRY settles the shard record, takes the witness and opens
@@ -180,7 +186,7 @@ fn a_restarted_loop_reads_the_receipt_over_a_retired_volume_as_a_rejection() {
             break;
         }
     }
-    let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let sent = finishing(&cell);
     assert_eq!(moved.as_deref(), Some(&sent[..]));
     let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
     assert_eq!(next, Some((2, Phase::Open)));
@@ -361,7 +367,7 @@ fn a_retirement_that_fails_behind_its_committed_state_write_is_resumed_by_the_re
     let written = versions(&cell, Key::Volume(replacement));
     let from = cell.fixture.world.events().len();
     assert_eq!(step_of(&mut cell, 1), ABANDONED);
-    let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let sent = finishing(&cell);
     assert_eq!(writes(&cell, from), sent);
     assert_eq!(versions(&cell, Key::Volume(replacement)), written);
     let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
@@ -830,14 +836,6 @@ fn starved_and_unmarked(turns: &[Turn]) -> [Vec<usize>; 2] {
     ]
 }
 
-/// WRITE-YIELD at `writes_per_tick = 1`: shard 1's record names its replacement spare, the replacement's record
-/// reads retired, and every write of shard 1's record returns unknown. `ZoneLoop::replace` selects the spare's
-/// retirement on the retired record its step reads, ahead of every attachment read, and each settling shard
-/// write it sends returns unknown. The stage of a retired record reads `landed` as `None`, so the step's mark
-/// stands while the spare's row alternates between its own instance and an empty attachment list, with the
-/// spare available on every tick. On each tick shard 1's step fails that write or waits `Budget` behind an
-/// advance of shard 2's replacement, which waits `Budget` on no tick and flips, and shard 1's record keeps the
-/// spare.
 #[test]
 fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
@@ -875,8 +873,11 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
     assert!(turns.iter().all(available), "{turns:?}");
     assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
     let unknown = Some(Verdict::Wait(Reason::Unknown));
-    let behind = [Some(Verdict::Wait(Reason::Budget)), Some(Verdict::Advance)];
-    let yields = |(steps, ..): &Turn| steps[0] == unknown || *steps == behind;
+    let written = [Verdict::Advance, Verdict::Wait(Reason::Settling)].map(Some);
+    let behind = |steps: &[Option<Verdict>; 2]| {
+        steps[0] == Some(Verdict::Wait(Reason::Budget)) && written.contains(&steps[1])
+    };
+    let yields = |(steps, ..): &Turn| steps[0] == unknown || behind(steps);
     assert!(turns.iter().all(yields), "{turns:?}");
     let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
     assert!(failed.count() >= 2, "{turns:?}");
@@ -1267,7 +1268,7 @@ fn a_retired_state_write_that_commits_behind_a_discarded_survey_is_resumed_by_th
     assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
     let from = cell.fixture.world.events().len();
     assert_eq!(step_of(&mut cell, 1), ABANDONED);
-    let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let sent = finishing(&cell);
     assert_eq!(writes(&cell, from), sent);
     let gate = StandbyGate::qualified();
     let refused = (cell.zone).actuate(&gate, &discarded, cell.now_us, &mut cell.fixture.world);
@@ -1343,7 +1344,7 @@ fn an_unknown_retired_state_write_is_resumed_by_a_retired_record_of_either_write
         cell.fixture.world.volume(replacement, in_use());
         let from = cell.fixture.world.events().len();
         assert_eq!(step_of(&mut cell, 1), ABANDONED, "own {own}");
-        let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+        let sent = finishing(&cell);
         assert_eq!(writes(&cell, from), sent, "own {own}");
         let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
         assert_eq!(next, Some((2, Phase::Open)), "own {own}");
@@ -1410,7 +1411,7 @@ fn an_unknown_retired_state_write_stands_until_a_survey_reads_its_shard_s_record
         cell.fixture.world.volume(replacement, in_use());
         let from = cell.fixture.world.events().len();
         assert_eq!(step_of(&mut cell, 1), ABANDONED, "{stalled:?}");
-        let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+        let sent = finishing(&cell);
         assert_eq!(writes(&cell, from), sent, "{stalled:?}");
         let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
         assert_eq!(next, Some((2, Phase::Open)), "{stalled:?}");

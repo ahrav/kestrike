@@ -249,13 +249,14 @@ const RETIRE_SETTLE: usize = 3;
 /// retired-state write.
 const UNACTIVATED_RETIRE_WRITE: usize = 3;
 
-/// `retire_spare` of a named spare that no receipt records: volume read, shard read, receipt read, the removal, the
-/// retired-state write, then the settling write.
-const REMOVAL: usize = 3;
-const SPARE_RETIRE_WRITE: usize = 4;
-const SPARE_SETTLE: usize = 5;
+const REMOVAL: usize = 5;
+const SPARE_RETIRE_WRITE: usize = 6;
+const SPARE_SETTLE: usize = 7;
 /// `retire` of a volume already retired: volume read, shard read, then the settling write.
 const RETIRED_SETTLE: usize = 2;
+/// When the volume is already retired, `retire_spare` reads the volume and shard, then reads and writes the active volume
+/// before performing the settling shard write.
+const SPARE_RETIRED_SETTLE: usize = 4;
 const STANDBY_WRITE: usize = 3;
 
 /// Schedules `requests` passing requests and then `arm`, asserts that the step returns no witness, and returns
@@ -8797,11 +8798,6 @@ fn refuses_a_foreign_volume(
     );
 }
 
-/// Requires that `step` for `volume`, which the record of shard [`sid`] names in no role and whose own record
-/// names that shard, retires it under that shard in `reads` reads and two writes: the retired state, one commit of
-/// the volume record, and the settling write, one commit of the shard record. The reads are the volume record and
-/// the shard record, and for a volume short of active a third, of the shard's receipt. The record of shard
-/// `other` keeps its commit count.
 fn retires_its_own_volume(
     what: &str,
     store: &Shared,
@@ -8812,9 +8808,13 @@ fn retires_its_own_volume(
     let keys = [Key::Volume(volume), Key::Shard(sid()), Key::Shard(other)];
     let before = keys.map(|key| commits(store, key));
     assert_eq!(stored_volume(store, volume).shard, Some(sid()), "{what}");
+    let active = Key::Volume(stored_shard(store, sid()).active);
+    let passed = commits(store, active);
     let (result, requests) = retirement(step, store, sid(), volume);
+    let passed = commits(store, active) - passed;
     assert_eq!(result, Ok(()), "{what}: the step's result");
-    assert_eq!(requests, (reads, 2), "{what}: the step's reads and writes");
+    let made = (reads + passed, 2 + passed);
+    assert_eq!(requests, made, "{what}: the step's reads and writes");
     assert_eq!(
         stored_volume(store, volume).state,
         VolumeState::Retired,
@@ -9282,8 +9282,8 @@ fn retire_spare_refuses_a_named_spare_of_an_issued_create() {
     );
     assert_eq!(
         requests,
-        (3, 4),
-        "three reads, the receipt's fence and three writes"
+        (4, 5),
+        "four reads, the active volume's write-back, the receipt's fence and three writes"
     );
     assert_eq!(
         (stored_volume(&store, made).state, stored(&store).1.spare),
@@ -9301,7 +9301,7 @@ fn retire_spare_removes_a_fresh_named_spare_beside_an_issued_receipt() {
     assert_eq!(stored_receipt(&store).phase, Phase::Issued);
     let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
     assert_eq!(result, Ok(()));
-    assert_eq!(requests, (3, 3));
+    assert_eq!(requests, (4, 4));
     assert_eq!(
         (stored_volume(&store, spare).state, stored(&store).1.spare),
         (VolumeState::Retired, None)
@@ -9376,9 +9376,9 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
         name_spare(&store, other, named, SPARE);
         assert_eq!(stored_volume(&store, unnamed).shard, None, "{state:?}");
         assert_eq!(stored_volume(&store, named).shard, Some(sid()), "{state:?}");
-        for (what, given, kept, volume) in [
-            ("names no shard, under shard 7", sid(), other, unnamed),
-            ("names shard 7, under shard 8", other, sid(), named),
+        for (what, given, kept, volume, writes) in [
+            ("names no shard, under shard 7", sid(), other, unnamed, 2),
+            ("names shard 7, under shard 8", other, sid(), named, 1),
         ] {
             let keys = [Key::Volume(volume), Key::Shard(given), Key::Shard(kept)];
             let before = keys.map(|key| commits(&store, key));
@@ -9387,8 +9387,8 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
             assert_eq!(result, Ok(()), "{state:?}, {what}: the step's result");
             assert_eq!(
                 requests,
-                (2, 1),
-                "{state:?}, {what}: two reads and one write"
+                (3, writes),
+                "{state:?}, {what}: the settling write, behind that of a recorded active volume"
             );
             assert_eq!(
                 keys.map(|key| commits(&store, key)),
@@ -9424,7 +9424,7 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     });
     name_spare(&store, sid(), spare, SPARE);
     let held = stored_volume(&store, spare);
-    park(&store, RETIRED_SETTLE, Arm::Timeout { commit: true });
+    park(&store, SPARE_RETIRED_SETTLE, Arm::Timeout { commit: true });
     let (first, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
     assert_eq!(
         first,
@@ -9433,7 +9433,7 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     );
     assert_eq!(
         requests,
-        (2, 1),
+        (3, 2),
         "the call whose settling write lost its reply"
     );
     assert_eq!(stored(&store).1.spare, None, "the settling write committed");
@@ -9443,15 +9443,14 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     assert_eq!(stored_volume(&store, spare), held, "the volume record");
 }
 
-/// [`Reconciler::judge_spare`] issues exactly three requests, all reads, when the shard record names the spare
-/// and the spare's volume record names the shard. [`Reconciler::retire_judged`] then issues only writes: three
-/// for a spare that the shard's receipt leaves unrecorded, and four for a spare that the receipt records as
-/// created, including one write to the receipt.
+/// [`Reconciler::judge_spare`] issues four reads when the shard record names the spare and the spare's volume record
+/// names the shard. [`Reconciler::retire_judged`] then issues four writes for a spare that the shard's receipt leaves
+/// unrecorded.
 #[test]
 fn judge_spare_writes_nothing_for_a_named_spare() {
     let unrecorded = {
         let (store, _) = spared();
-        (store, vol("vol-0b"), Target::of(&empty()), [1, 2, 0])
+        (store, vol("vol-0b"), Target::of(&empty()), [1, 2, 0, 1])
     };
     let recorded = {
         let store = world();
@@ -9467,7 +9466,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             .add_spare(sid(), target, &attached)
             .unwrap();
         assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
-        (store, made, target, [1, 2, 1])
+        (store, made, target, [1, 2, 1, 1])
     };
     for (store, spare, target, writes) in [unrecorded, recorded] {
         let request = drop_request(spare, target);
@@ -9475,6 +9474,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             Key::Volume(spare),
             Key::Shard(sid()),
             Key::Replacement(sid()),
+            Key::Volume(record().active),
         ];
         let before = keys.map(|key| commits(&store, key));
         let held = stored_volume(&store, spare);
@@ -9485,7 +9485,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
         let Ok(judged) = reconciler.judge_spare(sid(), &request) else {
             panic!("judge_spare refuses the spare {spare:?}");
         };
-        assert_eq!(requests.seen(), (3, 0), "judge_spare: three reads");
+        assert_eq!(requests.seen(), (4, 0), "judge_spare: four reads");
         assert_eq!(
             keys.map(|key| commits(&store, key)),
             before,
@@ -9502,7 +9502,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
         let made: usize = writes.iter().sum();
         assert_eq!(
             requests.seen(),
-            (3, made),
+            (4, made),
             "retire_judged: its writes and no read"
         );
         assert_eq!(
@@ -9510,7 +9510,8 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             [
                 before[0] + writes[0],
                 before[1] + writes[1],
-                before[2] + writes[2]
+                before[2] + writes[2],
+                before[3] + writes[3]
             ],
             "retire_judged"
         );
@@ -10121,9 +10122,13 @@ fn a_retirement_at_or_past_active_reads_no_receipt(step: RetireStep) {
         (displaced, 2),
     );
     let what = "a retired volume beside an issued receipt";
+    let active = Key::Volume(stored_shard(&store, sid()).active);
+    let passed = commits(&store, active);
     let (result, requests) = retirement(step, &store, sid(), displaced);
+    let passed = commits(&store, active) - passed;
     assert_eq!(result, Ok(()), "{what}: the step's result");
-    assert_eq!(requests, (2, 1), "{what}: two reads and the settling write");
+    let made = (2 + passed, 1 + passed);
+    assert_eq!(requests, made, "{what}: two reads and the settling write");
     assert_eq!(
         (
             stored_receipt(&store),

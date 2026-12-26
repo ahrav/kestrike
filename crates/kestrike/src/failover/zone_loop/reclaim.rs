@@ -48,14 +48,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::{FenceMark, Phase, Request};
+use crate::failover::loss::{FenceMark, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
     mark_successor, shows_marked, unrecorded as foreign,
 };
 use crate::failover::records::{
-    AttachmentEvent, EventKind, Host, ShardRecord, VolumeId, VolumeRecord,
+    AttachmentEvent, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
@@ -235,19 +235,38 @@ pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
 pub(crate) struct Attempted {
     receipt: Option<Version>,
     fence: AttemptFence,
+    next: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptFence {
     Unnamed,
     Awaits,
+    Ending,
     Over(u64),
 }
 
 impl Attempted {
-    fn moved(self, receipt: Option<Version>) -> bool {
-        self.receipt != receipt || self.fence == AttemptFence::Awaits
+    fn behind(last: Option<Self>, receipt: Option<Version>, now_us: u64) -> AttemptFence {
+        match last
+            .filter(|last| last.receipt == receipt)
+            .map(|last| last.fence)
+        {
+            Some(AttemptFence::Ending) => AttemptFence::Over(now_us),
+            Some(over @ AttemptFence::Over(_)) => over,
+            Some(AttemptFence::Awaits | AttemptFence::Unnamed) | None => AttemptFence::Ending,
+        }
     }
+}
+
+fn attempted(held: &ShardRecords) -> bool {
+    let made = |receipt: &Receipt| receipt.phase.volume();
+    let receipt = held.receipt.as_ref();
+    let receipt = receipt.filter(|_| held.record.reach == Reach::Shared);
+    receipt.is_some_and(|receipt| {
+        let detached = receipt.attempt > 1 || made(receipt).is_some();
+        detached && made(receipt) != Some(held.record.active)
+    })
 }
 
 pub(crate) type Attempts = BTreeMap<Shard, Attempted>;
@@ -413,44 +432,62 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     pub(super) fn keep_attempts(&mut self, view: &ZoneView, now_us: u64) {
         let tick_us = self.bounds.config().tick_us;
-        let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
-        self.attempts.retain(|shard, _| listed(shard));
+        let listed: BTreeSet<Shard> = view.shards.iter().map(|held| held.shard).collect();
+        self.attempts.retain(|shard, _| listed.contains(shard));
         for held in &view.shards {
             let Ok(Some(records)) = &held.records else {
                 continue;
             };
+            let last = self.attempts.get(&held.shard).copied();
             let receipt = records.receipt_version;
-            let attempt = pending(records);
-            let passed = attempt
-                .is_some_and(|receipt| receipt.attempt > 1 || receipt.phase.volume().is_some());
-            let fence = match self.attempts.get(&held.shard) {
-                _ if attempt.is_none() => AttemptFence::Unnamed,
-                _ if flip_awaits(records) => AttemptFence::Awaits,
-                Some(last) if passed && last.moved(receipt) => AttemptFence::Over(now_us),
-                Some(last) => last.fence,
-                None => AttemptFence::Unnamed,
+            let fence = match attempted(records) {
+                false => AttemptFence::Unnamed,
+                true if flip_awaits(records) => AttemptFence::Awaits,
+                true => Attempted::behind(last, receipt, now_us),
             };
-            self.attempts
-                .insert(held.shard, Attempted { receipt, fence });
-            if fence != AttemptFence::Over(now_us) {
-                continue;
-            }
+            let stamped = last.is_none_or(|last| last.fence != fence);
+            let next = match last.filter(|_| !stamped) {
+                Some(last) => last.next,
+                None => records.active.next,
+            };
+            let attempt = Attempted {
+                receipt,
+                fence,
+                next,
+            };
+            self.attempts.insert(held.shard, attempt);
+            let returned_us = match fence {
+                AttemptFence::Ending => None,
+                AttemptFence::Over(_) if stamped => Some(now_us.saturating_add(tick_us)),
+                AttemptFence::Unnamed | AttemptFence::Awaits | AttemptFence::Over(_) => continue,
+            };
             let volume = records.record.active;
             let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
             for entry in records.active.events.iter().filter(ended) {
                 self.clean.remove(&(held.shard, volume, entry.seq));
                 let requested = self.request(volume, entry.seq, held.shard, now_us);
-                requested.returned_us = Some(now_us.saturating_add(tick_us));
+                requested.returned_us = returned_us;
             }
         }
     }
 
-    pub(super) fn attempt_over(&self, shard: Shard) -> u64 {
-        let tick_us = self.bounds.config().tick_us;
+    pub(super) fn attempt_settled(&self, shard: Shard) -> Option<u64> {
+        let config = self.bounds.config();
         match self.attempts.get(&shard).map(|attempted| attempted.fence) {
-            Some(AttemptFence::Over(at)) => at.saturating_add(tick_us),
-            Some(AttemptFence::Awaits | AttemptFence::Unnamed) | None => 0,
+            Some(AttemptFence::Ending) => None,
+            Some(AttemptFence::Over(at)) => Some(
+                at.saturating_add(config.tick_us)
+                    .saturating_add(config.detach_settle_us),
+            ),
+            Some(AttemptFence::Awaits | AttemptFence::Unnamed) | None => Some(0),
         }
+    }
+
+    pub(super) fn attempt_reaches(&self, tick: &Tick<'_>, shard: Shard, seq: u32) -> bool {
+        let settled = self.attempt_settled(shard);
+        let attempt = self.attempts.get(&shard);
+        attempt.is_some_and(|attempt| seq < attempt.next)
+            && settled.is_none_or(|settled| tick.surveyed_us < settled)
     }
 
     pub(super) fn unnamed(&mut self, named: &BTreeSet<Shard>) {

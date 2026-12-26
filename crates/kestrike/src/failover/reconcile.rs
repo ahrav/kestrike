@@ -546,6 +546,8 @@ pub struct Displacement {
     shard_version: Version,
     /// The version of the replacement receipt, by the same rule.
     receipt_version: Version,
+    /// The version of the displaced volume's record that the witness read, or the version that
+    /// [`Reconciler::end_named`] committed. [`Reconciler::bar`] preserves it.
     displaced_version: Version,
     deposed: bool,
 }
@@ -651,6 +653,17 @@ impl Displacement {
             attempt: self.attempt,
             listing: Listing { at, instances: &[] },
         })
+    }
+}
+
+/// DETACH-ENDS-FIRST: the witness at the version that [`Reconciler::end_named`] committed. `end_named` is the one
+/// constructor, and [`Reconciler::barred_stands`] takes this type ahead of each detach request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndsRecorded(Displacement);
+
+impl EndsRecorded {
+    pub fn witness(&self) -> &Displacement {
+        &self.0
     }
 }
 
@@ -891,6 +904,10 @@ pub struct Binding<'a> {
     pub unbound: &'a [Peer],
     pub listing: Option<&'a [String]>,
 }
+
+/// The version of the shard's replacement receipt that a survey read, `None` for an absent receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SurveyedReceipt(pub(crate) Option<Version>);
 
 /// STANDBY-GATE: a `StandbyGate` authorizes the automated writes [`Reconciler::record_standby`],
 /// [`enroll_standby`], [`Reconciler::reserve`], [`Reconciler::release`], [`Reconciler::designate`],
@@ -1524,7 +1541,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         volume: VolumeId,
         host: Host,
@@ -1532,9 +1549,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         bounds: &Bounds,
         binding: &Binding<'_>,
     ) -> Result<StandbyRecorded, ReconcileError> {
+        self.record_standby_over(gate, (shard, volume, host, era), bounds, binding, None)
+    }
+
+    pub(crate) fn record_standby_over(
+        &mut self,
+        _gate: &StandbyGate,
+        (shard, volume, host, era): (Shard, VolumeId, Host, u32),
+        bounds: &Bounds,
+        binding: &Binding<'_>,
+        surveyed: Option<SurveyedReceipt>,
+    ) -> Result<StandbyRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        self.receipt_stands(shard, surveyed)?;
         standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
         if self.spare_pending(tenure.value())? {
             return Err(ReconcileError::Conflict);
@@ -1576,6 +1605,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
         self.confirm_standby(&tenure, written.value(), host)?;
         Ok(StandbyRecorded { volume, host })
+    }
+
+    fn receipt_stands(
+        &mut self,
+        shard: Shard,
+        surveyed: Option<SurveyedReceipt>,
+    ) -> Result<(), ReconcileError> {
+        let Some(SurveyedReceipt(version)) = surveyed else {
+            return Ok(());
+        };
+        let read = self.receipt(shard)?.map(|receipt| receipt.version());
+        (read == version).then_some(()).ok_or(ReconcileError::Stale)
     }
 
     fn confirm_standby(
@@ -2138,13 +2179,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(barred)
     }
 
-    /// The write to the displaced volume's record precedes the detach request.
     pub fn end_named(
         &mut self,
         _gate: &StandbyGate,
         barred: &Displacement,
         named: &[InstanceId],
-    ) -> Result<Displacement, ReconcileError> {
+    ) -> Result<EndsRecorded, ReconcileError> {
         let owner = barred.target.owner;
         let read = (self.client).read::<VolumeRecord>(Key::Volume(barred.volume))?;
         let held = read.value();
@@ -2152,21 +2192,24 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = named_ends(held, barred, named).ok_or(ReconcileError::Conflict)?;
-        if next == *held {
-            return Ok(barred.clone());
-        }
         let ended = (self.client.replace(&read, next)).map_err(written_back)?;
-        Ok(Displacement {
+        Ok(EndsRecorded(Displacement {
             entries: bound_entries(ended.value()),
             displaced_version: ended.version(),
             ..barred.clone()
-        })
+        }))
     }
 
+    /// The last check ahead of a detach request: `barred_stands` reads the receipt, the shard record and the displaced
+    /// volume's record, in that order, and compares each version with the version in `EndsRecorded`.
+    ///
+    /// # Errors
+    ///
+    /// `barred_stands` returns [`ReconcileError::Conflict`] on any version mismatch and propagates store read errors.
     pub fn barred_stands(
         &mut self,
         _gate: &StandbyGate,
-        witness: &Displacement,
+        EndsRecorded(witness): &EndsRecorded,
     ) -> Result<(), ReconcileError> {
         self.versions_stand(witness)?;
         let displaced = (self.client).read::<VolumeRecord>(Key::Volume(witness.volume))?;
@@ -2313,7 +2356,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
     ) -> Result<(), ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        match (self.client.replace(&read, read.value().clone())).map_err(written_back) {
+        self.pass_version(&read)
+    }
+
+    /// `pass_version` writes the record of `read` back unchanged. `Ok` shows that the stored version is later than the
+    /// version of `read`, so every write conditioned on that version or an earlier one fails its condition.
+    fn pass_version(&mut self, read: &Read<VolumeRecord>) -> Result<(), ReconcileError> {
+        match (self.client.replace(read, read.value().clone())).map_err(written_back) {
             Ok(_) | Err(ReconcileError::Conflict) => Ok(()),
             Err(error) => Err(error),
         }
@@ -2569,13 +2618,24 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// for the host's live attach, an attach not recorded or not enrolled included.
     pub fn designate(
         &mut self,
+        gate: &StandbyGate,
+        slot: &Slot,
+        volume: VolumeId,
+    ) -> Result<Read<ShardRecord>, ReconcileError> {
+        self.designate_over(gate, slot, volume, None)
+    }
+
+    pub(crate) fn designate_over(
+        &mut self,
         _gate: &StandbyGate,
         slot: &Slot,
         volume: VolumeId,
+        surveyed: Option<SurveyedReceipt>,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         let (host, target) = (slot.host(), slot.target());
         let held = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let read = self.client.read::<ShardRecord>(Key::Shard(slot.shard()))?;
+        self.receipt_stands(slot.shard(), surveyed)?;
         let tenure = read.value();
         shared(tenure)?;
         if Target::of(tenure) != target {
@@ -3790,12 +3850,30 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 }
             }
         };
+        let served = self.served(record.value())?;
         Ok(SpareJudged {
             request,
             read,
             record,
+            served,
             plan,
         })
+    }
+
+    /// ATTEMPT-ENDS-WRITES: `served` reads the active volume's record. A spare's retirement advances that record's
+    /// version before its first shard write.
+    fn served(
+        &mut self,
+        record: &ShardRecord,
+    ) -> Result<Option<Read<VolumeRecord>>, ReconcileError> {
+        if record.reach != Reach::Shared {
+            return Ok(None);
+        }
+        match self.client.read::<VolumeRecord>(Key::Volume(record.active)) {
+            Ok(read) => Ok(Some(read).filter(|read| !foreign(read.value(), record.shard))),
+            Err(StoreError::Absent) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// `retire_judged` issues the writes of [`Reconciler::retire_spare`] over the reads in `judged`.
@@ -3808,8 +3886,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             request,
             read,
             record,
+            served,
             plan,
         } = judged;
+        if let Some(served) = &served {
+            self.pass_version(served).map_err(Unsettled::ahead)?;
+        }
         let (record, writes) = match plan {
             SparePlan::Remove(receipt) => {
                 let fenced = self.fence(receipt.as_ref(), request.volume);
@@ -3879,6 +3961,7 @@ pub(crate) struct SpareJudged<'r> {
     request: &'r Retirement,
     read: Read<VolumeRecord>,
     record: Read<ShardRecord>,
+    served: Option<Read<VolumeRecord>>,
     plan: SparePlan,
 }
 

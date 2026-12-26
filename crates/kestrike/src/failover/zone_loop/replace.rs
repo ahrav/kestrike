@@ -232,7 +232,7 @@ use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Outcome, Reason, Tick, Verdict, backoff_us, lost, records, retiring,
+    Budget, Outcome, Reason, Tick, Verdict, backoff_us, lost, records, retiring, row_check,
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
@@ -344,7 +344,7 @@ pub(crate) struct Stage {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Healthy {
-    tick: u64,
+    tick: Option<u64>,
     run: u32,
 }
 
@@ -352,11 +352,16 @@ impl Healthy {
     fn read(self, tick: u64, healthy: bool) -> Self {
         let run = match healthy {
             false => 0,
-            true if self.run > 0 && self.tick == tick => self.run,
-            true if self.tick.checked_add(1) == Some(tick) => self.run.saturating_add(1),
+            true if self.tick == Some(tick) => self.run,
+            true if self.tick.and_then(|last| last.checked_add(1)) == Some(tick) => {
+                self.run.saturating_add(1)
+            }
             true => 1,
         };
-        Self { tick, run }
+        Self {
+            tick: Some(tick),
+            run,
+        }
     }
 }
 
@@ -529,43 +534,77 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return created;
             }
         };
-        let loss_read = admitted;
         let kept = self.loss_kept(shard, records);
-        let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
-        let health = self.volumes.health(volume, self.ticks);
-        let advances = kept
-            && health == Some(Health::Available)
+        let flips = kept
+            && self.volumes.health(volume, self.ticks) == Some(Health::Available)
             && !spare_host_lost(tick.view, records)
             && !closed_by_takeover(records);
-        if !advances && self.withdraws(tick, shard, records) {
-            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+        let withdraws = self.withdraws(tick, shard, records);
+        if withdraws && !flips {
+            return self.withdraw(gate, (shard, target), (&receipt, volume, beside), budget);
         }
+        let step = (shard, target, host);
+        let stepped = self.created(
+            gate,
+            tick,
+            step,
+            (&receipt, volume, beside),
+            budget,
+            effects,
+        );
+        match withdraws && stepped.1.is_none() && !tick.fenced.contains(&shard) {
+            true => self.withdraw(gate, (shard, target), (&receipt, volume, beside), budget),
+            false => stepped,
+        }
+    }
+
+    fn created(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &mut Tick<'_>,
+        (shard, target, host): (Shard, Target, Option<Host>),
+        (receipt, volume, beside): (&Receipt, VolumeId, usize),
+        budget: &mut Budget,
+        effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
+    ) -> (Verdict, Option<Replaced>) {
+        let Some(records) = records(tick.view, shard) else {
+            return (Verdict::Wait(Reason::Unreported), None);
+        };
+        let record = records.record;
+        let judged = records.judgement;
+        let needed = loss_run(self.bounds.config().loss_ticks);
+        let loss_read = complete_loss(&judged, needed);
+        let admitted = loss_read || (self.loss_kept(shard, records) && judged.complete);
+        let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
             let behind = self.fence_detached(shard, records);
             if !judged.complete || judged.streak < needed || (behind && !loss_read) {
                 return (self.unconfirmed(gate, tick, (shard, target), records), None);
             }
-            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+            return self.abandon(gate, (shard, target), (receipt, volume, beside), budget);
         }
         if let Some(trigger) = self.rejected.get(&volume).cloned() {
-            if let Err(verdict) = self.unmoved(shard, &receipt) {
+            if let Err(verdict) = self.unmoved(shard, receipt) {
                 return (verdict, None);
             }
             return self.reject((shard, target), volume, trigger, budget);
         }
         if loss_read && spare_host_lost(tick.view, records) {
-            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+            return self.abandon(gate, (shard, target), (receipt, volume, beside), budget);
         }
-        let listed = listed_layout(&receipt, tick.view);
+        if loss_read && abandon_cut(tick.view, records) {
+            return self.withdraw(gate, (shard, target), (receipt, volume, beside), budget);
+        }
+        let listed = listed_layout(receipt, tick.view);
         let refused = listed.and_then(Result::err).map(ReconcileError::Layout);
         if !admitted || health != Some(Health::Available) {
             if refused.is_some()
-                && let Err(verdict) = self.unmoved(shard, &receipt)
+                && let Err(verdict) = self.unmoved(shard, receipt)
             {
                 return (verdict, None);
             }
@@ -582,7 +621,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None,
             );
         }
-        if let Err(verdict) = self.unmoved(shard, &receipt) {
+        if let Err(verdict) = self.unmoved(shard, receipt) {
             return (verdict, None);
         }
         let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
@@ -731,6 +770,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.stages.retain(|shard, _| listed(shard));
         for held in &view.shards {
             let Ok(records) = &held.records else {
+                let tick = self.ticks;
+                if let Some(kept) = self.stages.get_mut(&held.shard) {
+                    kept.healthy = kept.healthy.read(tick, false);
+                }
                 continue;
             };
             let Some((records, stage)) =
@@ -746,6 +789,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if let Some(kept) = self.stages.get_mut(&held.shard) {
                 kept.healthy = kept.healthy.read(tick, healthy);
             }
+        }
+    }
+
+    pub(super) fn stages_unread(&mut self) {
+        let tick = self.ticks;
+        for kept in self.stages.values_mut() {
+            kept.healthy = kept.healthy.read(tick, false);
         }
     }
 
@@ -790,7 +840,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = loss_run(self.bounds.config().loss_ticks);
         let stage = self.stages.get(&shard);
         let healthy = stage.is_some_and(|stage| stage.healthy.run >= needed);
-        flip_awaits(held) && healthy && self.stage_past(tick, shard, held)
+        (flip_awaits(held) || unnamed(held)) && healthy && self.stage_past(tick, shard, held)
     }
 
     fn stage_past_at(
@@ -1466,40 +1516,48 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let bound = |id: &InstanceId| witness.bound(id.as_str()).is_some();
                 let mut batch: Vec<InstanceId> = due.into_iter().filter(bound).collect();
                 let unclocked = barred_us.is_none() && !batch.is_empty();
-                let spent = batch.len() > budget.calls_left();
+                let uncalled = batch.len() > budget.calls_left();
                 batch.truncate(if unclocked { 0 } else { budget.calls_left() });
+                let unwritten = !batch.is_empty() && !budget.spend_write();
+                if unwritten {
+                    batch.clear();
+                }
+                let spent = uncalled || unwritten;
                 let mark = (!batch.is_empty() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
                 witness = match self.bar(gate, tick, &witness, overdue, mark) {
                     Ok(barred) => barred,
                     Err(verdict) => {
+                        if !batch.is_empty() {
+                            budget.return_write();
+                        }
                         self.fence_waited(tick, shard);
                         return (verdict, None);
                     }
                 };
-                let ended = match batch.is_empty() {
-                    true => Ok(witness.clone()),
-                    false => self.reconciler.end_named(gate, &witness, &batch),
-                };
-                match ended {
-                    Ok(ended) => {
-                        self.fence_barred(&ended);
-                        witness = ended;
-                    }
+                let ended = (!batch.is_empty())
+                    .then(|| self.reconciler.end_named(gate, &witness, &batch))
+                    .transpose();
+                let ended = match ended {
+                    Ok(ended) => ended,
                     Err(error) => {
                         self.fence_waited(tick, shard);
                         let verdict = self.failed(error);
                         return (stopped(overdue, verdict), None);
                     }
+                };
+                if let Some(ended) = &ended {
+                    self.fence_barred(ended.witness());
                 }
                 let tick_us = self.bounds.config().tick_us;
                 let (mut replied, mut moved, mut aged) = (None, None, unclocked);
-                for instance in batch {
+                for (instance, ended) in batch.into_iter().zip(ended.iter().cycle()) {
+                    let witness = ended.witness();
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
-                    if let Err(error) = self.reconciler.barred_stands(gate, &witness) {
+                    if let Err(error) = self.reconciler.barred_stands(gate, ended) {
                         moved = Some(error);
                         break;
                     }
@@ -1512,7 +1570,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     }
                     budget.spend_call();
                     let reply = effects.detach(Witness::Displaced(bound));
-                    self.fence_sent(&witness, instance, tick.now_us);
+                    self.fence_sent(witness, instance, tick.now_us);
                     if replied != Some(DetachReply::Unknown) {
                         replied = Some(reply);
                     }
@@ -1792,8 +1850,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn abandon(
         &mut self,
         gate: &StandbyGate,
+        at: (Shard, Target),
+        observed: (&Receipt, VolumeId, usize),
+        budget: &mut Budget,
+    ) -> (Verdict, Option<Replaced>) {
+        self.abandon_over(gate, at, observed, false, budget)
+    }
+
+    fn abandon_over(
+        &mut self,
+        gate: &StandbyGate,
         (shard, target): (Shard, Target),
         (observed, volume, others): (&Receipt, VolumeId, usize),
+        finishes: bool,
         budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
@@ -1813,7 +1882,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 budget.spend_write();
                 retired
             }
-            None => match self.retire_lost((shard, target), (observed, volume), budget) {
+            None => match self.retire_lost((shard, target), (observed, volume), finishes, budget) {
                 Ok(retired) => retired,
                 Err(verdict) => return (verdict, None),
             },
@@ -1836,6 +1905,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    fn withdraw(
+        &mut self,
+        gate: &StandbyGate,
+        at: (Shard, Target),
+        observed: (&Receipt, VolumeId, usize),
+        budget: &mut Budget,
+    ) -> (Verdict, Option<Replaced>) {
+        self.abandon_over(gate, at, observed, true, budget)
+    }
+
     /// The retirement of an abandon, behind the caller's receipt read: the judgment of
     /// `Reconciler::judge_spare`, the bound of ABANDON-OWED, the step's write spend, the entry for `observed`
     /// with no witness, and the writes of `Reconciler::retire_judged`, in that order. With [`OWED_MAX`] entries
@@ -1846,6 +1925,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         (shard, target): (Shard, Target),
         (observed, volume): (&Receipt, VolumeId),
+        finishes: bool,
         budget: &mut Budget,
     ) -> Result<Retired, Verdict> {
         let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
@@ -1858,7 +1938,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let owed = (self.owed.get(&shard)).is_some_and(|owing| owing.fits(observed));
         let lost = self.volumes.health(volume, self.ticks) == Some(Health::Lost);
-        if !owed && !lost && judged.volume().state >= VolumeState::Retired {
+        let waits = !(owed || lost || finishes);
+        if waits && judged.volume().state >= VolumeState::Retired {
             return Err(Verdict::Wait(Reason::Moved));
         }
         if self.owed.len() >= OWED_MAX && !self.owed.contains_key(&shard) {
@@ -1892,6 +1973,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 fn spare_host_lost(view: &ZoneView, held: &ShardRecords) -> bool {
     let made = pending(held).and_then(|receipt| created(held, receipt.phase.volume()?));
     made.and_then(debtor).is_some_and(|host| lost(view, host))
+}
+
+fn unnamed(held: &ShardRecords) -> bool {
+    let made = pending(held).and_then(|receipt| created(held, receipt.phase.volume()?));
+    held.record.spare.is_none() && made.is_some_and(|made| made.shard == Some(held.record.shard))
+}
+
+fn rejected(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> bool {
+    let checked = row_check(view, held, made);
+    checked.is_some_and(|checked| checked.is_err_and(|mismatch| mismatch.retires()))
+}
+
+fn abandon_cut(view: &ZoneView, held: &ShardRecords) -> bool {
+    let made = pending(held).and_then(|receipt| created(held, receipt.phase.volume()?));
+    let host = (made.filter(|made| made.state >= VolumeState::Retired))
+        .and_then(|made| Some(made.events.first()?.host));
+    unnamed(held)
+        && host.is_some_and(|host| lost(view, host))
+        && !made.is_some_and(|made| rejected(view, held, made.volume))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory

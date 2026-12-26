@@ -164,15 +164,17 @@ enum Place {
     AheadOfTheBarrier,
     BehindTheShard,
     BehindTheReceipt,
+    BehindTheVolumeRead,
     BehindTheVolume,
     BehindTheDetach,
     BehindTheStep,
 }
 
-const PLACES: [Place; 6] = [
+const PLACES: [Place; 7] = [
     Place::AheadOfTheBarrier,
     Place::BehindTheShard,
     Place::BehindTheReceipt,
+    Place::BehindTheVolumeRead,
     Place::BehindTheVolume,
     Place::BehindTheDetach,
     Place::BehindTheStep,
@@ -185,6 +187,9 @@ impl Place {
             Self::AheadOfTheBarrier => *cell.hook.borrow_mut() = Some((record, then)),
             Self::BehindTheShard => *cell.hook.borrow_mut() = Some((receipt, then)),
             Self::BehindTheReceipt => *cell.after.borrow_mut() = Some((receipt, then)),
+            Self::BehindTheVolumeRead => {
+                *cell.hook.borrow_mut() = Some((Key::Volume(active), then));
+            }
             Self::BehindTheVolume => {
                 *cell.after.borrow_mut() = Some((Key::Volume(active), then));
             }
@@ -193,6 +198,11 @@ impl Place {
             }
             Self::BehindTheStep => then(),
         }
+    }
+
+    fn runs_left(cell: &Cell) {
+        let left = [cell.hook.take(), cell.after.take()];
+        left.into_iter().flatten().for_each(|(_, then)| then());
     }
 
     fn ran(cell: &Cell) -> bool {
@@ -364,9 +374,15 @@ fn an_abandon_or_a_rejection_at_each_place_leaves_no_successor_a_detach_can_stil
         let ended = latest(&cell.volume(1), standby) == Some(EventKind::Ended);
         assert_eq!(ended, passed_the_volume(place), "{place:?}");
         cell.fixture.world.volume(lost.active, in_use());
-        for _ in 0..120 {
-            assert_eq!(round(&mut cell), None, "{place:?}: a request outstanding");
+        if sent.contains(&(lost.active, lost.owner)) {
+            let owner = instance(lost.owner.get());
+            cell.fixture.world.detach(lost.active, owner);
         }
+        outstanding(
+            &mut cell,
+            &[standby][..usize::from(ended)],
+            &format!("{place:?}"),
+        );
         land(&mut cell, from);
         cell.fixture.world.faults.detach.clear();
         let successors = settles(&mut cell, &format!("{place:?}"));
@@ -374,8 +390,19 @@ fn an_abandon_or_a_rejection_at_each_place_leaves_no_successor_a_detach_can_stil
             assert!(!successors.contains(&standby), "{place:?} {successors:?}");
         }
         let deposed = sent.contains(&(lost.active, lost.owner));
-        assert_eq!(!successors.is_empty(), deposed, "{place:?} {sent:?}");
+        let took_over = cell.shard(1).owner != lost.owner;
+        assert_eq!(took_over, deposed, "{place:?} {sent:?} {successors:?}");
         assert_eq!(cell.fixture.world.breaks, [""; 0], "{place:?}");
+    }
+}
+
+fn outstanding(cell: &mut Cell, ended: &[Host], case: &str) {
+    for _ in 0..120 {
+        round(cell);
+        for &host in ended {
+            assert_eq!(cell.volume(1).live(host), None, "{case}: a new entry");
+            assert_ne!(takes(cell, host), Some(Took::Serves), "{case}");
+        }
     }
 }
 
@@ -390,8 +417,7 @@ fn a_flip_at_each_place_stands_and_the_displaced_volume_takes_no_new_tenure() {
             turn(&mut cell);
         }
         super::super::flipped_once(&cell, &lost);
-        let held = record_of(&cell, lost.active);
-        assert_eq!(held.live(standby), None, "{place:?}");
+        assert_ne!(takes(&cell, standby), Some(Took::Serves), "{place:?}");
     }
 }
 
@@ -483,16 +509,14 @@ fn an_abandon_beside_a_second_attached_standby_ends_both_and_a_new_attach_takes_
     let next = cell.volume(1).next;
     abandons(cell.store().clone())();
     cell.fixture.world.volume(lost.active, in_use());
-    for _ in 0..120 {
-        assert_eq!(round(&mut cell), None, "a request outstanding");
-    }
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.detach(lost.active, owner);
+    outstanding(&mut cell, &[standby, third], "a second standby");
     land(&mut cell, from);
     cell.fixture.world.faults.detach.clear();
-    let successors = settles(&mut cell, "a second standby");
-    let [successor] = successors[..] else {
-        panic!("{successors:?}");
-    };
-    assert_eq!(cell.shard(1).owner, successor);
+    settles(&mut cell, "a second standby");
+    let successor = cell.shard(1).owner;
+    assert_ne!(successor, lost.owner);
     let entry = cell.volume(1).live(successor);
     assert!(entry.is_some_and(|seq| seq >= next), "a new attach entry");
     cell.clean();
@@ -767,7 +791,7 @@ fn a_barrier_whose_volume_write_reads_unknown_sends_nothing_and_the_next_step_go
         assert_eq!(turn(&mut cell).detaches.len(), 2, "{commit}");
         let faults = cell.faults.borrow();
         let again = faults.sites[sites..].contains(&Site::Write(volume));
-        assert_eq!(again, !commit, "the ends are written once");
+        assert!(again, "a batch that detaches writes the record");
         drop(faults);
         assert_eq!(latest(&cell.volume(1), standby), Some(EventKind::Ended));
         flips(&mut cell, &lost, &format!("commit {commit}"));
@@ -1020,6 +1044,7 @@ fn the_barrier_s_volume_write_and_the_takeover_s_compare_and_swap_commit_in_one_
             cell.actuate(&survey);
             both();
         }
+        Place::runs_left(&cell);
         assert!(Place::ran(&cell), "{place:?}: the takeover ran");
         let sent = detached_since(&cell, from);
         let swapped = swapped.borrow().clone().expect("the takeover ran");
@@ -1354,12 +1379,17 @@ fn the_barrier_s_end_refuses_a_witness_that_read_the_owner_s_mark_and_the_last_c
         read.unwrap()
     };
     let barred = peer(&cell).bar(&gate, &witness(&cell)).unwrap();
-    let owned = peer(&cell).end_named(&gate, &barred, &[instance(lost.owner.get())]);
-    assert_eq!(owned, Ok(barred.clone()), "the owner's entry stays live");
-    let ended = peer(&cell).end_named(&gate, &barred, &[bound]).unwrap();
-    assert_eq!(peer(&cell).barred_stands(&gate, &ended), Ok(()));
+    let held = cell.volume(1);
+    let owner = [instance(lost.owner.get())];
+    let owned = peer(&cell).end_named(&gate, &barred, &owner).unwrap();
+    assert_eq!(cell.volume(1), held, "the owner's entry stays live");
     let moved = Err(ReconcileError::Conflict);
-    assert_eq!(peer(&cell).barred_stands(&gate, &barred), moved);
+    let again = peer(&cell).end_named(&gate, &barred, &[bound]);
+    assert_eq!(again.map(drop), moved, "the first batch moved the version");
+    let ended = peer(&cell).end_named(&gate, owned.witness(), &[bound]);
+    let ended = ended.unwrap();
+    assert_eq!(peer(&cell).barred_stands(&gate, &ended), Ok(()));
+    assert_eq!(peer(&cell).barred_stands(&gate, &owned), moved);
     plant_record(&cell, lost.active, |_| {});
     assert_eq!(peer(&cell).barred_stands(&gate, &ended), moved);
     let (cell, lost, standby) = barrier_due();
@@ -1412,5 +1442,8 @@ fn a_gone_host_whose_relisted_instance_an_attempt_detached_attaches_a_settle_tim
         "{} behind the attempt",
         entered_us - over_us
     );
-    assert_ne!(third, standby);
+    assert_eq!(cell.volume(1).live(standby), None, "the ended standby");
 }
+
+#[path = "replace_withdrawal.rs"]
+mod withdrawal;

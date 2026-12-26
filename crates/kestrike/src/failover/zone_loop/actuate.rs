@@ -231,7 +231,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
+    Binding, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold, foreign,
+    nameable, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -741,7 +742,11 @@ fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> 
 
 /// `None` means the attachment status is unknown; `Some(Err(Mismatch::Missing))` means the listing row omits the
 /// expected instance.
-fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Result<(), Mismatch>> {
+pub(super) fn row_check(
+    view: &ZoneView,
+    held: &ShardRecords,
+    made: VolumeId,
+) -> Option<Result<(), Mismatch>> {
     let host = created(held, made)?.events.first()?.host;
     let entry = view.directory.host(host)?;
     let rows = view.volumes.as_ref().ok()?;
@@ -1936,7 +1941,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 target,
             } => {
                 let planned = (shard, host, target);
-                let verdict = self.designate(gate, view, planned, &mut budget.writes);
+                let verdict = self.designate(gate, tick, planned, &mut budget.writes);
                 (verdict, None, None)
             }
             Step::Release {
@@ -2057,8 +2062,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unknown = !held.uncompacted()
             || (held.events.iter())
                 .any(|e| e.kind == EventKind::Gone && e.instance == Some(entry.instance));
-        let settle_us = self.bounds.config().detach_settle_us;
-        let over = self.attempt_over(shard).saturating_add(settle_us);
+        let Some(over) = self.attempt_settled(shard) else {
+            return (Verdict::Wait(Reason::Settling), false);
+        };
         let started = (tick.started_us.saturating_add(self.settled_us())).max(over);
         if self.detached.contains_key(&(volume, entry.instance))
             || (unknown && tick.surveyed_us < started)
@@ -2081,8 +2087,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
+        let surveyed = SurveyedReceipt(records.receipt_version);
+        let entry = (shard, volume, host, era);
         let recorded =
-            (self.reconciler).record_standby(gate, shard, volume, host, era, bounds, &binding);
+            (self.reconciler).record_standby_over(gate, entry, bounds, &binding, Some(surveyed));
         let full = held.events.len() >= MAX_EVENTS && held.live(host).is_none();
         match recorded {
             Ok(_) => (Verdict::Advance, full),
@@ -2220,10 +2228,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn designate(
         &mut self,
         gate: &StandbyGate,
-        view: &ZoneView,
+        tick: &Tick<'_>,
         (shard, host, target): (Shard, Host, Target),
         writes: &mut u32,
     ) -> Verdict {
+        let view = tick.view;
         let (Some(records), Some(entry)) = (records(view, shard), view.directory.host(host)) else {
             return Verdict::Wait(Reason::Unreported);
         };
@@ -2236,12 +2245,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return self.failed(error.into()),
         };
-        let bound = (read.live(host)).and_then(|seq| read.event(seq)?.instance);
+        let live = read.live(host);
+        if live.is_some_and(|seq| self.attempt_reaches(tick, shard, seq)) {
+            return Verdict::Wait(Reason::Settling);
+        }
+        let bound = live.and_then(|seq| read.event(seq)?.instance);
         if bound.is_some_and(|bound| bound != entry.instance) {
             return Verdict::Alarm(Reason::Binding);
         }
         *writes -= 1;
-        match (self.reconciler).designate(gate, &slot, volume) {
+        let surveyed = SurveyedReceipt(records.receipt_version);
+        match (self.reconciler).designate_over(gate, &slot, volume, Some(surveyed)) {
             Ok(_) => Verdict::Advance,
             Err(error) => self.failed(error),
         }
