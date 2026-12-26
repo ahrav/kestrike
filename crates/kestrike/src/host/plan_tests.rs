@@ -559,7 +559,9 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let words = "the warm load's guard for 2048 object slots and 536868865 payload units passes its limit of \
         67108864 bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a smaller \
-        `volume_bytes` the payload units, and a sizing that needs both as they are needs more than one owner";
+        `volume_bytes` the payload units, and a sizing that needs both as they are needs more than one owner; on \
+        one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
+        unused";
     assert_eq!(refusal(&wide), (sizing.clone(), words.to_owned()));
     // The slots alone can pass the limit: 300 million keys of 1 KiB lay out 600 million entries, 9,375,000
     // words of the guard against the limit's 2^23, on a volume of 1 TiB whose payload no smaller volume would
@@ -598,7 +600,9 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
     let lowered = " }; the engine budget is the plan's and no key sets it; the charge grows with the entry cap, \
         two entries for each key of `keys_max`, and with the units of `volume_bytes`, so fewer keys or a smaller \
-        `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner";
+        `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on one \
+        device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
+        unused";
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
         "{words}"
@@ -678,12 +682,15 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
         above.to_string(),
         "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of 253888 \
          bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an object with the 64 \
-         bytes of its metadata"
+         bytes of its metadata; set object_bytes to the limit, and over a volume that a larger value laid out \
+         set keys_max to half of the volume record's entries"
     );
     let words = |bytes: u64| {
         format!(
             "the largest object of {bytes} bytes passes its limit of 253888 bytes: an owner caches objects of \
-             one extent, whose payload of 253952 bytes holds an object with the 64 bytes of its metadata"
+             one extent, whose payload of 253952 bytes holds an object with the 64 bytes of its metadata; set \
+             object_bytes to the limit, and over a volume that a larger value laid out set keys_max to half of \
+             the volume record's entries"
         )
     };
     let body_alone_fills_the_extent = payload;
@@ -846,6 +853,25 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
         Layout { units: 1240, slots: 4, slot_units: 51, entries: 2048 } against \
         Layout { units: 1240, slots: 4, slot_units: 51, entries: 2046 }";
     assert_eq!(fewer.vet(&recorded(wide)), Err(words.to_owned()));
+
+    let earlier = recorded(crate::failover::records::Layout {
+        units: 1160,
+        slots: 4,
+        slot_units: 31,
+        entries: 3 * 400,
+    });
+    let keyed = |keys_max| {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        planned(&config).expect("the key count plans")
+    };
+    assert_eq!(keyed(600).vet(&earlier), Ok(()));
+    let words = "the volume record holds another layout than the plan's: \
+        Layout { units: 1160, slots: 4, slot_units: 31, entries: 1200 } against \
+        Layout { units: 1120, slots: 4, slot_units: 21, entries: 800 }";
+    assert_eq!(keyed(400).vet(&earlier), Err(words.to_owned()));
 }
 
 /// The configuration of the PUT cases: six keys of 16 KiB objects on 4 MiB, under the endpoint identifier that
@@ -1657,6 +1683,130 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         .map(|suffix| suffix.start)
         .collect();
     assert_eq!((record.cut, starts), (1027, vec![1027]));
+}
+
+#[test]
+fn a_plan_of_a_larger_object_starts_warm_over_the_volume_of_a_plan_of_the_equal_layout() {
+    const OBJECTS: u8 = 10;
+    let filling = Config {
+        keys_max: 12,
+        ..six_keys()
+    };
+    let starting = Config {
+        keys_max: 12,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let (small, large) = (planned(&filling), planned(&starting));
+    let (small, large) = (
+        small.expect("twelve keys of 16 KiB plan"),
+        large.expect("twelve keys at the limit plan"),
+    );
+    assert_eq!(small.layout().entries, 24);
+    let floor = large.storage.volume().maintenance;
+    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(24 - 12 + 2));
+    let volume = Volume::fresh(&small, filling.volume_bytes);
+    let record = VolumeRecord {
+        layout: small.layout(),
+        ..volume_record()
+    };
+    assert_eq!((small.vet(&record), large.vet(&record)), (Ok(()), Ok(())));
+    let object = vec![0x5A_u8; 1024];
+    let (mut upload, mut published, mut cut) = (None, 0_u8, None::<Volume>);
+    let (mut rounds, mut open) = (0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() {
+            return;
+        }
+        rounds += 1;
+        if !open && rounds % 100 == 0 {
+            let record = volume.shard();
+            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+        }
+        if !open {
+            if rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if published < OBJECTS {
+            let (key, client) = (object_key(published + 1), &mut round.clients[0]);
+            match put(client, &mut upload, (key, 0), &object, round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => published += 1,
+                Some(other) => panic!("a PUT ended {other:?} behind {published} publications"),
+            }
+            return;
+        }
+        if journal_at_rest(round) {
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&small, filling.volume_bytes, fresh, (1, true), script);
+    let cut = cut.expect("the power was cut behind the ten PUTs");
+
+    let (mut rounds, mut fetch, mut fetched) = (0_u32, None, Vec::new());
+    let (mut installed, mut removed) = (None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        installed = Some(round.installed);
+        if rounds <= 2_000 {
+            return;
+        }
+        if fetched.len() == usize::from(OBJECTS) {
+            let totals = round.storage.maintain_totals();
+            removed = Some((totals.evicted, totals.expired));
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let key = object_key(fetched.len() as u8 + 1);
+        fetched.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure(&large, starting.volume_bytes, restart, (1, true), script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    assert_eq!(installed, Some(10));
+    assert_eq!(removed, Some((0, 0)));
+    let served = (Fetched::Complete, object);
+    assert_eq!(fetched, vec![served; usize::from(OBJECTS)]);
+}
+
+/// Attach accepts a planned volume on a device twice its size.
+#[test]
+fn an_owner_from_a_plan_of_a_smaller_volume_than_its_device_writes_nothing_past_the_volume() {
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let device = 2 * config.volume_bytes;
+    let volume = Volume::fresh(&plan, device);
+    let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
+    let (mut upload, mut outcome) = (None, None);
+    let (mut fetch, mut fetched) = (None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let client = &mut round.clients[0];
+        if outcome.is_none() {
+            (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+            return;
+        }
+        if fetched.is_some() {
+            return;
+        }
+        fetched = get(client, &mut fetch, key, round.now);
+        if fetched.is_some() {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, device, fresh, (1, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    assert_eq!(fetched, Some((Fetched::Complete, object)));
+    let media = volume.media.borrow();
+    let (used, rest) = media.split_at(config.volume_bytes as usize);
+    assert!(used.iter().any(|&byte| byte != 0));
+    assert!(rest.iter().all(|&byte| byte == 0));
 }
 
 #[test]

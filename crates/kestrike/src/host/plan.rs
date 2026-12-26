@@ -29,8 +29,7 @@
 //!   largest command; and, under the clients' key, a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
-//!   plan holds two ceilings that no key sets, the engine budget and the guard's limit, and the refusal at each
-//!   says which keys lower the charge and that a sizing which needs them as they are needs more than one owner.
+//!   refusals at the engine budget or guard limit name the configuration keys that lower the charge.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -267,11 +266,11 @@ const JOURNAL_MAX: u64 = 1024;
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
 const ENGINE_BUDGET: usize = 1 << 28;
-/// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
-/// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
     cap, two entries for each key of `keys_max`, and with the units of `volume_bytes`, so fewer keys or a \
-    smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner";
+    smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on \
+    one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
+    unused";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
 /// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
 /// comparison of them passes for every plan.
@@ -458,7 +457,8 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
             "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
              {GUARD_LIMIT} bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a \
              smaller `volume_bytes` the payload units, and a sizing that needs both as they are needs more than \
-             one owner"
+             one owner; on one device a `volume_bytes` below the device's size is admitted, and the rest of the \
+             device then stays unused"
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
@@ -680,7 +680,8 @@ impl Plan {
             refused(&OBJECT)(format!(
                 "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
                  objects of one extent, whose payload of {EXTENT_PAYLOAD} bytes holds an object with the \
-                 {METADATA_CAP} bytes of its metadata",
+                 {METADATA_CAP} bytes of its metadata; set object_bytes to the limit, and over a volume that a \
+                 larger value laid out set keys_max to half of the volume record's entries",
                 config.object_bytes
             ))
         })?;

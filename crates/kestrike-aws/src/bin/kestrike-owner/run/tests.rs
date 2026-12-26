@@ -1161,7 +1161,8 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     };
     let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
                    253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
-                   object with the 64 bytes of its metadata";
+                   object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
+                   that a larger value laid out set keys_max to half of the volume record's entries";
     assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }
