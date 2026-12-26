@@ -435,7 +435,9 @@
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any
-//! effect. A start, a stop and a check exit 1 where the step could not run
+//! effect. The usage line is a best effort: the step waits at most two
+//! seconds on an error stream that does not take the line, and exits 2
+//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
