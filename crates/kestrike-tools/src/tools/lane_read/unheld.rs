@@ -7,7 +7,6 @@ use std::{ffi::CString, fs::File, io, os::unix::ffi::OsStrExt, path::Path};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
-use crate::text::newlines;
 #[cfg(target_os = "linux")]
 use crate::tools::json_field::document::read_error;
 use crate::tools::json_field::document::{Stop, read};
@@ -86,7 +85,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
 /// When [`gap`] returns a failure line, `unheld` returns a `Stop` for exit status 1 with that
 /// line on standard output. It refuses a `script` or a `file` that cannot be read as UTF-8.
 pub fn unheld(script: &OsStr, file: &OsStr) -> Result<String, Stop> {
-    let script = newlines(read(script)?);
+    let script = read(script)?.replace("\r\n", "\n");
     match gap(&script, &read(file)?) {
         None => Ok(String::new()),
         Some(gap) => Err(Stop::exit(1, "").after(format!("{gap}\n"))),

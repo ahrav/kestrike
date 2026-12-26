@@ -249,6 +249,33 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
     assert_eq!(unrun("ran-colored", WITHIN, &colored, true), None);
     let returned = RAN.replace("test a::case ... ok\n", "test a::case ... ok\r");
     assert_eq!(unrun("ran-returned", WITHIN, &returned, true), None);
+    for parted in ["\u{b}", "\u{c}", "\u{1c}", "\u{85}", "\u{2028}"] {
+        let behind = again.replace(
+            "-tests kestrike\n     Running",
+            &format!("-tests kestrike{parted}Running"),
+        );
+        assert_ne!(behind, again);
+        assert_eq!(
+            unrun("ran-parted", WITHIN, &behind, true),
+            Some(format!(
+                "{GAP}: peak-rss.txt names net_unit-1f in 1 rows, and the Running lines of the run \
+                 name it 2 times"
+            )),
+            "{parted:?}"
+        );
+        assert_eq!(unrun("ran-parted-each", &twice, &behind, true), None);
+        let split = RAN.replace("deps/net_unit-1f)", &format!("deps/{parted}net_unit-1f)"));
+        assert_eq!(
+            unrun("ran-split", WITHIN, &split, true),
+            Some(format!(
+                "{GAP}: peak-rss.txt holds a row of net_unit-1f, which no Running line of the run \
+                 names"
+            )),
+            "{parted:?}"
+        );
+    }
+    let edged = RAN.replace("net_unit-1f)", "net_unit-1f)\u{1f}");
+    assert_eq!(unrun("ran-edged", WITHIN, &edged, true), None);
     let words = format!("{RAN}Running the cases of a suite (net_unit-9a)\n");
     assert_eq!(unrun("ran-words", WITHIN, &words, true), None);
     let stale = WITHIN.replace("net_unit-1f", "net_unit-9a");

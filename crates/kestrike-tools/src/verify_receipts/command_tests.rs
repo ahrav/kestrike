@@ -565,6 +565,30 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
 }
 
 #[test]
+fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_asks_for() {
+    let script = format!(
+        "{LANE}# a comment\rMOUNT_CASE=other::case\nMOUNT_CASE=(\n  unit::one\n  unit::two\n)\n"
+    );
+    let bounds = declared("bounds-returned-mount", &script).expect("a comment assigns nothing");
+    let gap = |name: &str, unheld: &str| {
+        let scratch = Scratch::new(name);
+        fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
+        let digest = python::hexdigest(unheld.as_bytes());
+        let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
+        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+            .expect("the inputs are an object")
+            .map(|gap| gap.to_string())
+    };
+    let listed = "test unit::one ... ok\ntest unit::two ... ok\n";
+    assert_eq!(gap("unheld-listed", listed), None);
+    let other = gap("unheld-other", "test other::case ... ok\n").expect("a gap");
+    assert!(
+        other.ends_with("not the one passing run of unit::one and of unit::two outside the hold"),
+        "{other}"
+    );
+}
+
+#[test]
 fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone() {
     use crate::verify_receipts::rejudge::LaneJudges;
     let inventory = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
@@ -656,6 +680,10 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             "UNIT_TEST_PROCESSES[${at[0]:-0}]=x\n",
         ),
         ("UNIT_TEST_PROCESSES", ": \"${UNIT_TEST_PROCESSES[5]=x}\"\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]+=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]+=x\n"),
         (
             "LIBRARY_PEAK_MIB",
             "echo \"$LIBRARY_PEAK_MIB\"; LIBRARY_PEAK_MIB=1\n",
@@ -667,9 +695,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
+    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
+    assert_eq!(
+        declared("bounds-two-mounts", &mounts).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
+    );
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
-                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n";
+                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
+                for process in \"${UNIT_TEST_PROCESSES[*]}\"; do seen[$process]=1; done\n";
     assert!(declared("bounds-comment", &format!("{LANE}{read}")).is_ok());
 }
 
