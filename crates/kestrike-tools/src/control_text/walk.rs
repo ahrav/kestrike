@@ -341,7 +341,7 @@ pub(super) fn scopes_from(
         &mut |_| {},
         Some(gate),
     )?;
-    let scope = |(text, opens_file)| Scope {
+    let scope = |(text, opens_file, _): Reached| Scope {
         crate_name: crate_name.to_owned(),
         root,
         text,
@@ -580,14 +580,15 @@ pub(super) fn listing_walk(
         &mut |_| {},
         Some(gate),
     );
-    walked.map(|(found, _)| texts(found))
+    walked.map(|(found, _)| found.into_iter().map(|(text, ..)| text).collect())
 }
 
 /// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
-/// build: the walk hands `gate` the run of attributes each
+/// build, each with the file that holds it: the walk hands `gate` the run of attributes each
 /// declaration's header owns, ahead of opening the declaration's file, and the inner
 /// attributes at each scope's head, ahead of the scope's splice and of an inline module's
-/// count, and follows only the scopes the build compiles.
+/// count, and follows only the scopes the build compiles. A scope's file is the module's
+/// own file, and for an inline module the file its header stands in.
 ///
 /// # Errors
 ///
@@ -604,22 +605,24 @@ pub(crate) fn gated_listing_walk(
     names: &[&str],
     declared: &mut Declared,
     gate: &mut Gate<'_>,
-) -> Result<(Vec<String>, usize), PathError> {
-    walked(
+) -> Result<(Vec<(String, PathBuf)>, usize), PathError> {
+    let walked = walked(
         first,
         names,
         declared,
         Walk::Listing,
         &mut |_| {},
         Some(gate),
-    )
-    .map(|(found, rejected)| (texts(found), rejected))
+    );
+    walked.map(|(found, rejected)| {
+        let scopes = found.into_iter().map(|(text, _, file)| (text, file));
+        (scopes.collect(), rejected)
+    })
 }
 
-/// The texts of a walk without the marks of [`Scope::opens_file`].
-fn texts(found: Vec<(String, bool)>) -> Vec<String> {
-    found.into_iter().map(|(text, _)| text).collect()
-}
+/// One scope text a walk reaches: the text, the mark of [`Scope::opens_file`] and the file
+/// that holds the text.
+type Reached = (String, bool, PathBuf);
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
 #[cfg(test)]
@@ -640,11 +643,16 @@ fn marked(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<(String, bool)>, PathError> {
-    walked(first, names, declared, Walk::Roots, step, None).map(|(found, _)| found)
+    let found = walked(first, names, declared, Walk::Roots, step, None)?.0;
+    let marks = found.into_iter();
+    Ok(marks
+        .map(|(text, opens_file, _)| (text, opens_file))
+        .collect())
 }
 
 /// `walked` follows `names` from `first` and gives each text it reaches with the mark of
-/// [`Scope::opens_file`]. With a `gate`, the walk reads for one build: it hands
+/// [`Scope::opens_file`] and the file that holds it. With a `gate`, the walk reads for one
+/// build: it hands
 /// the gate the run of attributes each declaration's header owns and follows the declaration
 /// only where the gate answers that the build compiles it, ahead of opening the declaration's
 /// file, so one build selects each edge of the route. A strict walk hands the gate the inner
@@ -664,7 +672,7 @@ fn walked(
     walk: Walk,
     step: &mut dyn FnMut(&Path),
     mut gate: Option<&mut Gate<'_>>,
-) -> Result<(Vec<(String, bool)>, usize), PathError> {
+) -> Result<(Vec<Reached>, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     let listing = walk == Walk::Listing;
@@ -685,7 +693,7 @@ fn walked(
         let mut rooted = own;
         let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
-                found.push((String::new(), opens_file));
+                found.push((String::new(), opens_file, declaring.unwrap_or_default()));
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
@@ -754,7 +762,7 @@ fn walked(
                 if declaring.is_some() {
                     counted(&mut beyond, body.len(), &source)?;
                 }
-                found.push((body, opens_file));
+                found.push((body, opens_file, source));
                 continue;
             }
         }
@@ -799,7 +807,7 @@ fn walked(
             body = spliced;
         }
         let Some((&name, rest)) = names.split_first() else {
-            found.push((body, opens_file));
+            found.push((body, opens_file, source));
             continue;
         };
         // Rust names a module's default file and directory by its identifier without `r#`.

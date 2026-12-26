@@ -1157,7 +1157,7 @@ fn a_listing_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
         let first = Input::Body(text, scratch.0.clone(), source.clone());
         gated_listing_walk(first, &["a"], &mut Declared::default(), gate).map(
             |(found, rejected)| {
-                let lengths: Vec<_> = found.iter().map(String::len).collect();
+                let lengths: Vec<_> = found.iter().map(|(text, _)| text.len()).collect();
                 (lengths, rejected)
             },
         )

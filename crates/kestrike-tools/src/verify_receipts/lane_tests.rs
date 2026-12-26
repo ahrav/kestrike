@@ -372,7 +372,8 @@ fn a_name_no_scope_declares_and_a_cfg_no_table_weighs_are_two_kinds_of_fault() {
     ];
     for (test, reason) in unweighable {
         let fault = root.lane_compiles(test, Arch::X86_64, false).unwrap_err();
-        assert_eq!(told(&fault).1, reason, "{test}");
+        let filed = format!("{}: {reason}", source.display());
+        assert_eq!(told(&fault).1, filed, "{test}");
         assert!(unweighed(&fault) && !no_scope(&fault), "{test}");
     }
 }
@@ -717,6 +718,49 @@ fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_sco
             };
             assert!(opened >= 1 && closed == 0, "{built}: {wide} {narrow}");
         }
+    }
+}
+
+/// A refusal of a gate the lane's tables cannot weigh names the file that holds the
+/// declaration: the sibling file whose text stands in the root in the place of its include,
+/// for a module that sibling declares, and the module's own file for a function of a module
+/// file. The module tree of a root that includes it is such a sibling, so a gate there is
+/// found in the tree's file and not in the root that holds one `include!` line.
+#[test]
+fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declaration() {
+    let scratch = Scratch::new("lane-sibling-gate-words");
+    let source = scratch.0.join("src");
+    std::fs::create_dir(&source).unwrap();
+    let wide = "#[cfg(feature = \"wide\")]\n";
+    let tree = format!("{wide}mod gated;\nmod known;\n");
+    let known = format!("{wide}#[test]\nfn broad() {{}}\n#[test]\nfn t() {{}}\n");
+    written(
+        &scratch,
+        &[
+            ("src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("src/mod.rs", tree.as_bytes()),
+            ("src/known.rs", known.as_bytes()),
+        ],
+    );
+    let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
+    let lib = source.join("lib.rs");
+    let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let named = "cfg(feature = \"wide\") names feature, which the workspace lane's build declares no value for";
+    for arch in Arch::LANE {
+        for (test, file) in [("gated::t", "mod.rs"), ("known::broad", "known.rs")] {
+            let faults = [
+                root.lane_compiles(test, arch, false).unwrap_err(),
+                root.lane_listing(&[test], &[], &[], arch).unwrap_err(),
+                root.lane_ignores(&[test], arch).unwrap_err(),
+            ];
+            let expected = format!("/src/{file}: {named}");
+            for fault in faults {
+                assert!(unweighed(&fault) && !no_scope(&fault), "{test}: {fault}");
+                let reason = fault.reason().to_str().unwrap();
+                assert!(reason.ends_with(&expected), "{test}: {reason}");
+            }
+        }
+        assert_eq!(root.lane_compiles("known::t", arch, false), Ok(true));
     }
 }
 
@@ -1126,7 +1170,7 @@ fn a_cfg_inside_another_attribute_s_arguments_is_an_unweighed_fault_and_drops_no
             let answer = root.lane_compiles(test, arch, module);
             answer.map_err(|fault| (unweighed(&fault), told(&fault).1.to_owned()))
         });
-        let refused = Err((true, reason.clone()));
+        let refused = Err((true, format!("{}: {reason}", source.display())));
         assert_eq!(answers, [refused.clone(), refused], "{test}");
     }
     for module in ["alone", "beside", "leaves"] {

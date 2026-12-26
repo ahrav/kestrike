@@ -106,6 +106,12 @@ pub fn no_scope(fault: &Fault) -> bool {
     fault.class() == NO_SCOPE
 }
 
+/// `fault`, the refusal of a gate, with the path of `file`, which holds the gate's
+/// declaration, ahead of its reason.
+fn filed(fault: &Fault, file: &Path) -> Fault {
+    Fault::new(fault.class(), text!(spelled(file), ": ", *fault.reason()))
+}
+
 /// The formula of `predicate`, or the formula reader's refusal as a fault: class `Unparsed` for
 /// a predicate outside the grammar and `ValueError` for one that nests too deep.
 pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
@@ -313,6 +319,9 @@ pub struct ScopeViews {
     groups: Vec<Range<usize>>,
     /// Each kind and listed name that [`ScopeViews::unread`] finds, computed on first use.
     unread: OnceCell<Vec<(Kind, String, Unowned)>>,
+    /// The file that holds the scope's text: the module's own file, and for an inline
+    /// module the file its header stands in.
+    file: PathBuf,
 }
 
 /// Why the listing reader takes no answer from one declaration: the forms that the
@@ -351,12 +360,13 @@ impl Unowned {
 }
 
 impl ScopeViews {
-    fn new(code: &str, masked: &str) -> Self {
+    fn new(code: &str, masked: &str, file: &Path) -> Self {
         Self {
             code: code.to_owned(),
             items: Items::new(masked),
             groups: nested(masked),
             unread: OnceCell::new(),
+            file: file.to_owned(),
         }
     }
 
@@ -437,7 +447,8 @@ impl ScopeViews {
     }
 
     /// The attribute lines of each `kind` item that libtest lists as `name` and that the scope
-    /// declares directly and outside every brace block, with whether one of its direct
+    /// declares directly and outside every brace block, with the offset they start at and
+    /// whether one of its direct
     /// attributes is the whole `#[test]`. The name is compared with the one spelling libtest
     /// prints for the declaration: `probe` finds `fn r#probe`, and `r#probe` finds none.
     ///
@@ -447,7 +458,7 @@ impl ScopeViews {
     /// them, and a function's body that opens with an inner attribute. `Err` as well for a
     /// header of the name that [`ScopeViews::unread`] finds. No other declaration
     /// of the name answers in its place.
-    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool, bool)>, Unowned> {
+    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(usize, &str, bool, bool)>, Unowned> {
         let mut unread = self.unread().iter();
         if let Some((_, _, form)) = unread.find(|(held, listed, _)| *held == kind && listed == name)
         {
@@ -475,7 +486,7 @@ impl ScopeViews {
                 return Err(Unowned::Body);
             }
             let test = marked(&masked[lines.clone()]);
-            found.push((&self.code[lines], test, unbuilt));
+            found.push((lines.start, &self.code[lines], test, unbuilt));
         }
         Ok(found)
     }
@@ -749,19 +760,21 @@ impl<'a> LaneRoot<'a> {
             let Err(error) = &walked else {
                 return Err(fault);
             };
-            let reason = text!(spelled(error.path()), ": ", *fault.reason());
-            return Err(Fault::new(fault.class(), reason));
+            return Err(filed(&fault, error.path()));
         }
         let (texts, rejected) = walked?;
         let path = Text::from(names.join("::"));
         let mut scopes = Vec::with_capacity(texts.len());
-        for text in &texts {
-            scopes.push(rust_views(text, &path, false)?);
+        for (text, file) in &texts {
+            scopes.push((rust_views(text, &path, false)?, file));
         }
         // One build holds one module of a name: each scope the walk reaches behind its gates
         // is one instance, and two instances of one text are still two.
         let read = match scopes.as_slice() {
-            [views] => Ok(Some(Rc::new(ScopeViews::new(views.code(), views.masked())))),
+            [(views, file)] => {
+                let scope = ScopeViews::new(views.code(), views.masked(), file);
+                Ok(Some(Rc::new(scope)))
+            }
             [] if rejected > 0 => Ok(None),
             _ => Err(Fault::new(
                 NO_SCOPE,
@@ -789,7 +802,11 @@ impl<'a> LaneRoot<'a> {
     /// # Errors
     ///
     /// The walk propagates the first fault from [`LaneRoot::scope_views`] or
-    /// [`attributes_hold`]. A [`no_scope`] fault with
+    /// [`attributes_hold`]. The fault of [`attributes_hold`] for the attribute lines of a
+    /// declaration carries the path of the file that holds the declaration ahead of its
+    /// reason, as the walk's does: the file of the declaring scope, and for a declaration of
+    /// the root inside the text of a sibling file the root includes, that sibling file.
+    /// A [`no_scope`] fault with
     /// `<path, or "the crate root"> declares no <kind> <name> for <id>` for a name its scope does
     /// not declare.
     pub fn lane_compiles(&self, test: &str, arch: Arch, module: bool) -> Result<bool, Fault> {
@@ -832,8 +849,13 @@ impl<'a> LaneRoot<'a> {
                 ));
             }
             let mut any = false;
-            for (attributes, test, unbuilt) in declared {
-                let held = !unbuilt && attributes_hold(self.krate, attributes, arch)?;
+            for (at, attributes, test, unbuilt) in declared {
+                let held = !unbuilt
+                    && attributes_hold(self.krate, attributes, arch).map_err(|fault| {
+                        // In the root, a sibling's text stands in the place of its include.
+                        let sibling = Root::sibling(self.inserted, at).filter(|_| depth == 0);
+                        filed(&fault, sibling.unwrap_or(&scope.file))
+                    })?;
                 any = held && (kind == Kind::Mod || test) || any;
             }
             if !any {
