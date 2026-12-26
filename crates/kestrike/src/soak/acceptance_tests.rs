@@ -4507,11 +4507,10 @@ fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startu
     const SLACK: Duration = Duration::from_secs(5);
     const LOG: &str = "EAL: a line of the startup\nEAL: its last line\n";
     let (reader, writer, fill) = filled(0);
-    let stream = writer.try_clone().unwrap();
     let (ended, heard) = std::sync::mpsc::channel();
     let startup = std::thread::spawn(move || {
         let starting = Instant::now();
-        let initialized = started(stream.as_fd(), BOUND, |log| {
+        let initialized = started(writer.as_fd(), BOUND, |log| {
             log.push_str(LOG);
             Ok::<_, String>("the startup's result")
         });
@@ -4529,7 +4528,6 @@ fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startu
         took >= BOUND,
         "the log's write ended {took:?} into a bound of {BOUND:?}"
     );
-    drop(writer);
     assert_eq!(
         drained(reader),
         vec![FILL; fill],
@@ -4552,6 +4550,27 @@ fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startu
         String::from_utf8(drained(reader)).unwrap(),
         format!("{LOG}a log with no line feed\n"),
         "a live reader takes each log whole, and an empty log writes nothing"
+    );
+    let lines = format!("{}\n", "l".repeat(libc::PIPE_BUF - 1)).repeat(4);
+    let (reader, writer) = pipe();
+    super::output::AHEAD.set(Some(Box::new(|attempt| {
+        if attempt == super::output::Attempt::Part {
+            std::thread::sleep(BOUND / 2);
+        }
+        Ok(())
+    })));
+    let slowed = started(writer.as_fd(), BOUND, |log| {
+        log.push_str(&lines);
+        Ok::<_, String>("the startup's result")
+    });
+    assert_eq!(slowed, Ok("the startup's result"));
+    drop(writer);
+    let landed = drained(reader);
+    assert!(
+        landed.len() < lines.len() && lines.as_bytes().starts_with(&landed),
+        "{} of {} bytes landed: the log's lines share one bound, which two parts held for half of it each use up",
+        landed.len(),
+        lines.len()
     );
 }
 

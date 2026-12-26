@@ -12,15 +12,13 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started,
+    Recorded, SPDK, current_cpu, inspection_arena, native_startup, owner_lock, recorded, release,
     startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
-use crate::native::{
-    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
-};
+use crate::native::{ArenaRegistration, Disarm, DmaPolicy, Reserved, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
     Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
@@ -279,15 +277,7 @@ pub(super) fn opened(
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let config = EnvConfig {
-        core,
-        hugepage_dir: Path::new("/dev/hugepages"),
-        allowed: &allowed,
-    };
-    let initialized = started(std::io::stderr().as_fd(), SMOKE.patience, |log| {
-        Environment::initialize_reserved(&config, &mut None, Some(log))
-    });
-    let env = match initialized {
+    let env = match native_startup(core, &allowed) {
         Ok(env) => env,
         Err(error) => {
             return Err(behind(format!("environment: {error:?}"), release(arena)).into());
