@@ -27,7 +27,8 @@ use kestrike::failover::records::{
 };
 use kestrike::storage::store::ITEM_LIMIT;
 use written::{
-    Written, census_value, instance, page, receipt, shard_record, standby_record, volume_record,
+    Written, census_value, instance, judged_receipt, page, receipt, shard_record, standby_record,
+    volume_record,
 };
 
 const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#<shard>";
@@ -135,13 +136,18 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          slot: shard 7 generation 3 owner 11 attempts 4 host 12\n\
          slot: shard 9 generation 5 owner 21 attempts 2 host 22\n";
     assert_prints("standbys#3", &census_value(), census_lines);
-    let receipt_lines = format!(
-        "key: replacement#7\nformat: 1\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
-         layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
-         held: true\nreleased: false\nfence: none\ntoken: {}\n",
-        receipt().token()
-    );
-    assert_prints("replacement#7", &receipt().encode(), &receipt_lines);
+    let receipt_lines = |format: u16, judged: &str| {
+        format!(
+            "key: replacement#7\nformat: {format}\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
+             layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
+             held: true\nreleased: false\nfence: none\njudged: {judged}\ntoken: {}\n",
+            receipt().token()
+        )
+    };
+    let unjudged = receipt_lines(1, "none");
+    assert_prints("replacement#7", &receipt().encode(), &unjudged);
+    let judged = receipt_lines(3, "owner 11 attempts 4 label committed");
+    assert_prints("replacement#7", &judged_receipt().encode(), &judged);
 }
 
 #[test]
@@ -651,7 +657,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
             (Family::VolumeRecord, vec![2, 3, 4]),
             (Family::CoveragePage, vec![1]),
             (Family::Census, vec![1]),
-            (Family::Receipt, vec![1]),
+            (Family::Receipt, vec![1, 3]),
             (Family::AttachmentEra, vec![1, 2, 3, u32::MAX]),
         ]
     );
