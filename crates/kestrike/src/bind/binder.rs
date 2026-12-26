@@ -455,7 +455,10 @@ impl Trusted {
     /// [`canonical`](Self::canonical) with the descriptor the walk's chain ends at, which holds the entry
     /// whose parents this rule judged whatever `state_dir` names by then. The walk ends at a directory or at
     /// an entry of another kind that is no link, a regular file among them, which this rule judged as it
-    /// judges each entry.
+    /// judges each entry. The walk reads each link's text itself and opens one name at a time, so it does not
+    /// refuse a spelling the kernel would not resolve, as one through a link on a `nosymfollow` mount or one
+    /// as long as the kernel's bound on a path: a caller that takes the descriptor in place of an open of the
+    /// path looks the path up once for that refusal.
     pub(crate) fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
         self.mapped(state_dir)?;
         canonical_where(state_dir, |component, opened| {

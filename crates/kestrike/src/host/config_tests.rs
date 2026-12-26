@@ -843,7 +843,8 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
     // A path that goes on behind its last name, or ends in `..`, asks for a directory there, as the kernel
     // resolves it: a directory is no regular file, and a file, or a link to one, is no directory. The loader
-    // pins the last name in the judged parent, and what stands behind that name still decides.
+    // takes both answers from the kernel's lookup of the path as spelled: `Open` where the lookup fails, and
+    // `Kind` where it resolves a path of such a form, which then names a directory.
     let beside = scratch.path("beside");
     std::os::unix::fs::symlink(scratch.path("."), &beside).unwrap();
     for (path, error) in [
@@ -861,11 +862,14 @@ fn the_file_rules_refuse_each_with_its_own_error() {
         assert_eq!(load(&scratch.path(path)), refused(error), "{path}");
     }
     assert_eq!(load(&beside), refused(FileError::Link));
+    // A final link is refused as a link whatever it leads to: the loader's lookup of the path follows none.
+    let dangling = scratch.path("dangling.conf");
+    std::os::unix::fs::symlink(scratch.path("absent.conf"), &dangling).unwrap();
+    assert_eq!(load(&dangling), refused(FileError::Link));
     // A path through a directory closed to search is one the kernel does not resolve for a caller that is not
     // root, so the loader refuses it as `Open`; each expected value is the kernel's own answer for the path.
     let closed = scratch.path("closed");
     fs::DirBuilder::new().mode(0o600).create(&closed).unwrap();
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
     for tail in ["closed/.", "closed/.."] {
         let path = scratch.path(tail);
         let resolved = match fs::metadata(&path) {
@@ -881,7 +885,8 @@ fn the_file_rules_refuse_each_with_its_own_error() {
         scratch.path("").display(),
         "./".repeat(2048)
     );
-    assert!(long.len() > 4096 && fs::symlink_metadata(&long).is_err());
+    let unresolved = fs::symlink_metadata(&long).map_err(|error| error.raw_os_error());
+    assert_eq!(unresolved.map(drop), Err(Some(libc::ENAMETOOLONG)));
     assert_eq!(load(Path::new(&long)), refused(FileError::Open));
     let fifo = scratch.path("fifo.conf");
     let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
