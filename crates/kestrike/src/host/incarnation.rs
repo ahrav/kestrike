@@ -885,11 +885,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
     }
 
     /// The exit of an incarnation that leaves this custody: [`Rerun::Unwound`] where its release unwound, and
-    /// `exit` otherwise.
+    /// `exit` otherwise. The match names every custody, so a later one fails to compile here until it is given
+    /// its exit.
     fn ending(&self, exit: Exit) -> Exit {
         match self {
             Self::Unwound(_) => Exit::Rerun(Rerun::Unwound),
-            _ => exit,
+            Self::Driver { .. }
+            | Self::Table { .. }
+            | Self::Volume { .. }
+            | Self::Owner(_)
+            | Self::Transport(_)
+            | Self::Refused(_) => exit,
         }
     }
 }
