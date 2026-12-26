@@ -261,7 +261,7 @@
   {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Revision"}],
-   "equals": "44"},
+   "equals": "45"},
   {"case": "a_committed_hold_runbook_gives_a_held_row_with_no_receipt_both_contacts",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "2", "field": "Deviation"}, {"after": "No item: no receipt exists"}, {"before": "Read the request's generation before `held`."}],

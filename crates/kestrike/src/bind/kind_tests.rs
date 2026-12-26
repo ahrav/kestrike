@@ -45,7 +45,7 @@ fn bind(binder: &Binder<FakeKernel>, device: DeviceRequest<'_>) -> Result<Mappin
     })
 }
 
-fn admitted() -> [(
+pub(super) fn admitted() -> [(
     &'static str,
     Fixture,
     DeviceRequest<'static>,

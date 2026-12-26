@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-metadata-writes-refuse-a-tenure-other-than-the-attached-one-loaded-ends",
+  "kind": "contract-change",
+  "changed": "The invariant and the test list of the obligation record metadata-writes-refuse-a-tenure-other-than-the-attached-one gain a last clause on the certified ends that open_suffix takes. The opening took them as a slice of (session, end) pairs and compared them with nothing, so a caller that gave none, or those of another load, reserved its suffix and left its predecessor closed at an end below what its own load applied. It now takes a LoadedEnds of crates/kestrike/src/storage/volume/loaded_ends.rs, whose fields are private to the volume and which has no default. Volume::certified makes one while the volume is open, holds the ends the attach's load raised, returns an equal value at each call where it gave the ends once before, and returns None ahead of the commit. The opening refuses WriteRefused::Tenure for the value of another tenure, shard or volume, and leaves out each end the read already records, which the duty did before it. The duty stops its open where its owner gives no value.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "metadata-writes-refuse-a-tenure-other-than-the-attached-one",
+    "reason": "storage::checkpoint::tests::an_opening_with_the_ends_of_another_attach_is_refused_with_the_record_and_the_log_unchanged offers the values of another tenure, a later tenure, another shard and another volume, each with an end and with none, and opens with its own. net::takeover_history_tests::closed_end::a_successor_that_opens_with_its_predecessors_ends_is_refused_and_opens_with_its_own offers the value of a real predecessor's load that raised the same end. Two compile_fail examples of the type hold that a caller outside the volume makes no value."
+  }
+}
