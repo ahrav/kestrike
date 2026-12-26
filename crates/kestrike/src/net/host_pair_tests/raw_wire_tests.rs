@@ -3119,7 +3119,7 @@ const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 const READY_LINE: &str = "observe: raw-wire responder ready\n";
 
 /// The test harness of this executable on the one case `case` of this file, with [`LINE_CHILD`] set to `role`
-/// and the harness's own options, its output captured. The child is spawned while no fixture or lock-holding
+/// and the harness's own options, its output captured. The child is spawned while no fixture or test
 /// membership of the process lives, as the crate's children are.
 fn harness(case: &str, role: &str) -> std::process::Command {
     let case = format!("net::host_pair_tests::raw_wire::tests::{case}");
