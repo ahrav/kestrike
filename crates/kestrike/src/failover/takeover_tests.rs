@@ -6464,3 +6464,121 @@ fn a_takeover_stopped_at_each_command_leaves_each_host_its_one_step() {
     }
     assert_eq!(stopped, 24, "the cells that returned no capability");
 }
+
+/// C's takeover pauses at each of its card's five hooks, from a table that lists C and from one that lists A
+/// alone. Inside the pause the reconciler attaches B, designates it over C and marks C, and B's takeover runs
+/// whole or ends at each of its seven device commands. In every cell that B reached:
+///
+/// - the record names B at `E + 2`, and C returns no capability: `Superseded` where it paused at its Register,
+///   ahead of its step-7 read, and `Local(Ended)` at every other hook;
+/// - B returns its capability only from a whole sequence, and then holds alone;
+/// - behind the cell B's restart reaches its capability at `E + 3` with B the one holder, through its lineage
+///   arm unless B already held, and C's restart refuses `Deposed` with no device command.
+#[test]
+fn a_second_successor_inside_each_pause_of_the_first_leaves_one_capability() {
+    use crate::failover::restart::Check as Restart;
+    let hooks = [
+        "before report 1",
+        "behind report 1",
+        "at register",
+        "before preempt",
+        "at report 2",
+    ];
+    let whole = std::iter::once(None);
+    let stops: Vec<Option<usize>> = whole.chain((0..7).map(Some)).collect();
+    let after_b = taken(&taken(&shard_record(), c_host()), b_host());
+    let mut reached = 0;
+    for registered in [true, false] {
+        for hook in hooks {
+            for &stop in &stops {
+                let at = format!("registered {registered}, {hook}, B stop {stop:?}");
+                let store = restart_tests::store(shard_record(), with_c());
+                fence_owner(&store);
+                let table = a_holds_c_registered();
+                if !registered {
+                    table.borrow_mut().entries.pop();
+                }
+                let seen: Rc<RefCell<Option<Option<Target>>>> = Rc::default();
+                let (st, rs, out) = (store.clone(), table.clone(), seen.clone());
+                let run_b = Box::new(move || {
+                    attach_b(&st);
+                    designate(&st, Some(b_host()));
+                    fence_owner(&st);
+                    let mut b = Card::new(b_pair(), &rs);
+                    b.stop_at = stop;
+                    let taking =
+                        takeover_of(&st, b_host()).run(&mut client(&st), &stored_b(), &mut b);
+                    *out.borrow_mut() = Some(taking.ok().map(|taken| taken.session().target()));
+                });
+                let mut c = Card::new(c_pair(), &table);
+                match hook {
+                    "before report 1" => c.before_report = Some(run_b),
+                    "behind report 1" => c.on_report = Some(run_b),
+                    "at register" => c.on_register = Some(run_b),
+                    "before preempt" => c.before_preempt = Some(run_b),
+                    _ => c.on_second = Some(run_b),
+                }
+                let first =
+                    takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut c);
+                let Some(b_target) = seen.borrow_mut().take() else {
+                    assert!(first.is_ok(), "{at}");
+                    assert_eq!((registered, hook), (true, "at register"), "{at}");
+                    continue;
+                };
+                reached += 1;
+                let refused = match first {
+                    Ok(_) => panic!("{at}: C returned a capability beside B's write"),
+                    Err(refused) => refused,
+                };
+                let check = match hook {
+                    "at register" => Check::Superseded,
+                    _ => Check::Local(Local::Ended),
+                };
+                assert_eq!(refused.check, check, "{at}");
+                assert_eq!(shard_now(&store), after_b, "{at}");
+                assert_eq!(b_target.is_some(), stop.is_none(), "{at}");
+                if let Some(target) = b_target {
+                    assert_eq!(target, Target::of(&after_b), "{at}");
+                    assert_eq!(holders(&table), [b_pair()], "{at}");
+                }
+                let b_held = holders(&table) == [b_pair()];
+
+                let (records, registry) = copied(&store, &table);
+                let mut card = Card::new(b_pair(), &registry);
+                let restarted = restart_tests::restart_of(shard(), holder_of(b_host())).run(
+                    &mut client(&records),
+                    &stored_b(),
+                    &mut card,
+                );
+                let restarted = match restarted {
+                    Ok(restarted) => restarted,
+                    Err(refused) => panic!("{at}: B's restart refused {:?}", refused.check),
+                };
+                assert_eq!(restarted.lineage(), !b_held, "{at}");
+                let target = restarted.session().target();
+                assert_eq!(target.attempts, after_b.attempts + 1, "{at}");
+                assert_eq!(holders(&registry), [b_pair()], "{at}");
+
+                let (records, registry) = copied(&store, &table);
+                let mut card = Card::new(c_pair(), &registry);
+                let late = restart_tests::restart_of(shard(), holder_of(c_host())).run(
+                    &mut client(&records),
+                    &stored_c(),
+                    &mut card,
+                );
+                let refused = match late {
+                    Ok(_) => panic!("{at}: C restarted beside B's write"),
+                    Err(refused) => refused,
+                };
+                let deposed = (Restart::Deposed, None, None);
+                assert_eq!(
+                    (refused.check, refused.flip, refused.recovery),
+                    deposed,
+                    "{at}"
+                );
+                assert!(card.log.is_empty(), "{at}");
+            }
+        }
+    }
+    assert_eq!(reached, 72, "the cells in which B ran inside C's pause");
+}
