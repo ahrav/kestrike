@@ -2730,6 +2730,15 @@ impl<'a> Zone<'a> {
                 self.stood.push(Step::ReleaseAttach { shard, host });
             }
         }
+        let complete = |standby| {
+            let marked = volume.deposed(record.owner).is_some();
+            marked && volume.fenced_beside(standby).is_ok()
+        };
+        let named = self.awaited.iter().any(|step| step.shard() == shard);
+        if nominated && !named && standby.is_some_and(complete) {
+            let host = record.owner;
+            self.awaited.push(Step::ReleaseAttach { shard, host });
+        }
     }
 
     fn defers(&self, records: &ShardRecords, host: Host) -> bool {

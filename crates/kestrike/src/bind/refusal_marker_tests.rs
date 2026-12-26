@@ -1159,7 +1159,8 @@ fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, 
         until_us: 1,
     };
     let restart = restart::tests::restart_of(shard(), holder());
-    let takeover = takeover::Takeover::nominated(restart, &witness, 0).unwrap();
+    let takeover =
+        takeover::Takeover::nominated(restart, &witness, 0, takeover::tests::UNREAD).unwrap();
     let desk = Desk {
         inner: owner_records(&world.setup),
         life: life.clone(),

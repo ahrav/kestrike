@@ -1020,7 +1020,8 @@ fn swaps(cell: &Cell, standby: Host, swapped: Swapped) -> Peer {
             until_us: u64::MAX,
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
-        let takeover = Takeover::nominated(restart, &witness, 0).unwrap();
+        let unread = crate::failover::takeover::tests::UNREAD;
+        let takeover = Takeover::nominated(restart, &witness, 0, unread).unwrap();
         let refused = takeover.run(&mut client, &local, &mut NoDevice);
         let refused = refused.expect_err("a takeover with no device");
         let committed = refused.recovery.is_some();

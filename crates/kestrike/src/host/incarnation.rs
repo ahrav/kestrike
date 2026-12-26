@@ -493,7 +493,7 @@ where
     // The branch stands ahead of the reach check, the peers' lookup, the vetting step and the fencer below,
     // which are a restart's and a fresh acquisition's: the standby's fencer is the branch's to build.
     if let Role::Standby { .. } | Role::Unnamed = role {
-        let records = (&mut *sources.client, &*sources.local);
+        let records = (&mut *sources.client, sources.plane, &*sources.local);
         let published = (announce.link, announce.run);
         let selected = (inputs, instance);
         let gates = (gate, enrolling);
@@ -671,11 +671,11 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
     reason = "the branch takes both gates, the link and the run, the standby's inputs, its two record sources, \
               the device, the serving clock, the recovery status and the signals of the wait"
 )]
-pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
+pub fn standby<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
     (link, run): (&Link, Run),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
-    (client, local): (&mut Client<S, L>, &R),
+    (client, plane, local): (&mut Client<S, L>, &mut K, &R),
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
     recovery: &mut RecoveryStatus,
@@ -688,6 +688,7 @@ where
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
+    K: ControlPlane,
     W: FnMut(u64) -> bool,
     T: FnMut() -> u64,
     F: FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
@@ -721,7 +722,7 @@ where
     stand_by(
         (gate, enrolling),
         (inputs, instance),
-        client,
+        (client, plane),
         local,
         (persist, attached),
         fencer,
