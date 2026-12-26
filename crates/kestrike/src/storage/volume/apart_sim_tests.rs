@@ -14,7 +14,7 @@ use super::super::super::volume_fixture::{Device, arena_with};
 use super::super::super::writable::{FillReserveError, WritableFill};
 use super::super::super::{EXTENT_PAYLOAD, Storage};
 use super::super::config::VolumeWatermarks;
-use super::sim_tests::{sequence_storage, storage_changed, storage_with, tenure};
+use super::sim_tests::{sequence_storage_read, storage_changed, storage_with, tenure};
 use super::suffix_sim_tests::{expiring, fail_first_write, publish, settle};
 use crate::storage::budget::WorkBudget;
 
@@ -463,7 +463,7 @@ fn negative_control_a_right_held_unit_returned_early_is_caught() {
 }
 #[test]
 fn a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_extent_by_extent() {
-    let storage = sequence_storage();
+    let storage = sequence_storage_read();
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     let empty = charges(&storage).2;

@@ -241,6 +241,25 @@ const SEQUENCE_UNITS: u64 = 512;
 /// [`EXTENT_PAYLOAD`](super::super::super::EXTENT_PAYLOAD), so a FILL whose body passes one extent's payload is
 /// admitted as an object of two extents.
 pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
+    sequence_storage_shaped(|_| {})
+}
+
+/// This fixture uses [`sequence_storage`] geometry and sets `read_units` to the largest configured object's total
+/// unit count.
+pub(crate) fn sequence_storage_read() -> Storage<TestPlatform> {
+    sequence_storage_shaped(|config| {
+        let marks = owner_marks(config).expect("the pool holds the fixture owner's PUTs");
+        let read_units = super::super::super::owner_fixture::largest_charge(config);
+        config.volume.maintenance = Some(super::super::config::VolumeWatermarks {
+            read_units,
+            ..marks
+        });
+    })
+}
+
+fn sequence_storage_shaped(
+    shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
     storage_shaped(
         1,
         None,
@@ -251,6 +270,7 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
             config.volume.alloc_search_words =
                 super::super::super::extent::work_bound(SEQUENCE_UNITS, 64, 64);
             config.body_cap = super::super::super::EXTENT_PAYLOAD as usize + IO_UNIT;
+            shape(config);
         },
     )
 }
