@@ -1254,7 +1254,7 @@
    "in": [".ok_or(EniError::NextHop(hop))"]},
   {"case": "a_committed_handoff_reads_the_clients_needs_ahead_of_the_transfer_write",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
-   "region": [{"row": "Entry conditions"}],
+   "region": [{"section": "## The entry conditions"}],
    "in": ["Make a bind or a release only where no hosted client ran on the present boot of `{bind_host}`."]},
   {"case": "a_committed_handoff_reads_the_clients_needs_ahead_of_the_transfer_write",
    "document": "crates/kestrike/src/net/auth.rs",
