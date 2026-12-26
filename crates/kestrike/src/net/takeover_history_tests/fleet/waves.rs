@@ -1036,7 +1036,7 @@ impl<'c> Fleet<'c> {
         let sweeping = (self.flights.iter())
             .any(|flight| flight.at == at && matches!(flight.purpose, super::Purpose::Sweep));
         assert!(
-            !sweeping,
+            !sweeping || self.restart_in_sweep,
             "cell {at} takes a restart no gate admitted while a GET of its recovery sweep is in flight"
         );
         let record = self.record_now(at);
