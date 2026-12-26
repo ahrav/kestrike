@@ -178,6 +178,8 @@ mod dataplane_tests;
 mod dma;
 mod ena;
 #[cfg(test)]
+mod ena_reset_log_tests;
+#[cfg(test)]
 mod ena_tests;
 #[cfg(test)]
 mod ended_watch_tests;

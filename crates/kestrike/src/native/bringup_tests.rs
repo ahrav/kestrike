@@ -30,13 +30,16 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed};
+use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::handoff::Handoff;
+use super::handoff::tests::{DEADLINE, Kept, tally};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Command, Function};
-use super::pci_tests::Dir;
+use super::pci_tests::{Dir, function_files};
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
@@ -47,7 +50,7 @@ use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
 use crate::bind::{Host, Mappings, NvmeBinding, VFIO};
-use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
+use crate::net::{Datagrams, MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
@@ -292,6 +295,8 @@ pub(super) struct Script {
     /// case scripts one, and the log that stage kept and no caller took.
     pub(super) probe: Cell<Option<&'static str>>,
     kept: RefCell<Option<String>>,
+    /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
+    reset: Cell<Option<&'static str>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
@@ -657,10 +662,15 @@ impl Stages<TestPlatform> for Scripted {
             true => CLOSE_STATUS,
             false => 0,
         };
-        Ok(port
+        let port = port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
-            .driver_close(move || closed))
+            .driver_close(move || closed);
+        Ok(match self.script.reset.get() {
+            // The placement is the detached port's own, so the port's report stays as it was.
+            Some(log) => port.driver_reset(Llq { entry: 0, push: 0 }, -libc::EIO, log),
+            None => port,
+        })
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -1306,6 +1316,21 @@ impl Process {
         fail: Option<Stage>,
         plant: Option<Plant>,
         config: &DataplaneConfig<'_>,
+        body: impl for<'b, 'e> FnOnce(
+            Dataplane<'b, 'e, TestPlatform>,
+            &mut Caller,
+        ) -> (Returned<'b, 'e>, R),
+    ) -> (Ended<R, Refused>, Vec<Step>) {
+        self.start_writing(fail, plant, config, None, body)
+    }
+
+    /// [`start`](Self::start) for a start that gives its port `lines` as the writer of its reset log, where the case has one.
+    fn start_writing<R>(
+        &mut self,
+        fail: Option<Stage>,
+        plant: Option<Plant>,
+        config: &DataplaneConfig<'_>,
+        _lines: Option<&Handoff>,
         body: impl for<'b, 'e> FnOnce(
             Dataplane<'b, 'e, TestPlatform>,
             &mut Caller,
@@ -3563,4 +3588,59 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A start gives the port it attaches the start's writer, and a start that has none leaves the port its
+/// replay. Each start runs one recovery of its port through the lent transport's reclaim, over a function
+/// that resets and a driver whose re-initialization writes a two-line log and fails. With a writer, the
+/// writer's stream holds the log line for line and descriptor 2 takes no byte: a bring-up that kept the
+/// writer to itself leaves the log on descriptor 2, where the polling thread can wait on a reader. With
+/// none, descriptor 2 takes the log's bytes as the environment's replay writes them. The case runs in a
+/// child, since descriptor 2 and DPDK's log stream are the process's.
+#[test]
+fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay() {
+    const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
+                       ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
+    let id = concat!(
+        "native::bringup_tests::",
+        "a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay",
+    );
+    crate::exact_child::run(id, CHILD, || {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        dpdk_lines_leave_standard_error();
+        // One start with `lines` as its writer: what descriptor 2 took, and the link its recovery left.
+        let recovered = |lines: Option<&Handoff>| {
+            let mut process = Process::new();
+            function_files(&process.function_dir(), PROBED, Some(true));
+            process.script.reset.set(Some(LOG));
+            let (mut error, writes) = std::io::pipe().expect("a pipe");
+            let started = crate::exact_child::on_standard_error(writes.as_fd(), || {
+                process.start_writing(None, None, &config(), lines, |dataplane, _| {
+                    let mut transport = dataplane.transport;
+                    transport.port().request_reset();
+                    transport.reclaim();
+                    let link = transport.link();
+                    (Returned::Transport(transport), link)
+                })
+            });
+            drop(writes);
+            let (ended, _) = started.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let mut took = String::new();
+            error.read_to_string(&mut took).expect("the pipe ends");
+            released(ended.release);
+            (took, ended.body.ok())
+        };
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "bring-up-reset-log", 16, 4096).unwrap();
+        let (took, link) = recovered(Some(&lines));
+        assert_eq!(link, Some(Link::Down), "the scripted restart failed");
+        let ended = lines.finish(DEADLINE);
+        assert_eq!(ended, tally(2, 0, 2, 0), "the writer took the log");
+        assert_eq!(kept.text(), LOG, "the writer's stream");
+        assert_eq!(took, "", "descriptor 2 beside a writer");
+        let (took, link) = recovered(None);
+        assert_eq!(link, Some(Link::Down), "the scripted restart failed");
+        assert_eq!(took, LOG, "descriptor 2 with no writer");
+    });
 }

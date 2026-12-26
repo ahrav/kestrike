@@ -4276,7 +4276,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
 
 /// A pipe of the case's own, apart from the test's output: its read end
 /// and its write end.
-fn pipe() -> (File, File) {
+pub(super) fn pipe() -> (File, File) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
     (File::from(reader), File::from(writer))
@@ -4299,7 +4299,7 @@ fn full(pipe: &File) -> bool {
 }
 
 /// Fills `pipe` until it has room for no byte.
-fn fill(pipe: &File) {
+pub(super) fn fill(pipe: &File) {
     let mut filler = unwaiting(pipe);
     for piece in [&[b'.'; 4096][..], b"."] {
         while filler.write(piece).is_ok() {}

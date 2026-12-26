@@ -346,4 +346,4 @@ pub fn ignore_write_signals() -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
-mod tests;
+pub(super) mod tests;

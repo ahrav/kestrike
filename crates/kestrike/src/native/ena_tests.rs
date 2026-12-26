@@ -781,7 +781,7 @@ fn a_receive_burst_keeps_every_written_packet_and_flags_an_undercounted_return()
 }
 
 /// A detached port over `dir`, leased from `registration`, holding a receive pool as `start` leaves it, stopped when `stopped`, whose driver stop returns zero.
-fn restartable(
+pub(super) fn restartable(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
     stopped: bool,
