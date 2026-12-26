@@ -4499,5 +4499,5 @@
           "`kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`",
           "`kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,",
           "and a line that a failed write cut short behind their opening words, `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third line.",
-          "A process that parks with a controller in its custody attempts its notice at once and again each 60 seconds for as long as it lives (`hold` in `storage/device/spdk/connect.rs`)"]}
+          "A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as its process lives."]}
 ]}

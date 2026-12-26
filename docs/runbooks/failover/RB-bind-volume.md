@@ -722,9 +722,10 @@ statements, and what does not:
   records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one.
 - The custody notices (step 4; step 3's Rollback): that an owner's refused attach parks under
   one of the three lines is the code of `attach_or_hold`, which scripted cases of the storage tests hold. That
-  a park of the storage side writes its notice again each 60 seconds, behind a write its stream refused as
-  well, is the code of `hold`, which one scripted case holds over a stream that refuses its first write, with
-  no real wait. The
+  a park of the storage side attempts its notice again 60 seconds behind the return of each attempt, a
+  refused one among them, is the code of `hold`, which one scripted case holds over a stream that refuses its
+  first write, with
+  no real wait: no case waits a period, and none reads a later attempt on a process's own error stream. The
   repository records 0 runs on a device in which an owner printed one of the three lines, 0 runs in which
   a failed write cut one short, 0 runs in which a second notice of a parked owner was read, 0 runs of step 4
   and 0 hand-backs by step 1's Rollback.
@@ -2468,10 +2469,12 @@ What the read does not see:
   `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
   and a line that a failed write cut short behind their opening words,
   `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third
-  line. A process that parks with a controller in its custody attempts its notice at once and again each 60
-  seconds for as long as it lives (`hold` in `storage/device/spdk/connect.rs`), and a stream that refuses one
-  attempt drops that one alone: the second read of the lines holds the notice of a parked owner wherever its
-  stream took one attempt ahead of that read. Second, the owner's processes, once `{bind_wait}` has passed
+  line. A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and
+  again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as
+  its process lives. A write that never returns holds the thread at that attempt, and the thread keeps the
+  custody all the same; a line the stream took need not stand in a unit's journal. So lines that hold no
+  notice do not show that no thread parked: the read of the processes, the confirmation and the account stand
+  beside them. Second, the owner's processes, once `{bind_wait}` has passed
   behind the refusal: `ps -o pid,user,lstart,comm -p <pid>`, with the PID the owner's operator named, prints
   its heading and that process's line and exits 0 while the process runs, and its heading alone, at status 1,
   once it has ended; an output with no heading, as an `error:` line of `ps`, is a read that shows nothing. The
