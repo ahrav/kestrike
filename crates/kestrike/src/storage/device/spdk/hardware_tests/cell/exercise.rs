@@ -232,22 +232,6 @@ with nothing attached, the owner file kept and cell-owner-scope kept where it st
 file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
-The fixture owner's open gives its warm load one limit: the wait's end stands one limit past a reading of that
-owner's clock ahead of the open.
-Each turn of the load's wait starts with a reading of that clock, and the load is polled in that turn while the
-reading stands under that end. At a reading at or past it with the load still running, the open shuts the warm
-volume and attaches cold as the fallback with the reason Bootstrapping. Where the warm volume's shut fails behind
-that reading, the open starts no fallback and reads refused with the reason Bootstrapping beside the failed stop
-step, and the owner file stands. At such a reading with the load verified and its replay still pending, the open
-starts no fallback and reads refused with the reason Replay, and the owner file stands. Where a reading in that
-wait fails, or the reading ahead of the open gave no end, the open shuts the warm volume and reads refused with
-the reason warm-wait, and the owner file stands.
-start's wait for the open record is one limit of its own, counted from start's reading behind the launch, so it
-can end ahead of the owner's.
-The owner reads the unit's stop request ahead of each turn of that wait and ahead of the fallback's attach.
-Where the request is set, the open shuts the warm volume where it still stands, starts no attach and reads
-refused, with the reason warm-wait in the wait and attach ahead of the fallback, and keeps the owner file. A
-poll in flight ends ahead of that reading.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
@@ -341,7 +325,7 @@ stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
-owner writes it ahead of its attach where KESTRIKE_ALLOW_NO_IOMMU=1 is set and
+owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
 start history and its removal of its took record. Where
@@ -671,8 +655,8 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
 /// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
-/// whatever the entry's type.
-/// A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
 /// the budget.
 ///
 /// # Errors
@@ -719,7 +703,12 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    if matches!(kind, "open" | "ready" | "took") && taken_aside(rest) {
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -1501,7 +1490,7 @@ pub(crate) fn resolved(
 }
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
-/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
 #[cfg(test)]
 pub(crate) fn judged(
