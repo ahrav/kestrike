@@ -48,7 +48,7 @@ mod flat;
 mod late;
 mod matched;
 mod owner_states;
-mod rises;
+pub(crate) mod rises;
 mod status_rows;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
