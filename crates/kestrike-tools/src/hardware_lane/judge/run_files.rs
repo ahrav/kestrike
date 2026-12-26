@@ -151,7 +151,8 @@ pub(super) struct Judgment {
 
 /// A receipt whose own files left no defect: its role as a reason writes it, the `id` and the
 /// `end` of each case it records, and the log it was held to, by its path as a reason writes it
-/// and by every event of kind `exit` it holds, of any role.
+/// and by every event of kind `exit` it holds under the receipt's episode and profile, of any
+/// role.
 struct Whole {
     role: Text,
     ends: Vec<(Text, Value)>,
@@ -162,8 +163,9 @@ struct Whole {
 /// The events of the observer's log of a receipt's episode that the receipt is held to. Those of
 /// its own role are the events of kind `exit`, of kind `start` and of kind `observed`: each is the
 /// object its line holds, beside the place of that line among the log's nonblank lines. `others`
-/// holds every other event of kind `exit`, which another role, profile or episode wrote. `log` is
-/// the log's path as a reason writes it.
+/// holds every event of kind `exit` that another role wrote under the receipt's episode and
+/// profile; an event of another episode or profile equals no exit event that a receipt of the
+/// judgment records, and is not kept. `log` is the log's path as a reason writes it.
 struct Events {
     log: String,
     exits: Vec<(usize, Value)>,
@@ -774,7 +776,8 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 /// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
 /// and keeps its events of kind `exit`, of kind `start` and of kind `observed` for the section's
 /// `episode`, `profile` and `role`, each with the place of its line among the log's nonblank lines,
-/// and every other event of kind `exit`. A line that is a JSON document other than an object is no
+/// and every event of kind `exit` of another role under that episode and profile. Every nonblank
+/// line is parsed, whatever it holds. A line that is a JSON document other than an object is no
 /// event.
 ///
 /// # Errors
@@ -824,7 +827,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
         let kind = keyed(Some(members), "kind");
         let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
         if !wanted.iter().all(ours) {
-            if equal(kind, &exit) {
+            if equal(kind, &exit) && wanted[..2].iter().all(ours) {
                 others.push(event);
             }
             continue;
