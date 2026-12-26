@@ -824,6 +824,7 @@ impl Watch {
             Reading::Alive => {
                 p.restart(Phase::Vetoed(rounds));
                 p.vetoed = true;
+                p.nominated_at = None;
                 return Ok(());
             }
             Reading::Unknown => None,
