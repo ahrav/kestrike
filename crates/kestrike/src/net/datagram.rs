@@ -167,8 +167,8 @@ pub trait Datagrams<'a> {
     /// A transport that wraps another gives the count of the one under it,
     /// also for a lease it does not hand on. All of this holds while the total
     /// a reader sees, a sum over several sources among them, stays at most
-    /// `u64::MAX`, and a transport is retired ahead of a receive that would
-    /// pass it: at one frame a nanosecond that takes over five hundred years.
+    /// `u64::MAX`. No code checks that bound: at one frame a nanosecond it
+    /// takes over five hundred years to reach.
     fn rx_drawn(&self) -> u64;
 
     /// Returns the device references of transmits the device finished
