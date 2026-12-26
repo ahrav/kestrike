@@ -948,10 +948,14 @@ fn left_in_place(record: &str) -> String {
 
 fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
+    let takes = match arguments.earlier_boot {
+        true => "a bind with --earlier-boot binds over such a record only where",
+        false => "a release clears such a record only where",
+    };
     let earlier = format!(
         "the record {record} holds another boot ID than /proc/sys/kernel/random/boot_id reads, \
          as a bind of an earlier boot of this instance leaves it in a state directory that a \
-         reboot keeps, and a release clears such a record only where"
+         reboot keeps, and {takes}"
     );
     let cause = match kept {
         EarlierBoot::BootId => format!(
@@ -1883,12 +1887,18 @@ mod tests {
 
     fn unit_words(command: &str, environment: &[(&str, &str)]) -> Result<Vec<String>, String> {
         let held = |name: &str| {
-            (environment.iter())
+            let value = (environment.iter())
                 .find(|(named, _)| *named == name)
                 .map(|(_, value)| *value)
                 .ok_or(format!(
                     "the command names {name}, which the environment lacks"
-                ))
+                ))?;
+            match value.contains(['"', '\'', '\\']) {
+                true => Err(format!(
+                    "{name} holds a quote or a backslash, which the service manager takes out"
+                )),
+                false => Ok(value),
+            }
         };
         let mut words = Vec::new();
         for word in command.split_whitespace() {
@@ -1926,15 +1936,16 @@ mod tests {
         eni: &'e str,
         options: &'e str,
     ) -> [(&'e str, &'e str); 7] {
-        [
-            ("KESTRIKE_BIND_STATE_DIR", "/var/lib/kestrike/owner one"),
-            ("KESTRIKE_BIND_WC_MANIFEST", MANIFEST),
-            ("KESTRIKE_BIND_VOLUME", VOLUME),
-            ("KESTRIKE_BIND_KIND", kind),
-            ("KESTRIKE_BIND_SERIAL", serial),
-            ("KESTRIKE_BIND_ENI", eni),
-            ("KESTRIKE_BIND_OPTIONS", options),
-        ]
+        let values = [
+            "/var/lib/kestrike/owner one",
+            MANIFEST,
+            VOLUME,
+            kind,
+            serial,
+            eni,
+            options,
+        ];
+        std::array::from_fn(|at| (UNIT_VARIABLES[at], values[at]))
     }
 
     #[test]
@@ -2008,6 +2019,68 @@ mod tests {
     }
 
     #[test]
+    fn the_bind_unit_s_values_hold_no_quote_no_backslash_and_no_space_inside_a_word_of_the_last_three()
+     {
+        let rewritten = [
+            ("", "--serial AB\"CD", "", ""),
+            ("", "--serial 'AB CD'", "", ""),
+            ("", "", "", "--other-state-dir /var/lib/kestrike/it's"),
+            ("", "", "", "--other-state-dir /var/lib/kestrike/a\\b"),
+            ("/var/lib/kestrike/it's", "", "", ""),
+        ];
+        for (state, serial, eni, options) in rewritten {
+            let environment =
+                unit_environment("nvme", serial, eni, options).map(|(name, value)| {
+                    match name == UNIT_VARIABLES[0] && !state.is_empty() {
+                        true => (name, state),
+                        false => (name, value),
+                    }
+                });
+            let refused = unit_request(UNIT, &environment).err();
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|slip| slip.contains("a quote or a backslash")),
+                "{environment:?}: {refused:?}"
+            );
+        }
+        let spaced = unit_environment(
+            "ebs",
+            "",
+            "",
+            "--other-state-dir /var/lib/kestrike/other one",
+        );
+        let refused = unit_request(UNIT, &spaced).err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|slip| slip.contains("the parser refuses")),
+            "a path with a space in the options splits into two words: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_bind_runbook_s_environment_file_names_the_unit_s_seven_variables_in_the_unit_s_order() {
+        let runbook = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/runbooks/failover/RB-bind-volume.md"
+        );
+        let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
+        let (_, install) = runbook
+            .split_once("Write `/etc/kestrike/bind.env`")
+            .expect("premise: the install's item on the environment file");
+        let (_, block) = install
+            .split_once("```text\n")
+            .expect("premise: the file's block");
+        let (block, _) = block.split_once("```").expect("premise: the block's end");
+        let names: Vec<&str> = (block.lines().map(str::trim))
+            .filter(|line| !line.is_empty())
+            .map(|line| line.split_once('=').map_or(line, |(name, _)| name))
+            .collect();
+        assert_eq!(names, UNIT_VARIABLES);
+    }
+
+    #[test]
     fn the_bind_unit_s_command_and_header_name_the_same_seven_variables() {
         let command = unit_setting(UNIT, "Service", "ExecStart").unwrap();
         let named = |text: &str| -> Vec<&str> {
@@ -2070,43 +2143,50 @@ mod tests {
         assert_eq!(words("Wants"), ["network-online.target"]);
     }
 
-    fn start_limit_holds(unit: &str) -> Result<bool, String> {
-        let burst = seconds(unit, "Unit", "StartLimitBurst")?;
-        let interval = seconds(unit, "Unit", "StartLimitIntervalSec")?;
-        let run = seconds(unit, "Service", "TimeoutStartSec")?;
-        let kill = seconds(unit, "Service", "TimeoutStopSec")?;
-        let pause = seconds(unit, "Service", "RestartSec")?;
-        let span = (run.checked_add(kill))
-            .and_then(|ended| ended.checked_add(pause))
-            .and_then(|each| each.checked_mul(burst))
-            .ok_or("the starts' span overflows")?;
-        Ok(burst > 0 && run > 0 && interval > span)
+    fn bounded_starts(unit: &str) -> Result<u64, String> {
+        let interval = unit_setting(unit, "Unit", "StartLimitIntervalSec")?;
+        if interval != "infinity" {
+            return Err(format!(
+                "StartLimitIntervalSec={interval} ends, and the count of starts with it"
+            ));
+        }
+        for key in ["TimeoutStartSec", "TimeoutStopSec"] {
+            if seconds(unit, "Service", key)? == 0 {
+                return Err(format!("{key}=0 sets no bound"));
+            }
+        }
+        seconds(unit, "Service", "RestartSec")?;
+        seconds(unit, "Unit", "StartLimitBurst")
     }
 
     #[test]
-    fn the_bind_unit_s_start_limit_spans_every_start_it_admits() {
-        assert_eq!(start_limit_holds(UNIT), Ok(true));
-        assert_eq!(seconds(UNIT, "Unit", "StartLimitBurst"), Ok(4));
+    fn the_bind_unit_admits_four_starts_in_all_and_bounds_each_run() {
+        assert_eq!(bounded_starts(UNIT), Ok(4));
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
         assert_eq!(
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
             Ok("2")
         );
-        let shorter = UNIT.replace("StartLimitIntervalSec=8000", "StartLimitIntervalSec=7800");
-        assert_ne!(shorter, UNIT);
-        assert_eq!(start_limit_holds(&shorter), Ok(false));
+        let ending = UNIT.replace(
+            "StartLimitIntervalSec=infinity",
+            "StartLimitIntervalSec=8000",
+        );
+        assert_ne!(ending, UNIT);
+        assert!(bounded_starts(&ending).is_err());
         let moved = UNIT
             .replace("StartLimitBurst=4\n", "")
             .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
         assert_ne!(moved, UNIT);
-        assert!(start_limit_holds(&moved).is_err());
+        assert!(bounded_starts(&moved).is_err());
         for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
             let (name, _) = bound.split_once('=').unwrap();
-            let unbounded = UNIT.replace(bound, &format!("{name}=infinity"));
-            assert_ne!(unbounded, UNIT);
-            assert!(start_limit_holds(&unbounded).is_err(), "{name}");
+            for unbounded in ["infinity", "0"] {
+                let changed = UNIT.replace(bound, &format!("{name}={unbounded}"));
+                assert_ne!(changed, UNIT);
+                assert!(bounded_starts(&changed).is_err(), "{name}={unbounded}");
+            }
             let absent = UNIT.replace(&format!("{bound}\n"), "");
-            assert!(start_limit_holds(&absent).is_err(), "{name}");
+            assert!(bounded_starts(&absent).is_err(), "{name}");
         }
     }
 
@@ -3614,6 +3694,17 @@ mod tests {
                 "a release clears such a record only where both IDs have the kernel's form, five \
                  groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by hyphens: one \
                  of the two has another form",
+            ],
+            &kept,
+        );
+        let over = BindError::EarlierBoot(EarlierBoot::BootId);
+        let over = bind_lines(&over, &bind_request(&["--earlier-boot"]), None);
+        assert_slip(
+            &over,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "a bind with --earlier-boot binds over such a record only where both IDs have \
+                 the kernel's form",
             ],
             &kept,
         );

@@ -732,10 +732,12 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`), at a release and,
-for the record of an `--other-state-dir`, at a bind as well; a record of
-another instance or of another boot at a release (`Mappings(Instance)`,
-`Mappings(Boot)`); the identity codes
+format than this build writes (`Mappings(Version)`), at a release, at a
+bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
+at every bind; a record of
+another instance or of another boot at a release and at a bind with
+`--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
+`EarlierRecord(..)`; the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
@@ -886,8 +888,9 @@ these codes:
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
   no device. `Version` and `Instance`: a record of another format or
-  instance. `Boot`, at a release: a record of an earlier boot of this
-  instance that the release kept, as stated below.
+  instance. `Boot`, at a release and at a bind with `--earlier-boot`: a
+  record of an earlier boot of this instance that the command kept, as
+  stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
@@ -913,13 +916,14 @@ these codes:
   `<device>` is the device's address, driver and override as the tool
   read them behind the step.
 
-A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
+A bind without `--earlier-boot` refuses with `AlreadyBound` wherever an
+entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor
 the boot that wrote it. A state directory on a file system that a reboot
 clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
-record then names a bind of an earlier boot, and a bind in that directory
-refuses with `AlreadyBound`.
+record then names a bind of an earlier boot, and a bind without
+`--earlier-boot` in that directory refuses with `AlreadyBound`.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
@@ -976,7 +980,13 @@ the addresses the record names. Under one hold of the state directory's
 lock it binds as a bind without the option does, with every check, and
 that bind finds each device by its identity: a controller that came back
 at another address binds, and a device that is absent or on another
-driver refuses as at every bind. A bind with the option reads the record
+driver refuses as at every bind. The consult of another owner's record
+compares addresses, whatever boot that record is of, so a controller that
+came back at an address which the record of an `--other-state-dir` names
+is refused with `OtherOwner`. A state directory that a reboot empties, as
+each one under `/run` and `/var/run` is, the default among them, holds no
+record behind the reboot, and a bind with the option refuses there for an
+absent record at each boot. A bind with the option reads the record
 as a release does, so each refusal of that read carries the two lines a
 release prints for it, and `EarlierRecord` carries two of its own. The
 record of the earlier boot stands until the bind's own

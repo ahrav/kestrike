@@ -28,8 +28,9 @@ another boot. Its line for another boot clears no release and no bind: the
 Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
 host may take either. The unit `crates/kestrike/kestrike-bind.service` binds
 an owner's volume, and its ENI with it, again at each boot, as that
-runbook's section The bind at boot states; it binds no ENI alone, so on a
-client host the bind behind a reboot is an operator's act.
+runbook's section The bind at boot states, on a host whose configuration
+gives the ENI at each boot the network state a bind takes; it binds no ENI
+alone, so on a client host the bind behind a reboot is an operator's act.
 
 `--no-iommu` reads `refused` unless this host is on the deployment's
 no-IOMMU allowlist. `allowed` states that approval: on a host with no guest

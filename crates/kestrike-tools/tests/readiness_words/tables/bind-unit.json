@@ -7,7 +7,7 @@
    "in": [
     "\nRequiresMountsFor=/var/lib/kestrike /etc/kestrike\n",
     "\nAfter=network-online.target systemd-modules-load.service\n",
-    "\nStartLimitIntervalSec=8000\n",
+    "\nStartLimitIntervalSec=infinity\n",
     "\nStartLimitBurst=4\n",
     "\nRefuseManualStop=yes\n",
     "\nType=oneshot\n",
@@ -20,7 +20,11 @@
     "\nTimeoutStartSec=1800\n",
     "\nTimeoutStopSec=90\n",
     "names this unit in Requisite= and After=",
-    "WantedBy=kestrike-bind.service"
+    "WantedBy=kestrike-bind.service",
+    "One unit serves one state directory",
+    "a value that\n# needs either is no value for this file",
+    "or whose KESTRIKE_BIND_OPTIONS names another owner's state\n# directory under another mount, adds that directory in a drop-in",
+    "a restart of such a unit that is active and still stopping when a run of this unit ends\n# with exit 2 starts it again"
    ]
   },
   {
@@ -39,11 +43,23 @@
     "Write `/etc/kestrike/bind.env`",
     "The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind `systemd-modules-load.service` and behind `network-online.target`.",
     "write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service` under `[Unit]` and `WantedBy=kestrike-bind.service` under `[Install]`",
-    "the unit starts again 60 seconds behind it",
+    "the unit starts again 60 seconds behind the end of that run",
     "four starts in all",
-    "`ExecMainStatus=2`: the tool refused its command line",
+    "`Result=exit-code` beside `ExecMainStatus=2`: the tool refused its command line",
     "a run passed the unit's 1,800 seconds, the service manager sent it `SIGTERM`, which the tool ignores, and killed it 90 seconds later",
-    "The unit refuses `systemctl stop` and `systemctl restart` (`RefuseManualStop=yes`)"
+    "it refuses `systemctl stop` and `systemctl restart` (`RefuseManualStop=yes`)",
+    "One unit serves one state directory, `{bind_state_dir}`: the devices of another owner's directory on `{bind_host}` stay an operator's bind behind each boot.",
+    "so a controller that came back at an address which another owner's record still names is refused with `OtherOwner` at each start",
+    "a restart of a unit of `{namespace_units}` that is active, queued while a run of this unit is in progress, starts that unit again where the run ends with exit 2 while the unit is still stopping",
+    "no unit of `{namespace_units}` takes a start or a restart until a boot whose run exits 0",
+    "The unit starts again behind every exit 1, a refusal for such a holder among them, and four starts is the bound",
+    "So write no `\"`, no `'` and no backslash into a value, no space into a path of `KESTRIKE_BIND_OPTIONS`, and no comment behind a value",
+    "an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands under another mount",
+    "set `TimeoutStartSec=` to `{bind_wait}` or more under `[Service]` in the same drop-in",
+    "`systemctl cat kestrike-bind.service` prints the unit as installed and its drop-ins, with one `ExecStart=` and one `EnvironmentFile=`",
+    "it is up to four binds",
+    "Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`, `failed` or `inactive`",
+    "The state is that run's result and no read of the devices"
    ]
   },
   {
@@ -51,7 +67,9 @@
    "document": "docs/DECISIONS.md",
    "region": [],
    "in": [
-    "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` inside `StartLimitIntervalSec=8000`, which exceeds four runs of `TimeoutStartSec=1800` and `TimeoutStopSec=90` with their pauses)",
+    "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` under `StartLimitIntervalSec=infinity`, an interval with no end, so the count stands until `systemctl reset-failed`; on systemd 252 a reload of the service manager returns the four starts as well)",
+    "is killed 90 seconds later (`TimeoutStopSec=90`)",
+    "a run that passes its 1,800 seconds (`TimeoutStartSec=1800`)",
     "takes no restart (`RestartPreventExitStatus=2`)",
     "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
     "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`"
