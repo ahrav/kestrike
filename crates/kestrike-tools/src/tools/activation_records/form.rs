@@ -196,7 +196,11 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
                     true => !spaced(ahead) && edge(behind),
                 };
                 if run != 2 || !fits || *link {
-                    return Err("a `*` that is no part of strong text `**text**`".to_owned());
+                    return Err(
+                        "a `*` that is no part of strong text `**text**`, each pair against \
+                         its text and against no letter or digit outside it"
+                            .to_owned(),
+                    );
                 }
                 (at, strong) = (at + 2, !strong);
                 continue;

@@ -928,9 +928,9 @@ fn a_revision_with_a_colon_is_refused() {
         (run.code, run.stdout, run.stderr)
     };
     let colon = |rev: &str| {
-        let reason = "holds a colon, and REV is a revision that holds none";
+        let rule = "--commit takes a revision that holds no colon";
         let line =
-            format!("activation-records: the runbook is unread: --commit {rev:?} {reason}\n");
+            format!("activation-records: the runbook is unread: {rule}, and {rev:?} holds one\n");
         (Some(2), String::new(), line)
     };
     let top = scratch.repo.temp.as_path();

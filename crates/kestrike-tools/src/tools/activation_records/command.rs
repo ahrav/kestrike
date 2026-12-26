@@ -94,7 +94,7 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     let rev = rev.to_str().ok_or("--commit names no commit in UTF-8")?;
     if rev.contains(':') {
         return Err(format!(
-            "--commit {rev:?} holds a colon, and REV is a revision that holds none"
+            "--commit takes a revision that holds no colon, and {rev:?} holds one"
         ));
     }
     let mut environ = caller_environ();
