@@ -34,8 +34,8 @@ of the host cases holds this. A standby that started before a publication and to
 client that holds the earlier key and fails the session of the client that holds the new one, and an owner that
 started behind the publication does the reverse. A publication of a new key file therefore changes the keys of
 no running process. A process stops admitting the leaked key when it ends, and a shard stops admitting it once
-its owner process and the process that waits as its standby have each started again behind the publication on
-their hosts. The open line of an owner process, a host report and the reconciler's status carry no field of
+its owner process and each process that waits for the shard, named standby or in no role, have started again
+behind the publication on their hosts. The open line of an owner process, a host report and the reconciler's status carry no field of
 the key file, so no read of this tree shows which keys a running process holds: the proof for a process is its
 start behind its host's publication.
 
@@ -50,7 +50,8 @@ one start a process
 and `kestrike-client serve` reads its `--key-file` at its start (`crates/kestrike/src/bin/kestrike-client.rs`).
 Behind the restart of its shard's owner, the owner drops each frame of the service as `Unauthenticated`, since
 the frame's tag fails under the key of the owner's start (`DropReason` in `crates/kestrike/src/net/owner.rs`).
-The service's opening gets no answer, spends its resends and ends failed, and each request with no session
+The service's opening gets no answer, spends its resends and ends failed, a get that goes out on the session from
+ahead of the restart ends `Failed` with status 19 or `Expired`, and each request with no session
 active ends `OwnerUnavailable`
 ([sessions and recovery](../../agents/hosted-client.md#which-session-policy-this-runtime-has)). The principal's
 requests fail from the stop of its shard's owner until a fresh process of the service, started with the new key,
@@ -59,6 +60,9 @@ service's own start. No figure of this tree bounds that time. Every other client
 session at the owner's stop and opens a new one by its session policy once the new tenure serves; what its
 unsettled requests end as stands in the same guide under
 [a session that is replaced](../../agents/hosted-client.md#a-session-that-is-replaced).
+
+The revocation removes no object. Where the principal is on the configuration's `put` line, the holder of the
+leaked key could put objects, and each one stays served until it expires, is evicted, is replaced or is purged.
 
 A key alone opens no owner. On the device path a received frame reaches the owner only where its source address
 and port belong to a configured peer (`crates/kestrike/src/native/wire.rs`), and the owner drops a datagram that
@@ -85,14 +89,20 @@ process has started again.
   such shard read the shard record, key `shard#<shard>`, as
   [reading a store record](README.md#reading-a-store-record) states, and take its `owner:` and `standby:` lines.
   The processes of this procedure are, for each shard, the owner process on the host of the `owner:` line and
-  the owner process that waits as standby on the host of the `standby:` line. The hosts of step 2 are those
+  the owner process that waits as standby on the host of the `standby:` line. An owner process of the shard on
+  any other host of the list belongs to them too: it waits in no role with the keys of its start, and it becomes
+  the standby with no new start once the shard record names its host (`stand_by` in
+  `crates/kestrike/src/host/recover.rs`). The hosts of step 2 are those
   hosts and every other host of the list. The service's processes are those on `{client_host}` that start with
   the principal, one for each owner endpoint the service reaches.
 - **Expected invariant:** each shard's record names an owner and a standby, and the list holds a configuration
   for each of the two hosts.
 - **Timeout:** none.
 - **Deviation:** a record names a host that the list lacks: stop and escalate to `{escalation_owner}` with the
-  record and the list, since a process outside the list would keep the leaked key. A record names no standby:
+  record and the list, since a process outside the list would keep the leaked key. A record whose `reach:` line
+  reads `instance` or `attached` names no standby at any time, and its row reads `Protected` without one: step 3
+  has nothing to restart for it and counts as passed, and step 4 restarts its owner, under the same approvals,
+  with no process behind it. A record of shared reach names no standby:
   take the shard's row to the standby-capacity guide `RB-route-standby-capacity` first, and come back once the
   shard reads `Protected`.
 - **Retry or reconcile:** steps 3 and 4 read each record again: a takeover or a handoff between the reads
@@ -139,9 +149,13 @@ process has started again.
 - **Action:** `TBD - BLOCKS EXECUTION`: on this tree no production binary runs an owner process, so no unit
   and no command stops and starts one. The act is one stop of the standby's owner process and its next start,
   one shard at a time. That start reads the configuration and the key file of step 2 (`PrincipalKeys::of`) and
-  waits as standby again.
-- **Expected invariant:** the shard's owner serves throughout. The restarted process holds the new keys, and
-  the shard's row reads `Protected` once it waits again. The restarted process's own wait shows in its host's
+  waits as standby again. Each other waiting process of the shard that step 1 names is stopped and started again
+  ahead of the standby's, so a designation that the standby's own restart causes names a process with the new
+  keys.
+- **Expected invariant:** the shard's owner serves throughout. The restarted process holds the new keys and
+  waits again. The row is no sign of that wait: it reads `Protected` until the standby has shown no wait for
+  63 s and the fresh window (`ZoneBounds::standby_silent_us`), so it also reads so while the stopped process is
+  down. The restarted process's own wait shows in its host's
   report ([reading a host report](README.md#reading-a-host-report)), whose tool is `TBD - BLOCKS EXECUTION`.
 - **Timeout:** `{standby_wait}`.
 - **Deviation:** the restarted process ends at its start with a refusal of its configuration or its key file:
@@ -157,13 +171,16 @@ process has started again.
 ### Step 4: Restart the shard's owner
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 passed for this shard: its standby started behind its host's publication and waits,
-  and the shard's row in `status.json` reads the state `Protected`.
+- **Precondition:** step 3 passed for this shard: its standby started behind its host's publication and waits, by
+  a host report sealed behind that start ([reading a host report](README.md#reading-a-host-report)),
+  and the shard's row in `status.json` reads the state `Protected`. Each other waiting process that step 1 names
+  started behind its host's publication too.
 - **Target proof:** the shard record, read again as in step 1, names the owner and the standby that step 3
   read.
 - **Action:** `TBD - BLOCKS EXECUTION`, for the reason step 3 gives. The act is one stop of the shard's owner
   process and its next start, one shard at a time. That start reads the configuration and the key file of
-  step 2 and recovers the shard.
+  step 2 and recovers the shard. Once every process of the host that reads this configuration has started behind
+  the publication, the earlier key file is removed: a configuration set back to it is then refused at its start.
 - **Expected invariant:** from the owner's stop until its next tenure serves, no process serves the shard, and
   every client of the shard fails. The next tenure admits the new key for `{principal}` and every other
   principal's key as before, and the shard's row reads the class `Served`. Where the hosts' agents declare the
@@ -172,7 +189,8 @@ process has started again.
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
   step 3 as owner: that process holds the new keys, so go on to step 5 at that owner; the former owner's next
-  start reads the files of step 2.
+  start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
+  the stop: restart nothing and take step 1 again for this shard.
 - **Retry or reconcile:** read the shard record and the row first.
 - **Rollback or roll-forward:** roll forward. No step publishes the leaked key again.
 - **Evidence:** the record's lines, the row before and after, and the times of the stop and the start.
@@ -192,7 +210,9 @@ process has started again.
   `kestrike-client check --state {client_state}`. Give the unit's `--key-file` word a new file that holds the
   one line of `{principal}` with the new key, at mode 0600, synced with its directory ahead of the unit's
   start; the write of that file is `TBD - BLOCKS EXECUTION`,
-  since no program of this tree writes it. Start the unit with `systemctl start {client_unit}` and run the same
+  since no program of this tree writes it. The new file's name changes the unit's text, so run
+  `systemctl daemon-reload` ahead of the start: without it the service starts with the leaked key again. Start
+  the unit with `systemctl start {client_unit}` and run the same
   `miss` word again: it exits 0 with a reply whose first word is `ok`. Read the shard record once more. A
   service that links the hosted client
   or the C interface has no request word: it ends its process and starts a fresh one whose configuration holds

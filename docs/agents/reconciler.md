@@ -1005,11 +1005,19 @@ within the margin of it (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
 publishes is one write more. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
-stay at or below two a view period beside the writes of its publications,
-its rolls and its starts. A change is a publication, an invalidation, an
-eviction or an expiry (`crates/kestrike/src/host/plan.rs`): a workload's
-changes a second are its writes, its deletes and its expiries, the objects
-that reach their time to live.
+stay at or below two a view period beside the writes of its checkpoints, its
+purges, its rolls and its starts. A purge that no page the owner committed
+already fences costs a write of its own: the owner acknowledges an invalidate
+only once it wrote the key's coverage page, whole, with the other invalidates
+it then holds for that page, and no view period bounds those writes
+(`Job::Page` in `crates/kestrike/src/host/duties.rs`). A page grows to the
+shard's `page_cap`, and DynamoDB counts a write by the item's size, so such a
+write takes many times the capacity of a shard record's. A change is a
+publication, an invalidation, an eviction or an expiry
+(`crates/kestrike/src/host/plan.rs`): a workload's changes a second are its
+puts, its purges, a save's and a delete's among them, its expiries, the
+objects that reach their time to live, and, once the cache is full, the
+evictions that make room for its puts.
 
 A table in the provisioned mode therefore takes a read capacity at or above
 `2 / view_us` for each owner and each waiting host, with this service's rate

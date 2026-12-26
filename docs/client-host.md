@@ -222,7 +222,9 @@ recovery"). Three of them shape a caller that reads at a low rate:
 - **Set a deadline on each get.** A get sent to an owner that is away draws
   no answer. It ends `Failed` with status 19 once its resends are spent,
   693 ms behind its first send under this program's fetch values, or
-  `Expired` at its deadline where that comes first. The deadline is the one
+  `Expired` at its deadline where that comes first. A client that has had no
+  session since its start sends nothing: its request ends `OwnerUnavailable`.
+  The deadline is the one
   bound the caller sets on that wait, and `--limit-ms` sets it for a request
   word.
 - **`Busy` and `Unknown` say nothing of the owner.** `Busy` refuses a submit
