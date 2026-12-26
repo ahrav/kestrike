@@ -22,9 +22,9 @@ use super::handoff::tests::{DEADLINE, Kept, gated, tally};
 use super::handoff::{Handoff, Tally};
 use super::hosted_tests::{fill, pipe};
 use super::mempool::Role;
-use super::mock::{self, Forged};
+use super::mock;
 use super::pci_tests::Dir;
-use super::registration_tests::{Recorder, new_arena, ready, undone};
+use super::registration_tests::{Recorder, ready, undone};
 use super::wire::Wire;
 use crate::exact_child;
 use crate::net::Datagrams;
@@ -68,8 +68,8 @@ fn handed<'l>(mut port: EnaPort<'l>, lines: &'l Handoff) -> EnaPort<'l> {
 /// ends behind the log's hand-over with no native call, and the recovery leaves the link down behind a
 /// second proven stop.
 fn recovered(lines: &Handoff, log: &str) {
-    let (env, arena) = (Environment::detached(), new_arena());
-    let mut registration = ready(&env, &arena);
+    let (env, packets) = (Environment::detached(), mock::arena());
+    let mut registration = ready(&env, packets);
     let dir = Dir::new(0x0406, Some(true));
     let supervisor = Arc::new(Recorder::new());
     let attached = Llq {
@@ -82,16 +82,14 @@ fn recovered(lines: &Handoff, log: &str) {
         log,
     );
     let port = handed(port, lines);
-    let packets = mock::arena();
     let pools = [
         mock::arena_pool(packets, PoolKind::PacketHeader, Role::Header).state,
         mock::payload_pool(packets, 8).state,
         mock::arena_pool(packets, PoolKind::PacketReceive, Role::Receive).state,
     ];
-    let translation = Forged(mock::iova, || true);
     let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (watch, mut budget) = (mock::watch(), EngineBudget::unlimited());
-    let mut burst = Burst::new(port, wire, pools, &translation, watch, 8, &mut budget).unwrap();
+    let mut burst = Burst::new(port, wire, pools, &registration, watch, 8, &mut budget).unwrap();
     burst.port().request_reset();
     burst.reclaim();
     assert_eq!(burst.link(), Link::Down, "the restart failed");
