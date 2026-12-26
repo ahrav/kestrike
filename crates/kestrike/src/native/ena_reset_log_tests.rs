@@ -205,7 +205,8 @@ const COUNTED: &str = "native::ena_reset_log_tests::\
 /// The writer holds four lines beside the one its drain thread writes, and its stream takes no byte until
 /// the case says so. With a line of the case's own in the drain thread's hand, a recovery whose log has nine
 /// lines returns from its reclaim inside [`BOUND`] with the log's first four lines taken and its last five
-/// refused, each counted: four is the queue's room and five the rest of nine. Once the stream takes bytes it
+/// refused, each counted: four is the queue's room and five the rest of nine. Descriptor 2, a pipe of the
+/// case's own with room for all nine, takes no byte of a refused line. Once the stream takes bytes it
 /// holds the case's line and those four in order, and no later line. A hand-over that ends at its first
 /// refused line counts one refusal, and one that waits for room stands on the stream.
 #[test]
@@ -220,13 +221,24 @@ fn a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted() {
             own.write_all(b"the case's own line\n").unwrap();
             let standing = begun.recv_timeout(DEADLINE);
             standing.expect("the drain thread stands in its first write");
+            let (mut error, writes) = pipe();
             let mut took = None;
-            recovered(&lines, &log, |reclaim| took = Some(reclaim));
+            let recovery = exact_child::on_standard_error(writes.as_fd(), || {
+                recovered(&lines, &log, |reclaim| took = Some(reclaim));
+            });
+            drop(writes);
+            recovery.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             let at_the_bound: Tally = lines.tally();
             assert_eq!(at_the_bound, tally(5, 5, 0, 0), "round {round}");
             assert!(
                 took.is_some_and(|took| took < BOUND),
                 "round {round}: the reclaim took {took:?}"
+            );
+            let mut stray = String::new();
+            error.read_to_string(&mut stray).expect("the pipe ends");
+            assert_eq!(
+                stray, "",
+                "round {round}: descriptor 2 took no refused line"
             );
             drop(say);
             assert_eq!(lines.finish(DEADLINE), tally(5, 5, 5, 0), "round {round}");
