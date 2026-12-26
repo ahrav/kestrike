@@ -869,9 +869,9 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
 }
 
 /// A shard the tick could not read reads `silent` and keeps the class and first-observed time it held when last read,
-/// so its row's age resumes when a later tick reads it in that class; its stale entry stays uncounted on the unread
-/// tick and keeps its first-observed time.
-/// The stale entry keeps that time whether the unread tick feeds the builder both hosts or no host.
+/// so its row's age resumes when a later tick reads it in that class; its stale entry keeps its first-observed time
+/// and counts on the unread tick when its age exceeds `FRESH_US`.
+/// Feeding both hosts or neither on the unread tick yields the same stale age and count.
 #[test]
 fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
     let (_, stale_entry) = owner_entry(1, |_| {});
@@ -898,11 +898,18 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
             (first.rows[0].class, first.rows[0].age_us),
             (Class::Blocked, 0)
         );
+        let early = build_fed(viewed, &gap, &mut memory, &wide(), 1_000 + FRESH_US);
+        assert_eq!(
+            (early.stale_serving, early.stale_oldest_us),
+            (0, None),
+            "an unread shard's stale entry at the fresh window"
+        );
         let missed = build_fed(viewed, &gap, &mut memory, &wide(), 2_500);
         assert_eq!(missed.rows[0].class, Class::Silent);
         assert_eq!(
-            missed.stale_serving, 0,
-            "an unread shard counts no stale entry"
+            (missed.stale_serving, missed.stale_oldest_us),
+            (1, Some(1_500)),
+            "an unread shard's stale entry past the fresh window"
         );
         let back = build_fed(&fed, &read, &mut memory, &wide(), 4_000);
         assert_eq!(
@@ -2618,7 +2625,7 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
     let available = Some(Some(Health::Available));
     let unjudged = Some(None);
     let (failed, error, other) = ((false, false), (true, true), (true, false));
-    let histories: [&[Step]; 9] = [
+    let histories: [&[Step]; 10] = [
         &[
             (error, lost, None, 1),
             (failed, unjudged, None, 1),
@@ -2645,10 +2652,18 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
         ],
         &[
             (error, lost, None, 1),
-            (failed, None, None, 0),
+            (failed, None, None, 1),
             (failed, unjudged, None, 1),
             (error, lost, None, 1),
             (error, unjudged, None, 1),
+        ],
+        &[
+            (error, lost, None, 1),
+            (error, None, None, 1),
+            (failed, None, None, 1),
+            (other, None, None, 0),
+            (error, None, None, 0),
+            (failed, None, None, 0),
         ],
         &[
             (error, lost, None, 1),
@@ -2702,7 +2717,8 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
                 clock,
             );
             let named = fed.as_ref().map(|fed| fed.record.active);
-            builder.errored(named.filter(|_| errored));
+            let kept = records(1, v3(), Vec::new()).record.active;
+            builder.errored(errored.then_some(named.unwrap_or(kept)));
             builder.shard(&status.shards[0], fed.as_ref(), false);
             let part = builder.finish();
             assert_eq!(
@@ -2710,10 +2726,12 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
                 expected,
                 "history {history} step {step}"
             );
+            let counted = if fed.is_some() { 1 } else { expected };
             assert_eq!(
                 part.volumes.iter().sum::<u32>(),
-                u32::from(fed.is_some()),
-                "history {history} step {step}: a read shard's volume counts once"
+                counted,
+                "history {history} step {step}: a read shard's volume counts once, and an unread shard's only \
+                 where it counts lost"
             );
         }
     }

@@ -205,7 +205,8 @@ pub struct Builder<'a> {
     since: BTreeMap<Shard, (Class, u64)>,
     held: BTreeMap<Shard, (Class, u64)>,
     stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
-    /// [`Builder::carry_stale`] retains stale claims in the memory and leaves the part's stale count unchanged.
+    /// The stale claims [`Builder::carry_stale`] keeps for the shards the tick could not read. [`Builder::finish`]
+    /// includes them in the same dwell calculation as the stale claims of the shards the tick read.
     unread_stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
     /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began: ascending by shard, one entry a
     /// shard, as [`Memory`] keeps it.
@@ -503,6 +504,7 @@ impl<'a> Builder<'a> {
                 && (!self.part.flags.volumes || self.errored.contains(&volume))
             {
                 self.lost.insert(status.shard, volume);
+                count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
             }
             return class;
         };
@@ -732,6 +734,7 @@ impl<'a> Builder<'a> {
         part.omitted = self.rows.len().saturating_sub(MAX_ROWS) as u32;
         self.rows.truncate(MAX_ROWS);
         part.rows = self.rows;
+        self.stale.extend(self.unread_stale);
         let dwelled = (self.stale.values())
             .map(|(_, since)| now_us.saturating_sub(*since))
             .filter(|&age| age > self.clock.fresh_us);
@@ -767,7 +770,6 @@ impl<'a> Builder<'a> {
                 },
             };
         }
-        self.stale.extend(self.unread_stale);
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;

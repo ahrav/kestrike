@@ -1136,12 +1136,10 @@ fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
         "a report that keeps claiming the lower tenure counts once its dwell passes the fresh window"
     );
     for outage in [2, 4] {
-        let mut expected = advancing.clone();
-        expected[outage] = (0, None);
         assert_eq!(
             stale(true, Some(outage)),
-            expected,
-            "a tick without its directory counts nothing, and the dwell continues across it (tick {outage})"
+            advancing,
+            "a tick without its directory keeps the claim's dwell and its count (tick {outage})"
         );
     }
 }
@@ -2061,8 +2059,7 @@ fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_whose_directory
     for succession in [false, true] {
         for refused in [&[4][..], &[4, 5], &[4, 5, 6]] {
             let counted = lost_counts_across_refused_directories(refused, succession, lost);
-            let read_lost = |step: u64| u32::from(step > 0 && !refused.contains(&step));
-            let expected: Vec<u32> = (0..12).map(read_lost).collect();
+            let expected: Vec<u32> = (0..12).map(|step| u32::from(step > 0)).collect();
             assert_eq!(
                 counted,
                 (expected, 1),
@@ -2081,8 +2078,9 @@ fn a_volume_that_changes_state_under_a_refused_directory_counts_by_the_listings_
         let left = lost_counts_across_refused_directories(&[4, 5], succession, (error, warning));
         assert_eq!(
             left,
-            (vec![0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], 1),
-            "a volume that left state `error` under the refusal (succession {succession})"
+            (vec![0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0], 1),
+            "a volume that left state `error` under the refusal counts through it and leaves the count on the \
+             first listing behind it (succession {succession})"
         );
         let healthy = super::observe::in_use();
         let turned = lost_counts_across_refused_directories(&[4, 5], succession, (healthy, error));
@@ -2156,9 +2154,10 @@ fn a_volume_a_complete_listing_shows_in_state_error_under_a_failed_store_read_st
         .collect();
     assert_eq!(
         lost,
-        [0, 1, 0, 1, 1, 1],
-        "step 2 reads no shard beside a complete listing that shows the volume in state `error`; step 3 starts \
-         25 s behind it, so its listing starts the error run anew and the shard reads impaired"
+        [0, 1, 1, 1, 1, 1],
+        "step 2 reads no shard beside a complete listing that shows the volume in state `error`, and counts the \
+         kept volume; step 3 starts 25 s behind it, so its listing starts the error run anew and the shard reads \
+         impaired"
     );
     assert_eq!(fired_on_parts("volume-lost", &parts), 1);
 }
