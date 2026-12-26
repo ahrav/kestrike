@@ -484,6 +484,21 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         let taken = taken.map(|(_, offset)| offset);
         assert_eq!(taken, offset, "{session}: {suffix:?}, {journal:?}, {cap}");
     }
+    // A replay reads from the start of the ancestry's first suffix. Blocks 8 to 23 fill the region, and with a
+    // suffix of an earlier session from block 7 ahead of the killed session's they are one too many.
+    let mut chained = record((8, 0, 12), None);
+    let (own, killed) = (chained.ancestry.as_slice()[0], hold(9, (13, 23)));
+    let alone = tail((&chained, &layout), &killed, 33 * 4096).ok();
+    assert_eq!(alone.map(|(_, offset)| offset), first, "blocks 8 to 23");
+    let earlier = Suffix {
+        session: 8,
+        start: 7,
+        certified: 8,
+        end: 8,
+    };
+    chained.ancestry = Ancestry::new(&[earlier, own]).unwrap();
+    let refused = tail((&chained, &layout), &killed, 33 * 4096).unwrap_err();
+    assert!(refused.contains("from block 7"), "{refused}");
     // Blocks 30 to 33 lie at the region's last two places and its first two.
     let record = record((24, 0, 30), None);
     let suffix = record.ancestry.as_slice()[0];
