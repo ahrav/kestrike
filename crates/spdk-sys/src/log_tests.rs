@@ -1374,6 +1374,7 @@ const ROOM: usize = 1024;
 
 #[test]
 fn a_torn_child_logs_a_long_line_where_its_second_part_alone_fits() {
+    use std::io::Write;
     use std::os::fd::AsRawFd;
     if std::env::var_os(MARKER).is_none() {
         return;
@@ -1386,8 +1387,11 @@ fn a_torn_child_logs_a_long_line_where_its_second_part_alone_fits() {
     assert_eq!(unsafe { dup2(stalled.filling.as_raw_fd(), 2) }, 2);
     stalled.leave(ROOM);
     said(ERROR, &CString::new("x".repeat(LONG)).unwrap());
+    let fits = stalled.filling.write(&std::vec![0u8; second]).ok();
+    stalled.filled += fits.unwrap_or(0);
     stalled.free(stalled.filled);
     stalled.end();
+    assert_eq!(fits, Some(second), "premise: the room takes a second part");
 }
 
 #[test]
