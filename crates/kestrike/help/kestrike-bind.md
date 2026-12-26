@@ -240,7 +240,8 @@ name a policy rule selects by and a link's alias as they stand, so the
 words behind a newline in one print on a line of their own. A bind and
 a release ask each `ip` program for its route listings first and read a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, and
+behind that one that no index opens refuses a bind with `text`, as an
+indexed line behind the ENI's own link line does, and
 fails a release at its `network` step before any route command, with
 the mappings file kept. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -305,7 +306,8 @@ hold:
   a label, a device name or an alias with a newline. `ip` prints each
   as it stands in its lines, so the words behind the newline print on a
   line of their own, an alias's with the alternative names of its
-  device. Where no index opens that line, a bind refuses with `text`.
+  device. Where no index opens that line, or where one opens it behind
+  the ENI's own link line, a bind refuses with `text`.
   A release reads the listing ahead of its first command as JSON, in
   which an alias is one string: its commands ahead of the route read go
   to the ENI. Its route read lists the links as lines, and a line
