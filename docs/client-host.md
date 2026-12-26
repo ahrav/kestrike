@@ -31,7 +31,9 @@ requests for the shard fail until the shard returns to the owner at `--peer`,
 or the unit is started again with the successor's `--peer` and `--endpoint`
 over mappings that record a next hop for that address. A second unit of the
 same service, started toward the standby as one more client process with a
-network interface of its own, stands ready for that one move:
+network interface of its own, bound ahead of the host's first client start in
+the boot, and with a `client.<n>` line of its own in the standby's
+configuration, stands ready for that one move:
 its requests end `OwnerUnavailable` until the standby serves as the shard's
 owner. `docs/runbooks/failover/RB-handoff.md` lists under step C1 what a
 start toward a successor needs and which of it this tree gives no place for.

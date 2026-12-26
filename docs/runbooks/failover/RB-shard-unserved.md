@@ -43,12 +43,15 @@ The clock reads the owner's report and no client's. Behind a takeover, a planned
 new owner is another process on another host and answers at another address, and a client process names one owner
 ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)). So
 once the new owner's entry reads serving, the zone reads the shard served and this page stays silent, while each
-client process that names the former owner reads nothing of the shard. Each row of the alarm catalog reads a host
-report or the status document, and neither holds a client's state. The
-sign stands at the client, where the former owner's process is gone or has closed its endpoint: a get the client
+client process that names the former owner reads nothing of the shard. No row of the alarm catalog reads a
+client's state. One ticket fires in this state: `owner-stalled`, once the new owner's `entries.served` showed no
+rise over six reports, and it fires on an idle owner too
+([RB-blocker](RB-blocker.md#step-t1-confirm-the-stall)). The sign that tells the two apart stands at the client,
+where the former owner's process is gone or has closed its endpoint: a get the client
 sent ends `Failed` with status 19 and no endpoint when its retry ladder runs out, 693 ms behind its first send
-under the shipped values, or `Expired` at its caller's deadline where that comes first, and once the client holds
-no session each request ends `OwnerUnavailable` unsent. The state lasts until the client process is started toward
+under the shipped values, or `Expired` at its caller's deadline where that comes first; a client process started
+behind the move holds no session, and each of its requests ends `OwnerUnavailable` unsent. The state lasts until
+the client process is started toward
 the new owner, a second client process stood ready toward it, or the shard returns
 ([RB-handoff](RB-handoff.md) step C1).
 
