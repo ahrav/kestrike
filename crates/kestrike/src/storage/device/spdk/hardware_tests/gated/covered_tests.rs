@@ -15,7 +15,7 @@ use super::super::cell::state;
 use super::covered::{COVERED, admitted, checked, covered, covered_as, covered_over, failed};
 use super::owner_tests::{Doubled, SEED, rig, shape, shard_record};
 use super::replace_tests::{Cell, SPARE, act, acts, filled_and_stopped, opening_of};
-use crate::failover::records::CoveragePage;
+use crate::failover::records::{CoveragePage, Record};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 
@@ -95,7 +95,13 @@ fn emptied(cell: &Cell) -> usize {
             entries: Vec::new(),
             ..read.value().clone()
         };
-        client.replace(&read, emptied).unwrap();
+        let bytes = emptied.encode();
+        crate::soak::planted(
+            &cell.setup.lock,
+            Key::Page(shard, page),
+            read.version(),
+            bytes,
+        );
     }
     covering
 }
