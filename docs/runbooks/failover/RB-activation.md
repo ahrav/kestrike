@@ -227,15 +227,15 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 12's clock contract | Step 12 | 1590 | the read of the contract's record across the lineage (check 12.5) |
 | Step 12's clock contract | Step 12 | 1591 | the read of that record for the writers' time namespaces (check 12.5) |
 | Step 12's clock contract | Step 12 | 1612 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1625 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1639 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's clock contract | Step 12 | 1629 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1647 | the read of a source for a host's suspends (check 12.9) |
 | Step 12's preflight reads | Step 12 | 1540 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's preflight reads | Step 12 | 1553 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1651 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1668 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1726 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1736 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1659 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1676 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1734 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1744 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1614,7 +1614,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
     reading's bounds lie to either side of the reader's realtime sample by the error bound the daemon's segment
     declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample by the drift rate the
     segment declares, and the reader takes both values as the daemon wrote them; it rounds the growth up, stops
-    the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be represented. The
+    the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be represented. Where
+    a recovering host's clock reads behind true time while its daemon declares it right, the load's check of a
+    backward step compares the reading's latest bound with the earliest bound that each pair was written from,
+    so it refuses an error larger than the age of the youngest pair the load reads, and under an error at or
+    below that age the load opens and each recovered entry lives longer by the error. The
     same decision governs it: where no source shows that the error bound and the drift rate a host's daemon
     declares hold that host's realtime error, on each host that wrote the retained state, for as long across
     that state's lineage as a carried pair can survive, and on each recovering host, the step passes only beside
@@ -1626,7 +1630,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   - 12.9 The suspend premise takes the same form: the reader detects a suspend only where it lasts longer than
     twice the suspend-bracket limit the owner passes to `SegmentV2::open`, and behind a shorter one it can keep
     trusting a snapshot whose bound did not grow across the suspend (the module doc of
-    `storage/portable/segment_v2.rs`). Where no source shows that a host does not suspend or that each of its
+    `storage/portable/segment_v2.rs`). A suspend that the owner's serving clock detects ends the serving tenure
+    at the deadline pass that meets it (`Volume::authority_deadlines`), and the next incarnation's load converts
+    each stored pair from its own reader's reading; that clock detects each suspend longer than 1 microsecond
+    plus the gap between its two reads, and a resident is served late by the length of a suspend below that.
+    Where no source shows that a host does not suspend or that each of its
     suspends lasts longer than twice that limit, on each host that wrote the retained state, across that state's
     lineage, and on each recovering host, the step passes only beside that recorded decision, and without it the
     line reads blocked. For checks 12.7 to 12.9, a bound's two reads stand for each other, and the suspend

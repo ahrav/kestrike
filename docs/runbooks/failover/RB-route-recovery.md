@@ -700,7 +700,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   - a pair the clock withholds: under a trusted reading inside the contract, the warm install refuses the load on an
     entry that the tenure's coverage keeps and whose pair recovery withholds for a cause other than expiry: a
     deadline that reaches the whole-second clamp, or a backward step between the writer's clock and this host's,
-    where the reading's latest bound lies below the earliest bound the pair was written from. A pair with no
+    where the reading's latest bound lies below the earliest bound the pair was written from. Where the writer's
+    clock ran ahead at that pair's publication, each right clock reads the pair as a backward step until true
+    time has caught up with it: each start is refused for as long as the writer's clock was ahead, counted from
+    the pair's publication, less the widths of the two readings and whatever the pair's lifetime, and from then
+    on the load opens and that entry lives longer by the error. A pair with no
     portable deadline and an entry the coverage excludes are left out of the load and refuse nothing. Of the pairs
     the conversion reads expired, one whose deadline lies at or below the reading's earliest bound, less one second
     on a stepped scale, reads finally expired: the load leaves its entry out, and it refuses nothing; a malformed

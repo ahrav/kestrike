@@ -299,8 +299,13 @@ head of this record gives to every guarantee, holds beside every list as well.
   (`crates/kestrike/src/storage/recovery/suffix.rs`, ONE-SLOT-COUNT: every tenure that
   "can write or read a volume's retained history runs one effective pool slot count, and that count is at most the"
   volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
-  that the repository does not establish, and the converted deadline is bounded only until the host's first
-  suspend.
+  that the repository does not establish. The converted deadline is bounded until the host's first suspend: a
+  serving tenure ends at the first deadline pass behind a suspend that its serving clock detects, and the next
+  incarnation's load converts each stored pair again, while a suspend under that clock's detection, 1 microsecond
+  plus the gap between its two reads, is served late by its length. The conversion grants a backward error of the
+  recovering host's clock as extra life where the error is at or below the age of the youngest pair that the
+  load reads: it refuses a backward step only where the reading's latest bound lies below the earliest bound
+  that a pair was written from.
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
   cell rests on SAME-VOLUME. A cell whose recovery loads a published checkpoint, alone or under a suffix chain,
