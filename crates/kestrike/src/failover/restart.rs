@@ -646,7 +646,7 @@ impl Restart<'_> {
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,

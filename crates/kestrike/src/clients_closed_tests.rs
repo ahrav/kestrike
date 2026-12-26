@@ -126,7 +126,7 @@
 //! - Call path: the ungated steps `Reconciler::create_shard`, `provision`,
 //!   `record_attach`, `add_spare`, `retire` and `retire_spare`, and the
 //!   store client's writes `Client::create`, `create_shard`, `replace`,
-//!   `replace_all`, `bump` and `take_over`, are public. The service moves
+//!   `replace_all` and `bump`, are public. The service moves
 //!   its `Client` into a `Reconciler` and the `Reconciler` into a
 //!   `ZoneLoop`, which exposes neither, and its `src/run.rs` calls
 //!   `ZoneLoop::tick` and `ZoneLoop::deadline` only; a tick makes the
