@@ -333,8 +333,9 @@ use crate::failover::records::{
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
-    RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal, held_tenure,
+    Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
+    RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
+    held_tenure,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
@@ -1587,8 +1588,16 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let report = self.hosts.get(&host).and_then(|view| view.report.as_ref());
         let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
+        let store_step = |entry: &VolumeEntry| {
+            let check = entry.recovery.check;
+            entry.held_shape() == Some(HeldShape::Refusal)
+                && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
+        };
         entries.any(|entry| {
-            entry.shard == record.shard && entry.volume == record.active && device_hold(entry)
+            entry.shard == record.shard
+                && entry.volume == record.active
+                && device_hold(entry)
+                && !store_step(entry)
         })
     }
 

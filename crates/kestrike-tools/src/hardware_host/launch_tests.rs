@@ -648,6 +648,23 @@ fn the_facts_are_those_of_the_bytes_handed_in() {
     assert!(!path.exists());
 }
 
+/// A file of [`MAPPINGS_BYTES`] line feeds holds as many lines as bytes and no field the facts
+/// keep: its facts are the digest `sha256sum` prints for those bytes, no function and nulls. The
+/// pass asks the allocator for under 64 KiB. A row of two string slices for each line is 32 bytes
+/// a line on a 64-bit target, a hundred mebibytes, and the count is of the bytes the call asks
+/// for on the test's thread, whether or not it frees them, so one byte asked for each line is
+/// above the bound as well.
+#[test]
+fn a_file_of_line_feeds_at_the_byte_limit_gives_its_facts_and_the_pass_keeps_no_line() {
+    let data = vec![b'\n'; MAPPINGS_BYTES];
+    let (facts, asked) = crate::heap::asked(|| super::facts(OsStr::new("m"), &data));
+    assert_eq!(
+        json::text(&Value::Object(facts)),
+        r#"{"path":"m","sha256":"5327302fdaf78cceb18aa3fc23a01dfe6a5d9cb10ffd4695c4667a5ceb836dd3","format":null,"functions":[],"volume":null,"address":null}"#
+    );
+    assert!(asked < 1 << 16, "the pass asked for {asked} bytes");
+}
+
 /// A name of the environment with `=` after its first byte refuses the revision with `InvalidInput`
 /// before git starts, while the same stand-in under a valid name runs and logs its call.
 #[test]
