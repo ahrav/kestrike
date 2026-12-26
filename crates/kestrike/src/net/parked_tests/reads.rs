@@ -1137,3 +1137,50 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
         );
     });
 }
+
+#[test]
+fn outside_an_admitted_ladder_against_a_volume_of_20_ms() {
+    let base = client_config(0);
+    for (retry_us, attempts) in [(1_000, 3), (3_000, 3), (3_000, 5), (3_000, 6), (3_000, 30)] {
+        let fetch = crate::net::fetch::FetchConfig {
+            retry_us,
+            attempts,
+            ..base.fetch
+        };
+        assert!(fetch.check_ladder().is_ok(), "the start admits the ladder");
+        let client = ClientConfig { fetch, ..base };
+        // A turn is 100 us: the periods are 0.5 ms, 20 ms and 80 ms a read command.
+        for period in [5, 200, 800] {
+            crate::net::put_tests::scene_with_client(
+                crate::net::owner_tests::OWNER,
+                client,
+                crate::net::put_tests::SOURCES,
+                &PRINCIPALS,
+                |mut scene| {
+                    let object = publish(&mut scene);
+                    drive(&mut scene, 40);
+                    drained(&mut scene);
+                    let mut ends = Vec::new();
+                    for _ in 0..4 {
+                        let disk = Disk::slow(&scene, period);
+                        let ran = reads(&mut scene, (0, NAME, 1), disk, Then::Resumes(0), WAIT_US);
+                        ends.push((
+                            ran.outcomes[0],
+                            ran.ended_us - ran.admitted_us,
+                            ran.bytes[0] == object,
+                            ran.answers,
+                        ));
+                        for command in scene.control.held() {
+                            scene.control.release(command.token);
+                        }
+                        drained(&mut scene);
+                    }
+                    println!(
+                        "LADDER retry_us={retry_us} attempts={attempts} read_us={} ends={ends:?}",
+                        period * TURN_US
+                    );
+                },
+            );
+        }
+    }
+}
