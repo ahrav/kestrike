@@ -1,7 +1,9 @@
 //! The nine named states of the cache's write path and the two words of a gated command that name one.
 //!
-//! Invariant:
+//! Invariants:
 //!
+//! - POINT-WORDS: `KESTRIKE_CELL_POINT` names a state of [`Instant::POINTS`], and `KESTRIKE_CELL_INSTANT` a
+//!   state of [`Instant::ALL`].
 //! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
 //!   Under the control arm it names no state of the write path, whatever the instant's word holds. The arm is
 //!   that reader's: the crash's reader knows none and reads the word under either. The cell's reader of a

@@ -1218,10 +1218,25 @@ session, and a warm attach reads the slot the store names. The held write goes t
 **The acknowledgments.** A fill is acknowledged once the owner published it, which does not wait for the
 suffix block of its insert. An INVALIDATE is acknowledged once the store acknowledged the write of the
 coverage page that carries its entry (`NoAckBeforeAuthoritative` in `crates/kestrike/src/net/owner.rs`),
-which does not wait for the suffix block of its removal either. The ledger keeps what was acknowledged at
-the kill. On the simulated disk, one run of each point: at `segment-*` and `header-*` the held fill was
-unacknowledged; at `suffix-*` it was acknowledged, and missed behind `suffix-write`; at `invalidation-*` the
-INVALIDATE was unacknowledged and its key answered a miss behind either point.
+which does not wait for the suffix block of its removal either: the duties' turn behind the poll that took
+the INVALIDATE submits the page write to the store's lane, a later duties' turn adopts its completion and
+queues the INVALIDATED, and the poll behind that turn sends it among its replies. A poll's storage tick
+submits the removal's block, and a poll picks the block's completion at its head, ahead of its replies. The
+ledger keeps what was acknowledged at the kill. On the simulated disk, in one run of each point of a fill
+and two of each point of an invalidation:
+
+- at `segment-*` and `header-*` the held fill was unacknowledged; at `suffix-*` it was acknowledged, and
+  missed behind `suffix-write`;
+- at `invalidation-write` the page write was submitted ahead of the held block and adopted behind the
+  park, so the INVALIDATE was unacknowledged. The lane's thread can finish the page write while the owner
+  stands parked; the next tenure then reads the entry from the store and answers a miss for the key,
+  though the block never reached the device;
+- at `invalidation-landed` the page write was adopted ahead of the poll that picked the block's completion,
+  and the INVALIDATED it queued was unsent at the hold, so the INVALIDATE was unacknowledged. On a device
+  the page write and the block's write race: the INVALIDATE is acknowledged where a poll sent the
+  INVALIDATED ahead of the poll that picks the completion, and the ledger states which it was.
+
+The key answered a miss behind both invalidation points, in three runs of each.
 
 **The fill.** `fill` holds the point to the last start's `cell-armed.<ordinal>`, sends the pattern and
 waits for `cell-trip`. Once the trip record stands confirmed and states the last start, by its ordinal and

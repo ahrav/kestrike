@@ -833,6 +833,8 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    let point = Instant::Point(super::instant::Instant::SegmentWrite);
+    assert_eq!(armed(1, point), [false; 3], "a point arms no watch");
     // The owner's record pairs its word with its ask: the word of an answer beside a number above 0, and a held
     // instant's word beside none.
     let read = |record: &Record| {
