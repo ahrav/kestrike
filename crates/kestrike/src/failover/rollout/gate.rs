@@ -1344,6 +1344,9 @@ pub struct Gate {
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
     omitted: BTreeSet<[u8; 16]>,
+    /// A tick refused at the bound graded a takeover on a row of `omitted`. The first fitting tick latches
+    /// [`Reason::Takeover`] for it and clears the flag.
+    ended_taken: bool,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. An install also clears `changed`.
     changed: bool,
@@ -1532,6 +1535,7 @@ impl Gate {
             unkept: false,
             unsupplied: false,
             omitted: BTreeSet::new(),
+            ended_taken: false,
             changed: false,
         }
     }
@@ -2311,6 +2315,15 @@ impl Gate {
         if against {
             self.refute();
         }
+        let (bounds, omitted) = (&self.bounds, &self.omitted);
+        for admitted in &mut self.actions {
+            let pending = omitted.contains(&admitted.action.id.bytes());
+            let taken = Grade::Unhealthy(Reason::Takeover);
+            if pending && grade(&admitted.action, observation, bounds) == taken {
+                admitted.latched = Latched::Taken;
+                self.ended_taken = true;
+            }
+        }
         if self.seeded.is_some() && self.halt.is_none() {
             self.halt = self.passing(observation);
             let told = self.halt.is_none_or(|reason| reason == Reason::Takeover);
@@ -2583,6 +2596,7 @@ impl Gate {
             against |= owned && unverified && !ended && read.countered(admitted);
             *admitted = read;
         }
+        against |= std::mem::take(&mut self.ended_taken);
         if against {
             self.refute();
         }
@@ -2706,9 +2720,24 @@ impl Gate {
     }
 
     fn taken(&self, fact: &ShardFact<'_>) -> bool {
+        if self.refused && self.awaited(fact.shard) {
+            return false;
+        }
         let read = (fact.record).zip(self.owners.get(&fact.shard));
         read.is_some_and(|(record, &before)| {
             before.0 != record.owner && !self.explains(fact.shard, before, record)
+        })
+    }
+
+    /// A handoff of `shard` that a rebuild ended waits for the first tick that fits the bound of the kept baselines.
+    /// Through each refused tick the gate keeps the owner it recorded ahead of the handoff, and the fitting tick
+    /// judges the handoff against that owner.
+    fn awaited(&self, shard: Shard) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            let action = &admitted.action;
+            action.shard.0 == shard
+                && target(action).is_some()
+                && self.omitted.contains(&action.id.bytes())
         })
     }
 
@@ -2871,7 +2900,7 @@ impl Gate {
         for fact in &observation.shards[..compared] {
             let Some(record) = fact.record else { continue };
             let read = engaged || self.kept.contains_key(&fact.shard);
-            if read && self.owners.contains_key(&fact.shard) {
+            if read && self.owners.contains_key(&fact.shard) && !self.awaited(fact.shard) {
                 self.consume(fact.shard);
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
@@ -2942,8 +2971,7 @@ impl Gate {
         let written = record.attempts > attempts;
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            let pending = self.refused && self.omitted.contains(&action.id.bytes());
-            (admitted.progress == Progress::Unverified || pending)
+            admitted.progress == Progress::Unverified
                 && admitted.clean()
                 && self.dispatched.contains(&action.id.bytes())
                 && action.host == from
