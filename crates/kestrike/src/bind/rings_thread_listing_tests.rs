@@ -512,6 +512,9 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
 /// slots than the caller may hold open files, 1,024 on a host that sets
 /// no limit of its own.
 const TABLES: [usize; 2] = [8, 1000];
+/// Bounds the fresh child of the case of the kernel's record, which
+/// registers two tables with one ring and reads the record of each.
+const RECORD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The kernel renders a ring's record into a buffer of its own, which the
 /// reader's bound does not cover and which grows with the ring's table.
@@ -529,9 +532,18 @@ const TABLES: [usize; 2] = [8, 1000];
 /// slot of its table, at two sizes of the table. One read with room for
 /// twice the ceiling returns the whole record, as a read from one buffer
 /// does, and the record holds a line for each slot. A kernel that printed
-/// more for a slot than the ceiling counts would fail the case.
+/// more for a slot than the ceiling counts would fail the case. The case
+/// runs in a child of its own, where the helpers of a real ring may run.
 #[test]
 fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
+    exact_child::run(
+        "bind::rings::thread_listing_tests::the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots",
+        RECORD_DEADLINE,
+        the_kernel_s_record_stays_under_a_ceiling_of_its_slots,
+    );
+}
+
+fn the_kernel_s_record_stays_under_a_ceiling_of_its_slots() {
     let fixture = Fixture::new(4096);
     let path = fixture.root.join("registered");
     let file = File::create(&path).unwrap();
