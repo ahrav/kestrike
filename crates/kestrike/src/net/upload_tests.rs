@@ -6255,6 +6255,48 @@ fn a_cancelled_upload_its_owner_can_publish_ends_unknown_behind_its_cancel_s_res
     assert_eq!(turns, expected);
 }
 
+/// A give-up's settlement ends at its cutoff whatever the transport does: the give-up, and one retry interval for each send its CANCEL's ladder holds. A BEGIN no owner answers is resent to the limit, and the transport takes each BEGIN and then no CANCEL, so every poll offers the CANCEL again and its count of sends never passes the limit. The tick at the cutoff ends the upload `Unknown`, under a caller's deadline far behind it, and no later poll offers a frame.
+#[test]
+fn a_give_up_whose_cancel_the_transport_never_takes_ends_unknown_at_its_cutoff() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut requests =
+        ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let mut core = limited_core(&mut requests, 1_000, 3);
+    let id = core
+        .put(&mut requests, SESSION, key(6), CacheVersion(0), 0, u64::MAX)
+        .unwrap();
+    let wire = requests.upload(id).unwrap().wire();
+    for now in [0, 1_000, 2_000, 3_000] {
+        core.tick(&mut requests, now);
+        assert_eq!(sent(&mut core, &mut requests, now), [Kind::PutBegin]);
+        core.handed(&mut requests, (PeerId(0), wire), true, true);
+    }
+    // The give-up stands at 4000, and its cutoff four intervals on.
+    for now in (4_000..8_000).step_by(500) {
+        core.tick(&mut requests, now);
+        assert_eq!(
+            (
+                sent(&mut core, &mut requests, now),
+                core.outcome(&requests, id)
+            ),
+            (vec![Kind::PutCancel], None),
+            "the CANCEL is offered at {now} and the transport takes none"
+        );
+        core.handed(&mut requests, (PeerId(0), wire), true, false);
+    }
+    let after: Vec<_> = [8_000, 9_000]
+        .map(|now| {
+            core.tick(&mut requests, now);
+            (
+                sent(&mut core, &mut requests, now),
+                core.outcome(&requests, id),
+            )
+        })
+        .into();
+    assert_eq!(after, vec![(vec![], Some(UploadOutcome::Unknown)); 2]);
+}
+
 /// `attempts` bounds a silent owner's PUT CANCEL resends whatever the caller does after the cancel: a second `cancel` of the cancelled upload after its second CANCEL leaves the resend count as it was, so the upload ends `Unknown` after the first CANCEL and `attempts` resends.
 #[test]
 fn a_repeated_cancel_leaves_the_cancel_resend_count() {
