@@ -43,7 +43,7 @@ use super::serve::ServeConfig;
 use super::upload::{PrepareRefused, UploadOutcome};
 
 const TTL_MS: u32 = 60_000;
-/// The deadline of the issue's put: one second.
+/// The deadline of a scene's put: one second.
 const SECOND_US: u64 = 1_000_000;
 /// Turns a scene gives a step that the owner answers at once, such as an AUTHORITY or a READY.
 const PROMPT_TURNS: u64 = 40;
@@ -51,18 +51,20 @@ const PROMPT_TURNS: u64 = 40;
 /// behind that frame in any scene here, and inside the 128 entries of the owner's replay window.
 const AHEAD: u64 = 100;
 
-/// The fixture's retry interval and one ladder of it, a first send and every resend, in microseconds.
-fn ladder_us() -> (u64, u64) {
+/// The fixture's retry interval, in microseconds.
+fn fixture_retry_us() -> u64 {
+    client_config(0).upload.retry_us
+}
+
+/// One ladder of the fixture, a first send and every resend, in microseconds.
+fn fixture_ladder_us() -> u64 {
     let upload = client_config(0).upload;
-    (
-        upload.retry_us,
-        (u64::from(upload.attempts) + 1) * upload.retry_us,
-    )
+    (u64::from(upload.attempts) + 1) * upload.retry_us
 }
 
 /// `count` sends of `kind` with `status`, one retry interval apart, the first at `from_us`.
 fn ladder(kind: Kind, status: u16, from_us: u64, count: u64) -> Vec<(u64, Kind, u16)> {
-    let (retry_us, _) = ladder_us();
+    let retry_us = fixture_retry_us();
     (0..count)
         .map(|nth| (from_us + nth * retry_us, kind, status))
         .collect()
@@ -188,9 +190,9 @@ impl Episode {
         }
     }
 
-    /// Turns the scene until the upload reads decided, and at most until `until_us` behind the `put` call.
-    fn run(&mut self, scene: &mut Scene<'_, '_>, until_us: u64) {
-        while self.decided.is_none() && scene.turn * 100 <= self.start_us + until_us {
+    /// Turns the scene until the upload reads decided, and at most for a second behind the `put` call.
+    fn run(&mut self, scene: &mut Scene<'_, '_>) {
+        while self.decided.is_none() && scene.turn * 100 <= self.start_us + SECOND_US {
             self.turn(scene, None);
         }
     }
@@ -255,7 +257,7 @@ fn a_put_the_owner_answers_publishes_and_sends_no_cancel() {
         let mut put = Episode::begin(&mut scene, 6, SECOND_US);
         put.prepare(&mut scene, 0, object.len() as u32);
         put.supply_first(&mut scene, &object);
-        put.run(&mut scene, SECOND_US);
+        put.run(&mut scene);
         seen = Some((put.decided.map(|decided| decided.1), put.cancels()));
     });
     assert_eq!(seen, Some((Some(UploadOutcome::Published), vec![])));
@@ -268,13 +270,13 @@ fn a_put_the_owner_answers_publishes_and_sends_no_cancel() {
 /// 13 CANCEL frames whose times lie ahead of it.
 #[test]
 fn a_cancel_that_draws_no_reply_ends_unknown_at_the_earlier_of_its_ladder_s_end_and_the_deadline() {
-    let (_, ladder_us) = ladder_us();
+    let ladder_us = fixture_ladder_us();
     for (wait_us, cancels, end_us) in [(SECOND_US, 21, 2 * ladder_us), (100_000, 13, 100_000)] {
         let mut seen = None;
         scene(&PRINCIPALS, |mut scene| {
             let mut put = Episode::begin(&mut scene, 6, wait_us);
             put.silence = Silence::On;
-            put.run(&mut scene, SECOND_US);
+            put.run(&mut scene);
             seen = Some((put.sent, put.decided));
         });
         let timed_out = Status::TimedOut as u16;
@@ -293,12 +295,12 @@ fn a_cancel_that_draws_no_reply_ends_unknown_at_the_earlier_of_its_ladder_s_end_
 /// next turn.
 #[test]
 fn a_put_whose_begin_never_arrived_asks_and_ends_unknown_on_the_owner_s_answer() {
-    let (_, ladder_us) = ladder_us();
+    let ladder_us = fixture_ladder_us();
     let mut seen = None;
     scene(&PRINCIPALS, |mut scene| {
         let mut put = Episode::begin(&mut scene, 6, SECOND_US);
         put.lost = Some(Kind::PutBegin);
-        put.run(&mut scene, SECOND_US);
+        put.run(&mut scene);
         seen = Some((put.sent, put.decided));
     });
     let mut sent = ladder(Kind::PutBegin, 0, 0, 21);
@@ -312,6 +314,9 @@ fn a_put_whose_begin_never_arrived_asks_and_ends_unknown_on_the_owner_s_answer()
 /// What the scene of a PREPARE that the owner holds past the resends saw.
 #[derive(Debug, PartialEq, Eq)]
 struct Placement {
+    /// Where the owner holds the first put while the client resends its PREPARE: the puts that wait for a
+    /// free run, and whether the owner's count of receives the volume refused for want of a buffer rose.
+    held_in: (u32, bool),
     /// The first put's PREPARE frames, counted, and whether they left one retry interval apart.
     prepares: (usize, bool),
     /// The first put's PUT CANCEL frames: each one's time behind the first PREPARE, and its status.
@@ -333,10 +338,16 @@ fn held_prepare(
     lengths: (u32, u32),
     release: impl FnOnce(&mut Scene<'_, '_>, &mut Episode),
 ) -> Placement {
-    let (retry_us, _) = ladder_us();
+    let retry_us = fixture_retry_us();
+    let receive_waits = scene.owner.put_report().receive_waits;
     let mut first = Episode::begin(&mut scene, 6, SECOND_US);
     first.prepare(&mut scene, lengths.0, lengths.1);
-    first.run(&mut scene, SECOND_US);
+    for _ in 0..PROMPT_TURNS {
+        first.turn(&mut scene, None);
+    }
+    let held = scene.owner.put_report();
+    let held_in = (held.run_waiters, held.receive_waits > receive_waits);
+    first.run(&mut scene);
     release(&mut scene, &mut first);
     let prepares: Vec<u64> = (first.sent.iter())
         .filter(|frame| frame.1 == Kind::PutPrepare)
@@ -357,6 +368,7 @@ fn held_prepare(
     }
     let report = scene.owner.put_report();
     Placement {
+        held_in,
         prepares: (
             prepares.len(),
             prepares
@@ -378,9 +390,11 @@ fn held_prepare(
 }
 
 /// The owner holds a PREPARE unanswered at two places. In its run wait: a three-extent object on a volume
-/// whose free runs hold no extent. In its priming phase: a one-byte object, while the device is halted with
+/// whose free runs hold no extent, where the owner counts one put waiting for a run. In its priming phase: a
+/// one-byte object, while the device is halted with
 /// the four segment writes of peer B's six-fragment upload in flight, which hold every buffer a fill's first
-/// receive needs; once the first put is decided the device runs again and peer B's upload publishes. At
+/// receive needs, where the owner counts a receive the volume refused and no put waiting for a run; once
+/// the first put is decided the device runs again and peer B's upload publishes. At
 /// either place, one ladder behind the first PREPARE the resends are spent, the upload has sent none of its
 /// fragments, and its one PUT CANCEL leaves. The owner ends the put with the CANCEL's own status, so the
 /// upload ends `Failed(TimedOut)` in the next turn, and the owner then admits the peer's next put and
@@ -389,9 +403,10 @@ fn held_prepare(
 #[test]
 fn a_put_whose_prepare_the_owner_holds_past_its_resends_is_cancelled_and_the_owner_admits_the_next_puts()
  {
-    let (_, ladder_us) = ladder_us();
-    let released = || {
+    let ladder_us = fixture_ladder_us();
+    let released = |held_in| {
         Some(Placement {
+            held_in,
             prepares: (21, true),
             cancels: vec![(ladder_us, Status::TimedOut as u16)],
             first: Some((ladder_us + 100, UploadOutcome::Failed(Status::TimedOut))),
@@ -437,19 +452,19 @@ fn a_put_whose_prepare_the_owner_holds_past_its_resends_is_cancelled_and_the_own
     });
     assert_eq!(
         seen,
-        [released(), released()],
+        [released((1, false)), released((0, true))],
         "a PREPARE held in the run wait, and one held in the priming phase"
     );
 }
 
-/// When a scene hands the owner fragment 1, which the client never sent.
+/// What the owner's device does once the scene has handed the owner fragment 1, which the client never sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Handed {
-    /// Right behind the owner's receipt of fragment 0, so the owner publishes long before the resends are spent.
-    Early,
-    /// In the turn in which the resends are spent, queued ahead of the PUT CANCEL, so the owner reads the
-    /// CANCEL in the poll that submitted the upload's last write.
-    WithTheCancel,
+enum Device {
+    /// It runs, so the owner publishes long before the resends are spent.
+    Runs,
+    /// It takes no step from the turn that hands the owner the fragment until the upload reads decided, so
+    /// the write the owner submitted behind the fragment is in flight when the owner reads the PUT CANCEL.
+    Halted,
 }
 
 /// What the scene of an upload whose owner holds a fragment the client never sent saw.
@@ -460,17 +475,21 @@ struct Asked {
     cancels: Vec<(u64, u16)>,
     /// The upload's outcome, and the time behind that turn at which it read decided.
     decided: Option<(u64, UploadOutcome)>,
+    /// Writes the owner's volume had submitted and not finished behind the turn in which the upload read
+    /// decided.
+    in_flight: u64,
     /// Whether a lookup finds the key once the owner's writes ended.
     visible: bool,
 }
 
 /// An upload of two fragments whose caller supplies fragment 0 alone. Behind the owner's receipt of it the
-/// link loses every reply, and the scene hands the owner fragment 1 at `handed`. The receipt restarted the
+/// link loses every reply, and the scene hands the owner fragment 1 in the next turn, from which the device
+/// does what `device` says. The receipt restarted the
 /// count of sends, so the PREPARE leaves 21 times more, and the retry behind the last finds the resends
 /// spent with one of two fragments counted as sent: the upload asks, and the link carries the owner's replies
-/// again from that turn on.
-fn asked(config: OwnerConfig, handed: Handed) -> Asked {
-    let (_, ladder_us) = ladder_us();
+/// again from that turn on. Once the upload is decided the device runs.
+fn asked(config: OwnerConfig, device: Device) -> Asked {
+    let ladder_us = fixture_ladder_us();
     let mut seen = None;
     scene_with(config, &PRINCIPALS, |mut scene| {
         let object = payload(FRAGMENT + 1, 72);
@@ -494,16 +513,16 @@ fn asked(config: OwnerConfig, handed: Handed) -> Asked {
         let sample = put.sample.expect("premise: fragment 0 left");
         let fragment = fragment_one(&scene, sample, &object);
         let resends_from = put.sent.len();
-        if handed == Handed::Early {
-            put.turn(&mut scene, Some(&fragment));
-        }
+        scene.control.set_halted(device == Device::Halted);
+        put.turn(&mut scene, Some(&fragment));
         let mut spent_us = None;
         while put.decided.is_none() && scene.turn * 100 <= put.start_us + SECOND_US {
             spent_us = put.sent.get(resends_from).map(|first| first.0 + ladder_us);
-            let racing = handed == Handed::WithTheCancel
-                && spent_us == Some(scene.turn * 100 - put.start_us);
-            put.turn(&mut scene, racing.then_some(&fragment));
+            put.turn(&mut scene, None);
         }
+        let writes = scene.owner.volume_report();
+        let in_flight = writes.writes_submitted - writes.writes_done;
+        scene.control.set_halted(false);
         for _ in 0..PROMPT_TURNS {
             put.turn(&mut scene, None);
         }
@@ -513,6 +532,7 @@ fn asked(config: OwnerConfig, handed: Handed) -> Asked {
                 .map(|(time_us, status)| (time_us - spent_us, status))
                 .collect(),
             decided: (put.decided).map(|(time_us, outcome)| (time_us - spent_us, outcome)),
+            in_flight,
             visible: scene.visible(6),
         });
     });
@@ -527,10 +547,11 @@ fn asked(config: OwnerConfig, handed: Handed) -> Asked {
 fn a_cancel_draws_the_result_of_a_published_put_and_ends_unknown_once_the_owner_forgot_it() {
     let asks_once = vec![(0, Status::TimedOut as u16)];
     assert_eq!(
-        asked(OWNER, Handed::Early),
+        asked(OWNER, Device::Runs),
         Asked {
             cancels: asks_once.clone(),
             decided: Some((100, UploadOutcome::Published)),
+            in_flight: 0,
             visible: true,
         }
     );
@@ -543,25 +564,29 @@ fn a_cancel_draws_the_result_of_a_published_put_and_ends_unknown_once_the_owner_
         ..OWNER
     };
     assert_eq!(
-        asked(forgetful, Handed::Early),
+        asked(forgetful, Device::Runs),
         Asked {
             cancels: asks_once,
             decided: Some((100, UploadOutcome::Unknown)),
+            in_flight: 0,
             visible: true,
         }
     );
 }
 
-/// An owner that reads the give-up's CANCEL while the upload's writes are in flight ends the put with the
-/// CANCEL's status and publishes nothing; the other order, a publication ahead of the CANCEL, is the first
-/// scene of the test above.
+/// An owner that reads the give-up's CANCEL while the upload's last write is in flight ends the put with the
+/// CANCEL's status and publishes nothing. The device is halted from the turn that hands the owner the
+/// object's last fragment, so the write the owner submitted behind it is still in flight when the upload is
+/// decided, and once the device runs again the key stays absent. The other order, a publication ahead of the
+/// CANCEL, is the first scene of the test above.
 #[test]
 fn a_cancel_the_owner_reads_ahead_of_the_publication_fails_the_put_with_nothing_published() {
     assert_eq!(
-        asked(OWNER, Handed::WithTheCancel),
+        asked(OWNER, Device::Halted),
         Asked {
             cancels: vec![(0, Status::TimedOut as u16)],
             decided: Some((100, UploadOutcome::Failed(Status::TimedOut))),
+            in_flight: 1,
             visible: false,
         }
     );
@@ -614,7 +639,7 @@ fn waited(body_len: usize, late_result: bool) -> Waited {
             let result = put.results.first().expect("premise: the owner published");
             scene.nets[0].borrow_mut().inject(0, result);
         }
-        put.run(&mut scene, WAIT_US);
+        put.run(&mut scene);
         let prepares: Vec<u64> = (put.sent[resends_from..].iter())
             .filter(|frame| frame.1 == Kind::PutPrepare)
             .map(|frame| frame.0)
