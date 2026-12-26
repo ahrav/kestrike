@@ -621,7 +621,7 @@ fn mounted(host: &Host, table: &str) {
 /// A state of [`UNSHOWN`] by its name, with the step that takes a scratch host there from its plain table.
 type Unshown = (&'static str, fn(&Host));
 
-/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects. The first state rejects a check that judges the boot ID's cover alone; the second and the third reject one that takes the files as they stand where the mount table cannot be read, or where it fails its check.
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects. The first state rejects a check that judges the boot ID's cover alone; the second rejects one that takes the files as they stand where the mount table cannot be read, and the third one that takes them where it fails its check.
 pub(super) const UNSHOWN: [Unshown; 3] = [
     ("a mount at the board asset tag", |host| {
         let line = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
