@@ -808,7 +808,13 @@ impl<'a> LaneRoot<'a> {
     /// the root inside the text of a sibling file the root includes, that sibling file.
     /// A [`no_scope`] fault with
     /// `<path, or "the crate root"> declares no <kind> <name> for <id>` for a name its scope does
-    /// not declare.
+    /// not declare. An [`unweighed`] fault with
+    /// `<path, or "the crate root"> declares the <kind> <name> for <id> <clause>` for a
+    /// declaration of the name that the reader does not own whole, by the four clauses of
+    /// [`Unowned`]: one behind an attribute on a line that is no line of its run of
+    /// attributes, a function whose body opens with an inner attribute, one behind a
+    /// qualifier or other code, and one in the input of a macro. No other declaration of the
+    /// name answers in its place.
     pub fn lane_compiles(&self, test: &str, arch: Arch, module: bool) -> Result<bool, Fault> {
         let names: Vec<&str> = test.split("::").collect();
         for depth in 0..names.len() + usize::from(module) {
