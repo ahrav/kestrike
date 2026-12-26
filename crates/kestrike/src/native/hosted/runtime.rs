@@ -66,7 +66,7 @@ use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
 };
-use crate::storage::device::connect::hold;
+use crate::storage::device::connect::hold_once;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
 };
@@ -325,7 +325,7 @@ impl Owed {
 impl Drop for StarterHold {
     fn drop(&mut self) {
         if self.0.load(Ordering::SeqCst) {
-            hold(HELD_IN_REACH);
+            hold_once(HELD_IN_REACH);
         }
     }
 }
@@ -901,7 +901,7 @@ where
         // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame: the start or the stop that waits on this thread does not return, and no refusal and no report leaves the runtime.
         match &rig.hold {
             Some(owed) => owed.arm(),
-            None => hold(HELD_IN_REACH),
+            None => hold_once(HELD_IN_REACH),
         }
     }
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.

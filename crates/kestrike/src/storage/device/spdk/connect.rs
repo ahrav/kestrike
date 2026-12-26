@@ -659,20 +659,39 @@ pub(crate) fn scripted_park(
     (String::from_utf8(kept).unwrap(), waits.take())
 }
 
+/// How long a park of the storage side waits between two attempts at its notice: a working value.
+const NOTICE_PERIOD: Duration = Duration::from_secs(60);
+
+/// The park of the storage side: the connects, the stops, their watchdogs and the soak. It parks the calling
+/// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
+/// as long as the process lives, so custody that one write did not show is shown by the next. [`parked`] states
+/// what every park does.
+pub(crate) fn hold(why: &str) -> ! {
+    parked(why, Some(NOTICE_PERIOD))
+}
+
+/// The park of the hosted client, whose contract with the program that embeds it states one attempt at one line:
+/// it parks the calling thread for good behind one attempt at its notice and makes none later. [`parked`] states
+/// what every park does.
+pub(crate) fn hold_once(why: &str) -> ! {
+    parked(why, None)
+}
+
 /// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
-/// attempts to write them before the notice.
+/// attempts to write them before its first notice.
 ///
-/// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
+/// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
+/// behind each wait of that period; with no period it makes that one attempt alone. The thread first
 /// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
 /// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
 /// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
-/// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
+/// refused write leaves pending is never delivered. A thread whose mask call fails skips every notice. A notice
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
-pub(crate) fn hold(why: &str) -> ! {
+fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
     if let Some((open, wait)) = SCRIPTED_PARK.take() {
-        noticed(why, open, wait)
+        noticed(why, period, open, wait)
     }
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
@@ -688,6 +707,7 @@ pub(crate) fn hold(why: &str) -> ! {
     };
     noticed(
         why,
+        period,
         || {
             if !blocked {
                 return None;
@@ -698,31 +718,42 @@ pub(crate) fn hold(why: &str) -> ! {
             }
             Some(error)
         },
-        |_| {
+        |period| {
             #[cfg(test)]
             if let Some(held) = HELD.take() {
                 held(why);
             }
-            std::thread::park();
+            match period {
+                Some(period) => std::thread::sleep(period),
+                None => std::thread::park(),
+            }
         },
     )
 }
 
-/// The park's loop over its stream and its wait: one attempt at the notice of `why` on the stream `open` gives,
-/// then `wait` for good, each call with no period. `open` gives no stream where the thread must not write. A
-/// write the stream refuses is dropped, and the loop itself neither returns nor unwinds.
+/// The park's loop over its stream and its wait: an attempt at the notice of `why` at once and, under a `period`,
+/// again behind each `wait` of that period; with no period, `wait` for good behind the one attempt. Each attempt
+/// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. A write
+/// the stream refuses is dropped, and the loop itself neither returns nor unwinds.
 fn noticed<W: Write>(
     why: &str,
+    period: Option<Duration>,
     mut open: impl FnMut() -> Option<W>,
     mut wait: impl FnMut(Option<Duration>),
 ) -> ! {
-    if let Some(mut stream) = open() {
-        let _ = writeln!(
-            stream,
-            "kestrike: {why}; custody stays held until the host is contained"
-        );
-    }
+    let mut attempt = || {
+        if let Some(mut stream) = open() {
+            let _ = writeln!(
+                stream,
+                "kestrike: {why}; custody stays held until the host is contained"
+            );
+        }
+    };
+    attempt();
     loop {
-        wait(None);
+        wait(period);
+        if period.is_some() {
+            attempt();
+        }
     }
 }

@@ -312,7 +312,7 @@ use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
-use crate::storage::device::connect::{file_size_signal_blocked, hold};
+use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
 };
@@ -1581,7 +1581,7 @@ struct Parked;
 
 impl Supervisor for Parked {
     fn contain(&self) {
-        hold("a stop of the client's dataplane stayed unproven or passed its deadline");
+        hold_once("a stop of the client's dataplane stayed unproven or passed its deadline");
     }
 }
 
