@@ -229,19 +229,34 @@ impl<'a> Failure<'a> {
         self
     }
 
-    fn output<T>(&self, read: impl FnOnce(&Opened) -> Option<T>) -> Option<T> {
-        match self.log {
-            Some(log) => read(log),
-            None => {
-                let mut log = self.name.to_owned();
-                log.push(".stderr");
-                read(&self.beside.opened(&log).ok().flatten()?)
-            }
-        }
+    /// `output` applies `read` to the process's output: the log the run handed in, or the entry
+    /// `<name>.stderr` beside the artifact directory. If that lookup finds no entry, `output`
+    /// returns `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Held`] when the entry fails to open or `read` fails.
+    fn output<T>(&self, read: impl FnOnce(&Opened) -> io::Result<T>) -> Result<Option<T>, Error> {
+        let mut name = self.name.to_owned();
+        name.push(".stderr");
+        let failed = |error: Unreadable| unread(&name, &error);
+        let opened;
+        let log = match self.log {
+            Some(log) => log,
+            None => match self.beside.opened(&name).map_err(failed)? {
+                Some(found) => {
+                    opened = found;
+                    &opened
+                }
+                None => return Ok(None),
+            },
+        };
+        read(log).map(Some).map_err(|error| failed(error.into()))
     }
 
     fn tail(&self) -> Vec<u8> {
-        self.output(tail_of).unwrap_or_default()
+        let read = self.output(tail_of);
+        read.ok().flatten().unwrap_or_default()
     }
 
     /// `reported` returns the place and the error type of the report
@@ -249,26 +264,35 @@ impl<'a> Failure<'a> {
     /// reports from the tail of its output. A merge's inner processes
     /// share one output, so it reads a merge's reports from the output's
     /// start up to `BOUNDS.output`.
-    fn reported(&self, file: &OsStr) -> Option<&(String, String)> {
-        self.reports().0.get(file.to_str()?)
+    ///
+    /// # Errors
+    ///
+    /// As [`Failure::output`].
+    fn reported(&self, file: &OsStr) -> Result<Option<&(String, String)>, Error> {
+        let (placed, _) = self.reports()?;
+        Ok(file.to_str().and_then(|file| placed.get(file)))
     }
 
-    fn claimed(&self, file: &OsStr) -> Option<&str> {
-        self.reports().1.get(file.to_str()?).map(String::as_str)
+    fn claimed(&self, file: &OsStr) -> Result<Option<&str>, Error> {
+        let (_, claimed) = self.reports()?;
+        let claim = file.to_str().and_then(|file| claimed.get(file));
+        Ok(claim.map(String::as_str))
     }
 
-    fn reports(&self) -> &Reports {
-        self.reports.get_or_init(|| {
-            let output = if self.name == OsStr::new("merge") {
-                self.output(|log| opening(log, BOUNDS.output).ok())
-            } else {
-                self.output(tail_of)
-                    .map(|tail| String::from_utf8_lossy(&tail).into_owned())
-            };
-            output.map_or_else(Reports::default, |output| {
-                (report::paired(&output), report::claimed(&output))
-            })
-        })
+    fn reports(&self) -> Result<&Reports, Error> {
+        if let Some(reports) = self.reports.get() {
+            return Ok(reports);
+        }
+        let output = if self.name == OsStr::new("merge") {
+            self.output(|log| opening(log, BOUNDS.output))?
+        } else {
+            let tail = self.output(tail_of)?;
+            tail.map(|tail| String::from_utf8_lossy(&tail).into_owned())
+        };
+        let read = output.map_or_else(Reports::default, |output| {
+            (report::paired(&output), report::claimed(&output))
+        });
+        Ok(self.reports.get_or_init(|| read))
     }
 
     fn standing(&self) -> Result<(), Error> {
@@ -354,34 +378,42 @@ struct Evidence {
     read: Vec<(OsString, Option<Identity>)>,
 }
 
-/// Crash and timeout reports can identify the stack location and error
-/// type for the failure key.
-const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
+/// Crash, timeout and leak reports can identify the stack location and
+/// error type for the failure key.
+const PLACED: [&str; 3] = ["libfuzzer: crash", "libfuzzer: timeout", "libfuzzer: leak"];
 
 const UNCLAIMED: &str = "worker: input without a claim";
 
 impl Evidence {
-    fn placed(&mut self, failure: &Failure<'_>, owned: &[(OsString, Option<Identity>)]) {
-        if self.claim.is_some() {
-            return;
-        }
+    /// # Errors
+    ///
+    /// As [`Failure::reported`].
+    fn placed(
+        &mut self,
+        failure: &Failure<'_>,
+        owned: &[(OsString, Option<Identity>)],
+    ) -> Result<(), Error> {
         let own = self.input.as_deref();
-        let same = owned.iter().filter(|(_, matched)| matched.is_some());
-        let mut files = own
-            .into_iter()
-            .chain(same.map(|(file, _)| file.as_os_str()));
-        if let Some(claim) = files.find_map(|file| failure.claimed(file)) {
-            self.key = claimed(claim);
-            self.claim = Some(Bytes::new(format!("{claim}\n").into_bytes()));
-            return;
+        if self.claim.is_none() && matches!(self.key.as_str(), UNCLAIMED | "libfuzzer: crash") {
+            let same = owned.iter().filter(|(_, matched)| matched.is_some());
+            let files = own
+                .into_iter()
+                .chain(same.map(|(file, _)| file.as_os_str()));
+            for file in files {
+                if let Some(claim) = failure.claimed(file)? {
+                    self.key = claimed(claim);
+                    self.claim = Some(Bytes::new(format!("{claim}\n").into_bytes()));
+                    return Ok(());
+                }
+            }
+            if let Some(bytes) = self.bytes.as_deref().filter(|_| self.key == UNCLAIMED) {
+                self.key = format!("{UNCLAIMED}: {}", Digest::of(bytes));
+            }
         }
-        if let Some(bytes) = self.bytes.as_deref().filter(|_| self.key == UNCLAIMED) {
-            self.key = format!("{UNCLAIMED}: {}", Digest::of(bytes));
-        }
-        if !PLACED.contains(&self.key.as_str()) {
-            return;
-        }
-        if let Some((place, error)) = own.and_then(|input| failure.reported(input)) {
+        let Some(input) = own.filter(|_| PLACED.contains(&self.key.as_str())) else {
+            return Ok(());
+        };
+        if let Some((place, error)) = failure.reported(input)? {
             let fixed = format!("{} in : {error}", self.key);
             let mut room = KEY_BOUND.saturating_sub(fixed.chars().map(escaped).sum());
             let fits = |character: &char| {
@@ -393,6 +425,7 @@ impl Evidence {
             let place: String = place.chars().take_while(fits).collect();
             self.key = key(&format!("{} in {place}: {error}", self.key)).to_owned();
         }
+        Ok(())
     }
 
     fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
@@ -534,7 +567,14 @@ fn claimed(claim: &str) -> String {
 
 /// The kinds of file libFuzzer writes for an input that ends its process
 /// and that have a key of their own.
-const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
+const KINDS: [&str; 4] = ["timeout", "oom", "crash", "leak"];
+
+fn kind(name: &OsStr) -> Option<usize> {
+    let name = name.to_string_lossy();
+    KINDS
+        .iter()
+        .position(|kind| name.starts_with(&format!("{kind}-")))
+}
 
 /// The one key of a failed process, the first that applies: its claim's
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,
@@ -560,11 +600,6 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     if kept.is_none() {
         read.push((OsString::from(KEPT[0]), None));
     }
-    let kind = |name: &str| {
-        KINDS
-            .iter()
-            .position(|kind| name.starts_with(&format!("{kind}-")))
-    };
     let mut written = Vec::new();
     for name in artifacts.names_within(crate::scan_bound()).map_err(held)? {
         let rank = {
@@ -573,7 +608,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
                 continue;
             }
             let slow = usize::from(text.starts_with("slow-unit-"));
-            kind(&text).unwrap_or(KINDS.len() + slow)
+            kind(&name).unwrap_or(KINDS.len() + slow)
         };
         written.push((rank, name));
     }
@@ -1278,17 +1313,23 @@ fn taken(
 
 /// `owned` selects the worker's files for the failing input in
 /// [`Evidence::files`] order: its kept files, its input, and each file of
-/// `artifacts` whose contents equal `bytes`.
+/// `artifacts` whose contents equal `bytes`. Where the input is a file of
+/// one of the [`KINDS`], a file of another kind stays for its own filing:
+/// the same bytes failed a second way.
 fn owned(
     artifacts: &HeldDir,
     found: &Evidence,
     bytes: Option<&[u8]>,
 ) -> Result<Vec<(OsString, Option<Identity>)>, Error> {
+    let filed = found.input.as_deref().and_then(kind);
     let mut owned = Vec::new();
     for file in &found.files {
         let kept = KEPT.iter().any(|kept| file.as_os_str() == OsStr::new(kept));
+        let other = filed.is_some() && kind(file).is_some_and(|kind| Some(kind) != filed);
         if kept || found.input.as_ref() == Some(file) {
             owned.push((file.clone(), None));
+        } else if other {
+            continue;
         } else if let Some(identity) = matched(artifacts, file, bytes)? {
             owned.push((file.clone(), Some(identity)));
         }
@@ -1616,7 +1657,7 @@ impl Session<'_> {
         for (file, matched) in owned.iter().filter(|(_, matched)| matched.is_some()) {
             found.capture(file, *matched);
         }
-        found.placed(failure, &owned);
+        found.placed(failure, &owned)?;
         let rooted = base.path == self.plan.root;
         let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on

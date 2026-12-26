@@ -33,7 +33,11 @@ names no option.
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
   Each child started through the supervisor's spawn forms requests
   SIGKILL at its spawner's death (`PR_SET_PDEATHSIG`) and then checks
-  that its parent is still the spawner. A start outside those forms makes
+  that its parent is still the spawner. The custody gate starts its
+  launcher in place: it goes on only where its own parent-death signal
+  reads SIGKILL, requests the signal again ahead of its `exec`, and then
+  checks that its parent is the process it read before the request. A
+  start outside those forms makes
   no request, as the archive loader's listing outside a launch context,
   and a hardware gate clears its request before it starts the controller's
   program. On a kernel without upstream commit `634cdfd6b394` ("prevent
@@ -944,10 +948,20 @@ A checkpoint marked for a changed archive gives `sweep`, `sweep-status` and
 `confirm` exit 2. On an unmarked checkpoint, the reader checks
 `covered <= pass <= runs` for each profile. For each event, `event.runs` is
 at most `covered` and its total is between `event.runs` and
-`event.runs * u32::MAX`, inclusive. A failed check or a profile from the
+`event.runs * u32::MAX`, inclusive. `pass + caught` is at most `runs`, the
+counts of `caught_rules` sum to at most `caught`, and a profile that
+stores `history` as false and is no control counts no caught and no
+missed run. `sweep` holds the same for a profile it binds that the
+archive's listing classes as neither a control nor a history with a
+declared failure, whatever the row stores, ahead of its manifests and of
+any write to `sweep.json`. A
+failed check or a profile from the
 [healthy catalog](src/campaign/calibration/controls.rs) marked as a control
-holds all three commands with exit 4. Keep the root for inspection and sweep
-a fresh root.
+holds all three commands with exit 4. `sweep` also exits 4 for a profile
+whose `runs` exceed its `next`, the run numbers it has taken, since a
+sweep numbers its runs from `next`; `sweep-status` and `confirm` read
+such a root. Keep
+the root for inspection and sweep a fresh root.
 
 Status derives `unreached` from the reading supervisor's table. A change to
 its event membership can change the displayed verdict for the same totals.
@@ -1692,7 +1706,8 @@ A failed worker is filed under one key, the first of these that applies:
 | `worker: input without a claim: <SHA-256 of the input>` | `first-failure.input`, no claim in `first-failure.claim` and no such line for the input |
 | `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
 | `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
-| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
+| `libfuzzer: leak in <place>: <error type>`, cut alike | a `leak-` file that libFuzzer wrote, and such a report |
+| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash`, `libfuzzer: leak` | a `timeout-`, `oom-`, `crash-` or `leak-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
@@ -1743,7 +1758,10 @@ reads a merge's output size every 100 ms and kills the merge once it
 passes 64 MiB, so an output can end longer than that, and an input
 whose report or file line lies past the first 64 MiB keeps the kind
 key. Each other failing input of a merge is keyed by the report that
-names it. The error type is
+names it. An input that a merge left under two kinds, as a `timeout-`
+and a `crash-` file of the same bytes, is filed once under each, where
+the directory holds no `first-failure.input`: the filing of a kept
+input takes every file of its bytes. The error type is
 that line's words behind `ERROR: `, up to the first word that is `on`,
 `after` or `at` or holds a digit, such as
 `AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
@@ -1752,7 +1770,11 @@ without its source position, offset, symbol version, hash and crate
 disambiguators, so one function keeps one key from build to build. The
 runtimes are the sanitizer's and libFuzzer's functions, the C library's
 signal, exit, start, allocation and comparison functions, each impl of
-`GlobalAlloc`, and `core`, `alloc` and `std`;
+`GlobalAlloc`, and `core`, `alloc`, `std` and `hashbrown`, the table of
+the standard hash collections, with the methods the
+standard library defines on a raw pointer, a slice, an array or a
+primitive type, which print by that type alone, as `<[u8]>::to_vec` and
+`<*const u8>::read` do;
 `src/campaign/seeds/fuzz/intake/report.rs` holds their names. A defect
 inside one of them, an allocator's own body included, is keyed at its
 first caller. The worker's own functions print under its target's name,
@@ -1761,15 +1783,25 @@ as `sim_worker::net::...`. The sanitizer names a frame through
 none there every frame is unnamed. A report with no named frame outside
 the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
-stack, and a `crash-` or `timeout-` file that no report in the bytes
-read names, whichever file of its directory it is. A root that an
+stack, and a `crash-`, `timeout-` or `leak-` file that no report in the
+bytes read names, whichever file of its directory it is. A failure
+whose output file is absent keeps the kind key too. Where the key of a
+`crash-`, `timeout-` or `leak-` file, or of a kept input with no claim
+in its claim file, is read from an output that fails
+to open or to read, the filing is held: no key is counted and the
+failure's files stay. A later start files a worker's or the merge's
+directory again, once the output reads. The next start's control
+removes `control/`, so copy it aside first to keep the files of a
+control whose intake ended this way. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
-it. Such a root keeps each key of an earlier form in the same way: a
-violation's claim with no identity, a panic's claim with its message,
-`worker: input without a claim` with no digest, the empty key of an
-empty claim file, and the place key of a merge's judged failures. A
-later failure files under the key this section gives it, beside them.
+it. Such a root holds a leak under `libfuzzer: other artifact`, and a
+later leak files under its own key. It keeps each key of an earlier form
+in the same way: a violation's claim with no identity, a panic's claim
+with its message, `worker: input without a claim` with no digest, the
+empty key of an empty claim file, and the place key of a merge's judged
+failures. A later failure files under the key this section gives it,
+beside them.
 
 A worker that the run's stop signal ended is no failure. One exception:
 once the root stores a failure past its keys, a stopped worker whose
