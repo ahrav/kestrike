@@ -8010,8 +8010,7 @@ fn assert_a_create_names_its_receipt_s_shard(create: CreateStep) {
     );
 }
 
-/// A create under a shard's replacement receipt names the receipt's shard on the volume record it creates, and two
-/// shards' creates name each its own shard. `provision`, which takes no shard, names none and stores format 2.
+/// For each of two shards' replacement receipts, the new volume record names the receipt's shard.
 #[test]
 fn a_create_under_a_receipt_names_the_receipt_s_shard_on_its_volume() {
     assert_a_create_names_its_receipt_s_shard(|store, shard, provider| {
