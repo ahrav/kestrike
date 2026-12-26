@@ -246,7 +246,9 @@ fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Complet
 fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
     let start = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
-        assert!(start.elapsed() < PATIENCE, "the controller disabled");
+        if start.elapsed() >= PATIENCE {
+            super::connect::hold("the controller's stop stayed unproven");
+        }
     }
 }
 

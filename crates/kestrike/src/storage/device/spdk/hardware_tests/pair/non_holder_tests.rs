@@ -20,6 +20,7 @@ use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
 use super::found::Found;
+use super::holder_tests::slow_stop_poll;
 use super::inputs::{End, Form, Run};
 use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
 use super::seam::{self, Counts, Seam};
@@ -1091,6 +1092,23 @@ fn a_registration_whose_table_stays_unquiesced_parks_with_its_custody() {
                 kept(BDF, stalled, registering),
                 Ok((notice.to_owned(), false))
             );
+            assert!(attached().contains(BDF));
+        },
+    );
+}
+
+#[test]
+fn a_registration_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_registration_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d2:0c.0";
+            let slow: (u64, fn(&mut Script)) = (CONFIG.timeout_admin_us, |script| {
+                script.polling = Some(Box::new(slow_stop_poll));
+                script.registers.extend([masks(); 4096]);
+            });
+            let notice = "the controller's stop stayed unproven";
+            assert_eq!(kept(BDF, slow, registering), Ok((notice.to_owned(), false)));
             assert!(attached().contains(BDF));
         },
     );

@@ -1293,3 +1293,29 @@ fn a_holder_whose_table_stays_unquiesced_parks_with_its_custody() {
         },
     );
 }
+
+pub(super) fn slow_stop_poll() {
+    if calls().contains(&Call::Disconnect) {
+        std::thread::sleep(super::super::PATIENCE);
+    } else {
+        Scripted::on_admin_poll(Box::new(slow_stop_poll));
+    }
+}
+
+#[test]
+fn a_holder_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d2:0b.0";
+            let registered = registration_tests::registered;
+            let parked = ended(BDF, CONFIG.timeout_admin_us, registered, |script| {
+                script.polling = Some(Box::new(slow_stop_poll));
+                script.registers.extend([super::super::masks(); 4096]);
+            });
+            let notice = "the controller's stop stayed unproven";
+            assert_eq!(parked, Ok((notice.to_owned(), false)));
+            assert!(attached().contains(BDF));
+        },
+    );
+}
