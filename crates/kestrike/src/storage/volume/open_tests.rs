@@ -378,7 +378,7 @@ const ROWS: &[(&str, &str)] = &[
     ("LoadRefusal::Slot", "a_duplicate_slot_ends_the_attempt_before_commit"),
     ("LoadRefusal::Overlap", "an_overlapping_restored_extent_refuses_before_any_table_write"),
     ("LoadRefusal::Units", "a_unit_total_above_the_capacity_loads_cold"),
-    ("LoadRefusal::Entries", "a_final_set_past_the_entry_cap_or_the_capacity_reads_limit"),
+    ("LoadRefusal::Entries", "a_final_set_past_the_entry_cap_reads_limit_and_one_past_the_capacity_loads"),
     ("LoadRefusal::StaleWrite", "a_torn_unit_loses_only_its_entries_and_raises_the_stale_write_alarm"),
     ("LoadRefusal::Unreadable", "a_failed_read_loses_its_entries_and_raises_the_unreadable_alarm"),
     ("LoadRefusal::Unrestorable", "an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit"),
