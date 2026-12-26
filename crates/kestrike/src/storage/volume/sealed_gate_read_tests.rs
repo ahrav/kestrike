@@ -73,7 +73,7 @@ fn attach(
         (medium, 1, false),
         label,
         naming(named, layout, Vec::new()),
-        |storage, volume, control| run(storage, volume, control, plan),
+        |storage, volume, control| run(storage, volume, control, plan, false),
     );
     touch(medium, plan);
     end.unchanged = *medium.borrow() == before;
@@ -102,7 +102,7 @@ fn attach_behind(
         crate::storage::volume_fixture::attach_under(&storage, &buffers, medium, authority)
             .expect("attach");
     PARK.with(|park| park.set(true));
-    let mut end = run(&storage, &mut volume, &control, plan);
+    let mut end = run(&storage, &mut volume, &control, plan, false);
     PARK.with(|park| park.set(false));
     drop(volume);
     touch(medium, plan);
@@ -115,10 +115,15 @@ fn run<'s>(
     volume: &mut TestVolume<'s, '_>,
     control: &SimControl,
     plan: &Plan,
+    cold: bool,
 ) -> End {
     let (mut seen, mut planted, mut refused_plants) = (0, Vec::new(), 0);
     for _ in 0..512 {
-        if !volume.readiness().initializing() {
+        let going = match cold {
+            true => volume.metadata_outcome() == MetadataOutcome::Bootstrapping,
+            false => volume.readiness().initializing(),
+        };
+        if !going {
             break;
         }
         let reads = submitted(control, Operation::Read);
@@ -151,7 +156,7 @@ fn run<'s>(
     };
     let reads = device_reads(control);
     let mut served = Vec::new();
-    if outcome == MetadataOutcome::Open {
+    if outcome == MetadataOutcome::Open && !cold {
         live(storage, volume);
         let mut reader = storage.register().expect("premise: a reader registers");
         for n in 1..=3u8 {
@@ -174,7 +179,7 @@ fn run<'s>(
         cold_root: report.cold_root,
         droppable,
         verdict: decide(&account),
-        resident: resident(storage),
+        resident: if cold { 0 } else { resident(storage) },
         served,
         writes: writes(control),
         reads,
@@ -537,4 +542,129 @@ fn oar12_f_one_changed_read_of_a_slot_b_candidate_turns_a_held_refusal_into_a_dr
 fn oar12_f_one_changed_read_of_another_root_position_turns_other_device_into_a_drop_on_an_atomic_area()
  {
     dropped_behind_one_changed_read(false, Labeled::Committed);
+}
+fn attach_cold(medium: &Media, label: Labeled, plan: &Plan) -> End {
+    let copy = copy_of(medium, &[]);
+    let storage = sourced();
+    let buffers = arena_with(4, 9);
+    let session = crate::storage::recovery::session_at(1, 40);
+    let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let (mut volume, control) =
+        crate::storage::volume_fixture::attach_under(&storage, &buffers, &copy, authority)
+            .expect("attach");
+    let mut end = run(&storage, &mut volume, &control, plan, true);
+    drop(volume);
+    end.unchanged = *copy.borrow() == *medium.borrow();
+    end
+}
+
+fn goes_on(end: &End) -> bool {
+    let writes = end.writes != 0 || !end.unchanged;
+    writes
+        || matches!(
+            end.outcome,
+            MetadataOutcome::Unformatted | MetadataOutcome::Open
+        )
+}
+
+fn cold_ground(name: &str, load: &dyn Fn(&Plan) -> End) -> (usize, u64) {
+    let clean = load(&[]);
+    println!("OAR12 K {name} clean {clean:?}");
+    let n = clean.reads.len();
+    let mut plans: Vec<Vec<(usize, Kind)>> = Vec::new();
+    for at in 0..n + 3 {
+        for kind in KINDS {
+            plans.push(vec![(at, kind)]);
+        }
+    }
+    for first in 0..n + 3 {
+        for second in first + 1..n + 4 {
+            for kind in LYING {
+                plans.push(vec![(first, kind), (second, kind)]);
+            }
+        }
+    }
+    let mut rows = BTreeMap::<String, u64>::new();
+    let (mut breaks, mut attaches) = (Vec::new(), 1u64);
+    for plan in &plans {
+        let end = load(plan);
+        attaches += 1;
+        let agree = end.planted.len() == 2 && end.planted[0] == end.planted[1];
+        let set = match (end.planted.len(), agree) {
+            (0, _) => "unmet",
+            (1, _) if plan.len() == 1 => "one",
+            (1, _) => "one-of-two",
+            (_, true) => "two-agree",
+            (_, false) => "two",
+        };
+        let kinds: Vec<Kind> = end.planted.iter().map(|planted| planted.1).collect();
+        let at: Vec<u64> = end.planted.iter().map(|planted| planted.0).collect();
+        let row = format!(
+            "{set} {kinds:?} -> {:?} writes {} unchanged {}",
+            end.outcome, end.writes, end.unchanged
+        );
+        *rows.entry(row).or_default() += 1;
+        if goes_on(&end) && !goes_on(&clean) && !agree {
+            breaks.push(format!("at {at:?} plan {plan:?} end {end:?}"));
+        }
+    }
+    for (row, count) in &rows {
+        println!("OAR12 K {name} row {count} {row}");
+    }
+    for broken in &breaks {
+        println!("OAR12 K {name} BREAK {broken}");
+    }
+    println!(
+        "OAR12 K {name} done plans {} reads {n} attaches {attaches} breaks {}",
+        plans.len(),
+        breaks.len()
+    );
+    (breaks.len(), attaches)
+}
+
+fn cold(sealed: bool, name: &str) {
+    let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = own_format(&store, named, layout);
+    let blank = media(MEDIA);
+    let media = [
+        ("blank", copy_of(&blank, &[])),
+        ("own", copy_of(&store, &[])),
+        (
+            "blank-candidate-8192",
+            rooted_at(&blank, 8192, &wide_root(8192, false, Slot::B)),
+        ),
+        (
+            "own-candidate-8192",
+            rooted_at(&store, 8192, &wide_root(8192, false, Slot::B)),
+        ),
+    ];
+    let labels = [
+        ("none", Labeled::Unlabeled),
+        ("pending", Labeled::Pending(own)),
+        ("committed", Labeled::Committed(own)),
+        ("shared", Labeled::Shared),
+    ];
+    let (mut breaks, mut attaches) = (0, 0u64);
+    for (medium_name, medium) in &media {
+        for (label_name, label) in labels {
+            let (broken, ran) =
+                cold_ground(&format!("{name} {medium_name} {label_name}"), &|plan| {
+                    attach_cold(medium, label, plan)
+                });
+            (breaks, attaches) = (breaks + broken, attaches + ran);
+        }
+    }
+    println!("OAR12 K {name} all done attaches {attaches} breaks {breaks}");
+    assert!(breaks == 0 || !strict(), "{name}: {breaks} breaks");
+}
+
+#[test]
+fn oar12_k_a_cold_open_on_a_sealed_area() {
+    cold(true, "cold-sealed");
+}
+
+#[test]
+fn oar12_k_a_cold_open_on_an_atomic_area() {
+    cold(false, "cold-atomic");
 }
