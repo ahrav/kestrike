@@ -1305,7 +1305,7 @@ impl<'a> Zone<'a> {
             return None;
         }
         let fill = self.fill(volume, listing);
-        self.parks(&fill, volume, &records.record, row, listing)
+        self.parks(&fill, &records.record, row, listing)
     }
 
     fn fill<'r>(&self, volume: &'r VolumeRecord, listing: &[String]) -> Fill<'r> {
@@ -1343,7 +1343,6 @@ impl<'a> Zone<'a> {
     fn parks(
         &self,
         fill: &Fill<'_>,
-        volume: &VolumeRecord,
         record: &ShardRecord,
         row: &HostEntry,
         listing: &[String],
@@ -1369,12 +1368,7 @@ impl<'a> Zone<'a> {
             Fill::Stored(filled) => taken(filled).or_else(stated),
             Fill::Bound(filled) => stated().or_else(|| taken(filled)),
             Fill::Misstated => Some(Parked::Stated),
-            Fill::Unlisted => Some(Parked::Listed),
-            Fill::Unfilled => {
-                let (bounds, entry) = (self.bounds.bounds(), (row.host, Some(row.instance)));
-                let open = Closed::reserving(volume, record, entry, bounds).is_none();
-                open.then_some(Parked::Listed)
-            }
+            Fill::Unlisted | Fill::Unfilled => Some(Parked::Listed),
         }
     }
 
@@ -2225,7 +2219,7 @@ impl<'a> Zone<'a> {
             };
             let filled = fill.record();
             let rank = || {
-                if self.parks(fill, volume, record, row, listing).is_some() {
+                if self.parks(fill, record, row, listing).is_some() {
                     return 2;
                 }
                 let tight = |filled| self.tight(filled, record.owner, row, listing);
@@ -2467,7 +2461,7 @@ impl<'a> Zone<'a> {
             let row = self.view.directory.host(host);
             row.zip(listing).is_some_and(|(row, listing)| {
                 let fill = self.fill(copy, listing);
-                self.parks(&fill, copy, record, row, listing).is_none()
+                self.parks(&fill, record, row, listing).is_none()
             })
         };
         let failed = |host| self.slot_failed(records, host);

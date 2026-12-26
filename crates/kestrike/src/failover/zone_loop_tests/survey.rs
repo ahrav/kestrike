@@ -5292,6 +5292,56 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_u
 }
 
 #[test]
+fn a_full_volume_whose_rows_cannot_fill_its_record_ends_no_attach_and_gives_its_slot_no_unit() {
+    let third = c_host().get();
+    let scene_of = |bound: &[u64]| {
+        let mut full = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+        for &number in bound {
+            bind(&mut full, number);
+        }
+        Scene::new(vec![
+            records(1, OWNER, None, full),
+            records(2, OWNER, None, volume_record()),
+        ])
+    };
+    type Place = fn(&mut Scene);
+    let current: Place = |scene| scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let earlier: Place = |scene| {
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.shards[0].record.attempts += 1;
+        let record = scene.shards[0].record;
+        scene.shards[0].entries = vec![(record.owner, serves(&record))];
+    };
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let planned = |scene: &Scene| {
+        let plan = scene.plan_holding(&one, &counted(&scene.observation()));
+        let started: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
+        (
+            state_of(&plan, 1),
+            ends(&plan),
+            plan.shards[0].unit,
+            started,
+        )
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let arms: [(&str, Place); 3] = [
+        ("a current entry", current),
+        ("no entry", |_| {}),
+        ("an entry at an earlier target", earlier),
+    ];
+    for (arm, place) in arms {
+        let mut unfilled = scene_of(&[third]);
+        place(&mut unfilled);
+        let expected = (shut, vec![], Unit::Absent, vec![2]);
+        assert_eq!(planned(&unfilled), expected, "{arm}");
+    }
+    let mut filled = scene_of(&[third, 222]);
+    current(&mut filled);
+    let expected = (shut, vec![third], Unit::Held, vec![]);
+    assert_eq!(planned(&filled), expected, "control");
+}
+
+#[test]
 fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room() {
     let mut volume = lineage(&[(host(12), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, 12);

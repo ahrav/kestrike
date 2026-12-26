@@ -2722,6 +2722,7 @@
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_standing_machine",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit",
+            "failover::zone_loop::tests::survey::a_full_volume_whose_rows_cannot_fill_its_record_ends_no_attach_and_gives_its_slot_no_unit",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_host_the_named_standby_behind_an_owner_entry_keeps_out",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_host_the_slotless_named_standby_keeps_out",
