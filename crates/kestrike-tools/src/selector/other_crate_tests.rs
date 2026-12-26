@@ -611,6 +611,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_drive::cases::bytes_tests::a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths",
     "tools::measure_drive::cases::rows_tests::the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_and_its_counts",
     "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
+    "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+    "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

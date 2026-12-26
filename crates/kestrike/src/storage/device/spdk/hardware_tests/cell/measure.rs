@@ -964,8 +964,8 @@ fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     if meta.nlink() == 1 {
         return Ok(Some(mark));
     }
-    let held = state::head(&mark, line.len()).map_err(unread)?;
-    match held == line.as_bytes() {
+    let held = state::head(&mark, state::TEXT_LIMIT).map_err(unread)?;
+    match super::record::same_volume(&held, line) {
         true => Err(Unclaimed::Left(format!(
             "{}'s claim of an earlier command has no verdict",
             super::record::IDENTITY
@@ -1003,12 +1003,13 @@ pub(crate) fn admitted_by(
     let stated = |why: String| Unclaimed::Refused(format!("KESTRIKE_CELL_STATE: {why}"));
     let failed = |error: io::Error| stated(error.to_string());
     let synced = || state::sync_directory(state).map_err(failed);
-    let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
+    let held =
+        || state::read_bounded(state, super::record::IDENTITY, state::TEXT_LIMIT).map_err(failed);
     let other = || Err(Unclaimed::Refused(ANOTHER_RUN.to_owned()));
     let mark = claim_mark(state, line);
     let standing = held()?;
     match &standing {
-        Some(held) if held != line.as_bytes() => return other(),
+        Some(held) if !super::record::same_volume(held, line) => return other(),
         None if step == Binding::Reuse => {
             let why = "the state directory holds a bound volume and no identity record";
             return Err(Unclaimed::Refused(why.to_owned()));
@@ -1022,7 +1023,7 @@ pub(crate) fn admitted_by(
     match claim() {
         Ok(true) => Ok(()),
         Ok(false) => match held()? {
-            Some(held) if held == line.as_bytes() => synced(),
+            Some(held) if super::record::same_volume(&held, line) => synced(),
             _ => other(),
         },
         Err(Unclaimed::Refused(why)) => Err(stated(why)),

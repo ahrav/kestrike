@@ -46,7 +46,7 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena_with};
 use super::super::{CommandToken, IO_UNIT, Storage};
 use super::bootstrap_tests::{submitted, tick};
-use super::warm::sim_tests::{PREFIX, first_write, predecessor_session, storage, tenure};
+use super::warm::sim_tests::{first_write, predecessor_session, prefix, storage, tenure};
 
 /// The first prefix unit of `layout`'s delta region, `9 + K * S`, which holds the block of LSN 0.
 pub(super) const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
@@ -71,7 +71,7 @@ fn words(storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> Words {
 pub(super) fn delta_writes(control: &SimControl) -> Vec<(CommandToken, u64)> {
     (submitted(control, Operation::Write).into_iter())
         .map(|(token, start)| (token, start / IO_UNIT as u64))
-        .filter(|(_, unit)| (DELTA..PREFIX).contains(unit))
+        .filter(|(_, unit)| (DELTA..prefix()).contains(unit))
         .collect()
 }
 
