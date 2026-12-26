@@ -38,7 +38,9 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
         assert_eq!(report.takeovers, 0);
         assert!(report.hosts.takeovers.is_empty());
         let s1 = &report.shards[KILLED];
-        let owners: Vec<u64> = (s1.activated.iter()).map(|(_, host)| host.get()).collect();
+        let owners: Vec<u64> = (report.activated(s1.placement.shard).iter())
+            .map(|(_, host)| host.get())
+            .collect();
         assert_eq!(owners, [H0, H0], "root {root}");
         let swept: Vec<(bool, bool)> = (s1.recoveries.iter())
             .map(|recovery| (recovery.after_crash, recovery.sweep.is_some()))
@@ -131,7 +133,7 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
         }
     }
     let report = passing(&Config::supervised_kill(1));
-    let tenures: Vec<(u64, u64)> = (report.shards[KILLED].activated.iter())
+    let tenures: Vec<(u64, u64)> = (report.activated_at(KILLED).iter())
         .map(|(tenure, host)| (tenure.a, host.get()))
         .collect();
     assert_eq!(tenures, [(10, H0), (12, H0)]);
@@ -792,7 +794,7 @@ fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_proces
             panic!("{own:?}");
         };
         assert!(next > ended, "{next:?} follows {ended:?}");
-        let hosts: Vec<u64> = (shard.activated.iter())
+        let hosts: Vec<u64> = (report.activated(shard.placement.shard).iter())
             .map(|(_, host)| host.get())
             .collect();
         assert_eq!(hosts, [host, host], "the boot's tenure and the takeover's");
@@ -938,13 +940,21 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
         panic!("H0's wait on the lost volume and its wait on the replacement: {own:?}");
     };
     assert!(replaced > standby, "{own:?}");
-    let (activated, h1) = *shard.activated.last().expect("the replacement's tenure");
+    let (activated, h1) = *report
+        .activated(shard.placement.shard)
+        .last()
+        .expect("the replacement's tenure");
     const H1: u64 = 1002;
-    assert_eq!(h1.get(), H1, "{:?}", shard.activated);
-    assert!(
-        activated.g > shard.activated[0].0.g,
+    assert_eq!(
+        h1.get(),
+        H1,
         "{:?}",
-        shard.activated
+        report.activated(shard.placement.shard)
+    );
+    assert!(
+        activated.g > report.activated(shard.placement.shard)[0].0.g,
+        "{:?}",
+        report.activated(shard.placement.shard)
     );
     let own = of(H1);
     let fresh = own
@@ -1146,10 +1156,13 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
         let behind = shard.recoveries.iter_mut().find(|r| r.after_crash);
         behind.expect("the restart's recovery").host = other;
     }));
-    assert!(missing(&|shard| {
-        let (tenure, _) = *shard.activated.last().expect("the restart's tenure");
-        shard.activated.push((tenure, other));
-    }));
+    let mut elsewhere = report.clone();
+    let activated = elsewhere.activated_at(KILLED);
+    let (tenure, _) = *activated.last().expect("the restart's tenure");
+    let id = elsewhere.shards[KILLED].placement.shard;
+    let entry = (id, tenure, other, BringUp::Served);
+    elsewhere.evidence.activations.push(entry);
+    assert!(kill_witnesses(&elsewhere).contains(&(false, SUPERVISED_RESTART)));
     let own = |entry: &&mut Supervised| entry.host().get() == H0;
     assert!(missing(&|shard| {
         let log = shard.supervised.iter_mut().rev();
