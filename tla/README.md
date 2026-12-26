@@ -796,7 +796,8 @@ a version that every record write raises. Two devices can stand under the one
 device name; each holds two root slots, blank or carrying a format ID, and
 the saved state written to it, tagged with the device and the generation of
 the tenure that wrote it. `served` holds every state served, with
-the device, the record's generation at the serve and the IDs the device's roots carried.
+the device, the record's generation at the serve and the ID of the device's
+highest valid root, the root the serve stands under.
 
 The owner is one process. `Attach` takes the device under the name, and the
 open then decides on the label and the roots. Under no label or a pending
@@ -810,13 +811,20 @@ tagged with its device and the record's generation, and `Serve` serves a
 saved state of that device. `Resume` takes up
 a pending label on a device with at least one valid root, every valid root
 carrying the label's ID, and resets over the roots.
-`Admit` serves under a committed label on a device with at least one valid
-root, every valid root carrying the label's ID.
+`Admit` serves under a committed label on a device whose roots carry the
+label (`Carries`): at least one valid root with every valid root carrying
+the label's ID, or one root of the label's ID beside a root of an ID drawn
+earlier (`Outranks`).
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
-label or a valid root of another ID, and `RefuseBlank` ends it held with
+label, a valid root of another ID under a pending label, or roots that do
+not carry a committed label, and `RefuseBlank` ends it held with
 `BlankDevice` for two invalid roots under a committed label. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
-decides from. `Substitute` puts the other device, enrolled or blank, under
+decides from. A stop ahead of an enrollment's first root may leave that
+write with the device, and `LateFormat` lands it in the first slot at any
+later step, also behind a later attach and behind the next enrollment's
+roots; the write changes that slot alone and leaves the saved state as it
+is. `Substitute` puts the other device, enrolled or blank, under
 the name, and `Return` puts the first one back.
 
 `Decide` is a decider's read of the record, and `Succeed` is the successor
@@ -845,7 +853,7 @@ without it.
 |---|---|
 | `ServedWhereWritten` | Every served state was written on the device that serves it and in the record's generation at the serve. Saved state stays on the device it was written to, so the generation is the half a step can break. |
 | `ReplacementIsNewGeneration` | A generation serves only a device it enrolled, it enrolls at most one (`EnrollsOneDevice`), and the record never stands below a generation that enrolled a device (`RecordNotBelowEnrolled`). So another device is served only under another generation, and that generation is a higher one. |
-| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served while a root of it carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
+| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served under a highest valid root that carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
 
 The three invariants are checked under the provider's statement: every serve in the checked
 model is the owner's, under the record's generation at that serve. Where the
@@ -867,10 +875,15 @@ entries and `home`. `home[g]` is the set of every device generation `g`
 enrolled, so a second enrollment in one generation violates
 `EnrollsOneDevice` at its `Commit`. `CommitAfterBothRoots` is an action
 property outside `Safety`: the label commits only in a step that starts with
-both roots of the owner's device carrying the pending ID. The positive case
-checks it and, by name, the four named parts of the invariants.
+the second root of the owner's device carrying the pending ID and the first
+root carrying that ID or an ID drawn earlier, which a late root leaves
+there. `LabelRootNeverRefused` is an invariant outside `Safety`: an open
+under a committed label ends held with `OtherDevice` only on a device that
+holds no root of the label's ID, so a root that lands late beside the
+label's root holds no open. The positive case checks both and, by name, the
+four named parts of the invariants.
 
-The model abstracts six things. A decider reads at any time, so a
+The model abstracts seven things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -879,9 +892,19 @@ enrollment cannot commit because the successor write ends it as the owner. Sessi
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
 writes no record: the returning owner's bump, which races a decider on one
 read version, has no step, and a decider whose read precedes an attach may
-still commit. A root slot changes only by an enrollment's RESET root: a slot
+still commit. Two roots of different IDs are ordered by the order of their
+draws, which stands for the `(generation, root sequence)` the code compares:
+a root's generation is its writer's session, each tenure that writes a root
+of an ID holds the label of that ID, and sessions rise from tenure to
+tenure. The model reaches no tie and no root of a later ID beside a
+committed label's root, so the code's refusal of both has no case here. A
+root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
-the root slots have no step, so a device enrolls at most once. A process that
+the root slots have no step, so a device enrolls at most once. `LateFormat`
+lands an enrollment's first root alone: a second root that lands late
+carries the ID its first root left, which a resumed enrollment writes
+again. No measurement shows that a device lands a write behind a later
+attach; the step states what the open decides where one does. A process that
 resumes with no open is left out: every tenure starts at `Attach`. The
 step's write-back behind a successor write whose reply is unknown
 (`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
@@ -909,9 +932,10 @@ that performs it, or to a declared abstraction, in one row of
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision
 (`decide_under`), the last three also to the compare ahead of a warm load
-(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+(`warm_gate_under`), and `Admit` and `RefuseOther` to the pair both compares
+read (`under`); `Draw` and `Commit` to the two label writers; and
 `Decide`, `Succeed` and `Lose` to the successor step, its rule and its
-writer. The other eleven are abstractions, each with its reason in its row.
+writer. The other twelve are abstractions, each with its reason in its row.
 The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
@@ -926,9 +950,11 @@ pending label (last step `RefuseOther`) and one under a committed label
 each served (`Serve`), a refused device that holds saved state of a lower
 generation (`RefuseOther`), a label redrawn within one generation (`Draw`),
 the last generation (`Succeed`) and, as violated action properties, an
-`OtherDevice` refusal step that starts under no label (`RefuseOther`) and a
+`OtherDevice` refusal step that starts under no label (`RefuseOther`), a
 decider that loses with the record one generation and one version past its
-read, which is the loser of two deciders on one read version (`Lose`). Each
+read, which is the loser of two deciders on one read version (`Lose`), and
+an open under a committed label that takes a device with a root of another
+ID, the root that landed late (`Admit`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
@@ -942,6 +968,7 @@ and the table's last column gives each mutation's:
 |---|---|---|---|
 | `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` | `Serve` |
 | `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` | `Serve` |
+| `open-refuses-late-root` | `Carries` reads a root of an ID drawn earlier beside the label's root as another device | `LabelRootNeverRefused` | `RefuseOther` |
 | `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` | `Serve` |
 | `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` | `Serve` |
 | `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` | `Succeed` |
@@ -965,12 +992,16 @@ runs twice: `kept-label-serves-old-state` is the case that violates
 provider's statement true, and `provider-statement-false` reaches that
 invariant through `OldServe` alone. With
 the old tenures of an attached device left running, a superseded enrollment
-writes its root beside the next generation's, and the device is served with
-roots of two generations.
+writes both its roots over the next generation's, and the device is served
+under a root of the lower generation. Without the root that landed late in
+`Carries`, the open of the device the label records ends held with
+`OtherDevice` once a stopped enrollment's first root lands beside the
+label's root.
 
-The twenty cases run in the `pr` tier. With eight workers on a 32-vCPU
-aarch64 host `device` takes about 4 seconds, `device-old-serve` about 5,
-and each other case under 3 seconds.
+The twenty-two cases run in the `pr` tier. With eight workers on a 32-vCPU
+aarch64 host `device` takes about 57 seconds and `device-old-serve` about
+71, over 6,742,292 and 10,275,956 distinct states, and each other case
+under 3 seconds.
 
 ## Loss flip and its fence
 

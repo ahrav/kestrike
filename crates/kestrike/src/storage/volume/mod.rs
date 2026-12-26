@@ -100,6 +100,8 @@ mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
+pub(crate) use label_tests::place_lower_root;
+#[cfg(test)]
 mod fenced_invalidation_tests;
 mod following;
 #[cfg(test)]

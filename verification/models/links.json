@@ -789,7 +789,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Attach",
-      "abstraction": "The attach of the device under the name is the driver's connect, whose controller reset ends every command of an earlier tenure; the model takes that reset as its premise, and the simulated disk carries it in the crate's tests. No label compare or successor write runs in this step.",
+      "abstraction": "The attach of the device under the name is the driver's connect, whose controller reset ends every command of an old tenure; the model takes that reset as its premise, and the simulated disk carries it in the crate's tests. The one write the model lands behind an attach is a stopped enrollment's first RESET root, through `LateFormat`. No label compare or successor write runs in this step.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {
@@ -797,14 +797,14 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "1185b03ad046fee46437371f7ddb638926bccb0a7a4b3cfbded5dbb6bf44cbdf"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool", "digest": "1c659f273d146ef20bec379e4c0dc16ed176f27d63e8aefc05fea09506b90cf4"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "4f3c631ac97d619f16bd30fc4384fbfa8b44a1d2372e510bcef88fa0c8ae3e3f"}
       ],
       "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending for the tenure's shard and `(g, owner, E)`, which `Client::label_pending` writes at the exact version of the witness of the tenure's last acknowledged write of the shard record. `labels` holds the admission both label writers share: the record is the tenure's shard at its `(g, owner, E)`, with `E > 0` and a reach other than Shared; `label_pending` itself refuses a committed label. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Resume",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "4f3c631ac97d619f16bd30fc4384fbfa8b44a1d2372e510bcef88fa0c8ae3e3f"}
       ],
       "note": "`decide_under` passes a pending label whose every valid root carries the label's ID on to the root decision, which resets over the generation's own interrupted enrollment where root validation and the session check pass. The code refuses `StaleSession` for such a root at or above the session, and a refusal of root validation comes first with its own code; sessions and root validation are outside the model."
     },
@@ -824,24 +824,26 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Admit",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "4f3c631ac97d619f16bd30fc4384fbfa8b44a1d2372e510bcef88fa0c8ae3e3f"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "e46b30f779764fba81a66607ab1fcac9206d75f336a2b0fa626e8d40e48243f9"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed)", "digest": "b5409708436ac1c753549eae9a11b50450b8aa89e1c00b1e70797e359afbeb7e"}
       ],
-      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path; on a cold open that decision resets and serves no saved state where root validation and the session check pass, and refuses with their own codes (`StaleSession` among them) where they do not. `warm_gate_under` is the compare ahead of a warm load: past the refusals of `warm_gate`, which it returns first, it admits the load only under a committed label that every valid root carries, with at least one valid root."
+      "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision; on a cold open that decision resets and serves no saved state where root validation and the session check pass, and refuses with their own codes (`StaleSession` among them) where they do not. `warm_gate_under` is the compare ahead of a warm load: past the refusals of `warm_gate`, which it returns first, it admits the load only under a committed label that every valid root carries, with at least one valid root. Both read the pair that `under` returns, the model's `Carries`: where both slots hold valid roots, exactly one carries the committed label's ID and its `(generation, root sequence)` is strictly greater than the other's, the other slot reads invalid, so the cold decision resets over it first under the label's ID and the warm gate admits the load. The model orders two roots of different IDs by the order of their draws (`Outranks`); the code compares the roots' `(generation, root sequence)` and keeps its refusal for a tie and for a higher root of another ID, two states the model does not reach."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseOther",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "4f3c631ac97d619f16bd30fc4384fbfa8b44a1d2372e510bcef88fa0c8ae3e3f"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "e46b30f779764fba81a66607ab1fcac9206d75f336a2b0fa626e8d40e48243f9"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed)", "digest": "b5409708436ac1c753549eae9a11b50450b8aa89e1c00b1e70797e359afbeb7e"}
       ],
-      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label; a refusal of root validation, such as `FormatMismatch`, comes first on the cold path and keeps its own code. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat`, and `SlotUnreadable` for an unreadable slot beside a whole root of another version); past that gate it ends under no label or a pending one with root validation's refusal where validation has one (`SlotUnreadable`, `Unsupported` and `FormatMismatch` among them) and `OtherDevice` otherwise, and `OtherDevice` for a valid root of another ID under a committed label."
+      "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending or committed label; a refusal of root validation, such as `FormatMismatch`, comes first on the cold path and keeps its own code. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat`, and `SlotUnreadable` for an unreadable slot beside a whole root of another version); past that gate it ends under no label or a pending one with root validation's refusal where validation has one (`SlotUnreadable`, `Unsupported` and `FormatMismatch` among them) and `OtherDevice` otherwise, and `OtherDevice` for a valid root of another ID under a committed label. Under a committed label both judge the pair that `under` returns, so a valid root of another ID that stands strictly below a valid root of the label's ID is no refusal, as the model's `Carries` has it; a root of another ID that ties or stands higher keeps `FormatMismatch` on the cold path and `OtherDevice` on the warm one."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseBlank",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "473449880ffa8573ae2518661dbc93993fcf59e5befa64e6952e517c837dbacc"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "4f3c631ac97d619f16bd30fc4384fbfa8b44a1d2372e510bcef88fa0c8ae3e3f"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "e46b30f779764fba81a66607ab1fcac9206d75f336a2b0fa626e8d40e48243f9"}
       ],
       "note": "`decide_under` returns `BlankDevice` for two invalid roots under a committed label. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat` for a slot of another format beside no valid root among them); past that gate, under a committed label with no valid root, it ends with root validation's refusal where validation has one (`SlotUnreadable` for an unreadable slot among them) and `BlankDevice` otherwise."
     },
@@ -857,7 +859,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Stop",
-      "abstraction": "The owner process ends at any step. The code has one exit rule for each cause, and the model needs only that the next attempt decides from the record and the roots.",
+      "abstraction": "The owner process ends at any step. The code has one exit rule for each cause, and the model needs only that the next attempt decides from the record and the roots. An enrollment that ends ahead of its first RESET root may leave that write with its device, which `LateFormat` lands.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {
@@ -873,6 +875,11 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "OldServe",
       "abstraction": "The step is enabled only where the provider's statement is false: the old owner serves until its next record read. The code has no check that excludes it under an ended instance or a lost volume, and the model's invariants are claimed with the statement true.",
+      "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
+    },
+    {
+      "model": "tla/Device.tla", "kind": "action", "name": "LateFormat",
+      "abstraction": "A first RESET root that a stopped enrollment left with its device lands in slot A at any later step, also behind a later attach and behind the next enrollment's roots. The environment takes this step: it is the premise of the late landing, which no device measurement shows, and the crate's tests carry it as a held write of a dropped volume that the simulated disk releases over the same media.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {

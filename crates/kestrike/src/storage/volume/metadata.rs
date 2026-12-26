@@ -28,7 +28,7 @@ use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted,
     Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside,
-    candidates, decide, decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    candidates, decide, decide_under, elsewhere, encode_in, probe, warm_format, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -1137,9 +1137,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             match gated {
                 Some(outcome) => self.end(outcome),
                 None => {
-                    self.metadata.format = [&a, &probed]
-                        .into_iter()
-                        .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
+                    self.metadata.format = warm_format(&a, &probed, label);
                     // A cold probe reads slot A at its recorded length, so the cold pair decides the stored answer.
                     let wider = self.metadata.wide_gate && probed.is_some();
                     self.metadata.cold_owed = sealed && (writes || wider);
@@ -1158,7 +1156,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.rooted(false)
             };
         }
-        let cold_writes = !matches!(decide(&a, &probed, session), Decision::Refused(_));
+        let cold_writes = writes || !matches!(decide(&a, &probed, session), Decision::Refused(_));
         if (sealed || checks) && cold_writes {
             return self.scan((a, probed), Slot::B.block(), None);
         }

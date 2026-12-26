@@ -64,16 +64,30 @@ const SLOTS: Slots = Slots {
 const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
 fn sealed_area() -> Area {
+    sealed_area_over(LAYOUT.metadata_units)
+}
+
+fn sealed_area_over(metadata_units: u64) -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
     let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
-    Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
+    Area::new(profile, metadata_units, BlockWrite::Sealed).expect("sealed")
 }
 
 pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
+    place_sectored_over(store, LAYOUT.metadata_units, format, root, slot);
+}
+
+pub(super) fn place_sectored_over(
+    store: &Media,
+    metadata_units: u64,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) {
     let mut block = vec![0; 4096];
     encode_in(
         Crc32c::detect(),
-        &sealed_area(),
+        &sealed_area_over(metadata_units),
         format,
         root,
         slot,

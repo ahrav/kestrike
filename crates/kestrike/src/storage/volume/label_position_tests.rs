@@ -617,6 +617,79 @@ fn the_own_roots_beside_another_position_s_root_are_refused_ahead_of_their_reset
     }
 }
 
+/// In the returned [`own_roots`] fixture, `stale` holds an `OTHER` root one generation below the `FORMAT` root in the other slot.
+fn outranked_roots(unit: u32, stale: Slot) -> Media {
+    let layout = Layout {
+        unit,
+        metadata_units: prefix_units_at(unit),
+    };
+    let lower = Root::reset(
+        below() - 1,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let store = own_roots(unit);
+    let mut block = vec![0; unit as usize];
+    encode(Crc32c::detect(), layout, OTHER, &lower, stale, &mut block);
+    let at = stale.block() as usize * unit as usize;
+    store.borrow_mut()[at..at + unit as usize].copy_from_slice(&block);
+    store
+}
+
+/// With `Committed(FORMAT)`, a cold open scans all candidate positions before writing RESET to both slots, lower-generation `OTHER` slot first. With `Pending(FORMAT)`, the open reads only the two nominal slots, returns `FormatMismatch`, and preserves the medium. At unit 4096 with `Committed(FORMAT)`, a verified root at byte 16,384 takes precedence over RESET: the open preserves the medium and returns `OtherDevice` for `OTHER` or `FormatMismatch` for `FORMAT`.
+#[test]
+fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_first_behind_the_other_positions()
+ {
+    for unit in [4096, 8192, 12_288, 16_384] {
+        let block = u64::from(unit);
+        for (stale, order) in [(Slot::A, [0, block]), (Slot::B, [block, 0])] {
+            assert_eq!(
+                open(
+                    &outranked_roots(unit, stale),
+                    unit,
+                    Labeled::Committed(FORMAT),
+                    None
+                ),
+                Opened {
+                    outcome: MetadataOutcome::Open,
+                    reads: every_block(unit),
+                    writes: order.to_vec(),
+                },
+                "unit {unit}, the lower root in {stale:?}"
+            );
+            let store = outranked_roots(unit, stale);
+            assert_eq!(
+                unchanged(&store, || open(
+                    &store,
+                    unit,
+                    Labeled::Pending(FORMAT),
+                    None
+                )),
+                refused(MetadataOutcome::FormatMismatch, &[0, block]),
+                "unit {unit}, the lower root in {stale:?} under a pending label"
+            );
+        }
+    }
+    for (format, ended) in [
+        (OTHER, MetadataOutcome::OtherDevice),
+        (FORMAT, MetadataOutcome::FormatMismatch),
+    ] {
+        let store = outranked_roots(4096, Slot::A);
+        let root = atomic_root(16_384, format, Slot::B);
+        store.borrow_mut()[16_384..32_768].copy_from_slice(&root);
+        assert_eq!(
+            unchanged(&store, || open(
+                &store,
+                4096,
+                Labeled::Committed(FORMAT),
+                None
+            )),
+            refused(ended, &every_block(4096)),
+            "a root of {format:?} at byte 16,384"
+        );
+    }
+}
+
 #[test]
 fn a_whole_root_of_another_version_beside_the_own_valid_roots_ends_unsupported_ahead_of_their_reset()
  {

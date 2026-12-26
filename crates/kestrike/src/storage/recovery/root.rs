@@ -505,13 +505,14 @@ pub(crate) enum Labeled {
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
 /// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
 /// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`
-/// yield `BlankDevice`. Every other case returns [`decide`]'s result.
+/// yield `BlankDevice`. Every other case returns [`decide`]'s result. [`decide`] receives the pair from [`under`].
 pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
-    let decided = decide(a, b, session);
     #[cfg(test)]
     if planted(Plant::IgnoreLabel) {
-        return decided;
+        return decide(a, b, session);
     }
+    let (a, b) = under(a, b, label);
+    let decided = decide(a, b, session);
     let refused = matches!(
         decided,
         Decision::Refused(outcome) if outcome != MetadataOutcome::StaleSession
@@ -519,10 +520,7 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     if refused {
         return decided;
     }
-    let format = [a, b]
-        .into_iter()
-        .find_map(|probed| valid(probed).map(|(format, _)| *format));
-    match (label, format) {
+    match (label, first_format(a, b)) {
         (Labeled::Shared, _) => decided,
         (Labeled::Unlabeled, Some(_)) => Decision::Refused(MetadataOutcome::OtherDevice),
         (Labeled::Pending(id) | Labeled::Committed(id), Some(format)) if format != id => {
@@ -534,8 +532,9 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     }
 }
 
-/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
-/// label's yields `OtherDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
+/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, the gate judges the pair from [`under`]: a
+/// valid root whose format ID differs from the label's yields `OtherDevice`. `Labeled::Shared` returns
+/// [`warm_gate`]'s result.
 pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
     let gated = warm_gate(a, b);
     #[cfg(test)]
@@ -552,6 +551,7 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
+    let (a, b) = under(a, b, label);
     let formats = [a, b]
         .into_iter()
         .filter_map(|probed| valid(probed).map(|(format, _)| *format));
@@ -568,10 +568,52 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
     Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
 }
 
+/// STALE-LOWER-ROOT: `under` returns the root pair that [`decide_under`] and [`warm_gate_under`] judge under `label`.
+///
+/// Under `Committed`, when both slots hold valid roots, exactly one carries the label's format ID and its
+/// `(generation, root sequence)` is strictly greater than the other's, `under` returns `Invalid` for the other
+/// slot. [`decide_under`] passes the adjusted pair to [`decide`]. [`warm_gate_under`] checks the adjusted pair
+/// after [`warm_gate`] accepts the original pair. For every other pair and every other label `under` returns
+/// `(a, b)`.
+fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed) {
+    const STALE: Probed = Some(Err(Undecodable::Invalid));
+    let Labeled::Committed(id) = label else {
+        return (a, b);
+    };
+    let (Some((f, x)), Some((g, y))) = (valid(a), valid(b)) else {
+        return (a, b);
+    };
+    let outranks = |own: &Root, other: &Root| {
+        #[cfg(test)]
+        if planted(Plant::AnyOrder) {
+            return true;
+        }
+        ordinal(Some(own)) > ordinal(Some(other))
+    };
+    match (*f == id, *g == id) {
+        (true, false) if outranks(x, y) => (a, &STALE),
+        (false, true) if outranks(y, x) => (&STALE, b),
+        _ => (a, b),
+    }
+}
+
+fn first_format(a: &Probed, b: &Probed) -> Option<FormatId> {
+    [a, b]
+        .into_iter()
+        .find_map(|probed| valid(probed).map(|(format, _)| *format))
+}
+
+pub(crate) fn warm_format(a: &Probed, b: &Probed, label: Labeled) -> Option<FormatId> {
+    let (a, b) = under(a, b, label);
+    first_format(a, b)
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     IgnoreLabel,
+    /// With `AnyOrder` planted, [`under`] treats the committed label's root as higher even when its ordinal ties or falls below the other root's.
+    AnyOrder,
 }
 
 #[cfg(test)]

@@ -103,6 +103,35 @@ fn below() -> u64 {
     crate::storage::session_at(1, 7).get() - 1
 }
 
+/// `place_lower_root` writes to `stale` a RESET root of `format` one generation below the root in the other nominal slot, under the 4,096-byte atomic layout whose prefix that root records.
+pub(crate) fn place_lower_root(
+    store: &super::super::device::sim::Media,
+    format: FormatId,
+    stale: Slot,
+) {
+    use super::super::record::Crc32c;
+    use super::super::recovery::{Layout, encode};
+    let kept = stale.other().block() as usize * 4096;
+    let recorded = store.borrow()[kept + 16..kept + 24].try_into();
+    let layout = Layout {
+        unit: 4096,
+        metadata_units: u64::from_le_bytes(recorded.expect("eight bytes")),
+    };
+    let roots = super::super::volume_fixture::decoded_roots(store, layout);
+    let Some((_, root)) = &roots[stale.other().block() as usize] else {
+        panic!("premise: the other nominal slot holds a valid root");
+    };
+    let lower = Root::reset(
+        root.generation - 1,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let mut block = vec![0; 4096];
+    encode(Crc32c::detect(), layout, format, &lower, stale, &mut block);
+    let at = stale.block() as usize * 4096;
+    store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
+}
+
 #[test]
 fn a_device_with_other_valid_roots_ends_other_device_with_no_write() {
     let stale = crate::storage::session_at(1, 7).get();
@@ -163,6 +192,30 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
             (MetadataOutcome::Open, 2),
             "{label:?}"
         );
+    }
+}
+
+#[test]
+fn a_session_at_the_label_s_root_ends_stale_session_beside_a_lower_root_of_another_id() {
+    let session = crate::storage::session_at(1, 7).get();
+    let root = |generation| {
+        Root::reset(
+            generation,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        )
+    };
+    for lower in [Slot::A, Slot::B] {
+        let store = media(MEDIA);
+        place(&store, LAYOUT, OTHER, &root(session - 1), lower);
+        place(&store, LAYOUT, FORMAT, &root(session), lower.other());
+        let before = store.borrow().clone();
+        assert_eq!(
+            opened(&store, Labeled::Committed(FORMAT)),
+            (MetadataOutcome::StaleSession, 0),
+            "the lower root in {lower:?}"
+        );
+        assert!(*store.borrow() == before, "{lower:?}: the media unchanged");
     }
 }
 
@@ -291,6 +344,62 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         Some(12_288),
         MetadataOutcome::SlotUnreadable { slot: Slot::B },
     );
+}
+
+/// On a sealed area with `Committed(FORMAT)`, a cold attach over a `FORMAT` root and an `OTHER` root one generation lower reads both slots and each slot B candidate, then writes its RESET root to the `OTHER` slot first. With the two roots at one generation, or with `Pending(FORMAT)`, the attach returns `FormatMismatch` and preserves the medium.
+#[test]
+fn a_sealed_cold_attach_under_a_committed_label_resets_over_a_lower_root_of_another_id_behind_its_scan()
+ {
+    use super::super::device::{BlockWrite, Operation};
+    use super::super::volume_fixture::{OneBlock, decoded_roots};
+    use super::sealed_sim_tests::{CANDIDATES, place_sectored};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let root = |generation| {
+        Root::reset(
+            generation,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        )
+    };
+    let pair = |stale: Slot, lower: u64| {
+        let store = media(MEDIA);
+        place_sectored(&store, OTHER, &root(lower), stale);
+        place_sectored(&store, FORMAT, &root(below()), stale.other());
+        store
+    };
+    for (stale, order) in [(Slot::A, [0, 4096]), (Slot::B, [4096, 0])] {
+        let store = pair(stale, below() - 1);
+        let (outcome, commands) = attached(&store, Labeled::Committed(FORMAT), None);
+        let scanned = [0, 4096]
+            .into_iter()
+            .chain(CANDIDATES)
+            .map(|start| (Operation::Read, start));
+        let reset = order.map(|start| (Operation::Write, start));
+        assert_eq!(
+            (outcome, commands),
+            (MetadataOutcome::Open, scanned.chain(reset).collect()),
+            "the lower root in {stale:?}"
+        );
+        let written = root(crate::storage::session_at(1, 7).get());
+        assert_eq!(
+            decoded_roots(&store, LAYOUT),
+            [Some((FORMAT, written.clone())), Some((FORMAT, written))],
+            "the lower root in {stale:?}: both slots hold the session's RESET root under the label's ID"
+        );
+        for (label, lower) in [
+            (Labeled::Committed(FORMAT), below()),
+            (Labeled::Pending(FORMAT), below() - 1),
+        ] {
+            let store = pair(stale, lower);
+            let before = store.borrow().clone();
+            assert_eq!(
+                opened(&store, label),
+                (MetadataOutcome::FormatMismatch, 0),
+                "{label:?}, the other root in {stale:?} at {lower}"
+            );
+            assert!(*store.borrow() == before, "{label:?}: the media unchanged");
+        }
+    }
 }
 
 #[path = "label_position_tests.rs"]

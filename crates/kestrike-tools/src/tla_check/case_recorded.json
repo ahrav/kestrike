@@ -134,6 +134,6 @@
  {"function": "READ_ACTIONS", "arguments": [], "returned": ["RAdmit", "RIssue", "RTerminal", "RChunk", "RDone"]},
  {"function": "IDENTITY_ACTIONS", "arguments": [], "returned": ["Admit", "Refuse", "End", "Unbind", "Release", "WrongOp", "Replay", "UnknownAnswer", "Tick", "Replace", "UBegin", "URetry", "UReply", "UExpire", "UAbandon", "Stray", "CAdmit", "CHand", "CReturn", "CReturnStale", "CClose", "CAttach"]},
  {"function": "RECOVERY_ACTIONS", "arguments": [], "returned": ["Fill", "Exhaust", "Land", "Publish", "RequestExclude", "Exclude", "Ack", "Observe", "Lose", "Unprotect", "LiveInvalidate", "FreshAck", "Crash", "OldLand", "OldDrop", "Replay", "Recover", "Reuse", "Finished"]},
- {"function": "DEVICE_ACTIONS", "arguments": [], "returned": ["Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank", "Save", "Serve", "Stop", "OldFormat", "OldSave", "Substitute", "Return", "Decide", "Succeed", "Lose", "Done"]},
- {"function": "DEVICE_PARTS", "arguments": [], "returned": "INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\nPROPERTY CommitAfterBothRoots\n"}
+ {"function": "DEVICE_ACTIONS", "arguments": [], "returned": ["Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank", "Save", "Serve", "Stop", "OldFormat", "OldSave", "LateFormat", "Substitute", "Return", "Decide", "Succeed", "Lose", "Done"]},
+ {"function": "DEVICE_PARTS", "arguments": [], "returned": "INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\nINVARIANT LabelRootNeverRefused\nPROPERTY CommitAfterBothRoots\n"}
 ]}
