@@ -15,7 +15,7 @@ use crate::loopback::{
     reply, serve, service,
 };
 use crate::sign::{Scope, canonical_request, signature, string_to_sign};
-use crate::wire::Https;
+use crate::wire::{Https, Step};
 
 fn fresh_metadata() -> Server {
     metadata(Arc::new(Mutex::new(Credentials::Serve {
@@ -56,8 +56,8 @@ fn every_scripted_fault_through_the_client_writes_at_most_one_request() {
             }
             (Expect::Lost(stage, kind), Err(got)) => {
                 assert_eq!(
-                    (got.action, got.stage, got.kind),
-                    ("GetItem", *stage, *kind),
+                    (got.action, got.stage, got.step, got.kind),
+                    ("GetItem", *stage, fault.step, *kind),
                     "{}",
                     fault.name
                 );
@@ -385,6 +385,7 @@ fn a_fault_displays_its_action_stage_and_kind() {
     let fault = super::Fault {
         action: "GetItem",
         stage: Stage::Exchange,
+        step: None,
         kind: ErrorKind::TimedOut,
         elapsed: Duration::from_millis(5),
     };
@@ -392,6 +393,39 @@ fn a_fault_displays_its_action_stage_and_kind() {
     assert_eq!(
         boxed.to_string(),
         "GetItem failed at Exchange after 5ms: timed out"
+    );
+}
+
+#[test]
+fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
+    let fault = |stage, step| super::Fault {
+        action: "DescribeTable",
+        stage,
+        step,
+        kind: ErrorKind::TimedOut,
+        elapsed: Duration::from_secs(1),
+    };
+    for (step, word) in [
+        (Step::Lookup, "lookup"),
+        (Step::Connect, "connect"),
+        (Step::Handshake, "handshake"),
+        (Step::UnknownIssuer, "unknown-issuer"),
+        (Step::Expired, "expired"),
+        (Step::NotValidYet, "not-valid-yet"),
+        (Step::NotValidForName, "not-valid-for-name"),
+        (Step::BadCertificate, "bad-certificate"),
+        (Step::Alert(40), "alert-40"),
+    ] {
+        assert_eq!(
+            format!("{:?}", fault(Stage::Connect, Some(step))),
+            format!(
+                "Fault {{ action: \"DescribeTable\", stage: Connect, step: {word}, kind: TimedOut, elapsed: 1s }}"
+            )
+        );
+    }
+    assert_eq!(
+        format!("{:?}", fault(Stage::Exchange, None)),
+        "Fault { action: \"DescribeTable\", stage: Exchange, kind: TimedOut, elapsed: 1s }"
     );
 }
 

@@ -55,6 +55,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
+| `state_admitted` | the soak store's rule for its state directory, `OwnerLock::check_authority_directory` on the directory the owner lock holds: its owner and mode, its ancestors, the volatile roots by path and by identity, and a file system type other than tmpfs and ramfs, so the measure's admission refuses ahead of its device probe a directory the store's draw would refuse behind the volume's zeroing | the start commit's `OwnerLock::check_authority_directory` on the lock's state path, which reads the volatile roots by path alone, then the type `fstatfs` reads through a descriptor of that path, refused where it reads tmpfs or ramfs or the read fails |
+| `scratch_base`, `Roots`, `volatile_at`, `Typed`, `typed_as` | the cases' scratch base, `bind::fixture::disk_base` of the given base: that base, or a directory under the home directory where the base reads tmpfs or ramfs; the bind module's stand-in volatile root on the calling thread; and its answer for every type read of one directory | the temporary directory; a value that does nothing, so the case of a volatile root's link target returns at once in the start tree; and an answer for the start form's own type read |
 | `parsed`, `restated` | the binder's parser over the text of the `ebs` stop's one read, and a format 3 text read with the three volume fields that format 4 adds | the start commit's `Mappings::read` over a memory file that holds the text, under `/proc/self/fd`, and a format 4 text read with those three fields checked and cut |
 | `head_form!` | expands its tokens | expands to nothing |
 | `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
@@ -69,6 +71,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
 | `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
 | `warm_reads_peak` | the most slot and suffix reads a warm open held outstanding at once, as the volume's recovery report counts them; the open record of a warm open prints it | `None`: the recovery report of the start commit counts no reads outstanding, and the open record of a warm open leaves the member out, which the record's reader takes |
+| `retire_code`, `gated_returned` | the gated owner's reason code of an open that ended `Exit::Retire` behind a sequence's refused check, and whether a reason code is one that the gated owner records for a start behind a later owner, with `WAITS` and `ended_code`, the two other items those codes are built from | `false` for every code, and no other of the four items: the start form runs the fixture owner alone, whose code rule 5 compares in `cell/rules.rs` |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -79,13 +82,14 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in nine files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express in ten files: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
-nonzero `write_join`, and the joined part of the case in `cell/measure_tests.rs`.
+nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in two
+cases of rule 5 (`cell/rules_tests.rs`).
 The first item of the binding cases is the five block-device methods of the case
 kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
 start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
@@ -113,10 +117,15 @@ of several slot reads outstanding at once, a depth that the volume of the start 
 in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test function whose body stands inside the
 macro, since the start form refuses such a join at the plan; the start form declares each such case with an empty
 body. The start form runs the measure case's load at a `write_join` of 0, with its check of one member a command,
-which stand outside the macro.
+which stand outside the macro. The two cases of rule 5 are
+`rules_tests::rule_5_passes_the_codes_each_owner_records_behind_a_later_owner_and_fails_every_other_refusal`
+and `rules_tests::a_passed_return_s_order_is_shown_by_a_ledger_line_of_a_later_generation_alone`. The first
+states the start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the
+start form's order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, five in
+`cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, two in
+`cell/rules_tests.rs`, five in
 `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
 `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss

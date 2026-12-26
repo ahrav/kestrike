@@ -101,10 +101,10 @@ impl Hints {
 }
 
 /// One hint: its address and whether it asked for a store.
-type Hinted = (usize, bool);
+pub(super) type Hinted = (usize, bool);
 
 /// The hints `run` issues on this thread, in call order.
-fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
+pub(super) fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
     HINT_LOG.with(|log| log.replace(Some(Vec::new())));
     let out = run();
     (out, HINT_LOG.with(|log| log.take()).unwrap_or_default())

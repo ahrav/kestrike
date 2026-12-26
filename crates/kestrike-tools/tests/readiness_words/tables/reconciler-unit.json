@@ -1,0 +1,106 @@
+{
+ "rows": [
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nRestart=always\n", "\nRestartSec=75\n", "\nRestartPreventExitStatus=2 3 4\n"]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "crates/kestrike-reconciler/src/cli.rs",
+   "region": [],
+   "in": [
+    "pub const EXIT_OK: u8 = 0;",
+    "pub const EXIT_OPEN: u8 = 1;",
+    "pub const EXIT_CONFIG: u8 = 2;",
+    "pub const EXIT_WITHDRAWN: u8 = 3;",
+    "pub const EXIT_STATE: u8 = 4;"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The unit restarts it after 75 s on every exit but 2, 3 and 4"]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Precondition"}],
+   "in": ["restarting after an exit 1 or any other exit outside 2 to 4 (`Restart=always`, `RestartSec=75`)"]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": [
+    "(the unit restarts by itself after 75 s)",
+    "The unit restarts by itself after 75 s; when it is stopped, start it once.",
+    "so that it does not restart every 75 s"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"row": "Verification"}],
+   "in": ["(the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`)"]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`, `RestartSec=75`, `RestartPreventExitStatus=2 3 4`)"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"section": "## Store restore"}],
+   "in": [
+    "The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3 (`RestartPreventExitStatus=2 3 4`)",
+    "(`Restart=always` leaves the unit `activating` between two runs)"
+   ]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nKillSignal=SIGTERM\n", "\nTimeoutStopSec=300\n"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "R1", "field": "Timeout"}],
+   "in": ["`TimeoutStopSec` of the unit (300 s)"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "A restart follows the run's end by 75 s (`RestartSec=75`), above the 60 s window of `status-absent`",
+    "A stop waits for the tick in progress, up to `TimeoutStopSec`"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_starts_the_run_command_as_the_user_and_over_the_files_the_guide_names",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": [
+    "\nUser=kestrike-reconciler\n",
+    "\nGroup=kestrike-reconciler\n",
+    "\nExecStart=/usr/local/bin/kestrike-reconciler run --config /etc/kestrike-reconciler/config.json\n"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_starts_the_run_command_as_the_user_and_over_the_files_the_guide_names",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "`crates/kestrike-reconciler/kestrike-reconciler.service` runs `run` as the user `kestrike-reconciler` with the configuration at `/etc/kestrike-reconciler/config.json`, whose `state` names `/var/lib/kestrike-reconciler`"
+   ]
+  }
+ ]
+}

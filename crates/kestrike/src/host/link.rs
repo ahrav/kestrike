@@ -57,11 +57,8 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// The link layout version. Version 3 carries each status's [`Incarnation`] and a schema-4 report entry of
-/// `ENTRY_LEN` bytes, so a change to the report schema or the entry width changes this version. A reader of another
-/// version refuses every message of this one with [`LinkError::Version`] before it reads a field.
-pub const VERSION: u16 = 3;
-const _: () = assert!(crate::failover::report::SCHEMA == 4 && ENTRY_LEN == 509 && VERSION == 3);
+pub const VERSION: u16 = 6;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 6);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -71,10 +68,11 @@ const TARGET: u8 = 1 << 1;
 const REPORT_AGE: u8 = 1 << 2;
 const READ_AGE: u8 = 1 << 3;
 const ENTRY: u8 = 1 << 4;
-const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
+const SAMPLED: u8 = 1 << 5;
+const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -218,15 +216,25 @@ pub struct Status {
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
     pub read_age_us: Option<u64>,
-    /// `io` counts the completed device commands of the tenure's attach.
+    /// `io` counts the payload and metadata commands that the volume's report counts as ended in the tenure's
+    /// attach, done or failed: its reads and writes and its metadata commands. No reservation command (the serving
+    /// machine's Report, the reclaim's preempt, the gate's Register and Acquire) moves it, at its end or at any
+    /// other time: a tenure on a volume with reservation support submits a Report each period whatever it serves,
+    /// so a Report counted at its end would read as progress for an owner that serves nothing.
     pub io: u64,
     /// `completions` counts the requests the owner answered in the tenure, each once at its answer, which a
     /// heartbeat header carries as its completions.
     pub completions: u64,
-    /// `pending` counts the device commands the owner's table holds pending or abandoned and the owner's live
-    /// requests, which a heartbeat header carries as its pending count.
+    /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
+    /// the owner's live GETs and PUTs, which a heartbeat header carries as its pending count. A reservation
+    /// command counts in it in one state alone: a Report that the serving machine timed out at its deadline and
+    /// that the table still holds, from the deadline pass that timed it out until its late terminal or until the
+    /// stopped drain delivers it. So an owner with no payload or metadata command, no live request and no such
+    /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
+    /// carries work pending beside counts that stand still.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
+    pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
     pub ended: Option<Ended>,
 }
@@ -254,6 +262,7 @@ impl Status {
             completions: 0,
             pending: 0,
             entry: None,
+            sampled_us: None,
             ended: None,
         }
     }
@@ -418,6 +427,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         (status.report_age_us.is_some(), REPORT_AGE),
         (status.read_age_us.is_some(), READ_AGE),
         (entry.is_some(), ENTRY),
+        (status.sampled_us.is_some(), SAMPLED),
     ];
     let presence = (present.iter()).fold(0, |bits, &(set, bit)| bits | if set { bit } else { 0 });
     out.put(&[phase_code(status.phase), presence, ended_code(status.ended)]);
@@ -435,6 +445,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         status.io,
         status.completions,
         status.pending,
+        status.sampled_us.unwrap_or(0),
     ] {
         out.put(&value.to_be_bytes());
     }
@@ -579,6 +590,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let report_age_us = body.optional(presence & REPORT_AGE != 0)?;
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
+    let sampled_us = body.optional(presence & SAMPLED != 0)?;
     let entry: [u8; ENTRY_LEN] = body.take();
     let entry = match presence & ENTRY != 0 {
         true => Some(VolumeEntry::decode(&entry).map_err(LinkError::Entry)?),
@@ -599,6 +611,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         completions,
         pending,
         entry,
+        sampled_us,
         ended,
     })
 }

@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use super::admit::CATALOG;
 use super::arguments::{KEYED, taken_as_values};
 use super::fault::Fault;
+use super::pointer::shown;
 use super::records::records_of;
-use super::row_receipt::absolute;
 use crate::classes::is_word;
 use crate::json::{Object, Text, Value};
 
@@ -57,7 +57,7 @@ fn word(word: &str) -> bool {
 }
 
 /// What a judge selects: one record of the obligation catalog, or exact tests of one cargo
-/// target, which the `workspace` lane alone reads.
+/// target, which the `workspace` and the `loom` lanes alone read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Selection<'a> {
     Record(&'a str),
@@ -163,15 +163,19 @@ impl<'a> Judge<'a> {
     /// the judge as the caller's reader knows it: `its judge names` for a row's, `the
     /// command's words name` for the command's. The rule stands beside the reader, which
     /// takes a module behind any job, so that the command and the pointer rule each refuse a
-    /// misfit by the module and the job.
+    /// misfit by the module and the job. The command asks it of its own words ahead of their
+    /// form, so a job or a module may hold any text there: the refusal names each in the one
+    /// form of [`shown`], quoted on one line and cut behind [`super::pointer::SHOWN`]
+    /// characters with the count of the bytes left out.
     pub(super) fn unfit(&self, names: &str) -> Option<String> {
-        let job = self.job;
-        match (KEYED.contains(&job), self.module) {
+        let job = shown(self.job);
+        match (KEYED.contains(&self.job), self.module) {
             (true, None | Some("")) => Some(format!(
                 "the job {job} takes --module with a value, the module that keys its records, and {names} none"
             )),
             (false, Some(module)) => Some(format!(
-                "the job {job} takes no --module, which keys the records of another job, and {names} the module {module:?}"
+                "the job {job} takes no --module, which keys the records of another job, and {names} the module {}",
+                shown(module)
             )),
             _ => None,
         }
@@ -187,15 +191,27 @@ fn worded(word: &str, marks: &str) -> bool {
     !word.is_empty() && word.chars().all(named)
 }
 
+/// `rooted` holds where `value`, a value of a judge or the id of a record a row assumes, names
+/// an absolute path: the value, or a part of it directly behind a `:`, opens with `/`,
+/// whatever follows the `/`. It reads the value whole, as one path or as paths that a `:`
+/// parts, so `/` alone, `/:x` and `a:/` name one beside `/a`, and `crates/a` and `a/b:c` name
+/// none. The reading of a detail line and of prose, which cuts a text at the marks that
+/// stand around a path there and passes a `/` that stands alone, is
+/// [`super::row_receipt::absolute`]. Each caller holds a value to a word of
+/// `[A-Za-z0-9_./:-]` first, of which `:` alone is a mark of that reader, so a value that
+/// this reading passes holds no absolute path as a word of a detail either.
+pub(super) fn rooted(value: &str) -> bool {
+    value.split(':').any(|part| part.starts_with('/'))
+}
+
 /// `valued` holds where `id` is a record's id in the form a judge names one by, a word of
-/// `[A-Za-z0-9_./:-]+`, that holds no absolute path as [`absolute`] reads one of a detail:
-/// neither the id nor a part of it behind a `:`, at which that reader cuts a word, opens with
-/// `/` and goes on. Such an id is one entry of a detail line, which parts its entries at
+/// `[A-Za-z0-9_./:-]+`, that names no absolute path by [`rooted`]: neither the id nor a part
+/// of it directly behind a `:` opens with `/`. Such an id is one entry of a detail line, which parts its entries at
 /// `; ` and holds no control character, and a detail that ends in it holds no absolute path,
 /// which no key holds. The pointer rule and the command `row` both hold an
 /// assumed record's id to it, and both word its form by [`VALUED`].
 pub(super) fn valued(id: &str) -> bool {
-    worded(id, VALUE_MARKS) && !absolute(id)
+    worded(id, VALUE_MARKS) && !rooted(id)
 }
 
 /// The form of [`valued`], as a refusal names what an id is none of.

@@ -8,8 +8,8 @@
 //! - FINAL-STATUS-KEPT: a turn that ends the tenure builds a status whatever the period, and a status the held cell
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
-//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties. A turn
+//!   that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under, or where its work
@@ -43,6 +43,17 @@ pub struct Linked<'l> {
     /// The exit label of the volume's last end, as the starter gave it to this run, and `None` for a first
     /// start. Every status these duties publish carries it.
     pub ended: Option<Ended>,
+}
+
+/// A status's `io` includes done and failed payload and metadata commands, plus the aggregate `following_ended` count.
+pub(super) fn ended_commands(volume: &crate::storage::VolumeReport) -> u64 {
+    volume.reads_done
+        + volume.reads_failed
+        + volume.writes_done
+        + volume.writes_failed
+        + volume.metadata_done
+        + volume.metadata_failed
+        + volume.following_ended
 }
 
 /// A part of [`Observed`] a planted control publishes as zero or clear while the duties hold none.
@@ -231,7 +242,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// the tenure, whatever the period. `last` says the duties return an exit on this turn; the turn also ends the
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
-    /// state and the owner's loss and poison flags, so a turn between statuses returns from it. A turn that builds a
+    /// state and the owner's loss, poison and closed-transport flags and its volume's metadata outcome, so a turn
+    /// between statuses returns from it. A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].
@@ -258,16 +270,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
-        let reads = owner.volume_report();
-        let commands = owner.report().retained.commands;
+        let volume = owner.volume_report();
+        let retained = owner.report().retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
             report_age_us: authority.report_age_us,
             read_age_us: authority.freshness_age_us,
-            io: reads.reads_done + reads.reads_failed + reads.writes_done + reads.writes_failed,
+            io: ended_commands(&volume),
             completions: owner.answered(),
-            pending: u64::from(commands) + u64::from(owner.census().live()),
+            // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
+            // that Report beside the payload and metadata commands.
+            pending: u64::from(retained.commands - retained.reservations)
+                + u64::from(owner.census().live()),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

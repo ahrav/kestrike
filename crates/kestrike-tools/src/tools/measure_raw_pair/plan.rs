@@ -19,8 +19,8 @@ pub const NAMES: [&str; 8] = [
 
 /// The plan of `workload`, the workload's own figures: each class's object bytes and metadata bytes, the
 /// population, the span in GiB, the depth of the rate parts, the seconds of the tape's open section the open
-/// part holds, the seconds in which a rate part starts its rows, and whether the workload asks for a flush
-/// behind a write, which the raw volume case refuses.
+/// part holds, the seconds in which the turns begin that start a rate part's rows, and whether the workload
+/// asks for a flush behind a write, which the raw volume case refuses.
 pub fn text(workload: &Workload) -> String {
     let joined = |values: &[u64]| {
         let words: Vec<String> = values.iter().map(u64::to_string).collect();

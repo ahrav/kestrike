@@ -240,8 +240,12 @@ fn gated(launch: impl FnOnce(&Starts) -> Launched + Send + 'static) -> (Launched
 #[test]
 fn a_gate_opens_at_its_message_and_refuses_a_start_whose_case_dropped_it() {
     let (release, gate) = mpsc::channel::<()>();
-    let shut = released_within(&gate, Duration::from_millis(50)).expect_err("the gate is shut");
-    assert_eq!(shut.kind(), io::ErrorKind::TimedOut);
+    let (shut, gate) =
+        crate::gameday::test_support::within_deadline("the reading of a shut gate", move || {
+            let shut = released_within(&gate, Duration::from_millis(50));
+            (shut.map_err(|error| error.kind()), gate)
+        });
+    assert_eq!(shut, Err(io::ErrorKind::TimedOut), "the gate is shut");
     release.send(()).expect("the gate stands");
     assert!(released(&gate).is_ok());
     drop(release);
@@ -400,6 +404,83 @@ fn a_standard_output_above_its_bound_is_refused() {
     let own = own(shell(script, &[], Stdio::piped()));
     let reason = ended(own, later(), &Interrupt::new(), &PATIENT).expect_err("the output is long");
     assert_eq!(reason, "own wrote more than 65536 bytes to standard output");
+}
+
+fn answering(scratch: &Scratch, body: &str) -> String {
+    let program = scratch.0.join("program");
+    crate::stand_in::executable(&program, &format!("#!/bin/sh\n{body}\n"));
+    program.to_str().expect("UTF-8").to_owned()
+}
+
+#[test]
+fn an_asked_program_s_standard_output_comes_back_behind_its_exit_0_alone() {
+    let scratch = Scratch::new("measure-raw-children-asked");
+    let quiet = Interrupt::new();
+    let home = scratch.0.join("home");
+    fs::create_dir(&home).expect("the working directory is made");
+    let held = File::open(&home).expect("the working directory opens");
+    let name = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&held));
+    let ask = |program: &str| asked(program, "--word", &name, "own", (later(), &quiet), &PATIENT);
+    let said = answering(
+        &scratch,
+        "echo \"$# $1\"; readlink /proc/self/fd/0; readlink /proc/self/cwd",
+    );
+    let resolved = fs::canonicalize(&home).expect("the working directory resolves");
+    assert_eq!(
+        ask(&said).map(String::from_utf8),
+        Ok(Ok(format!("1 --word\n/dev/null\n{}\n", resolved.display()))),
+        "the program runs in the directory the held descriptor names"
+    );
+    let failed = answering(&scratch, "echo line; exit 3");
+    assert_eq!(
+        ask(&failed),
+        Err("own ended with exit status: 3".to_owned())
+    );
+    let killed = answering(&scratch, "kill -KILL $$");
+    let reason = ask(&killed).expect_err("a signal's end");
+    assert!(reason.starts_with("own ended with signal: 9"), "{reason}");
+    let absent = scratch.0.join("absent");
+    let reason = ask(absent.to_str().expect("UTF-8")).expect_err("no program");
+    assert!(reason.starts_with("own does not start: "), "{reason}");
+    let nowhere = scratch.0.join("nowhere");
+    let nowhere = nowhere.to_str().expect("UTF-8");
+    let reason = asked(&said, "--word", nowhere, "own", (later(), &quiet), &PATIENT);
+    let reason = reason.expect_err("no working directory");
+    assert!(reason.starts_with("own does not start: "), "{reason}");
+}
+
+#[test]
+fn an_asked_program_that_runs_at_its_bound_or_at_a_signal_is_stopped_and_refused() {
+    let scratch = Scratch::new("measure-raw-children-asked-late");
+    let stalled = answering(&scratch, "echo line; exec sleep 600");
+    let quiet = Interrupt::new();
+    let reason = asked(&stalled, "--word", ".", "own", (soon(), &quiet), &PATIENT);
+    assert_eq!(
+        reason,
+        Err("own passed the bound the command holds it to; it ended behind SIGTERM".to_owned())
+    );
+    let heard = Interrupt::new();
+    heard.record(libc::SIGTERM);
+    let reason = asked(&stalled, "--word", ".", "own", (later(), &heard), &PATIENT);
+    assert_eq!(
+        reason,
+        Err("signal 15 arrived while own ran; it ended behind SIGTERM".to_owned())
+    );
+    let deaf = answering(&scratch, "trap '' TERM; echo line; exec sleep 600");
+    let brief = Patience {
+        term: Duration::from_millis(500),
+        ..PATIENT
+    };
+    let trapped = Instant::now() + Duration::from_secs(5);
+    let reason = asked(&deaf, "--word", ".", "own", (trapped, &quiet), &brief);
+    assert_eq!(
+        reason,
+        Err(
+            "own passed the bound the command holds it to; it ended behind the command's \
+             SIGKILL"
+                .to_owned()
+        )
+    );
 }
 
 #[test]
@@ -802,12 +883,20 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
 ///
 /// If SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `held_true` returns an error before spawning.
 fn held_true(made: &Made, gate: &mpsc::Receiver<()>) -> io::Result<Child> {
-    held_true_at(made, || released(gate))
+    held_true_at(made, exiting, || released(gate))
 }
 
-fn held_true_at(made: &Made, gate: impl FnOnce() -> io::Result<()>) -> io::Result<Child> {
+fn exiting() -> io::Result<Child> {
+    Command::new("true").stdin(Stdio::null()).spawn()
+}
+
+fn held_true_at(
+    made: &Made,
+    spawn: impl FnOnce() -> io::Result<Child>,
+    gate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Child> {
     process::refuse_ignored_sigchld().map_err(io::Error::other)?;
-    let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
+    let mut child = spawn()?;
     made.pin(&mut child)?;
     if let Err(error) = gate() {
         let _ = made.reap();
@@ -942,7 +1031,12 @@ fn a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it
         let made = Made::default();
         let (release, gate) = mpsc::channel::<()>();
         release.send(()).expect("the gate stands");
-        let started = held_true(&made, &gate);
+        let spawned = std::cell::Cell::new(false);
+        let spawn = || {
+            spawned.set(true);
+            exiting()
+        };
+        let started = held_true_at(&made, spawn, || released(&gate));
         assert_eq!(
             started
                 .map(|child| child.id())
@@ -950,6 +1044,7 @@ fn a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it
             Err(sentence.to_owned()),
             "the fixture refuses ahead of its spawn"
         );
+        assert!(!spawned.get(), "{sentence}: the fixture ran its spawn");
         assert_eq!(
             made.held().expect("the kernel answers"),
             None,
@@ -1227,7 +1322,7 @@ fn a_gate_error_leaves_a_child_that_took_the_id_of_the_start_s_reaped_child() {
         decoy = Some(decoy_at(id, "sleep", &["600"]));
         Err(io::Error::from(io::ErrorKind::ConnectionAborted))
     };
-    let refused = held_true_at(&made, gate).expect_err("the gate errs");
+    let refused = held_true_at(&made, exiting, gate).expect_err("the gate errs");
     assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
     let decoy = decoy.expect("the gate ran");
     assert_eq!(

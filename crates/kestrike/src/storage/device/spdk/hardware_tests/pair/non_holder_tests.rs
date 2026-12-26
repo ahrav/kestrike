@@ -938,3 +938,77 @@ fn a_kill_run_registers_only_under_an_iommu() {
     }
     assert!(dma(Run::Register).allow_no_iommu);
 }
+
+type Attaching = fn(&Rig, &mut super::station::Console<'_>);
+
+fn kept(
+    bdf: &'static str,
+    run: Attaching,
+) -> Result<(String, bool), std::sync::mpsc::RecvTimeoutError> {
+    let (holding, held) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rig = rig(bdf, left_enabled);
+        SCRIPT.with_borrow_mut(|script| {
+            script.namespace_data = None;
+            script.registers.extend([masks(); 4096]);
+        });
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let detached = calls().contains(&Call::Detach);
+            holding.send((why.to_owned(), detached)).unwrap();
+        })));
+        scripted(|_| {}, |console| run(&rig, console));
+    });
+    held.recv_timeout(Duration::from_secs(30))
+}
+
+fn brief(rig: &Rig) -> Station<'_, '_, '_> {
+    let config = super::super::super::disk::SpdkConfig {
+        timeout_admin_us: 1,
+        ..CONFIG
+    };
+    Station {
+        config,
+        ..rig.station()
+    }
+}
+
+#[test]
+fn a_withheld_run_and_a_registration_whose_attach_keeps_its_controller_park_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::non_holder_tests::a_withheld_run_and_a_registration_whose_attach_keeps_its_controller_park_with_its_custody",
+        || {
+            let notice = format!(
+                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
+                SpdkAttachError::Capture
+            );
+            let rows: [(&'static str, Attaching); 2] = [
+                ("0000:d1:1f.1", |rig, console| {
+                    let mut park = || panic!("a stop run does not wait");
+                    let run = (Form::Pending, End::Stop);
+                    let (found, claim) = (rig.found(), rig.claim());
+                    drop(withheld::<Scripted>(
+                        brief(rig),
+                        &found,
+                        claim,
+                        run,
+                        PATIENCE,
+                        console,
+                        &mut park,
+                    ));
+                }),
+                ("0000:d1:1f.2", |rig, console| {
+                    drop(register::<Scripted>(
+                        brief(rig),
+                        &rig.found(),
+                        &Placement,
+                        console,
+                    ));
+                }),
+            ];
+            for (bdf, run) in rows {
+                assert_eq!(kept(bdf, run), Ok((notice.clone(), false)), "{bdf}");
+                assert!(attached().contains(bdf), "{bdf}");
+            }
+        },
+    );
+}

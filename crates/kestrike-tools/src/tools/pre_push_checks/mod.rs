@@ -15,6 +15,7 @@
 //! the tip that the run adds and removes. The tool prints every failure as `pre-push: failed: <failure>`
 //! at the end.
 //! Where the plan names a base for a tip's admission, `--base` and that commit follow the admission's words.
+//! Pre-push timing lines use `pre-push: <tip>: <command>: <n> s`.
 //!
 //! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The line's
 //! remote commit is a bound in every clone where it is the comparison base. In a clone where
@@ -117,7 +118,9 @@
 mod cancel;
 mod clock;
 mod lock;
+mod piped;
 mod place;
+mod selected;
 mod worktree;
 
 #[cfg(all(test, target_os = "linux"))]

@@ -15,14 +15,14 @@ network system call, and exited 0.
 
 The archive is a dev build with `CARGO_PROFILE_DEV_OPT_LEVEL=3`, build digest
 `fdc5e739b313c80a784624d7af3d81eebb4fc9327d4bcee4f5e154dbe7cb52f6`, made with
-`CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output /data/tsw/campaigns/archive-2078`.
-The gate ran as the worker's user `tsw` inside a delegated cgroup scope, as
+`CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output <campaigns>/archive-2078`,
+where `<campaigns>` stands for the worker's campaign directory.
+The gate ran as the worker's user inside a delegated cgroup scope, as
 `crates/campaign-supervisor/README.md`, "Host requirements", describes:
 `systemd-run --user --scope -p Delegate=yes --unit=gate-2078 -- bash gate.sh`. The script,
-verbatim but for two places: in its first comment line the bracket holds the name of the work
-whose tracker number the script gave, and in the `HOME=` word of its `env -i` command the
-bracket holds a description of the value the script gave, the home directory of the user that
-the line above it names:
+verbatim but for its brackets: in its first comment line the bracket holds the name of the work
+whose tracker number the script gave, and every other bracket holds a description of the user or
+the directory the script gave:
 
 ```sh
 #!/bin/bash
@@ -34,18 +34,18 @@ mkdir "$D/controller" && echo $$ > "$D/controller/cgroup.procs"
 echo '+cpu +memory +pids' > "$D/cgroup.subtree_control"
 mkdir "$D/campaign"
 OUT=$HOME/research/2078/gate
-CHECKOUT=/data/tsw/checkout
+CHECKOUT=[the checkout's top]
 sudo unshare --net -- sh -c '
   echo $$ > "'"$D"'/controller/cgroup.procs" || exit 90
-  exec setpriv --reuid=tsw --regid=tsw --init-groups -- env -i \
+  exec setpriv --reuid=[the worker's user] --regid=[the worker's user] --init-groups -- env -i \
     HOME=[the home directory of the user that the line above names] PATH="'"$CHECKOUT"'/target/release:/usr/bin:/bin" \
     CAMPAIGN_CGROUP_ROOT="'"$D"'/campaign" \
     sh -c "umask 077; cd '"$CHECKOUT"';
       python3 '"$OUT"'/interfaces.py;
       readlink /proc/self/ns/net;
       strace -f --seccomp-bpf -qq -e trace=%network -o '"$OUT"'/strace.log \
-        campaign sweep --root /data/tsw/campaigns/gate-2078-root \
-          --archive /data/tsw/campaigns/archive-2078 --campaign gate-2078 \
+        campaign sweep --root [the worker's campaign directory]/gate-2078-root \
+          --archive [the worker's campaign directory]/archive-2078 --campaign gate-2078 \
           --profiles upload --workers 28 --for 60;
       echo sweep-exit=\$?"
 ' > "$OUT/sweep.out" 2> "$OUT/sweep.err"
@@ -87,7 +87,7 @@ What the run printed:
   (`crates/campaign-supervisor/README.md`, "Explore seeds with a sweep").
 - A run is one `campaign sweep` of a new root under its own campaign name, then
   `sweep-status`, `confirm` and `findings` (chaos-contract, "Words"). The root, its archive and
-  its state live under `/data/tsw/campaigns`, mode 0700, on xfs, as "Host
+  its state live under the worker's campaign directory, mode 0700, on xfs, as "Host
   requirements" asks.
 - The two profiles of the first ledger: `upload`, a single-owner upload and read-back
   with nine controls, among them `corrupted`; and `cluster-broad`, several owners and
@@ -201,8 +201,9 @@ in-process datagram links of one world.
 ## Reach
 
 The campaign runs as this session does. `python3 -I chaos/harness/reach.py identity`
-printed `unix user tsw; aws role bsw-ct1-worker-host; github login ahrav`, the
-identity each receipt under `chaos/receipts/fences/` records. The AWS role comes from
+printed `unix user <user>; aws role <role>; github login <login>`, with the three names in the
+place of the words in angle brackets. It is the identity each receipt of the survey's probes
+recorded. The AWS role comes from
 the profile `worker` of `~/.aws/config`, region `us-west-2`, whose credentials are the
 instance role's.
 
@@ -243,10 +244,10 @@ resource (request `2078-fence-targets`) and ruled that the account-level probes
 stand and that no fleet name enters the repository (decision L037, stated in
 the enroll-simulated-image-cache change, "Asking the lead for help"). Only the owner
 can name the fleets; the read or dry run on them then runs on this worker as the
-campaign's identity, `tsw` with the role `bsw-ct1-worker-host`, and the owner records
+campaign's identity, the worker's user with the worker's instance role, and the owner records
 that identity with the result. As L037 asked, one
-read adds to the compute fence's evidence: on 2026-11-23, as `tsw` with the role
-`bsw-ct1-worker-host`, `aws ec2 describe-instances --region us-east-1 --max-items 1`
+read adds to the compute fence's evidence: on 2026-11-23, under that
+identity, `aws ec2 describe-instances --region us-east-1 --max-items 1`
 exited 254 with `UnauthorizedOperation`: the role is not authorized to perform
 `ec2:DescribeInstances` because no identity-based policy allows it, so it cannot list
 the instances of the region the live fleets run in. The read is evidence in this
@@ -258,7 +259,7 @@ survey, not a fifth fence.
 | --- | --- | --- |
 | `main` has no protection applied to admins | `gh api repos/ahrav/kestrike/branches/main/protection` answers that branch protection needs GitHub Pro or a public repository; the login holds `admin` on the repository. A rule file on this host refuses a push to `main`, and it is an instruction to the agent's harness, no boundary of the credential | protect `main` with the rule applied to admins, then a probe of a push as the campaign is refused |
 | the token is scoped to every repository of its login | the scope `repo` covers every repository the login reaches and lets the login, an admin here, register a write deploy key; the scope `admin:public_key` can register an account SSH key; no OAuth scope limits a push over either key | a fine-grained token scoped to this repository without the Administration and Workflows repository permissions and without the account permission for Git SSH keys, for the campaign; it reports no OAuth scope list, so `reach.py token-scope` exits 2 on it and the workflow fence then needs a new probe and row, agreed at the same freeze |
-| no second Unix user owns the frozen paths and the receipts, and `tsw` can run commands as root through `sudo`, as the entry gate's `sudo unshare` did | `tsw` owns the checkout and can write `chaos/harness/`, `chaos/judges/`, `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/runs/` and `chaos/receipts/` and their parent directories, directly or as root; the scope of the sudo grant was not read | a runner-owned tree, with every ancestor directory outside `tsw`'s write control, that holds every frozen path, `chaos/runs/` and `chaos/receipts/`, owned by a second Unix user that runs the harness, and no sudo right for `tsw`; then a read-only check of `tsw`'s effective write permission on each of those paths and their parents, directly and through `sudo -n`, shows none |
+| no second Unix user owns the frozen paths and the receipts, and the worker's user can run commands as root through `sudo`, as the entry gate's `sudo unshare` did | the worker's user owns the checkout and can write `chaos/harness/`, `chaos/judges/`, `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/runs/` and `chaos/receipts/` and their parent directories, directly or as root; the scope of the sudo grant was not read | a runner-owned tree, with every ancestor directory outside that user's write control, that holds every frozen path, `chaos/runs/` and `chaos/receipts/`, owned by a second Unix user that runs the harness, and no sudo right for the worker's user; then a read-only check of that user's effective write permission on each of those paths and their parents, directly and through `sudo -n`, shows none |
 | the simulation hosts' buckets are unnamed | `docs/agents/sim-hosts.md` names each bucket only as `SIM_BUCKET`: the first example assignment's and the recovery assignment's | each bucket's name, so a probe at each bucket can show the campaign's role is refused there |
 
 ## Leads taken to the owner

@@ -642,6 +642,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -892,6 +893,7 @@ fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_stream
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -3832,6 +3834,143 @@ fn a_check_behind_a_later_start_whose_open_was_refused_judges_no_start_and_voids
     );
 }
 
+/// The accepted open alone counts toward the session of the check's reply, also where a refused open names the same generation and session. The check therefore voids the report of start 2 and cites start 3 as the later start.
+#[test]
+fn a_later_refused_open_that_states_the_judged_start_s_generation_and_session_is_no_second_open_of_that_session()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let stated = |ordinal: u64| {
+        let open = state::read(dir, &record_name("open", ordinal)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        let word = open["open"].as_str().map(str::to_owned);
+        (word, open["generation"].as_u64(), open["session"].as_u64())
+    };
+    let ((exit, out), opens, before, after) = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let planted = later(exercise, (3, session), false);
+            let name = record_name("open", 3);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            let waits = super::super::cell::binding::WAITS;
+            (open["open"], open["reason_code"]) = ("refused".into(), waits.into());
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            *stood.borrow_mut() = Some((planted, [stated(2), stated(3)], reports()));
+        });
+        let (planted, opens, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, opens, before, after)
+    });
+    let [(accepted, generation, session), refused] = opens;
+    assert!(
+        generation.is_some() && session.is_some() && accepted.as_deref() != Some("refused"),
+        "premise: the open of start 2 is accepted under a generation and a session"
+    );
+    assert_eq!(
+        refused,
+        (Some("refused".to_owned()), generation, session),
+        "premise: the refused open of start 3 states the generation and the session of start 2"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "start 3 is another start than the one the standing check read: no RESULT"
+    );
+    assert_eq!(before[0], None, "premise: the handed report of start 2");
+    let report = after[0].as_deref().expect("the report of start 2");
+    let void: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the accepted open of start 2 is the one open of the reply's session: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "no report is written under the later start"
+    );
+}
+
+/// `read_start` counts both cold and warm opens when identifying the start for the reply's session.
+#[test]
+fn a_cold_open_under_the_reply_s_session_is_the_one_open_of_that_session_behind_a_later_start() {
+    use super::super::cell::rules::{OPENED_COLD, OPENED_WARM};
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let second = record_name("open", 2);
+    let ((exit, out), words, before, after) = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        let kept = state::read(dir, &second)
+            .unwrap()
+            .expect("the open of start 2");
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let planted = later(exercise, (3, session + 2), false);
+            let mut open: Value = serde_json::from_str(kept.trim_end()).unwrap();
+            let written = (open["open"].clone(), open["reason_code"].clone());
+            (open["open"], open["reason_code"]) = ("cold".into(), OPENED_COLD.into());
+            if open.get("warm_reads_peak").is_some() {
+                open["warm_reads_peak"] = Value::Null;
+            }
+            state::publish(dir, &second, format!("{open}\n").as_bytes()).unwrap();
+            let read = stated_open(dir, 2);
+            *stood.borrow_mut() = Some((planted, (written, read), reports()));
+        });
+        let (planted, words, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        state::publish(dir, &second, kept.as_bytes()).unwrap();
+        (checked, words, before, after)
+    });
+    let (written, read) = words;
+    assert_eq!(
+        written,
+        (Value::from("warm"), Value::from(OPENED_WARM)),
+        "premise: the owner wrote the open of start 2 as a warm one"
+    );
+    assert_eq!(
+        read,
+        Some(Opened::Cold),
+        "premise: the rewritten open of start 2 reads as a cold open record"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "start 3 is another start than the one the standing check read: no RESULT"
+    );
+    assert_eq!(before[0], None, "premise: the handed report of start 2");
+    let report = after[0].as_deref().expect("the report of start 2");
+    let void: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the cold open of start 2 is the one open of the reply's session: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "no report is written under the later start"
+    );
+}
+
+fn stated_open(dir: &Path, ordinal: u64) -> Option<Opened> {
+    let text = state::read(dir, &record_name("open", ordinal)).unwrap()?;
+    Opening::parse(&text).map(|opening| opening.open)
+}
+
 #[test]
 fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_and_of_no_other() {
     // A walk over every ordinal up to the later start would not end inside the child's 120 seconds.
@@ -5407,7 +5546,7 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
     let name = record_name("open", 2);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-    let superseded = super::super::cell::rules::superseded();
+    let superseded = super::super::cell::binding::WAITS.to_owned();
     (open["open"], open["reason_code"]) = ("refused".into(), superseded.as_str().into());
     (open["generation"], open["session"]) = (Value::Null, Value::Null);
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
@@ -6899,6 +7038,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -7965,6 +8105,13 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
         },
         "journal": {"certified": 0, "persisted": 4, "head": 5},
+        "tries": {
+            "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+            "capture_lane": {
+                "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                "open": 0,
+            },
+        },
         "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
         "reuse": null,
     });
@@ -10521,6 +10668,7 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     for row in ["whole", "a row less", "a row more", "another session"] {
         let cycle = Cycle::new();
@@ -10610,6 +10758,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
+                ..Given::default()
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
             let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
@@ -11062,6 +11211,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11120,6 +11270,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11231,6 +11382,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11290,6 +11442,7 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11397,6 +11550,7 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11502,6 +11656,7 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     // The watcher's error is raised ahead of the stream, in the pause behind the third refill, or never.
     for lost in [Some(0), Some(3), None] {
@@ -11620,6 +11775,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11668,6 +11824,7 @@ fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());

@@ -2275,6 +2275,182 @@ pub(super) fn start_for(get: &Header, total: u64) -> Header {
     }
 }
 
+#[test]
+fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_admitted() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = Fetcher::new(
+        FETCH,
+        RequestTable::new(2, 1, 2),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    client.start(SESSION, &start_for(&get, 100), 1_000);
+    assert_eq!(
+        client.outcome(id),
+        None,
+        "premise: the START bound the manifest"
+    );
+    client.error(
+        SESSION,
+        &Header {
+            kind: Kind::Error,
+            status: Status::Missing as u16,
+            ..get
+        },
+    );
+    let terminal = client.core.terminal(&client.requests, id).unwrap();
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (terminal.outcome, terminal.decided_by, admitted),
+        (Outcome::Missing, Decider::Owner, Some(1)),
+        "the owner's miss ends a request whose START the client admitted and handed no fragment of"
+    );
+}
+
+#[test]
+fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_and_no_other_frame() {
+    #[derive(Clone, Copy)]
+    enum Names {
+        Get,
+        Manifest,
+        Session,
+        Key,
+        Request,
+    }
+    use Names::{Get, Key, Manifest, Request, Session};
+    type Sent = (Kind, u32, Names);
+    type Arm = (&'static str, &'static [Sent], u32);
+    const START: Sent = (Kind::Start, 0, Get);
+    const DATA: Sent = (Kind::Data, 0, Get);
+    const ERROR: Sent = (Kind::Error, 0, Get);
+    let arms: [Arm; 17] = [
+        ("a START sent again", &[START, START], 2),
+        (
+            "a START of another manifest",
+            &[START, (Kind::Start, 0, Manifest)],
+            2,
+        ),
+        ("a DATA ahead of its START", &[DATA], 1),
+        ("a DATA sent again", &[START, DATA, DATA], 3),
+        ("a DATA past the window", &[START, (Kind::Data, 9, Get)], 2),
+        (
+            "a DATA of another manifest",
+            &[START, (Kind::Data, 0, Manifest)],
+            2,
+        ),
+        ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
+        (
+            "a COMPLETE ahead of the last DATA",
+            &[START, (Kind::Complete, 0, Get)],
+            1,
+        ),
+        ("an ERROR", &[ERROR], 0),
+        ("a START behind the GET's end", &[START, ERROR, START], 1),
+        ("a DATA behind the GET's end", &[START, ERROR, DATA], 1),
+        (
+            "a START of another session",
+            &[(Kind::Start, 0, Session)],
+            0,
+        ),
+        ("a DATA of another session", &[(Kind::Data, 0, Session)], 0),
+        ("a START of another key", &[(Kind::Start, 0, Key)], 0),
+        ("a DATA of another key", &[(Kind::Data, 0, Key)], 0),
+        (
+            "a START of another request",
+            &[(Kind::Start, 0, Request)],
+            0,
+        ),
+        ("a DATA of another request", &[(Kind::Data, 0, Request)], 0),
+    ];
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(8, 2).unwrap();
+    for (arm, frames, counted) in arms {
+        let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut client = client(&releases, 1, 8, 8);
+        let id = client
+            .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .expect("an admitted GET");
+        let get = last_sent(&mut client, 0);
+        for &(kind, index, names) in frames {
+            let own = start_for(&get, 10 * 8192);
+            let (session, named) = match names {
+                Get => (SESSION, own),
+                Manifest => (
+                    SESSION,
+                    Header {
+                        allocation: own.allocation + 1,
+                        ..own
+                    },
+                ),
+                Session => (
+                    Admitted {
+                        epoch: SESSION.epoch + 1,
+                        ..SESSION
+                    },
+                    own,
+                ),
+                Key => (
+                    SESSION,
+                    Header {
+                        key: [8; 32],
+                        ..own
+                    },
+                ),
+                Request => (
+                    SESSION,
+                    Header {
+                        request: own.request + 1,
+                        ..own
+                    },
+                ),
+            };
+            let status = Status::Missing as u16;
+            match kind {
+                Kind::Start => client.start(session, &named, 0),
+                Kind::Data => deliver(&mut client, &pool, crc, session, &named, index),
+                Kind::Complete => client.complete(session, &Header { kind, ..named }),
+                Kind::Error => client.error(
+                    session,
+                    &Header {
+                        kind,
+                        status,
+                        ..get
+                    },
+                ),
+                _ => client.parked(session, &Header { kind, ..get }),
+            }
+        }
+        let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+        assert_eq!(admitted, Some(counted), "{arm}");
+    }
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .expect("an admitted GET");
+    let own = start_for(&last_sent(&mut client, 0), 8192);
+    client.start(SESSION, &own, 0);
+    deliver(&mut client, &pool, crc, SESSION, &own, 0);
+    assert_eq!(client.outcome(id), None, "premise: the GET is undecided");
+    let complete = Header {
+        kind: Kind::Complete,
+        index: own.count,
+        ..own
+    };
+    client.complete(SESSION, &complete);
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (client.outcome(id), admitted),
+        (Some(Outcome::Complete), Some(2)),
+        "the COMPLETE that ends its GET"
+    );
+}
+
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
 #[test]
 fn every_error_status_maps_to_its_outcome() {
@@ -2390,6 +2566,12 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
     let get = last_sent(&mut client, 0);
     client.start(SESSION, &start_for(&get, 1001), 5_000);
     assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::TooLarge)));
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        admitted,
+        Some(1),
+        "the START above the caps counts as a frame the client admitted"
+    );
     assert_eq!(
         cancels(&mut client, 5_000),
         [(Kind::Cancel, Status::Cancelled as u16)]
@@ -3963,6 +4145,40 @@ fn due_frames_timers_and_bulk_endings() {
     });
     assert_eq!(cancels, [(Kind::Cancel, first_wire)]);
     assert_eq!(client.deadline(), None);
+}
+
+/// An ERROR `RequestPressure` marks the GET's wire slot, so the session's next GET takes slot 1. `end_session` clears the mark, and the first GET of the session that follows takes slot 0.
+#[test]
+fn a_session_s_end_clears_the_refusal_mark_of_its_refused_get() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 2, 8);
+    let get = |client: &mut Fetcher<'_>, session: Admitted| {
+        let id = client
+            .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .unwrap();
+        (id, RequestId::from_wire(client.wire(id).unwrap()).slot())
+    };
+    let (refused, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 0);
+    let error = Header {
+        status: Status::RequestPressure as u16,
+        ..header(Kind::Error, client.wire(refused).unwrap(), [7; 32])
+    };
+    client.error(SESSION, &error);
+    assert_eq!(
+        client.outcome(refused),
+        Some(Outcome::Pressure(Status::RequestPressure))
+    );
+    assert!(client.close(refused));
+    let (passing, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 1, "premise: the refused GET marked slot 0");
+    client.end_session(SESSION.epoch, Status::SessionMismatch);
+    assert!(client.close(passing));
+    let next = Admitted {
+        epoch: SESSION.epoch + 1,
+        ..SESSION
+    };
+    assert_eq!(get(&mut client, next).1, 0);
 }
 
 /// A frame handed out for a request reaches no successor in its table slot. Request A's GET frame is kept, A is

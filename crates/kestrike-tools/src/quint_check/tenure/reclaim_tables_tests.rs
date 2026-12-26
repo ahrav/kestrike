@@ -74,18 +74,18 @@ fn compare(table: &str, ours: &[Row], recorded: &[Row], other: &str) {
 }
 
 #[test]
-fn both_tables_build_without_a_stop_and_the_recording_holds_54_runs_and_65_mutants() {
-    assert_eq!((RECLAIM_RUNS.len(), RECLAIM_MUTANTS.len()), (54, 65));
-    assert_eq!((RUNS_RECORDED.len(), MUTANTS_RECORDED.len()), (54, 65));
+fn both_tables_build_without_a_stop_and_the_recording_holds_57_runs_and_72_mutants() {
+    assert_eq!((RECLAIM_RUNS.len(), RECLAIM_MUTANTS.len()), (57, 72));
+    assert_eq!((RUNS_RECORDED.len(), MUTANTS_RECORDED.len()), (57, 72));
 }
 
 #[test]
-fn the_54_runs_are_the_recorded_rows_in_order_part_by_part() {
+fn the_57_runs_are_the_recorded_rows_in_order_part_by_part() {
     compare("RECLAIM_RUNS", &runs(), &RUNS_RECORDED, "end");
 }
 
 #[test]
-fn the_65_mutants_are_the_recorded_rows_in_order_part_by_part() {
+fn the_72_mutants_are_the_recorded_rows_in_order_part_by_part() {
     compare(
         "RECLAIM_MUTANTS",
         &mutants(),
@@ -115,7 +115,7 @@ fn no_name_stands_twice_in_one_table_or_in_both_and_no_case_name_repeats_a_check
         assert!(!cases.contains(&case), "{case} names two cases");
         cases.insert(case);
     }
-    assert_eq!(cases.len(), RUNS.len() + 2 * 54 + MUTANTS.len() + 65);
+    assert_eq!(cases.len(), RUNS.len() + 2 * 57 + MUTANTS.len() + 72);
 }
 
 #[test]
@@ -123,10 +123,9 @@ fn each_form_of_row_stands_in_the_tables() {
     let constant = |edit: &(String, String)| edit.0.starts_with("pure val ");
     let runs = runs();
     assert!(runs.iter().any(|row| row.3.is_empty()));
-    assert!(
-        runs.iter()
-            .any(|row| row.3.len() > 1 && row.3.iter().all(constant))
-    );
+    let constants = |row: &Row| row.3.iter().filter(|edit| constant(edit)).count();
+    assert!(runs.iter().any(|row| constants(row) > 1));
+    assert!(runs.iter().any(|row| row.3 == owner_alone()));
     let mutants = mutants();
     assert!(mutants.iter().all(|row| !row.3.is_empty()));
     assert!(mutants.iter().any(|row| row.3.len() == 1));

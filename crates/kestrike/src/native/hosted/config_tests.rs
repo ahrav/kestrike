@@ -1,4 +1,4 @@
-//! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, and a refused row that is let through reaches the engine's own refusal.
+//! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, a refused row that is let through reaches the engine's own refusal, and the closed set's one key function places a key by its number modulo the slot count.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -12,7 +12,8 @@ use super::super::env::EnvError;
 use super::super::env::init_tests::scripted;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
-    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Slot, Valid,
+    Charged, Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, RESERVE_UNJUDGED, Slot,
+    Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
@@ -84,6 +85,7 @@ pub(super) fn config() -> Config {
             shard: crate::storage::store_tests::shard().get(),
             endpoints: vec![0],
         }],
+        key_function: KeyFunction::KeyNumber,
         entries: 4,
         metadata_cap: 64,
         body_cap: 16_384,
@@ -1433,4 +1435,22 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
     for batch in [0, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
+}
+
+/// The closed set's one member names the request driver's key number. Under a count of one slot every first byte goes to slot 0, where this runtime's one slot stands, so the member places each key where a runtime of one slot places it. Under a count of three the first bytes 99, 100 and 104 go to slots 0, 0 and 1: their key numbers, the byte less 100 wrapping within a byte, are 255, 0 and 4, and the slots are those numbers modulo three, worked by hand.
+///
+/// The case rejects a member mapped to a function that reads no key, which gives slot 0 for the first byte 104; to the first byte with no base, which gives slot 1 for 100; and to the key's last byte, which holds the first byte and one more and gives slot 1 for 100.
+#[test]
+fn the_closed_set_s_one_member_places_a_key_by_its_number_modulo_the_slot_count() {
+    let place = KeyFunction::KeyNumber.function();
+    let key = |first: u8| {
+        let mut key = [0x55; 32];
+        (key[0], key[31]) = (first, first.wrapping_add(1));
+        key
+    };
+    for first in 0..=u8::MAX {
+        assert_eq!(place(&key(first), 1), 0, "a first byte of {first}");
+    }
+    let slots = [99, 100, 104].map(|first| place(&key(first), 3));
+    assert_eq!(slots, [0, 0, 1]);
 }

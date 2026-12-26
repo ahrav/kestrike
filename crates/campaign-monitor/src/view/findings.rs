@@ -39,8 +39,9 @@ pub(super) fn findings(
                 Cell::from(group.kind.clone()).style(t.error),
                 Cell::from(
                     group
-                        .cause
+                        .reason
                         .as_deref()
+                        .or(group.cause.as_deref())
                         .map(|cause| {
                             cause
                                 .strip_prefix(&format!("{}, ", group.kind))

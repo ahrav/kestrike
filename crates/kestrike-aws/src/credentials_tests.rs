@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{Role, is_role_name};
+use super::{REFRESH_SPACING, Role, is_role_name};
 use crate::client::{Client, Stage};
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
@@ -241,16 +241,45 @@ fn credentials_near_expiry_refresh_once_before_the_send() {
 
 /// The metadata service serves credentials with five minutes left, as it
 /// can while it rotates them. The first call adopts them and sends, and
-/// the next call refreshes again.
+/// a call `REFRESH_SPACING` later refreshes again.
 #[test]
 fn a_first_call_adopts_credentials_with_less_than_the_margin_left() {
     let mut rig = Rig::new("AKIDLATE", origin() + 5 * MINUTE, Duration::from_secs(1));
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 3);
     assert_eq!(rig.signer(0), "AKIDLATE");
+    rig.clock.set(origin() + REFRESH_SPACING);
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 6);
     assert_eq!(rig.service.served.requests(), 2);
+}
+
+/// The first refresh starts the `REFRESH_SPACING` interval. Calls within
+/// the interval sign with the held credentials. The call at the spacing
+/// refreshes, and so does a call dated before that refresh's start.
+#[test]
+fn a_role_inside_the_margin_refreshes_once_per_spacing() {
+    let mut rig = Rig::new("AKIDLATE", origin() + 5 * MINUTE, Duration::from_secs(1));
+    rig.client.send(&call()).unwrap();
+    assert_eq!(rig.metadata.served.requests(), 3);
+    let inside = [
+        Duration::ZERO,
+        Duration::from_secs(1),
+        REFRESH_SPACING - Duration::from_nanos(1),
+    ];
+    for (sent, step) in inside.into_iter().enumerate() {
+        rig.clock.set(origin() + step);
+        rig.client.send(&call()).unwrap();
+        assert_eq!(rig.metadata.served.requests(), 3, "{step:?}");
+        assert_eq!(rig.signer(sent + 1), "AKIDLATE");
+    }
+    rig.clock.set(origin() + REFRESH_SPACING);
+    rig.client.send(&call()).unwrap();
+    assert_eq!(rig.metadata.served.requests(), 6);
+    rig.clock.set(origin() + Duration::from_secs(1));
+    rig.client.send(&call()).unwrap();
+    assert_eq!(rig.metadata.served.requests(), 9);
+    assert_eq!(rig.service.served.requests(), 6);
 }
 
 #[test]
@@ -260,6 +289,7 @@ fn each_call_refreshes_at_most_once() {
     rig.clock.set(origin() + 5 * MINUTE);
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 6);
+    rig.clock.set(origin() + 5 * MINUTE + REFRESH_SPACING);
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 9);
     assert_eq!(rig.service.served.requests(), 3);
@@ -275,8 +305,12 @@ fn a_failed_refresh_keeps_unexpired_credentials_in_use() {
     assert_eq!(rig.metadata.served.requests(), 4);
     assert_eq!(rig.signer(1), "AKIDOLD");
     rig.client.send(&call()).unwrap();
-    assert_eq!(rig.metadata.served.requests(), 5);
+    assert_eq!(rig.metadata.served.requests(), 4);
     assert_eq!(rig.signer(2), "AKIDOLD");
+    rig.clock.set(origin() + 10 * MINUTE + REFRESH_SPACING);
+    rig.client.send(&call()).unwrap();
+    assert_eq!(rig.metadata.served.requests(), 5);
+    assert_eq!(rig.signer(3), "AKIDOLD");
 }
 
 #[test]
@@ -786,6 +820,50 @@ fn an_unusable_listing_or_document_fails_the_refresh() {
     }
 }
 
+/// A metadata request that the service answers with a status ends the call at `Stage::Credentials` with the
+/// kind of that status, at the session request, at the listing and at the document alike, and the call sends
+/// nothing. The statuses are the ones EC2 documents for the service: 403 for a service that the instance's
+/// metadata options turn off, 401 for a session token it does not accept, 503 for a request to send again, and
+/// 404 for a path that holds nothing. 429 reads as 503 does, and 500 keeps `InvalidData`.
+#[test]
+fn a_refused_metadata_request_reads_by_its_status_at_each_of_the_three_requests() {
+    let statuses = [
+        ("403 Forbidden", ErrorKind::PermissionDenied),
+        ("401 Unauthorized", ErrorKind::InvalidInput),
+        ("429 Too Many Requests", ErrorKind::ResourceBusy),
+        ("503 Service Unavailable", ErrorKind::ResourceBusy),
+        ("404 Not Found", ErrorKind::NotFound),
+        ("500 Internal Server Error", ErrorKind::InvalidData),
+    ];
+    for (status, kind) in statuses {
+        for refused in [TOKEN_PATH, LISTING_PATH, DOCUMENT_PATH] {
+            let metadata = imds(move |path| {
+                Answer::Reply(match path {
+                    path if path == refused => reply(status, b""),
+                    TOKEN_PATH => reply("200 OK", b"token"),
+                    LISTING_PATH => reply("200 OK", b"cache-role"),
+                    _ => reply("200 OK", document("AKIDGOOD", origin() + MINUTE).as_bytes()),
+                })
+            });
+            let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+            let mut client = client(
+                Https::plain(),
+                service.host(),
+                metadata.address,
+                Manual::at(origin()),
+                Duration::from_secs(1),
+            );
+            let fault = client.send(&call()).unwrap_err();
+            assert_eq!(
+                (fault.stage, fault.kind),
+                (Stage::Credentials, kind),
+                "{status} at {refused}"
+            );
+            assert_eq!(service.served.connections(), 0, "{status} at {refused}");
+        }
+    }
+}
+
 #[test]
 fn a_listing_of_one_role_with_a_line_ending_is_read() {
     for listing in ["cache-role\n", "cache-role\r\n"] {
@@ -923,8 +1001,9 @@ fn a_handle_dropped_by_another_thread_counts_once_for_the_process() {
     kept_threads::detaches::assert_counts_the_process();
 }
 
-/// Each call refreshes: the held credentials have less than the margin
-/// left and each call has its own deadline. The calling thread detaches no
+/// The held credentials have less than the margin left, and each call is
+/// dated `REFRESH_SPACING` after the call before it, so each call
+/// refreshes. The calling thread detaches no
 /// thread in three answered refreshes and the role's drop. A detach beside
 /// the helper's exit reads the helper's thread descriptor, which a helper
 /// that finds itself detached frees as it exits.
@@ -938,7 +1017,8 @@ fn answered_refreshes_and_the_roles_drop_detach_no_thread() {
     let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
     let before = detaches();
-    for _ in 0..3 {
+    for call in 0..3 {
+        clock.set(origin() + REFRESH_SPACING * call);
         let deadline = Instant::now() + Duration::from_secs(5);
         let (keys, _) = role.keys(&clock, deadline).unwrap();
         assert_eq!(keys.access_key_id, "AKIDKEPT");
@@ -1051,7 +1131,14 @@ fn a_refresh_that_finds_both_helpers_busy_is_refused() {
     drop(release);
 
     let until = Instant::now() + Duration::from_secs(10);
+    let mut later = true;
     let fresh = loop {
+        clock.set(if later {
+            origin() + REFRESH_SPACING
+        } else {
+            origin()
+        });
+        later = !later;
         match holding.keys(&clock, deadline()) {
             Ok((keys, _)) if keys.access_key_id == "AKIDFRESH" => break true,
             _ if Instant::now() >= until => break false,

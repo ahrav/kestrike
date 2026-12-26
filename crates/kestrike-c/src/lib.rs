@@ -113,3 +113,151 @@ pub unsafe extern "C" fn kestrike_counters(
     // SAFETY: the caller's contract.
     boundary::guarded(|| unsafe { boundary::counters(handle, size, record) })
 }
+
+/// Submits a get.
+///
+/// # Safety
+///
+/// The contract of [`boundary::get`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_get(
+    handle: boundary::HandleToken,
+    key: *const u8,
+    intended_us: u64,
+    deadline_us: u64,
+    result: *mut boundary::SubmitResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::get(handle, key, intended_us, deadline_us, result) })
+}
+
+/// Submits an invalidate.
+///
+/// # Safety
+///
+/// The contract of [`boundary::invalidate`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_invalidate(
+    handle: boundary::HandleToken,
+    key: *const u8,
+    low: u64,
+    high: u64,
+    intended_us: u64,
+    deadline_us: u64,
+    result: *mut boundary::SubmitResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe {
+        boundary::invalidate(handle, key, low, high, intended_us, deadline_us, result)
+    })
+}
+
+/// Lends one entry's buffer for a put.
+///
+/// # Safety
+///
+/// The contract of [`boundary::lend`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_lend(
+    handle: boundary::HandleToken,
+    result: *mut boundary::LendResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::lend(handle, result) })
+}
+
+/// Copies a caller's bytes into a loan: the one copy a caller's calls make of a put's bytes.
+///
+/// # Safety
+///
+/// The contract of [`boundary::lent_write`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_lent_write(
+    handle: boundary::HandleToken,
+    loan: boundary::LoanToken,
+    bytes: *const u8,
+    len: u32,
+    written: *mut u64,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::lent_write(handle, loan, bytes, len, written) })
+}
+
+/// Submits a put of the bytes written on a loan, which spends the loan.
+///
+/// # Safety
+///
+/// The contract of [`boundary::lent_put`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_lent_put(
+    handle: boundary::HandleToken,
+    loan: boundary::LoanToken,
+    put: *const boundary::Put,
+    result: *mut boundary::SubmitResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::lent_put(handle, loan, put, result) })
+}
+
+/// Returns a loan that was never put.
+#[unsafe(no_mangle)]
+pub extern "C" fn kestrike_lent_release(
+    handle: boundary::HandleToken,
+    loan: boundary::LoanToken,
+) -> i32 {
+    boundary::guarded(|| boundary::lent_release(handle, loan))
+}
+
+/// Reads and removes a request's completion without waiting.
+///
+/// # Safety
+///
+/// The contract of [`boundary::take`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_take(
+    handle: boundary::HandleToken,
+    ticket: boundary::Ticket,
+    taken: *mut boundary::Taken,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::take(handle, ticket, taken) })
+}
+
+/// Blocks to a request's terminal or its deadline, then reads and removes its completion.
+///
+/// # Safety
+///
+/// The contract of [`boundary::wait`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_wait(
+    handle: boundary::HandleToken,
+    ticket: boundary::Ticket,
+    taken: *mut boundary::Taken,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::wait(handle, ticket, taken) })
+}
+
+/// Cancels a request.
+///
+/// # Safety
+///
+/// The contract of [`boundary::cancel`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_cancel(
+    handle: boundary::HandleToken,
+    ticket: boundary::Ticket,
+    ended: *mut u32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::cancel(handle, ticket, ended) })
+}
+
+/// Releases a completion a take or a wait kept: its bytes are dead from this call on.
+#[unsafe(no_mangle)]
+pub extern "C" fn kestrike_completion_release(
+    handle: boundary::HandleToken,
+    ticket: boundary::Ticket,
+) -> i32 {
+    boundary::guarded(|| boundary::completion_release(handle, ticket))
+}

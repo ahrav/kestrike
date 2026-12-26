@@ -41,6 +41,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
     }
     words.sort();
     let served = [
+        "artifact-rows",
         "build-record",
         "check-record",
         "fuzz-seconds",
@@ -88,6 +89,16 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         &["killed"],
         &["killed", "kani-1"],
         &["killed", "kani-1", "kani-1.end", "more"],
+        &["artifact-rows"],
+        &["artifact-rows", "artifact.json"],
+        &["artifact-rows", "artifact.json", "rows.txt"],
+        &[
+            "artifact-rows",
+            "artifact.json",
+            "rows.txt",
+            "digest",
+            "more",
+        ],
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let refused = answer(&args, OsStr::new("absent.json"));

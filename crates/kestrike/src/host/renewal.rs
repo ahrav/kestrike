@@ -209,6 +209,7 @@ impl<'c> Renewal<'c> {
     /// A naming answer renews the window from the pre-read serving-clock sample `sent_at`; `now_us` is the caller's
     /// turn time. `read` requires `tenancy.basis() == Some(Basis::Record)` to issue a shard read and step
     /// `tenancy`.
+    /// `read` returns `Ok(())` for a naming answer even when `Volume::authority_renewal` detects a latched device loss and rejects the renewal.
     ///
     /// # Errors
     ///

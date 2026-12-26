@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -77,7 +77,8 @@ pub(super) struct Kernel<'a> {
     /// `start` forks the child on the calling thread and returns once the kernel has closed the
     /// child's close-on-exec descriptors inside `execve`.
     pub(super) start: fn(&mut Command) -> io::Result<Child>,
-    pub(super) peek: fn(&File) -> io::Result<usize>,
+    /// `mark` makes one read of the mark pipe, which [`Mark::of`] classifies.
+    pub(super) mark: &'a dyn Fn(&File) -> io::Result<usize>,
     /// `create` must create the run's end file exclusively.
     pub(super) create: fn(&Path) -> io::Result<File>,
     /// `ended` writes the status of a reaped command to its end file.
@@ -97,7 +98,7 @@ impl Kernel<'static> {
         pause: &paused,
         prepare: &|_| {},
         start: Command::spawn,
-        peek: |mut mark| mark.read(&mut [0]),
+        mark: &|mut mark| mark.read(&mut [0]),
         // `create_new` fails if the path exists. `execve` closes the child's copy of the
         // end-file descriptor.
         create: |path| File::create_new(path),
@@ -245,6 +246,7 @@ pub(super) enum Cleared {
     /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
     /// SIGKILL to the group.
     TermUnread(io::Error),
+    GraceUnread(io::Error),
     /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
     /// `pid` as its group ID.
     Gone,
@@ -255,8 +257,7 @@ pub(super) enum Cleared {
 pub(super) enum Grace {
     /// `Behind(length)` sets the deadline `length` after the post-SIGTERM clock reading.
     Behind(Duration),
-    /// `From(instant, length)` sets the deadline `length` after `instant`.
-    From(Instant, Duration),
+    Until(Option<Instant>),
 }
 
 /// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits until the child has ended
@@ -268,10 +269,7 @@ pub(super) enum Grace {
 /// # Errors
 ///
 /// When `sent` returns `Sent::Gone`, `cleared` stops using `pid` as its group ID and returns
-/// `Cleared::Gone`. `cleared`
-/// returns the error of a SIGKILL that was not sent, joined to the error of a refused SIGTERM or
-/// of the state reading ahead of it, and the error of a state reading of the wait, behind the
-/// SIGKILL.
+/// `Cleared::Gone`.
 pub(super) fn cleared(
     kernel: &Kernel<'_>,
     pid: u32,
@@ -303,26 +301,37 @@ pub(super) fn cleared(
     let termed = Instant::now();
     let cutoff = match grace {
         Grace::Behind(length) => termed.checked_add(length),
-        Grace::From(instant, length) => instant.checked_add(length),
+        Grace::Until(deadline) => deadline,
     };
     let mut unread = None;
-    let waited = polled_until(cutoff, PAUSE, early, &unbroken(kernel), || {
-        if (kernel.held)(pid)? == Held::Running {
-            unread = None;
-            return Ok(None);
-        }
-        let pass = (kernel.live)(pid);
-        unread = pass.as_ref().err().map(ToString::to_string);
-        Ok(matches!(pass, Ok(false)).then_some(()))
-    });
+    let stopped = Cell::new(early());
+    let ended = || {
+        stopped.set(early());
+        stopped.get()
+    };
+    let waited = if stopped.get() {
+        Ok(None)
+    } else {
+        polled_until(cutoff, PAUSE, &ended, &unbroken(kernel), || {
+            if (kernel.held)(pid)? == Held::Running {
+                unread = None;
+                return Ok(None);
+            }
+            let pass = (kernel.live)(pid);
+            unread = pass.as_ref().err().map(ToString::to_string);
+            Ok(matches!(pass, Ok(false)).then_some(()))
+        })
+    };
     match sent(kernel, pid, libc::SIGKILL) {
         Sent::Taken => {}
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unread(error) | Sent::Unsent(error) => return Err(error),
     }
-    let bound = waited?.is_none() && !early();
+    if let Err(error) = waited {
+        return Ok(Cleared::GraceUnread(error));
+    }
     Ok(unread
-        .filter(|_| bound)
+        .filter(|_| !stopped.get())
         .map_or(Cleared::Signalled, |error| {
             Cleared::Unread(error, termed.elapsed())
         }))
@@ -343,7 +352,8 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
 
 /// A `call` that outlasts `bound` keeps its thread until it returns or the process exits. If
 /// `within` times out before receiving the result, the worker drops the result on its own thread.
-/// `within` takes its deadline and each reading of the time left from `kernel.now`.
+/// `within` takes its deadline and each reading of the time left from `kernel.now`, and reads the
+/// deadline ahead of the worker's start.
 ///
 /// # Errors
 ///
@@ -353,21 +363,25 @@ fn within<T: Send + 'static>(
     bound: Duration,
     call: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    let cutoff = (kernel.now)().checked_add(bound);
     let (handed, taken) = mpsc::sync_channel(0);
     thread::Builder::new().spawn(move || {
         let _ = handed.send(call());
     })?;
-    let cutoff = (kernel.now)().checked_add(bound);
     let pause = unbroken(kernel);
     let waited = polled_on(kernel.now, cutoff, POLL, &|| false, &pause, || {
         Ok(returned(&taken))
     });
-    waited?.unwrap_or_else(|| {
-        Err(io::Error::new(
+    match waited? {
+        Some(Handed::Answer(answer)) => answer,
+        Some(Handed::Lost) => Err(io::Error::other(
+            "the thread that makes the call ended with no answer",
+        )),
+        None => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!("the call did not return within {bound:?}"),
-        ))
-    })
+        )),
+    }
 }
 
 /// `EndFile` owns the end file until [`EndFile::written`] or [`EndFile::closed`] moves it to a
@@ -453,22 +467,24 @@ fn reaped(kernel: &Kernel<'_>, end: Option<&EndFile>, child: &mut Child, name: &
 enum Clearing {
     /// `clear` attempted SIGTERM and sent SIGKILL to the group.
     Complete,
-    /// `clear` sent SIGKILL after the pre-SIGTERM child-state check failed.
     Unread,
     /// `cleared` returned `Cleared::Gone` or an error.
     Unsent,
 }
 
+/// Time spent writing the diagnostic counts toward [`emptied`]'s [`REAP`] budget.
 fn clear(
     kernel: &Kernel<'_>,
     child: &Child,
     name: &str,
     grace: Grace,
     early: &dyn Fn() -> bool,
-) -> Clearing {
+) -> (Clearing, Instant) {
     let pid = child.id();
-    let (line, clearing) = match cleared(kernel, pid, grace, early) {
-        Ok(Cleared::Signalled) => return Clearing::Complete,
+    let cleared = cleared(kernel, pid, grace, early);
+    let killed = Instant::now();
+    let (line, clearing) = match cleared {
+        Ok(Cleared::Signalled) => return (Clearing::Complete, killed),
         Ok(Cleared::Unread(error, waited)) => (
             format!(
                 "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
@@ -488,6 +504,12 @@ fn clear(
             ),
             Clearing::Unread,
         ),
+        Ok(Cleared::GraceUnread(error)) => (
+            format!(
+                "deadline: the state of {name} ({pid}) was not read inside the grace behind its TERM: {error}; the group got its KILL"
+            ),
+            Clearing::Unread,
+        ),
         Ok(Cleared::Gone) => (
             format!(
                 "deadline: the group of {name} ({pid}) was not cleared: another waiter reaped {name}"
@@ -500,7 +522,7 @@ fn clear(
         ),
     };
     (kernel.say)(line);
-    clearing
+    (clearing, killed)
 }
 
 /// [`Emptied`] distinguishes child-state failures from group-membership failures so `stopped` can
@@ -520,9 +542,10 @@ enum Emptied {
 /// `Held::Ended` and either `members` is false or `live(pid)` returns `Ok(false)`. A `live(pid)`
 /// error keeps `emptied` polling. `emptied` writes one diagnostic line when it returns
 /// [`Emptied::Member`] or [`Emptied::Unread`].
-fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied {
+fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool, killed: Instant) -> Emptied {
     let mut member = None;
-    let waited = polled(REAP, PAUSE, &|| false, &unbroken(kernel), || {
+    let bound = killed.checked_add(REAP);
+    let waited = polled_until(bound, PAUSE, &|| false, &unbroken(kernel), || {
         member = None;
         let held = (kernel.held)(pid)?;
         if members && matches!(held, Held::Ended(_)) {
@@ -534,7 +557,12 @@ fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied 
         }
         Ok(Some(held).filter(|held| *held != Held::Running && member.is_none()))
     });
-    let behind = format!("{} seconds behind its KILL", REAP.as_secs());
+    let behind = if members {
+        "its KILL"
+    } else {
+        "the clearing that sent no KILL"
+    };
+    let behind = format!("{} seconds behind {behind}", REAP.as_secs());
     let (line, read) = match (waited, member) {
         (Ok(Some(Held::Ended(_))), _) => return Emptied::Empty,
         (Ok(Some(_)), _) => (
@@ -585,8 +613,9 @@ fn halted(
     grace: Grace,
     early: &dyn Fn() -> bool,
 ) -> bool {
-    let clearing = clear(kernel, child, name, grace, early);
-    match emptied(kernel, child.id(), name, clearing != Clearing::Unsent) {
+    let (clearing, killed) = clear(kernel, child, name, grace, early);
+    let members = clearing != Clearing::Unsent;
+    match emptied(kernel, child.id(), name, members, killed) {
         Emptied::Unread => false,
         read => {
             let reaped = reaped(kernel, end, child, name).is_some();
@@ -710,42 +739,17 @@ pub(super) struct Request<'a> {
     pub(super) arguments: &'a [OsString],
 }
 
+/// `piped` opens a pipe with `pipe2` and returns its read and write ends, both nonblocking and
+/// close-on-exec.
+///
+/// # Errors
+///
+/// `piped` returns the OS error of a failed `pipe2`, `ErrorKind::InvalidData` where `pipe2`
+/// returns 0 and leaves fewer than two distinct descriptors, and each error of [`flagged`].
 fn piped() -> io::Result<(File, OwnedFd)> {
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    piped_through(|ends| unsafe {
-        libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK)
-    })
-}
-
-/// `flags` reads the flag word of `descriptor` that `query` names, `F_GETFL` or `F_GETFD`.
-///
-/// # Errors
-///
-/// `flags` returns the OS error of a failed `fcntl`.
-fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int> {
-    // SAFETY: `fcntl` with `F_GETFL` or `F_GETFD` needs only the descriptor number and the
-    // query, passed by value.
-    match unsafe { libc::fcntl(descriptor, query) } {
-        -1 => Err(io::Error::last_os_error()),
-        flags => Ok(flags),
-    }
-}
-
-/// `piped_through` returns the two ends of the pipe that `make` opens. `make` follows `pipe2`'s
-/// convention: on success it writes the read and write descriptors to `ends`, in that order, and
-/// returns 0. Both returned ends are nonblocking and close-on-exec.
-///
-/// # Errors
-///
-/// `piped_through` returns the OS error of a `make` that returns nonzero and of a failed flag
-/// query. It returns `ErrorKind::InvalidData` where `make` returns 0 and `ends` holds fewer than
-/// two distinct descriptors, or an end lacks `O_NONBLOCK` or `FD_CLOEXEC`. `piped_through` closes
-/// both ends if a flag query fails or either end lacks a required flag.
-fn piped_through(
-    make: impl FnOnce(&mut [libc::c_int; 2]) -> libc::c_int,
-) -> io::Result<(File, OwnedFd)> {
     let mut ends = [-1; 2];
-    if make(&mut ends) != 0 {
+    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
+    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
         return Err(io::Error::last_os_error());
     }
     if ends[0] < 0 || ends[1] < 0 || ends[0] == ends[1] {
@@ -754,12 +758,46 @@ fn piped_through(
             "pipe2 returned 0 and gave no two descriptors",
         ));
     }
-    // SAFETY: `from_raw_fd` relies on `make` transferring exclusive ownership of both live
-    // descriptors on success.
-    let owned = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    for end in ends {
-        let nonblocking = flags(end, libc::F_GETFL)? & libc::O_NONBLOCK != 0;
-        let closing = flags(end, libc::F_GETFD)? & libc::FD_CLOEXEC != 0;
+    // SAFETY: `pipe2` returned 0 and stored two distinct nonnegative descriptors, which this
+    // function now owns.
+    let (read, write) = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    flagged(read, write)
+}
+
+enum Query {
+    Status,
+    Descriptor,
+}
+
+/// `flags` reads the flag word of `descriptor` that `query` names, `F_GETFL` or `F_GETFD`.
+///
+/// # Errors
+///
+/// `flags` returns the OS error of a failed `fcntl`.
+fn flags(descriptor: libc::c_int, query: Query) -> io::Result<libc::c_int> {
+    let query = match query {
+        Query::Status => libc::F_GETFL,
+        Query::Descriptor => libc::F_GETFD,
+    };
+    let unused_operand: libc::c_long = 0;
+    // SAFETY: `fcntl` with `F_GETFL` or `F_GETFD` needs only the descriptor number and the
+    // query, passed by value.
+    match unsafe { libc::fcntl(descriptor, query, unused_operand) } {
+        -1 => Err(io::Error::last_os_error()),
+        flags => Ok(flags),
+    }
+}
+
+/// `flagged` returns `read` and `write` where both are nonblocking and close-on-exec.
+///
+/// # Errors
+///
+/// `flagged` returns the OS error of a failed flag query and `ErrorKind::InvalidData` where an
+/// end lacks `O_NONBLOCK` or `FD_CLOEXEC`. Both ends close on each error.
+fn flagged(read: File, write: OwnedFd) -> io::Result<(File, OwnedFd)> {
+    for end in [read.as_raw_fd(), write.as_raw_fd()] {
+        let nonblocking = flags(end, Query::Status)? & libc::O_NONBLOCK != 0;
+        let closing = flags(end, Query::Descriptor)? & libc::FD_CLOEXEC != 0;
         if !nonblocking || !closing {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -767,7 +805,7 @@ fn piped_through(
             ));
         }
     }
-    Ok(owned)
+    Ok((read, write))
 }
 
 /// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
@@ -793,7 +831,22 @@ pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-/// `id` retains the reported ID for retry when `process::pidfd` fails.
+fn opened(id: u32) -> Option<OwnedFd> {
+    let id = libc::c_long::from(libc::pid_t::try_from(id).ok()?);
+    let unset: libc::c_long = 0;
+    // SAFETY: `pidfd_open` takes a process ID and a flag word by value. The arguments are six
+    // long words for musl's `syscall`; the kernel reads the first two.
+    let opened =
+        unsafe { libc::syscall(libc::SYS_pidfd_open, id, unset, unset, unset, unset, unset) };
+    // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
+    let number = libc::c_int::try_from(opened)
+        .ok()
+        .filter(|number| *number > 0)?;
+    // SAFETY: `pidfd_open` returned `number`, a positive descriptor that this function now owns.
+    Some(unsafe { OwnedFd::from_raw_fd(number) })
+}
+
+/// `id` retains the reported ID for retry when `pidfd_open` or `waitid` fails.
 pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd> {
     if id.is_none() {
         let mut bytes = [0; size_of::<libc::pid_t>()];
@@ -802,15 +855,11 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
         }
         *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let descriptor = process::pidfd((*id)?).ok()?;
+    let descriptor = opened((*id)?)?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
-            let _unclosed = descriptor.into_raw_fd();
-            None
-        }
+        Ok(Held::Running | Held::Ended(_)) => Some(descriptor),
         Ok(Held::Gone) | Err(_) => None,
-        Ok(_) => Some(descriptor),
     }
 }
 
@@ -826,15 +875,17 @@ enum Launch {
     Cut(u8),
 }
 
-/// `returned` polls for the worker's result. A worker that ended with no result reads as a call
-/// that failed.
-fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
+/// `Handed` distinguishes a worker's answer from channel disconnection before delivery.
+enum Handed<T> {
+    Answer(io::Result<T>),
+    Lost,
+}
+
+fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<Handed<T>> {
     match taken.try_recv() {
-        Ok(answer) => Some(answer),
+        Ok(answer) => Some(Handed::Answer(answer)),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(io::Error::other(
-            "the thread that makes the call ended with no answer",
-        ))),
+        Err(TryRecvError::Disconnected) => Some(Handed::Lost),
     }
 }
 
@@ -845,10 +896,12 @@ pub(super) enum Mark {
     Held,
     /// The read met the end of the pipe: every writer has closed.
     Ended,
+    /// A byte or an unexpected read error leaves the child's start state indeterminate.
     Unread,
 }
 
 impl Mark {
+    /// `Ok(0)` alone reads as [`Mark::Ended`], and `WouldBlock` alone as [`Mark::Held`].
     pub(super) fn of(read: &io::Result<usize>) -> Self {
         match read {
             Ok(0) => Self::Ended,
@@ -916,6 +969,8 @@ fn group_killed_through(descriptor: &OwnedFd) -> io::Result<()> {
 /// [`GRACE`]. If the start is still pending at the start-return deadline,
 /// the tool attempts SIGKILL for the child's group through the descriptor. If that attempt fails
 /// and no earlier attempt succeeded, it attempts SIGKILL for the child alone.
+/// When the starter thread's channel closes ahead of an answer, the tool makes the same SIGKILL
+/// attempts at once and returns [`UNREAD`].
 ///
 /// Invariant: before [`REAP`], polling attempts SIGKILL only after reading [`Mark::Held`].
 fn launched(
@@ -955,15 +1010,20 @@ fn launched(
         return Launch::Failed(error);
     }
     let (mut id, mut pin) = (None, None);
-    let interrupted = || interrupt.recorded().is_some();
+    let cut_by = Cell::new(None);
+    let interrupted = || {
+        cut_by.set(interrupt.recorded());
+        cut_by.get().is_some()
+    };
     let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
         pin = pin.take().or_else(|| pinned(&report, &mut id));
         Ok(returned(&taken))
     });
-    let signal = interrupt.recorded();
+    let signal = cut_by.get();
     let line = match waited {
-        Ok(Some(Ok(child))) => return Launch::Started(child, alive),
-        Ok(Some(Err(error))) => return Launch::Failed(error),
+        Ok(Some(Handed::Answer(Ok(child)))) => return Launch::Started(child, alive),
+        Ok(Some(Handed::Answer(Err(error)))) => return Launch::Failed(error),
+        Ok(Some(Handed::Lost)) => None,
         Ok(None) if signal.is_some() => None,
         Ok(None) => Some(format!(
             "deadline: the start of {name} passed its {:?}; stopping it",
@@ -988,7 +1048,7 @@ fn launched(
             kept = None;
         }
         if stop == Pending::Unsettled && kept.is_none() {
-            match Mark::of(&(kernel.peek)(&mark)) {
+            match Mark::of(&(kernel.mark)(&mark)) {
                 Mark::Ended => stop = Pending::Passed,
                 Mark::Held => {
                     let killed = |child| process::killed_through(child).is_ok();
@@ -1002,23 +1062,30 @@ fn launched(
         Ok(returned(&taken))
     });
     let ended = match handed_back {
-        Ok(Some(Ok(mut child))) => {
+        Ok(Some(Handed::Answer(Ok(mut child)))) => {
             let early = || stop == Pending::Killed;
-            let grace = Grace::From(began, GRACE);
+            let grace = Grace::Until(began.checked_add(GRACE));
             halted(kernel, end, &mut child, name, grace, &early)
         }
-        Ok(Some(Err(_))) => true,
-        _ => {
-            if let Some(child) = pin.as_ref()
-                && group_killed_through(child).is_err()
-                && stop != Pending::Killed
-            {
-                let _ = process::killed_through(child);
+        Ok(Some(Handed::Answer(Err(_)))) => true,
+        out => {
+            pin = pin.take().or_else(|| pinned(&report, &mut id));
+            if let Some(child) = pin.as_ref() {
+                let grouped = group_killed_through(child);
+                if grouped.is_err() && stop != Pending::Killed {
+                    let _ = process::killed_through(child);
+                }
             }
-            (kernel.say)(format!(
-                "deadline: the start of {name} did not return {} seconds behind its stop; {name} may run",
-                REAP.as_secs()
-            ));
+            (kernel.say)(if matches!(out, Ok(Some(Handed::Lost))) {
+                format!(
+                    "deadline: the thread that starts {name} ended with no answer; {name} may run"
+                )
+            } else {
+                format!(
+                    "deadline: the start of {name} did not return {} seconds behind its stop; {name} may run",
+                    REAP.as_secs()
+                )
+            });
             return Launch::Cut(UNREAD);
         }
     };
@@ -1098,9 +1165,10 @@ fn ran(
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
             let cleared = !request.drain || {
-                let clearing = clear(kernel, &child, name, Grace::Behind(GRACE), &interrupted);
+                let (clearing, killed) =
+                    clear(kernel, &child, name, Grace::Behind(GRACE), &interrupted);
                 let emptied = clearing != Clearing::Unsent
-                    && emptied(kernel, pid, name, true) == Emptied::Empty;
+                    && emptied(kernel, pid, name, true, killed) == Emptied::Empty;
                 emptied && clearing == Clearing::Complete
             };
             let code = reaped(kernel, end, &mut child, name);

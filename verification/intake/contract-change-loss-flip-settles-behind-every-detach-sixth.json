@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-sixth",
+  "kind": "contract-change",
+  "changed": "The LIMITS of loss-flip-settles-behind-every-detach state that to tick 3 a flip follows only a fence made at tick 0, so loss-fence and loss-fence-turning reach no flip behind a detach sent at tick 1 or later.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The words state a bound of the two cases and change no rule of the model. A fence made at tick t takes tick t + 1 or later as its origin, its first clean listing a settle period of one tick behind that and its second a tick behind the first, so a flip follows at tick t + 3 or later and the clock ends at tick 3; and FlipBehindDetaches, which both cases check, holds the first listing two ticks or more behind each detach, so a flip at tick 3 follows a detach of tick 0 alone."
+  }
+}

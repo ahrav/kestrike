@@ -33,6 +33,14 @@ fn soak<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (SimSoak<'s, 'a>, SimControl) {
+    soak_of(storage, arena, 2)
+}
+
+fn soak_of<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    published: u8,
+) -> (SimSoak<'s, 'a>, SimControl) {
     let Device { volume, control } = Device::new(storage, arena);
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(
@@ -47,7 +55,7 @@ fn soak<'s, 'a>(
     );
     soak.device = Some(control.clone());
     soak.clock = Some(10);
-    for n in 0..2 {
+    for n in 0..published {
         soak.fill(n).unwrap();
         for _ in 0..100 {
             control.tick(64);
@@ -61,6 +69,7 @@ fn soak<'s, 'a>(
         }
         assert!(soak.published[n as usize].is_some());
     }
+    soak.witness_serving();
     soak.config.patience = B_READ;
     assert_eq!(soak.failure(), None);
     (soak, control)
@@ -814,4 +823,289 @@ fn requested_cancellation_keeps_deadline_live_until_observed_terminal() {
 #[test]
 fn refused_control_cannot_authorize_a_cancelled_terminal() {
     run_case("cancel/refused-after-decision");
+}
+
+fn read_back_soak<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    published: u8,
+) -> (SimSoak<'s, 'a>, SimControl) {
+    let (mut soak, control) = soak_of(storage, arena, published);
+    soak.config.patience = Duration::from_secs(10);
+    soak.collect(None, false);
+    assert!(
+        soak.witnesses.served && soak.failure().is_none(),
+        "premise: the volume served and the run recorded no failure"
+    );
+    (soak, control)
+}
+
+fn read_tokens(control: &SimControl) -> Vec<CommandToken> {
+    use crate::storage::Operation;
+    use crate::storage::device::sim::Event;
+    let submitted = |event: &Event| match event {
+        Event::Submitted(token, Operation::Read) => Some(*token),
+        _ => None,
+    };
+    control.events().iter().filter_map(submitted).collect()
+}
+
+#[test]
+fn a_read_of_an_earlier_generation_that_ends_inside_the_close_credits_no_read_back_of_its_key() {
+    for replaced in [false, true] {
+        let (storage, arena) = fixture();
+        let (mut soak, control) = read_back_soak(&storage, &arena, 2);
+        let mut tokens = Vec::new();
+        for _ in 0..64 {
+            let live = soak.reads.len();
+            let _ = soak.read(0);
+            if soak.reads.len() == live {
+                break;
+            }
+            let token = last_read(&control).unwrap();
+            control.try_hold(token).unwrap();
+            tokens.push(token);
+        }
+        let live = soak.reads.len();
+        let _ = soak.read(0);
+        assert!(
+            live > 0 && soak.reads.len() == live && soak.failure().is_none(),
+            "premise: reads of key 0 are live, and the soak admits no further read"
+        );
+        if replaced {
+            soak.misremember(0, 1, 0);
+        }
+        let generation = soak.published[0].as_ref().unwrap().generation;
+        for token in tokens {
+            control.release(token);
+        }
+        let ended = soak.close();
+        let expected = replaced.then_some(SoakFailure::Bytes { key: 0, generation });
+        assert_eq!(
+            ended.failure, expected,
+            "replaced {replaced}: the reads of the earlier generation end whole inside the close, and the \
+             read-back judges key 0 by a read of the generation the ledger holds"
+        );
+    }
+}
+
+#[test]
+fn the_read_back_submits_no_read_behind_the_failure_it_records() {
+    use crate::storage::Operation;
+    let submitted = |failing: bool| {
+        let (storage, arena) = fixture();
+        let (mut soak, control) = read_back_soak(&storage, &arena, 2);
+        if failing {
+            soak.misremember(0, 1, 0);
+        }
+        let before = control.accepted(Operation::Read);
+        let ended = soak.close();
+        (
+            ended.failure.is_some(),
+            control.accepted(Operation::Read) - before,
+        )
+    };
+    let (clean, failed) = (submitted(false), submitted(true));
+    assert_eq!(
+        (clean.0, failed.0),
+        (false, true),
+        "premise: the first close passes, and the second fails at its read of key 0"
+    );
+    assert_eq!(
+        failed.1, clean.1,
+        "the failing close submits the reads of the passing one, and none behind its failure"
+    );
+    let (storage, arena) = fixture();
+    let (soak, control) = read_back_soak(&storage, &arena, 2);
+    let generation = soak.published[0].as_ref().map(|held| held.generation);
+    storage
+        .invalidate(&super::key(0), super::TRIES, &mut super::budget())
+        .unwrap();
+    let before = control.accepted(Operation::Read);
+    let ended = soak.close();
+    let missing = generation.map(|generation| SoakFailure::Missing { key: 0, generation });
+    assert_eq!(
+        (ended.failure, control.accepted(Operation::Read) - before),
+        (missing, 0),
+        "(the failure the read of key 0 records at its lookup, the reads the close submits behind it)"
+    );
+}
+
+#[test]
+fn the_close_reads_back_each_record_it_holds_while_an_open_fill_takes_the_storage_s_last_slot() {
+    use crate::storage::owner_fixture::{heap_storage_limited_on, write_tokens};
+    let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 4);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let Device { volume, control } = Device::new(&storage, &arena);
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        keys: NonZeroU8::new(8).unwrap(),
+        patience: Duration::from_secs(2),
+        ..CONFIG
+    };
+    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.device = Some(control.clone());
+    for n in 0..7 {
+        soak.fill(n).unwrap();
+        for _ in 0..2_000 {
+            if soak.published[usize::from(n)].is_some() {
+                break;
+            }
+            soak.poll();
+        }
+    }
+    let resident = |held: &&Publication| held.resident;
+    let held = soak.published.iter().flatten().filter(resident).count();
+    let written = write_tokens(&control).len();
+    soak.fill(7).unwrap();
+    soak.advance();
+    let writes: Vec<CommandToken> = write_tokens(&control).into_iter().skip(written).collect();
+    for write in &writes {
+        control.try_hold(*write).unwrap();
+    }
+    assert!(
+        held == 7 && !writes.is_empty() && soak.filling.is_some() && soak.witnesses.served,
+        "premise: seven records held, and an open fill whose write the device holds: {held} {writes:?}"
+    );
+    assert_eq!(
+        soak.failure(),
+        None,
+        "premise: no failure ahead of the close"
+    );
+    let before = read_tokens(&control).len();
+    let (device, held_writes) = (control.clone(), writes.clone());
+    super::AT_READ_BACK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            if read_tokens(&device).len() - before == 7 {
+                for write in &held_writes {
+                    let _ = device.try_hold(*write).map(|()| device.release(*write));
+                }
+            }
+        }));
+    });
+    let ended = soak.close();
+    super::AT_READ_BACK.with_borrow_mut(|hook| *hook = None);
+    let submitted = read_tokens(&control).len() - before;
+    assert_eq!(
+        (submitted, ended.failure),
+        (7, None),
+        "(the reads the close submitted, its failure): one read for each of the seven records held at \
+         its entry, behind which the fill's write ends"
+    );
+}
+
+#[test]
+fn a_read_back_read_admitted_late_ends_stalled_at_the_read_back_s_one_deadline() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::storage::owner_fixture::heap_storage_limited_on;
+    let patience = Duration::from_secs(5);
+    let late = Duration::from_secs(2);
+    let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 2);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let (mut soak, control) = read_back_soak(&storage, &arena, 3);
+    soak.clock = None;
+    soak.config.patience = patience;
+    let known = read_tokens(&control);
+    let reads = Rc::new(RefCell::new(Vec::<CommandToken>::new()));
+    let (device, seen) = (control.clone(), Rc::clone(&reads));
+    super::AT_READ_BACK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            let mut seen = seen.borrow_mut();
+            let first = seen.len() < 2;
+            for token in read_tokens(&device) {
+                if !known.contains(&token) && !seen.contains(&token) {
+                    device.try_hold(token).unwrap();
+                    seen.push(token);
+                }
+            }
+            if first && seen.len() == 2 {
+                std::thread::sleep(late);
+                device.release(seen[0]);
+                device.release(seen[1]);
+            }
+        }));
+    });
+    let (device, held) = (control.clone(), Rc::clone(&reads));
+    super::AT_FLUSH.set(Some(Box::new(move || {
+        for token in held.borrow().iter() {
+            device.release(*token);
+        }
+        false
+    })));
+    let entry = soak.now();
+    let ended = soak.close();
+    super::AT_READ_BACK.with_borrow_mut(|hook| *hook = None);
+    super::AT_FLUSH.take();
+    assert_eq!(
+        reads.borrow().len(),
+        3,
+        "premise: two reads first, which two lease credits admit, and the third behind their end"
+    );
+    let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap();
+    let within = entry + micros(patience) + micros(late) / 2;
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Stalled { deadline, .. }) if deadline < within),
+        "the third read, admitted {late:?} behind the first submit and held by the device, ends at the \
+         patience counted from that first submit, and a deadline counted from its own admission lies \
+         past {within}: {:?}",
+        ended.failure
+    );
+}
+
+#[test]
+fn a_registrant_line_prints_the_host_id_s_bytes_in_order_and_the_key_and_stands_beside_two_refusals_alone()
+ {
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+    use crate::storage::{GateRefusal, GateStep};
+    let pair = |host, epoch| Pair {
+        exhid: Exhid::new(host).unwrap(),
+        key: Key::new(Epoch::new(epoch).unwrap(), Incarnation::new(9).unwrap()),
+    };
+    let first = pair(
+        *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+        3,
+    );
+    let second = pair([0x5a; 16], 4);
+    let line = |refusal: &str, host: &str, key: &str| {
+        format!(
+            "kestrike-soak: the serving authority's last Report beside {refusal} lists another registrant: host ID {host}, key {key}"
+        )
+    };
+    let lines = |outcome, seen: &[Pair]| super::registrant_lines(outcome, seen.iter().copied());
+    for (refusal, name) in [
+        (GateRefusal::ForeignRegistrant, "ForeignRegistrant"),
+        (
+            GateRefusal::CommandFailed(GateStep::Acquire),
+            "CommandFailed(Acquire)",
+        ),
+    ] {
+        let outcome = MetadataOutcome::Unfenced(refusal);
+        assert_eq!(
+            lines(outcome, &[first, second]),
+            Some(format!(
+                "{}\n{}",
+                line(
+                    name,
+                    "0123456789abcdeffedcba9876543210",
+                    "0x0000000300000009"
+                ),
+                line(
+                    name,
+                    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                    "0x0000000400000009"
+                )
+            ))
+        );
+        assert_eq!(lines(outcome, &[]), None, "{name}");
+    }
+    for outcome in [
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+        MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Register)),
+        MetadataOutcome::FormatMismatch,
+    ] {
+        assert_eq!(lines(outcome, &[first]), None, "{outcome:?}");
+    }
 }

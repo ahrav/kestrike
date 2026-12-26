@@ -516,6 +516,7 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
         once(&mut opens, &path, "inputs.json");
         let owned = sw::evaluate(
             &sheet,
+            &sw::input_lines(&sheet_data).expect("the lines fit"),
             &held,
             &parse(&data, &Text::from("inputs")).expect("the inputs are JSON"),
             &Text::from(WORKSHEET),
@@ -574,6 +575,7 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
         let mut evaluated = |counts: &[&str], manifest_sha256: &str| {
             sw::evaluate(
                 &sheet,
+                &sw::input_lines(&sheet_data).expect("the lines fit"),
                 &held,
                 &document,
                 &Text::from(WORKSHEET),
@@ -740,4 +742,55 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         "{found:?}"
     );
     assert_eq!(found, unreadable(&absent, "sizing inputs file"));
+}
+
+#[test]
+fn each_adapter_refuses_a_file_that_repeats_an_object_key() {
+    const TWICE: &[u8] = br#"{"revision": {"commit": 1, "commit": 2}, "revision": {}}"#;
+    let scratch = Scratch::new("judges-repeated");
+    let (file, path, _) = placed(&scratch.0, "twice.json", TWICE);
+    let shown = file.display().to_string();
+    let mut sources = idle(&scratch.0);
+    let mut constants = Constants::new();
+    let lane = stand_in;
+    let mut ctx = context();
+    ctx.sizing = b"{}".to_vec();
+    let mut sound = judges(
+        &ctx,
+        &Value::Null,
+        &mut sources,
+        &lane,
+        &mut constants,
+        adapter_at(&scratch.0, LONG),
+        digests(),
+    );
+    for ((subject, adapter), label) in ADAPTERS.iter().zip([
+        format!("campaign {shown}"),
+        format!("campaign {shown}"),
+        shown.clone(),
+    ]) {
+        let found = adapter(&mut sound, &path);
+        assert_eq!(
+            refused(&found),
+            format!("{label} repeats the object key 'commit'"),
+            "{subject}"
+        );
+    }
+    let mut twice = context();
+    twice.sizing = TWICE.to_vec();
+    let bare = Scratch::new("judges-repeated-bare");
+    let (_, good, _) = placed(&bare.0, "good.json", b"{}");
+    let mut worksheet = judges(
+        &twice,
+        &Value::Null,
+        &mut sources,
+        &lane,
+        &mut constants,
+        adapter_at(&scratch.0, LONG),
+        digests(),
+    );
+    assert_eq!(
+        refused(&worksheet.sizing(&good)),
+        "sizing worksheet repeats the object key 'commit'"
+    );
 }

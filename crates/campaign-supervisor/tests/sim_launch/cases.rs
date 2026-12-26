@@ -586,6 +586,89 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
     );
 }
 
+pub(crate) fn a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    const LIMIT: u64 = 64 << 20;
+    let case = Case::new("limit-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let printed = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(case.dir.join("printed"))
+        .expect("the output file is made");
+    printed.set_len(LIMIT).expect("the file takes its length");
+    let limit = libc::rlimit {
+        rlim_cur: LIMIT,
+        rlim_max: LIMIT,
+    };
+    let mut command = case.command(&args);
+    // SAFETY: the hook runs in the forked child ahead of its exec. The
+    // closure owns `limit`, so its address stays valid through the
+    // `setrlimit` call. The call takes no lock and allocates nothing,
+    // and the hook builds its `io::Error` from `errno`, stored inline.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let ended = command
+        .stdout(printed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(libc::SIGXFSZ), None),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+}
+
+/// A launch with a stored `counts` record exits 0 even when standard
+/// output rejects the result line.
+pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
+    let case = Case::new("counting-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = case
+        .command(&args)
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stderr),
+        "campaign: standard output: No space left on device (os error 28)\n"
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+    assert_eq!(ended.status.code(), Some(0));
+}
+
 /// A summary claiming credit with no decision exits 4 although the
 /// worker exits 0.
 pub(crate) fn counts_with_no_decision_is_incomplete() {
@@ -1911,6 +1994,7 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         archive().0.as_os_str(),
     ])));
     let record = ended.class(0, "counts");
+    assert_eq!(ended.stderr, "");
     assert_eq!(case.calls(), ["capabilities"]);
     assert_eq!(
         record.archive_path.as_ref().expect("a path").as_str(),
@@ -1925,6 +2009,111 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         "{}",
         ended.reason()
     );
+}
+
+/// The launcher refuses an archive directory with mode 0755 before it
+/// starts a worker. The refusal's reason is on standard error and in the
+/// JSON line, so a caller can read it when it redirects standard output.
+pub(crate) fn a_refused_archive_states_its_reason_on_standard_error_too() {
+    let case = Case::new("capability-refused");
+    let shared = case.dir.join("archive");
+    copy_tree(&archive().0, &shared);
+    let shared_mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&shared, shared_mode).expect("a shared archive");
+    let ended = case.ended(self::output(case.command(&[
+        OsStr::new("capabilities"),
+        OsStr::new("--archive"),
+        shared.as_os_str(),
+    ])));
+    ended.class(2, "rejected");
+    assert!(case.calls().is_empty(), "{:?}", case.calls());
+    let lines: Vec<&str> = ended.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", ended.stdout);
+    let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+    let reason = line["reason"].as_str().expect("a reason");
+    assert_eq!(reason, ended.reason());
+    assert_eq!(line["class"].as_str(), Some("rejected"));
+    assert_eq!(ended.stderr, format!("campaign sim: {reason}\n"));
+}
+
+/// `capabilities --profile` applies the sweep's profile rule to each name
+/// in order. At the first failing name, the command exits 2 with class
+/// `rejected` and writes one JSON line to standard output. The line's
+/// `reason` names the failing profile and explains why the rule rejects it.
+/// The `capabilities` field is null.
+pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
+    let run = |name: &str, profiles: &str, listing: Option<&str>| {
+        let case = Case::new(name);
+        if let Some(listing) = listing {
+            case.plan("capabilities.out", listing);
+        }
+        let ended = case.ended(self::output(case.command(&[
+            OsStr::new("capabilities"),
+            OsStr::new("--archive"),
+            archive().0.as_os_str(),
+            OsStr::new("--profile"),
+            OsStr::new(profiles),
+        ])));
+        assert_eq!(case.calls(), ["capabilities"], "{name}");
+        ended
+    };
+    let taken = run("profiles-taken", "upload,planted,upload", None);
+    taken.class(0, "counts");
+    assert_eq!(taken.stderr, "");
+    let line: serde_json::Value = serde_json::from_str(taken.stdout.trim()).expect("JSON");
+    assert_eq!(line["capabilities"].as_str(), Some(LISTING));
+    assert!(
+        taken
+            .reason()
+            .starts_with("capabilities 2, manifest 2, summary 1, "),
+        "{}",
+        taken.reason()
+    );
+    let planned = LISTING.replacen(
+        "profile: planted class=control support=implemented",
+        "profile: planted class=control support=planned",
+        1,
+    );
+    assert_ne!(planned, LISTING, "the listing holds the planted profile");
+    for (name, profiles, listing, reason) in [
+        (
+            "profile-unlisted",
+            "upload,uploads,settled-batched",
+            None,
+            "profile uploads has no listed held bounds",
+        ),
+        (
+            "profile-family",
+            "settled-batched",
+            None,
+            "profile settled-batched has no listed held bounds",
+        ),
+        (
+            "profile-planned",
+            "upload,planted",
+            Some(planned.as_str()),
+            "profile planted must be implemented and unqualified",
+        ),
+    ] {
+        let refused = run(name, profiles, listing);
+        refused.class(2, "rejected");
+        assert_eq!(refused.reason(), reason, "{name}");
+        assert_eq!(
+            refused.stderr,
+            format!("campaign sim: {reason}\n"),
+            "{name}"
+        );
+        let lines: Vec<&str> = refused.stdout.lines().collect();
+        assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
+        let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+        assert_eq!(line["reason"].as_str(), Some(reason), "{name}");
+        assert_eq!(line["class"].as_str(), Some("rejected"), "{name}");
+        assert_eq!(
+            line.get("capabilities"),
+            Some(&serde_json::Value::Null),
+            "{name}: {line}"
+        );
+    }
 }
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
     let (case, source) = triage_case("reproduced-failure", true);
@@ -2694,6 +2883,53 @@ pub(crate) fn unreducible_inputs_and_passing_reruns_have_distinct_statuses() {
         }
     }
 }
+pub(crate) fn an_unreducible_reason_carries_the_workers_first_standard_error_line() {
+    let failure = "the worker could not reduce the reproduced failure";
+    let long = format!("{}\u{e9}b", "a".repeat(255));
+    for (name, stream, reason) in [
+        (
+            "says-why",
+            &b"reduce: the scenario holds one record\nsecond line\n"[..],
+            format!("{failure}: reduce: the scenario holds one record"),
+        ),
+        ("says-nothing", b"", failure.to_owned()),
+        ("says-no-text", b"\xff\xfe\n", failure.to_owned()),
+        (
+            "says-much",
+            long.as_bytes(),
+            format!("{failure}: {}", "a".repeat(255)),
+        ),
+    ] {
+        let (case, source) = triage_case(name, true);
+        case.plan("reduce.exit", "1")
+            .plan("reduce.nobundle", "")
+            .plan("reduce.out", "");
+        fs::write(case.dir.join("reduce.err"), stream).expect("the plan is written");
+        let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+        let artifact = ended.class(1, "complete");
+        let comparison = artifact.comparison.as_ref().expect("comparison");
+        assert_eq!(comparison.status.as_str(), "unreducible", "{name}");
+        assert_eq!(ended.reason(), reason, "{name}");
+    }
+
+    let (case, source) = triage_case("panic-says-why", false);
+    case.plan("inspect-original.out", &truncated_summary())
+        .plan(
+            "panic-original.out",
+            "run: the run panicked at src/x.rs:1:1: boom\n",
+        )
+        .plan("panic-original.exit", "3")
+        .plan("reduce.exit", "1")
+        .plan("reduce.out", "")
+        .plan("reduce.nobundle", "")
+        .plan("reduce.err", "reduce: no shorter history panics\n");
+    let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+    ended.class(1, "complete");
+    assert_eq!(
+        ended.reason(),
+        "the worker could not reduce the reproduced panic: reduce: no shorter history panics"
+    );
+}
 pub(crate) fn a_disappearing_replay_input_is_incomplete() {
     let (case, source) = triage_case("unreadable-replay", true);
     case.plan("replay.action", "remove")
@@ -2980,7 +3216,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Ancestor"), "{}", ended.reason());
+    let ancestor = "is writable by group or others without the sticky bit";
+    assert!(ended.reason().contains(ancestor), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -2996,7 +3233,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Filesystem"), "{}", ended.reason());
+    let filesystem = "it lies on a proc filesystem, and the store takes ext4 or xfs";
+    assert!(ended.reason().ends_with(filesystem), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -4213,7 +4451,11 @@ pub(crate) fn default_acls_preserve_private_worker_evidence_and_refuse_external_
         "acl-refused",
     )));
     refused.class(2, "rejected");
-    assert!(refused.reason().contains("DefaultAcl"));
+    assert!(
+        refused.reason().contains("carries a default ACL"),
+        "{}",
+        refused.reason()
+    );
     assert_eq!(case.calls(), calls);
     assert!(!case.dir.join("reduction").exists());
     assert_eq!(acl(&case.dir), before);

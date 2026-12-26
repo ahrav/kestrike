@@ -43,13 +43,13 @@ pub(crate) use calendar::{civil_from_days, days_from_civil, days_in};
 pub use call::{CallError, reply};
 pub use constants::{
     ACTION, ALARM_NAME_MAX, BOUNDS, CALL_SECONDS, DETAIL_MAX, INSTANCE, ISO, LAUNCH, LIMIT_SECONDS,
-    MAX_INSTANCES, MISSING_DATA, POLL_SECONDS, REGION, RESTORATION, SKEW_SECONDS, STEPS_PREFIX,
-    STEPS_TAIL, USER_SHUTDOWN, USER_STOP, health,
+    MAX_INSTANCES, MISSING_DATA, POLL_SECONDS, REGION, RESTORATION, SKEW_SECONDS, STEPS_LINE,
+    STEPS_PREFIX, STEPS_TAIL, USER_SHUTDOWN, USER_STOP, health,
 };
 pub use encoded::encoded;
-pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
+pub use evidence::{Lock, LockError, ProbeError, in_memory, lock, probe, stands};
 pub use files::{Disk, Files, Links};
-pub use forms::{instance_id, iso_time, plain, steps_tail};
+pub use forms::{Departure, instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};
 #[cfg(test)]
 pub(crate) use launch::find;
@@ -63,6 +63,9 @@ pub use replies::{
     Alarm, FailedCall, InstanceRecord, Status, caller_arn, launch_time, read_alarms, read_record,
     read_statuses,
 };
-pub use review::{Request, check_reviewed, check_stopped};
+pub use review::{
+    Request, check_reviewed, check_reviewed_loaded, check_stopped, check_stopped_loaded,
+    kept_outside, package_placed,
+};
 pub use seam::{Seam, System, sleep};
 pub use snapshot::{HostLine, Report, Snapshot, build_roles, read_snapshot};

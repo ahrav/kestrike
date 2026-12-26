@@ -3,11 +3,13 @@
 //! every item, and returns the receipt. The digests of the judge and of the owning judges are
 //! values the caller supplies through [`Caller`].
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::{
     Committed, Confirm, DOMAINS, GAMEDAY, Judges, RESOLVED, check, check_inputs, class_cells,
-    grade_item, lift_contradictions, read_index, register, valid_until, verdict,
+    entry_place, grade_item, lift_contradictions, misplaced, read_index, register, valid_until,
+    verdict,
 };
 use crate::gameday::PACKAGE;
 use crate::hit_gate::{Kind, Refusal};
@@ -110,8 +112,9 @@ fn mapped<'a>(inputs: &'a Object, key: &str) -> Result<Vec<&'a (Text, Value)>, R
     })
 }
 
-/// Every call of a judge goes through `called`, so [`Judges::forget`] runs ahead of each call and
-/// the `read` of a failed call holds the digests of that call's reads alone.
+/// Every call of a judge whose error is evidence goes through `called`, so [`Judges::forget`] runs
+/// ahead of each call and the `read` of a failed call holds the digests of that call's reads alone.
+/// The rehearsal judge's error is a refusal of [`supplied`], which calls [`Judges::forget`] itself.
 fn called(
     judges: &mut dyn Judges,
     call: impl FnOnce(&mut dyn Judges) -> Result<Value, Refusal>,
@@ -281,12 +284,86 @@ fn index_entries(ctx: &Committed) -> Result<Vec<Value>, Refusal> {
     Ok(read_index(data.as_deref())?.0)
 }
 
-fn index_ids(entries: &[Value]) -> Result<std::collections::BTreeSet<Text>, Refusal> {
-    let mut ids = std::collections::BTreeSet::new();
+/// `index_ids` returns the ids of `entries` and, beside them, the ids of the entries that record a
+/// rehearsal: those whose `rehearsal` is not null.
+fn index_ids(entries: &[Value]) -> Result<[BTreeSet<Text>; 2], Refusal> {
+    let (mut ids, mut rehearsed) = (BTreeSet::new(), BTreeSet::new());
     for entry in entries {
-        ids.insert(word(subscript(entry, "id", "an index entry")?, "an entry's id")?.clone());
+        let id = word(subscript(entry, "id", "an index entry")?, "an entry's id")?;
+        ids.insert(id.clone());
+        if object(entry, "an index entry")?
+            .get("rehearsal")
+            .is_some_and(|held| *held != Value::Null)
+        {
+            rehearsed.insert(id.clone());
+        }
     }
-    Ok(ids)
+    Ok([ids, rehearsed])
+}
+
+/// `supplied` returns what the rehearsal judge reads of the record at `path`, which the inputs
+/// supply for the entry `name` of `entries`, an entry that records a rehearsal.
+///
+/// # Errors
+///
+/// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence,
+/// and a record whose `record_sha256` is not the one the entry's rehearsal records, with both
+/// digests. It returns a fault where no entry of `entries` is named `name` and where the entry's
+/// rehearsal or the judge's reading holds no `record_sha256`.
+fn supplied(
+    name: &Text,
+    path: &Text,
+    entries: &[Value],
+    judges: &mut dyn Judges,
+) -> Result<Value, Refusal> {
+    let record = || text!("the rehearsal record supplied for runbook ", name);
+    judges.forget();
+    let read = judges.rehearsal(path).map_err(|refusal| {
+        Refusal::refused(text!(record(), " does not read: ", refusal.sentence()))
+    })?;
+    let id = Value::String(name.clone());
+    let named =
+        |entry: &&Value| matches!(entry, Value::Object(entry) if entry.get("id") == Some(&id));
+    let entry = entries.iter().find(named);
+    let entry = entry.ok_or_else(|| fault(text!("no index entry names ", name.repr())))?;
+    let rehearsal = subscript(entry, "rehearsal", "an index entry")?;
+    let recorded = subscript(rehearsal, "record_sha256", "the rehearsal")?;
+    let digest = subscript(&read, "record_sha256", "the supplied record")?;
+    if !python::equal(digest, recorded) {
+        return Err(Refusal::refused(text!(
+            record(),
+            " has the SHA-256 ",
+            python::str_of(digest),
+            ", and the entry's rehearsal records ",
+            python::str_of(recorded)
+        )));
+    }
+    Ok(read)
+}
+
+/// `inputs_place` returns the path from [`misplaced`] when `refusal` matches the error from
+/// [`check_inputs`] for `inputs` under `record` and the runbook index ids in `ctx`. It returns
+/// `Some(path)` only when `record` is an object, the index yields ids, and [`misplaced`] supplies
+/// a path for the matching refusal. Otherwise it returns `None`.
+pub fn inputs_place(
+    refusal: &Refusal,
+    record: &Value,
+    inputs: &Value,
+    ctx: &Committed,
+) -> Option<Text> {
+    let Value::Object(record) = record else {
+        return None;
+    };
+    let [ids, rehearsed] = index_ids(&index_entries(ctx).ok()?).ok()?;
+    let own = check_inputs(inputs, record, &ctx.context, &ids, &rehearsed).err()?;
+    let found = misplaced(inputs, record, &ctx.context, &ids, &rehearsed).ok()??;
+    (own == *refusal).then(|| found.place().clone())
+}
+
+/// `index_place` returns the place [`entry_place`] gives `refusal` among the entries of the runbook
+/// index that `ctx` holds for its pin, and `None` where the index does not read.
+pub fn index_place(refusal: &Refusal, ctx: &Committed) -> Option<Text> {
+    entry_place(&index_entries(ctx).ok()?, refusal)
 }
 
 fn lanes(inputs: &Object, revision: &Text, judges: &mut dyn Judges) -> Result<Vec<Value>, Refusal> {
@@ -347,12 +424,15 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 
 /// `judge` returns the readiness receipt of `inputs` under `record`. It runs [`check`] with
 /// `caller.sources`, `caller.deferred` and `caller.owners`, reads the runbook index from the bytes
-/// `ctx` holds for its pin, and runs [`check_inputs`] with the entries' ids. It then calls the
+/// `ctx` holds for its pin, and runs [`check_inputs`] with the entries' ids and the ids of the
+/// entries that record a rehearsal. It then calls the
 /// judges in order: `lane` for each lane, `acceptance` and `hit_gate` where the inputs name a file,
 /// `fis` for each profile, `gameday` for each game-day entry, then `rerun` where that entry's `id`
-/// is [`PACKAGE`], and `rehearsal` for each runbook. A judge's error becomes that evidence's
+/// is [`PACKAGE`], and `rehearsal` for each runbook. The error of a judge other than the rehearsal
+/// judge becomes that evidence's
 /// `missing`, `refused: Refusal: ` or `refused: Fault: ` by the error's kind and then its
-/// sentence, with `read`, the digests of that call's reads. [`grade_item`] grades each record item
+/// sentence, with `read`, the digests of that call's reads; `judge` refuses a rehearsal record
+/// that its judge cannot read or whose digest is not the entry's, naming the entry. [`grade_item`] grades each record item
 /// with the index's entries and `caller.confirms`. `judge` calls `caller.again` after grading all
 /// items and projecting the packages, and before assembling the receipt.
 ///
@@ -360,7 +440,9 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// and `judge_sha256` as the caller passes them, `owning_judges_sha256`, `pins`, `revision`, `date`
 /// (the inputs' own), `evidence`, `items`, `domains`, `classes`, `gates`, `contradicted`,
 /// `exceptions`, `exception_register_sha256`, `recommended_verdict`, `reasons`, `ready`,
-/// `valid_until` and `authorization`.
+/// `valid_until` and `authorization`. `gates` maps each gate of the report's `gates` to
+/// `{owner, lifts_when, reasons}`: the two members the record holds for the gate, null for one it
+/// lacks, and the reasons the report's `open` holds for it, or an empty list.
 ///
 /// Precondition: `record`, `inputs` and the values of `ctx` nest within [`json::MAX_DEPTH`]
 /// levels, the acceptance record within [`json::MAX_DEPTH`] less one, and each judge's result
@@ -374,8 +456,8 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 ///
 /// # Errors
 ///
-/// `judge` propagates the errors of the checks, the graders and `caller.again`, and records each
-/// judge's error as evidence. It returns a fault where a package of `caller.confirms` is absent
+/// `judge` propagates the errors of the checks, the graders and `caller.again`, and records the
+/// error of each judge other than the rehearsal judge as evidence. It returns a fault where a package of `caller.confirms` is absent
 /// from `caller.owners`; `caller.owners` may include packages without confirming functions.
 /// `judge` returns a refusal where the two reads of the owning judges' digests differ as maps. The
 /// refusal names, sorted, each name of `caller.owning` whose two digests are unequal by
@@ -405,7 +487,8 @@ pub fn judge(
     let mut report = check(record, ctx, caller.sources, caller.deferred, caller.owners)?;
     let record = object(record, "the record")?;
     let entries = index_entries(ctx)?;
-    check_inputs(inputs, record, &ctx.context, &index_ids(&entries)?)?;
+    let [ids, rehearsed] = index_ids(&entries)?;
+    check_inputs(inputs, record, &ctx.context, &ids, &rehearsed)?;
     let inputs = object(inputs, "the inputs")?;
     let revision = word(member(inputs, "revision", "the inputs")?, "the revision")?;
     let lanes = lanes(inputs, revision, judges)?;
@@ -427,10 +510,7 @@ pub fn judge(
     let mut runbooks = Object::new();
     for (name, path) in mapped(inputs, "runbooks")? {
         let path = word(path, "a rehearsal record path")?;
-        runbooks.insert(
-            name.clone(),
-            called(judges, |judges| judges.rehearsal(path)),
-        );
+        runbooks.insert(name.clone(), supplied(name, path, &entries, judges)?);
     }
     let runbook_status = report
         .remove("runbooks")
@@ -561,17 +641,26 @@ fn receipt(
     };
     let exceptions = register(exceptions, record, &items, today)?;
     let (recommended, reasons) = verdict(record, &items, &exceptions)?;
+    let stated = object(member(record, "gates", "the record")?, "the record's gates")?;
     let mut gates = Object::new();
     for name in list(
         member(judged.report, "gates", "the report")?,
         "the report's gates",
     )? {
         let name = word(name, "a gate's name")?;
+        let held = |key: &str| match stated.get_text(name) {
+            Some(Value::Object(gate)) => gate.get(key).cloned().unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
         let reasons = judged.open.get_text(name).cloned();
-        gates.insert(
-            name.clone(),
+        let mut gate = Object::new();
+        gate.insert("owner", held("owner"));
+        gate.insert("lifts_when", held("lifts_when"));
+        gate.insert(
+            "reasons",
             reasons.unwrap_or_else(|| Value::Array(Vec::new())),
         );
+        gates.insert(name.clone(), Value::Object(gate));
     }
     let contradicted = lift_contradictions(record, &items, ev, revision)?;
     let packages = packages(record, ev)?;

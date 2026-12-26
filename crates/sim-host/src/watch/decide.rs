@@ -11,6 +11,11 @@
 //! derivation is part of the stored contract. An alert is a host state of
 //! `unhealthy`, `silent` or `missing` and an instance. It opens at the
 //! first document that shows it and closes at the first that omits it.
+//!
+//! A trailing `: ` marks an empty identity field, so `identity` scopes
+//! the key to `build`: its id is the SHA-256 of the profile, a zero byte,
+//! the key, a zero byte, the build and `: `. Only build-scoped SHA-256
+//! inputs end in `: `.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,10 +79,15 @@ pub struct Summary {
     pub body: Value,
 }
 
-pub fn identity(profile: &str, key: &str) -> String {
+pub fn identity(profile: &str, key: &str, build: &str) -> String {
     let mut bytes = profile.as_bytes().to_vec();
     bytes.push(0);
     bytes.extend_from_slice(key.as_bytes());
+    if key.ends_with(": ") {
+        bytes.push(0);
+        bytes.extend_from_slice(build.as_bytes());
+        bytes.extend_from_slice(b": ");
+    }
     crate::file::sha256(&bytes)
 }
 
@@ -138,7 +148,7 @@ fn due<'a, G>(
 ) -> BTreeMap<String, Listing<'a, G>> {
     let mut due = BTreeMap::new();
     for listing in listings {
-        let id = identity(listing.profile, listing.key);
+        let id = identity(listing.profile, listing.key, listing.build);
         if known.contains(&id) {
             continue;
         }

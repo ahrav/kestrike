@@ -616,14 +616,15 @@ const GIT: [(&str, &str); 11] = [
 ];
 
 fn git(root: &Path, words: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(words)
-        .env_clear()
-        .envs(GIT)
-        .output()
-        .expect("git starts");
+    let output =
+        crate::git_support::unmaintained(&mut Command::new(crate::git_support::git_under(&GIT)))
+            .arg("-C")
+            .arg(root)
+            .args(words)
+            .env_clear()
+            .envs(GIT)
+            .output()
+            .expect("git starts");
     assert!(output.status.success(), "git {words:?}: {output:?}");
     String::from_utf8(output.stdout).expect("git prints UTF-8")
 }
@@ -1108,21 +1109,29 @@ pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<
     Ok(recorded)
 }
 
-/// `probe_words` writes `<role>` for the bytes between `; aws role ` and the next `;`, and between
-/// `assumed-role/` and the next `/`. It then writes `<instance>` for each `i-` followed by a
-/// maximal run of 8 or 17 lowercase hexadecimal digits.
+/// The identity line owed under a login whose token lacks the scope `workflow`, as each recorded
+/// stand-in's does.
+const IDENTITY: &str = "unix user <user>; aws role <role>; github login, reduced: it may not write \
+                        workflow files\n";
+
+/// `probe_words` gives [`IDENTITY`] for a recorded identity line, and a recorded refusal by a token's
+/// scopes behind the words that every refusal of that fence opens with. In any other text it writes
+/// `<role>` for the bytes between `assumed-role/` and the next `/`, and then `<instance>` for each
+/// `i-` followed by a maximal run of 8 or 17 lowercase hexadecimal digits.
 pub fn probe_words(recorded: &[u8]) -> Vec<u8> {
-    let leads: [(&[u8], u8); 2] = [(b"; aws role ", b';'), (b"assumed-role/", b'/')];
+    if recorded.starts_with(b"unix user ") {
+        return IDENTITY.into();
+    }
+    if let Some(scopes) = recorded.strip_prefix(b"the token lacks the scope workflow") {
+        let lead = b"the token may not write workflow files: it lacks the scope workflow";
+        return [&lead[..], scopes].concat();
+    }
+    let lead = b"assumed-role/";
     let mut named = Vec::with_capacity(recorded.len());
     let mut rest = recorded;
-    loop {
-        let name = |(lead, end): (&[u8], u8)| {
-            let at = rest.windows(lead.len()).position(|bytes| bytes == lead)?;
-            let start = at + lead.len();
-            let length = rest[start..].iter().position(|byte| *byte == end)?;
-            Some((start, length))
-        };
-        let Some((start, length)) = leads.into_iter().filter_map(name).min() else {
+    while let Some(at) = rest.windows(lead.len()).position(|bytes| bytes == lead) {
+        let start = at + lead.len();
+        let Some(length) = rest[start..].iter().position(|byte| *byte == b'/') else {
             break;
         };
         named.extend_from_slice(&rest[..start]);

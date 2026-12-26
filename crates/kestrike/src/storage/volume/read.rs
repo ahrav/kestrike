@@ -14,7 +14,9 @@
 use std::ops::Range;
 
 use super::super::allocation::AllocationId;
-use super::super::device::{Buffer, CommandToken, IO_UNIT, ReadDone, SourceRange};
+#[cfg(kani)]
+use super::super::device::IO_UNIT;
+use super::super::device::{Buffer, CommandToken, ReadDone, SourceRange};
 use super::super::extent::ExtentLocator;
 use super::super::lease::ExtentLease;
 use super::super::os::Platform;
@@ -624,6 +626,11 @@ impl ReadRecord<'_> {
             .is_some_and(|sequence| self.expected.position.index + 1 < sequence.count)
     }
 
+    /// Whether the current command carries the read's whole record: the read names one direct extent, and the command starts at the record's first byte and reaches `end`.
+    pub(super) fn whole(&self) -> bool {
+        self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
+    }
+
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
     pub(super) fn has_work(&self, closed: bool) -> bool {
         !matches!(self.place(closed), Place::Outside)
@@ -734,11 +741,6 @@ impl Command {
     pub(super) fn chunks_end(&self, layout: &RecordLayout) -> u32 {
         (u64::from(self.end_window).saturating_sub(layout.first_window()) as u32)
             .min(layout.chunk_count())
-    }
-
-    /// Units the command's bytes touch: a read that ends at its record's last sector touches its last unit in part.
-    pub(super) fn units(&self) -> u32 {
-        self.len.div_ceil(IO_UNIT as u32)
     }
 
     /// Where payload bytes `span`, which this command holds, lie in its buffer.

@@ -2,9 +2,6 @@
 //! the bucket alone. The fold holds one root's objects at a time. From
 //! each root's suspect list it keeps at most [`ELEMENTS`] failure keys and
 //! [`ELEMENTS`] keyless lines, which share one copy of the root's counts.
-//! `sim-host watch` reads roots through [`list`] and [`read_root`] and
-//! folds them with the same [`Report`], so its document has this
-//! command's shape.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufWriter, Write as _};
@@ -20,8 +17,8 @@ use serde_json::{Map, Value, json};
 use crate::hosts::{self, CLOCK_SKEW_S, Record, State};
 use crate::lenient::{ELEMENTS, Lenient, Shape, object as typed};
 use crate::snapshot::{self, LIST_BOUND, OBJECTS, OUTPUT_BOUND};
-use crate::store::{Bounded, Bucket, Error, LONG};
-use crate::{assignment, file, host, instance, signal, status};
+use crate::store::{Bounded, Bucket, Error, LONG, SHORT};
+use crate::{assignment, file, host, instance, publish, services, signal, status};
 
 const EXAMPLES: u64 = 8;
 const OTHER: &str = "other";
@@ -78,6 +75,8 @@ struct Envelope {
     written: Lenient<u64>,
     cpu_usec: Lenient<u64>,
     capacity_usec: Lenient<u64>,
+    confirmed: Lenient<u64>,
+    commit: Lenient<String>,
     sweep_status: Lenient<Swept>,
 }
 
@@ -121,6 +120,32 @@ struct Totals {
 #[serde(default)]
 struct Findings {
     findings: Lenient<Vec<Lenient<Row>>>,
+    release_blockers: Lenient<Blockers>,
+}
+
+/// The first [`ELEMENTS`] ids of a `release_blockers` array supply the
+/// payload of the `blocker` flag, and `more` holds whether the array
+/// listed further ids.
+struct Blockers {
+    ids: Vec<Lenient<String>>,
+    more: bool,
+}
+
+impl Shape for Blockers {
+    fn of_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<Self>, A::Error> {
+        let mut ids = Vec::new();
+        while ids.len() < ELEMENTS {
+            match seq.next_element()? {
+                Some(id) => ids.push(id),
+                None => return Ok(Some(Self { ids, more: false })),
+            }
+        }
+        let mut more = false;
+        while seq.next_element::<IgnoredAny>()?.is_some() {
+            more = true;
+        }
+        Ok(Some(Self { ids, more }))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -480,7 +505,7 @@ fn counts_suspects(envelope: &Envelope) -> bool {
     })
 }
 
-fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
+pub(crate) fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
     match bucket.head(key) {
         Ok(head) => Ok(Some(head.length)),
         Err(Error::Missing) => Ok(None),
@@ -488,7 +513,7 @@ fn stored(bucket: &Bucket, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
-fn parse<T: Shape>(object: &Object<Vec<u8>>) -> Object<T> {
+pub(crate) fn parse<T: Shape>(object: &Object<Vec<u8>>) -> Object<T> {
     match object {
         Object::Read(bytes) => match serde_json::from_slice::<Lenient<T>>(bytes) {
             Ok(Lenient::Typed(value)) => Object::Read(value),
@@ -541,6 +566,10 @@ enum Flag {
     Other,
     Missing,
     Held,
+    Blocker,
+    Unresolved,
+    Publisher,
+    Watch,
 }
 
 impl Flag {
@@ -556,6 +585,10 @@ impl Flag {
             Self::Other => "other",
             Self::Missing => "missing",
             Self::Held => "held",
+            Self::Blocker => "blocker",
+            Self::Unresolved => "unresolved",
+            Self::Publisher => "publisher",
+            Self::Watch => "watch",
         }
     }
 
@@ -568,6 +601,9 @@ impl Flag {
                 | Self::NoPass
                 | Self::Unreached
                 | Self::NoWindow
+                | Self::Blocker
+                | Self::Publisher
+                | Self::Watch
         )
     }
 }
@@ -653,6 +689,9 @@ struct Build {
     unproven: Count,
     cpu: Count,
     capacity: Count,
+    unconfirmed: Count,
+    commits: BTreeSet<String>,
+    commit_refused: bool,
     failures: BTreeMap<(String, String), Failure>,
     unkeyed: BTreeMap<(String, String, u64), Rc<Counts>>,
     findings: Vec<((String, String), Value)>,
@@ -709,6 +748,8 @@ pub(crate) struct Report<'a> {
     rows: Map<String, Value>,
     flags: Flags,
     newest: BTreeMap<String, Newest>,
+    publisher: Option<services::Publisher>,
+    watch: Option<services::Watch>,
 }
 
 impl<'a> Report<'a> {
@@ -721,6 +762,30 @@ impl<'a> Report<'a> {
             rows: Map::new(),
             flags: Flags::default(),
             newest: BTreeMap::new(),
+            publisher: None,
+            watch: None,
+        }
+    }
+
+    pub(crate) fn publisher(&mut self, reading: &services::Reading) {
+        let (row, raised) = services::publisher(reading);
+        self.raise(publish::RECORD, Flag::Publisher, raised);
+        self.publisher = Some(row);
+    }
+
+    pub(crate) fn watch(&mut self, reading: &services::Reading) {
+        let (row, raised) = services::watch(reading);
+        self.raise(crate::watch::LATEST, Flag::Watch, raised);
+        self.watch = Some(row);
+    }
+
+    fn raise(&mut self, key: &str, flag: Flag, raised: services::Raised) {
+        match raised {
+            services::Raised::Nothing => {}
+            services::Raised::Missing(reason) => {
+                self.flags.raise(None, Flag::Missing, object(key, &reason));
+            }
+            services::Raised::Flagged(detail) => self.flags.raise(None, flag, detail),
         }
     }
 
@@ -801,6 +866,7 @@ impl<'a> Report<'a> {
             envelope.capacity_usec.get().copied(),
         );
         let (profiles, counts) = sweep(&mut seen, entry, envelope);
+        confirmation(&mut seen, entry, envelope, &payload.suspects);
         suspects(&mut seen, entry, build, profiles, counts, &payload.suspects);
         findings(&mut seen, entry, &payload.findings);
         let row = seen.row;
@@ -850,7 +916,9 @@ impl<'a> Report<'a> {
             format: 1,
             host_counts: section.counts(),
             hosts: section.rows,
+            publisher: self.publisher,
             roots: self.rows,
+            watch: self.watch,
         };
         (code, document)
     }
@@ -868,7 +936,11 @@ pub(crate) struct Document {
     format: u8,
     host_counts: BTreeMap<&'static str, u64>,
     hosts: BTreeMap<String, hosts::Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<services::Publisher>,
     roots: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<services::Watch>,
 }
 
 impl Document {
@@ -1181,6 +1253,44 @@ fn printable(text: &str) -> bool {
     text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
+fn confirmation(
+    seen: &mut Seen<'_>,
+    entry: &mut Build,
+    envelope: &Envelope,
+    list: &Object<Vec<u8>>,
+) {
+    let confirmed = match &envelope.confirmed {
+        Lenient::Typed(count) => Some(*count),
+        Lenient::Null | Lenient::Other => {
+            seen.flag(Flag::Missing, json!("confirmed"));
+            None
+        }
+        Lenient::Absent => None,
+    };
+    let unconfirmed = confirmed.and_then(|confirmed| {
+        let lines = list.read().ok()?.iter().filter(|byte| **byte == b'\n');
+        (lines.count() as u64).checked_sub(confirmed)
+    });
+    entry.unconfirmed.add(unconfirmed);
+    for (name, value) in [("confirmed", confirmed), ("unconfirmed", unconfirmed)] {
+        seen.row
+            .insert(name.into(), value.map_or_else(unknown, Value::from));
+    }
+    match &envelope.commit {
+        Lenient::Typed(commit) if crate::build::is_commit(commit) => {
+            entry.commits.insert(commit.clone());
+        }
+        Lenient::Typed(_) | Lenient::Null | Lenient::Other => {
+            seen.flag(
+                Flag::Missing,
+                json!({"field": "commit", "error": "is no commit id"}),
+            );
+            entry.commit_refused = true;
+        }
+        Lenient::Absent => {}
+    }
+}
+
 /// Folds the lines of a root's list that carry the root's campaign, build
 /// and `counts`. One root adds at most [`ELEMENTS`] keys to the build's
 /// failures and [`ELEMENTS`] keyless lines.
@@ -1353,16 +1463,43 @@ fn suspects(
     }
 }
 
+fn blockers(seen: &mut Seen<'_>, listed: &Lenient<Blockers>) {
+    let name = OBJECTS[2];
+    let Some(Blockers { ids, more }) = listed.get() else {
+        let reason = "holds no array of release blockers";
+        return seen.flag(Flag::Missing, object(name, reason));
+    };
+    if ids.is_empty() {
+        return;
+    }
+    if ids.iter().any(|id| id.get().is_none()) {
+        seen.flag(
+            Flag::Missing,
+            object(name, "a release blocker without a text id"),
+        );
+    }
+    if *more {
+        let reason = format!("lists more than the {ELEMENTS} release blockers the flag names");
+        seen.flag(Flag::Missing, object(name, &reason));
+    }
+    let ids = ids
+        .iter()
+        .map(|id| id.get().map_or_else(unknown, |id| kept(id)));
+    seen.flag(Flag::Blocker, Value::Array(ids.collect()));
+}
+
 fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>) {
     let name = OBJECTS[2];
     let document = match findings.read() {
         Ok(document) => document,
         Err(reason) => return seen.flag(Flag::Missing, object(name, reason)),
     };
+    blockers(seen, &document.release_blockers);
     let Some(rows) = document.findings.get() else {
         let reason = format!("holds no array of at most {ELEMENTS} findings");
         return seen.flag(Flag::Missing, object(name, &reason));
     };
+    let mut unresolved = Vec::new();
     for row in rows {
         let Some(row) = row.get() else {
             seen.flag(Flag::Missing, object(name, "a row is not an object"));
@@ -1394,6 +1531,9 @@ fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>)
                 );
             }
             out["resolved"] = resolved.map_or_else(unknown, Value::from);
+            if resolved == Some(false) {
+                unresolved.push(out["id"].clone());
+            }
             out["disposition"] = match decision {
                 Some(None) => Value::Null,
                 Some(Some(Some(decision))) => decision,
@@ -1416,6 +1556,9 @@ fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>)
         }
         let order = (seen.campaign.to_owned(), out["id"].to_string());
         entry.findings.push((order, out));
+    }
+    if !unresolved.is_empty() {
+        seen.flag(Flag::Unresolved, Value::Array(unresolved));
     }
 }
 
@@ -1448,15 +1591,16 @@ impl Build {
                 ("unproven", &self.unproven),
                 ("cpu_usec", &self.cpu),
                 ("capacity_usec", &self.capacity),
+                ("unconfirmed", &self.unconfirmed),
             ]);
         for (name, count) in named {
             if count.overflowed {
                 overflow(flags, json!(name));
             }
-            let printed = if name == "elapsed_s" {
-                count.print_with(|ms| Value::from(ms as f64 / 1000.0))
-            } else {
-                count.print()
+            let printed = match name {
+                "elapsed_s" => count.print_with(|ms| Value::from(ms as f64 / 1000.0)),
+                "unconfirmed" => count.whole().map_or_else(unknown, Value::from),
+                _ => count.print(),
             };
             out.insert(name.into(), printed);
         }
@@ -1472,6 +1616,19 @@ impl Build {
             status::share(self.cpu.whole(), self.capacity.whole())
                 .map_or_else(unknown, Value::from),
         );
+        if self.commits.len() > 1 {
+            flags.raise(
+                None,
+                Flag::Missing,
+                json!({"build": build, "field": "commit",
+                       "error": "its roots name different commits"}),
+            );
+        }
+        let commit = match self.commits.first() {
+            Some(commit) if self.commits.len() == 1 && !self.commit_refused => json!(commit),
+            _ => unknown(),
+        };
+        out.insert("commit".into(), commit);
         let mut failures = Vec::new();
         for ((profile, key), failure) in self.failures {
             if failure.count.overflowed {
@@ -1528,7 +1685,16 @@ pub fn run(bucket: &str, only: Option<&str>) -> u8 {
     let now = host::now_s();
     let mut report = Report::new(only, now);
     let fetched = fetch(&bucket, &scratch, only, |root| report.add(root))
-        .and_then(|()| hosts::fetch(&bucket, &scratch, LISTED, now));
+        .and_then(|()| hosts::fetch(&bucket, &scratch, LISTED, now))
+        .and_then(|records| {
+            let bound = publish::RECORD_BOUND;
+            let reading = services::read(&bucket, &scratch, publish::RECORD, bound, SHORT)?;
+            report.publisher(&reading);
+            let latest = crate::watch::LATEST;
+            let reading = services::read(&bucket, &scratch, latest, LIST_BOUND, LONG)?;
+            report.watch(&reading);
+            Ok(records)
+        });
     let _ = std::fs::remove_dir_all(&scratch);
     let records = match fetched {
         Ok(records) => records,

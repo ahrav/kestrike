@@ -58,6 +58,7 @@ fn a_takeover_write_with_a_lost_reply_shows_unknown_and_restart() {
     for fault in faults.into_iter().chain([None]) {
         let lost = fault.is_some();
         let store = restart_tests::store(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let path = takeover_of(&store, c_host());
         if let Some(fault) = fault {
             for arm in [Arm::Pass, Arm::Pass, fault] {
@@ -271,7 +272,7 @@ fn restart_refusals_read_their_check_store_class_and_next_step() {
 
 /// When a fresh refusal requests a flip, the report names the flip as the next step. Without a flip, a refusal of
 /// `Restart` or one after the acknowledged bump names the same-host restart, and each refusal before the bump names
-/// a stop. `Superseded` names a stop too, directly and under a failed retention release: its Confirm reread showed
+/// a stop. `Superseded` names a stop too, directly and under a failed retention: its Confirm reread showed
 /// the shard record naming another tenure or active volume, so the next start runs no same-host restart of this
 /// volume. A coverage page fenced by a later tenure's activated session shows the same and names a stop, while a
 /// fence above the own session that no tenure can activate (an exhausted generation, a candidate epoch) is page
@@ -287,7 +288,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Acquire",
         "Report",
         "NotSole",
-        "Hold",
         "Write",
         "Read",
         "Activation",
@@ -296,7 +296,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Fencing",
         "Fence",
         "UnresolvedPage",
-        "Release",
         "Retention",
     ];
     let target = Target::of(&shard_record(0));
@@ -574,6 +573,13 @@ fn each_check_variant_reads_the_label_of_its_name() {
         ];
         assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
     }
+    for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
+        let refused = crate::failover::single_reach::Refused {
+            check,
+            recovery: None,
+        };
+        labels.push(RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop).check);
+    }
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
@@ -600,6 +606,29 @@ fn each_check_variant_reads_the_label_of_its_name() {
         assert_eq!(
             (refusal.check, refusal.store),
             (RecoveryCheck::Records, None)
+        );
+    }
+    let past = crate::failover::restart::tests::past_limit(2);
+    let past_limits = [
+        RecoveryRefusal::from(&restart::Refused {
+            check: restart::Check::PastLimit(past),
+            flip: None,
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&takeover::Refused {
+            check: takeover::Check::PastLimit(past),
+            recovery: None,
+        }),
+        RecoveryRefusal::from(&fresh::Refused {
+            check: fresh::Check::PastLimit(past),
+            flip: None,
+        }),
+    ];
+    for refusal in past_limits {
+        assert_eq!(
+            (refusal.check, refusal.next, refusal.store),
+            (RecoveryCheck::Records, RecoveryNext::Stop, None),
+            "a record past the last LSN reads records and stops"
         );
     }
 }
@@ -648,6 +677,7 @@ fn restart_checks(
         (restart::Check::Deposed, None),
         (restart::Check::RecordedHolder, None),
         (restart::Check::Unheld, None),
+        (restart::Check::Unfenced, None),
         (restart::Check::Fresh, None),
         (restart::Check::Volume(Trigger::Activation), None),
         (
@@ -707,6 +737,7 @@ fn takeover_checks(
         ),
         (takeover::Check::Volume(Trigger::Activation), None),
         (takeover::Check::Predecessor, None),
+        (takeover::Check::Unfenced, None),
         (takeover::Check::Local(Local::Absent), None),
         (takeover::Check::TakeOver(store), Some(class)),
         (takeover::Check::Driver(Driver::LiveQueues), None),
@@ -786,7 +817,6 @@ fn fresh_checks(
             fresh::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
-        (fresh::Check::Hold(admission), None),
         (fresh::Check::Write(failed), None),
         (fresh::Check::Read(failed), None),
         (
@@ -807,7 +837,6 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
-        (fresh::Check::Release(admission), None),
         (
             fresh::Check::Retention {
                 original: Box::new(fresh::Check::Confirm(store)),
@@ -953,7 +982,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
         let (label, store) = match &check {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
-            C::Reach(_) => (RecoveryCheck::Records, None),
+            C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),
@@ -1116,6 +1145,68 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
         status.fallen_back(),
         None,
         "the start behind the acknowledgment forgets it"
+    );
+}
+
+/// A cold-fallback record holds the cause `saved` or `limit` alone. A recording of the cause `clock` leaves the
+/// status as it stood, with no record where none stood and with the earlier record and its acknowledgment state
+/// where one stood, and an open entry that reads the cause `clock` with a class reports no cold fallback. A
+/// recorder or a reader that takes every cause fails the first or the last comparison.
+#[test]
+fn a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none() {
+    use crate::failover::report::{ClockClass, Metadata};
+    let target = Target::of(&shard_record(4));
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+    assert_eq!(status.fallen_back(), None, "clock records nothing");
+    assert_eq!(status, RecoveryStatus::NO_ATTEMPT);
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        let recorded = FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause,
+        };
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        status.fell_back(recorded.refusal, cause, target);
+        assert_eq!(status.fallen_back(), Some(recorded), "{cause:?}");
+        let behind = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        status.acknowledge(&sealed(behind, recorded));
+        let kept = status;
+        let later = Target {
+            attempts: target.attempts + 2,
+            ..target
+        };
+        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, later);
+        assert_eq!(status, kept, "{cause:?}: a clock recording changes nothing");
+        assert_eq!(
+            status.fallen_back_behind(behind),
+            Some(recorded),
+            "{cause:?}: the drop target stands"
+        );
+        status.start(RecoveryKind::Restart, 40);
+        assert_eq!(
+            status.fallen_back(),
+            None,
+            "{cause:?}: the acknowledgment stands"
+        );
+        let open = cold_entry(target, Some(recorded));
+        assert_eq!(open.fell_back(), Some(recorded), "{cause:?}");
+    }
+    let clocked = VolumeEntry {
+        tenure: cold_entry(target, None).tenure,
+        metadata: Some(Metadata::Open),
+        load_refusal: Some(LoadRefusal::Unrestorable),
+        load_cause: Some(LoadCause::Clock),
+        clock_class: Some(ClockClass::MissingInput),
+        ..cold_entry(target, None)
+    };
+    assert_eq!(clocked.encode().map(|_| ()), Ok(()), "the entry encodes");
+    assert_eq!(
+        clocked.fell_back(),
+        None,
+        "an open entry of the cause clock"
     );
 }
 

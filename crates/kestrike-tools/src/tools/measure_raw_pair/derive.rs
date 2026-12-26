@@ -39,8 +39,9 @@
 //! below it, in a part of fills and in a part of hits. A part of hits has a rule more: its pinger starts no
 //! exchange on a turn on which a receipt still waits for the transport, and
 //! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
-//! longer and to at most its depth of rows in flight; how far the
-//! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
+//! longer and to at most its depth of rows in flight, and a volume's part from below as well at its first rows
+//! and at its last, by the two rules `raw` states; how far the
+//! depth was held between them is the cases' rule and no check of the tool. A part holds at most
 //! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
 //! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
 //!
@@ -73,6 +74,11 @@
 //! bound by record size, where the lost exchanges of the wire's part `hit` or `fill` held more of its slot
 //! time than the bound allows, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
+//!
+//! [`occupancy`] states one observation more of the wire's four rate parts, for standard error alone: the
+//! slot time each part's rows occupied inside its span, of its declared depth times the span, as
+//! [`occupied_slots`] sums it. On the wire the depth is a target, so the figure shows how far a part held it.
+//! No line, no bound and no refusal reads it, and it stands in no record.
 //!
 //! The lines are derived from a volume's file of either arm of the raw volume case as from the default run's:
 //! the held reads of a run that held one are no rows and count for no line. The file of a run that wrote
@@ -330,6 +336,42 @@ pub fn lost_slots(part: &Part, window_us: u64) -> (u128, u128) {
         u128::from(LOST_US.min(window_us.saturating_sub(offset_us)))
     });
     (held.sum(), u128::from(part.depth()) * u128::from(window_us))
+}
+
+/// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, as
+/// [`lost_slots`] takes it, the part's declared depth times the window, and ahead of it the slot time its
+/// rows occupied there, both in microseconds: the sum over the part's rows, of either outcome, of the length
+/// of each row's interval from its start to its end inside the window, which runs from the part's begin to
+/// `window_us` behind it. A row is cut at the window's two ends, so a row that crosses one counts for its
+/// time inside alone and a row outside counts for none. The figure is one sum over rows the file holds and
+/// reads a file of any run alike: it is an observation, which no line, bound or refusal reads.
+pub fn occupied_slots(part: &Part, window_us: u64) -> (u128, u128) {
+    let (begin_us, end_us) = (part.begin_us(), part.begin_us().saturating_add(window_us));
+    let inside = |sample: &Sample| {
+        let (from_us, to_us) = (sample.start_us().max(begin_us), sample.end_us().min(end_us));
+        u128::from(to_us.saturating_sub(from_us))
+    };
+    let occupied = part.samples().iter().map(inside).sum();
+    (occupied, u128::from(part.depth()) * u128::from(window_us))
+}
+
+/// The sentences of the slot time that the rows of the wire's four rate parts occupied, for standard error
+/// alone: one for each rate part of `wire`, in the file's order, which states the two figures of
+/// [`occupied_slots`] over the workload's `saturation_s`, the slot time as its two factors, the part's
+/// declared depth and the window in microseconds.
+pub fn occupancy(workload: &Workload, wire: &Raw) -> Vec<String> {
+    let window_us = saturation_us(workload);
+    let sentence = |part: &Part| {
+        let (occupied, _) = occupied_slots(part, window_us);
+        format!(
+            "slots: the wire's part {}: {occupied} of {} times {window_us} slot-microseconds occupied inside \
+             its saturation_s, the time its rows were in flight there, an observation that enters no line \
+             and no record",
+            part.name(),
+            part.depth()
+        )
+    };
+    wire.parts().iter().skip(1).map(sentence).collect()
 }
 
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.

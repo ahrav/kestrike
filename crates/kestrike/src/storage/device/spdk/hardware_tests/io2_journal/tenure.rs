@@ -5,7 +5,7 @@
 //! - HELD-DIRECTORY: under the owner lock of its state directory the open admits that directory in the held form, by the io2 case's [`held_form`], so its overlap check and its retirement of the owner file act in the directory the lock holds, whatever takes that directory's name behind the admission, and the tenure keeps that form for every later read or write of its state ([`Tenure::dir`]). The path leads to the locked directory while the lock lives, and on a thread that holds the lock's descriptor at its number; the tenure borrows the lock, so the lock outlives the tenure. Where the cell's binding file stands in its start form the held form is the lock's state path, a name, and each step goes by that name.
 //! - STORAGE-OF-ITS-PLAN: the open builds the tenure's storage from its plan into a [`Holder`] that its caller hands empty, as the cell's open builds its storage from the shape, and the tenure keeps that plan's bounds and the ordered classes of its shape. The holder hands its storage to no caller, so between the build and the attach no code of the open's caller reaches it. The open, the frame, the log's opening, the check behind a run and the operations take no storage, no bound and no class beside the plan: the gate, the draw, the retirement and the attach meet the storage of the plan that sized the layout, the log's opening and the check behind a run take the tenure's bounds, and the operations take the tenure's classes. The readings of a log ([`logged`], [`journal`]) and the policy of the first pass take the storage they read.
 //!
-//! What the frame [`tenured`] does not read: the cell's capped disk does not forward its device's loss, so the volume reads a device as lost only at a submit that the device refuses. The frame does not read a loss latched on an idle device that no later submit meets, in the run, in the frame's steps behind the run or in the shut.
+//! `Capped` forwards the driver's latched loss and `LossWord`. When [`tenured`] checks `is_lost` after a run, it can detect a loss the driver latched while idle. A `DeviceGone` submit refusal also marks the volume lost.
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -21,8 +21,9 @@ use super::super::io2::tenure::held_form;
 use super::layout::Planned;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
+use crate::storage::checkpoint::tests::open_suffix;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, publish,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
@@ -364,7 +365,7 @@ fn misread<'a, R: CellRig<'a>>(rig: &R) -> Option<String> {
     Some(format!("read-step {failure}"))
 }
 
-/// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command the volume refuses for one of them is refused at every later step. A device's loss that no submit has met is not among them: the volume does not read it.
+/// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command the volume refuses for one of them is refused at every later step. `is_lost` asks the driver, so a loss that the driver latched while idle reads as lost here.
 fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
     volume.is_lost()
         || volume.is_closed()

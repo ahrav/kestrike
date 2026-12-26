@@ -9,11 +9,12 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::text::{is_space, text};
+use crate::text::{is_line_break, is_space, no_memory, strip_str, text};
 use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
@@ -21,6 +22,134 @@ pub const READ_LIMIT: u64 = 1 << 30;
 /// The nesting bound of [`read_json`]: the most arrays and objects open at once in the file's
 /// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
+
+pub const QUOTED: usize = 8192;
+
+/// `cut` returns the first `most` code points of `text` and the count of the code points
+/// behind them, or `None` for a text of at most `most` code points.
+pub fn cut(text: &Text, most: usize) -> Option<(Text, usize)> {
+    let more = text.code_points().skip(most).count();
+    (more > 0).then(|| (text.try_prefix(most).unwrap_or_else(no_memory), more))
+}
+
+pub fn cut_note(more: usize) -> String {
+    format!(" (cut behind {QUOTED} characters, {more} more)")
+}
+
+/// [`text_pieces`] escapes at most `PIECE` code points of a text at a time.
+#[cfg(any(test, target_os = "linux"))]
+const PIECE: usize = 1024;
+
+/// The pieces of `text_pieces`, joined, are the quoted text [`json::line`] writes for `text`.
+#[cfg(any(test, target_os = "linux"))]
+fn text_pieces(text: &Text, piece: &mut dyn FnMut(&str)) {
+    piece("\"");
+    let mut codes = text.code_points().peekable();
+    while codes.peek().is_some() {
+        let part =
+            Text::from_code_points(codes.by_ref().take(PIECE)).expect("the code points of a text");
+        let line = json::line(&Value::String(part));
+        piece(&line[1..line.len() - 1]);
+    }
+    piece("\"");
+}
+
+/// The pieces of `line_pieces`, joined, are the line [`json::line`] writes for `value`.
+#[cfg(any(test, target_os = "linux"))]
+fn line_pieces(value: &Value, piece: &mut dyn FnMut(&str)) {
+    match value {
+        Value::Array(items) => {
+            piece("[");
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                line_pieces(item, piece);
+            }
+            piece("]");
+        }
+        Value::Object(members) => {
+            piece("{");
+            for (at, (name, member)) in members.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                text_pieces(name, piece);
+                piece(": ");
+                line_pieces(member, piece);
+            }
+            piece("}");
+        }
+        Value::String(text) => text_pieces(text, piece),
+        scalar => piece(&json::line(scalar)),
+    }
+}
+
+/// `line_cut` returns the first `most` code points of the line [`json::line`] writes for
+/// `value` and the count of the code points behind them, or `None` for a line of at most `most`
+/// code points.
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn line_cut(value: &Value, most: usize) -> Option<(Text, usize)> {
+    let mut first = String::new();
+    let (mut room, mut more) = (most, 0_usize);
+    line_pieces(value, &mut |piece| {
+        let kept = piece
+            .char_indices()
+            .nth(room)
+            .map_or(piece.len(), |(at, _)| at);
+        first.push_str(&piece[..kept]);
+        room = room.saturating_sub(piece[..kept].chars().count());
+        more = more.saturating_add(piece[kept..].chars().count());
+    });
+    (more > 0).then(|| (Text::from(first), more))
+}
+
+/// `pin_lines` accepts inputs of at most `PINS_LINES` lines.
+pub const PINS_LINES: usize = 4096;
+
+/// `pin_lines` accepts inputs of at most `PINS_BYTES` bytes.
+pub const PINS_BYTES: usize = 1 << 20;
+
+/// `lines_past` holds where [`Text::splitlines`] gives `text` more than `most` lines.
+pub(super) fn lines_past(text: &str, most: usize) -> bool {
+    let (mut lines, mut after_cr) = (0_usize, false);
+    for code in text.chars().map(u32::from) {
+        let joined = after_cr && code == 0xa;
+        after_cr = code == 0xd;
+        if joined {
+            continue;
+        }
+        let ends = is_line_break(code);
+        lines = lines.saturating_add(usize::from(ends));
+        if lines.saturating_add(usize::from(!ends)) > most {
+            return true;
+        }
+    }
+    false
+}
+
+/// `pin_lines` returns the lines of `pins`, the text of a lane's `pins.txt`, less the white
+/// space at the text's ends where `strip` holds.
+///
+/// # Errors
+///
+/// `pin_lines` returns `refuse` of `more than <PINS_BYTES> bytes` when `pins` exceeds
+/// `PINS_BYTES` bytes, and of `more than <PINS_LINES> lines` when `pins` exceeds `PINS_LINES`
+/// lines after optional trimming.
+pub fn pin_lines<E>(
+    pins: &str,
+    strip: bool,
+    refuse: impl FnOnce(String) -> E,
+) -> Result<Vec<Text>, E> {
+    if pins.len() > PINS_BYTES {
+        return Err(refuse(format!("more than {PINS_BYTES} bytes")));
+    }
+    let pins = if strip { strip_str(pins) } else { pins };
+    if lines_past(pins, PINS_LINES) {
+        return Err(refuse(format!("more than {PINS_LINES} lines")));
+    }
+    Ok(Text::from(pins).splitlines())
+}
 
 /// `Crash` holds the sentence the verifier reports for a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,8 +309,37 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
     )))
 }
 
-/// `read_json` opens `path` in the form of `paths::pure_bytes` with [`File::open`], which follows
-/// links, reads
+/// `Link` selects whether [`open_nowait`] follows a symbolic link at the last component of its
+/// path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// [`open_nowait`] opens the link's target.
+    Followed,
+    /// [`open_nowait`] fails with `ELOOP`.
+    Refused,
+}
+
+/// `open_nowait` opens a FIFO for reading whether or not a writer holds it, and the open of a
+/// terminal leaves the process's controlling terminal unchanged. A caller reads the opened
+/// file's type before its bytes, as [`bounded_read`] does.
+///
+/// # Errors
+///
+/// `open_nowait` returns the open's error: `ELOOP` for a symbolic link at the last component
+/// under [`Link::Refused`].
+pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
+    let unfollowed = match link {
+        Link::Followed => 0,
+        Link::Refused => libc::O_NOFOLLOW,
+    };
+    File::options()
+        .read(true)
+        .custom_flags(unfollowed | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+/// `read_json` opens the path [`spelled`] returns for `path` through [`open_nowait`], links
+/// followed, reads
 /// it once and decodes the bytes as UTF-8 and then with [`json::try_parse`].
 ///
 /// # Errors
@@ -191,38 +349,100 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 /// or the text nests deeper than [`READ_DEPTH`] levels. A reservation of the read buffer or of the
 /// parse that the allocator refuses is the same crash, with the reason `<n> more bytes do not fit
 /// in memory`, when the crash's own sentence still finds room. The reason
-/// ends in `: <repr of the opened path>` when [`File::open`] fails or the read returns `EISDIR`.
+/// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
+/// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
+/// the reason `it is no regular file` and reads no byte of it.
 /// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
 /// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
-    read_json_within(path, READ_LIMIT, NUMBER_BYTES)
+    read_json_within(path, Link::Followed, READ_LIMIT, NUMBER_BYTES)
 }
 
-/// `read_json_within` uses [`read_json`]'s rules with two byte limits: `limit` caps the file size,
+/// `read_json_within` uses [`read_json`]'s rules with `link` as the open's rule and two byte
+/// limits: `limit` caps the file size,
 /// and `number` caps the longest run of `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
-pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result<Value, Crash> {
+pub(super) fn read_json_within(
+    path: &Path,
+    link: Link,
+    limit: u64,
+    number: usize,
+) -> Result<Value, Crash> {
+    let file = open_nowait(&spelled(path), link).map_err(|error| unopened(path, &error))?;
+    read_opened(file, path, limit, number, json::try_parse)
+}
+
+/// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
+pub(super) fn unreadable(path: &Path, reason: &str) -> Crash {
     let shown = Text::from_os(path.as_os_str());
-    let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
+    Crash(text!("unreadable ", shown, ": ", *reason))
+}
+
+/// `unopened` is the crash of [`read_json`] for an open of `path` that failed with `error`, and
+/// for a read that returned `EISDIR`: the reason ends in `: <repr of the opened path>`, the
+/// form of `path` by `paths::pure_bytes`.
+pub(super) fn unopened(path: &Path, error: &io::Error) -> Crash {
     let opened = spelled(path);
     let name = python::repr_3_9(&Value::String(Text::from_os(opened.as_os_str())));
-    let named = |error: &io::Error| crash(&system(error, Some(&name)));
-    let file = File::open(&opened).map_err(|error| named(&error))?;
-    let read = read_at_most(&file, limit);
+    unreadable(path, &system(error, Some(&name)))
+}
+
+/// `read_opened` reads `file` once, closes it and decodes the bytes as UTF-8 and then with
+/// `parse`, under the byte limits of [`read_json_within`]. Its caller opened `file` at the form
+/// of `path` by `paths::pure_bytes`, the form the crash of a read that returns `EISDIR` names.
+/// The read starts at the file's position, and `limit` counts the bytes from there, so the
+/// limits are the whole file's only where the caller has neither read from `file` nor moved
+/// its position, and no other handle that shares the position moves it ahead of the read or
+/// during it. `parse` returns the value, its refusal of the text, or a reservation that its
+/// allocator refused.
+///
+/// # Errors
+///
+/// `read_opened` returns each crash of [`read_json`] but that of a failed open, with `limit`
+/// in the place of [`READ_LIMIT`], and the crash `unreadable <path>: it holds a number of more
+/// than <number> bytes`. The text of the refusal of `parse` is the reason for a text it
+/// refuses.
+pub(super) fn read_opened<E: fmt::Display>(
+    file: File,
+    path: &Path,
+    limit: u64,
+    number: usize,
+    parse: impl FnOnce(&str) -> Result<Result<Value, E>, json::Unfit>,
+) -> Result<Value, Crash> {
+    let crash = |reason: &str| unreadable(path, reason);
+    let read = match file.metadata() {
+        Err(error) => Err(error),
+        Ok(status) if !status.is_file() && !status.is_dir() => {
+            return Err(crash("it is no regular file"));
+        }
+        Ok(_) => read_at_most(&file, limit),
+    };
     let bytes = match settled(read, close(file)) {
-        Err(Unclosed::Directory(error)) => return Err(named(&error)),
+        Err(Unclosed::Directory(error)) => return Err(unopened(path, &error)),
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
         Ok(bytes) => bytes,
     };
     let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {limit} bytes")))?;
-    let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
+    json_of(path, &bytes, number, parse)
+}
+
+/// `json_of` decodes UTF-8 JSON and names `path` in each crash. `number` caps the longest run of
+/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
+pub(super) fn json_of<E: fmt::Display>(
+    path: &Path,
+    bytes: &[u8],
+    number: usize,
+    parse: impl FnOnce(&str) -> Result<Result<Value, E>, json::Unfit>,
+) -> Result<Value, Crash> {
+    let crash = |reason: &str| unreadable(path, reason);
+    let text = str::from_utf8(bytes).map_err(|error| crash(&error.to_string()))?;
     if longest_number(text) > number {
         return Err(crash(&format!(
             "it holds a number of more than {number} bytes"
         )));
     }
-    let value = json::try_parse(text)
+    let value = parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
-        .map_err(|error| crash(&error.to_string()))?;
+        .map_err(|refused| crash(&refused.to_string()))?;
     if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
     }

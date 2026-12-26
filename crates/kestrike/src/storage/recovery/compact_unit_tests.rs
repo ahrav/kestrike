@@ -41,7 +41,7 @@ fn row_len(mask: u8) -> usize {
     48 + stated(!mask & ALL)
 }
 
-fn capacity(write: BlockWrite, mask: u8) -> usize {
+pub(crate) fn capacity(write: BlockWrite, mask: u8) -> usize {
     (room(write) - 8 - stated(mask)) / row_len(mask)
 }
 
@@ -138,11 +138,11 @@ fn data_payload(rows: &[Row], mask: u8) -> Vec<u8> {
     payload
 }
 
-fn unit_0(rows: usize, entries: usize, units: usize) -> Vec<u8> {
+pub(crate) fn unit_0(form: u32, rows: usize, entries: usize, units: usize) -> Vec<u8> {
     let mut payload = (rows as u64).to_le_bytes().to_vec();
     payload.extend_from_slice(&(entries as u64).to_le_bytes());
     payload.extend_from_slice(&(units as u32).to_le_bytes());
-    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&form.to_le_bytes());
     payload
 }
 
@@ -150,7 +150,7 @@ fn sealed(write: BlockWrite, capture: u32, at: usize, payload: &[u8]) -> Box<[u8
     sealed_under(write, checkpoint(capture), at, payload)
 }
 
-fn sealed_under(
+pub(crate) fn sealed_under(
     write: BlockWrite,
     checkpoint: Checkpoint,
     at: usize,
@@ -195,7 +195,7 @@ fn payloads(
 ) -> (Vec<Vec<u8>>, Vec<std::ops::Range<usize>>) {
     let rows = rows_of(entries);
     assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
-    let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
+    let mut payloads = vec![unit_0(1, rows.len(), entries.len(), plan.len() + 1)];
     let (mut spans, mut at) = (Vec::new(), 0);
     for &(mask, held) in plan {
         assert!(
@@ -289,7 +289,7 @@ impl Slot {
     }
 }
 
-fn twin(write: BlockWrite, entries: &[CaptureEntry]) -> Units {
+pub(crate) fn twin(write: BlockWrite, entries: &[CaptureEntry]) -> Units {
     let members = (entries, Counted::of(entries));
     let crc = (Crc32c::detect(), write);
     encode_counted(crc, checkpoint(CAPTURE), members, u32::MAX, &mut Vec::new()).unwrap()
@@ -299,7 +299,7 @@ fn twin_load(write: BlockWrite, entries: &[CaptureEntry], units: &Units) -> Slot
     read(write, (CAPTURE, units_of_rows(entries)), &every(units), 1)
 }
 
-fn read(
+pub(crate) fn read(
     write: BlockWrite,
     (capture, slot_units): (u32, u32),
     units: &[Option<&[u8]>],
@@ -1536,7 +1536,11 @@ fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_
             }
         });
         let (load, held) = held_windows(&slot, &every(&slot.units));
-        assert_eq!(held, [(0, 0, 0), (1, 0, 0), (2, 0, 1)], "{write:?}");
+        assert_eq!(
+            held,
+            [(0, 0, 0), (1, 0, 0), (1, 0, 0), (2, 0, 1)],
+            "{write:?}: each of the unit's two reads holds none of its rows"
+        );
         let (damage, load) = damaged(load);
         let content = UnitDamage::Content { unit: 1 };
         assert_eq!(
@@ -1550,7 +1554,7 @@ fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_
 
 /// Entry `i` has `counts[i]` extents. All entries share one tenure, and extent locators remain consecutive across entry
 /// boundaries.
-fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
+pub(crate) fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
     let mut row = 0;
     let entries = counts.iter().enumerate().map(|(at, &count)| {
         let mut entry = entry(at, SESSION, 60_000, 2048);
@@ -1896,6 +1900,24 @@ fn a_window_cleared_past_its_charge_queues_no_more_heap_than_the_same_window_kep
     );
 }
 
+#[test]
+fn a_window_whose_rows_take_a_slot_of_three_named_units_past_its_charge_is_cleared_alone() {
+    let write = BlockWrite::Atomic;
+    let full = capacity(write, ALL);
+    let entries = one_tenure(2 * full, |_| 2048);
+    assert_eq!((full, rows_bound(3, units_of_rows(&entries))), (81, 82));
+    let slot = Slot::whole(write, &entries, &[(ALL, full); 2]);
+    assert_eq!(slot.units.len(), 3);
+    let load = slot.load();
+    assert_eq!(
+        canonical(in_order(&load).concat()),
+        canonical(entries[..full].to_vec()),
+        "the load keeps the first data unit's rows and none of the second's"
+    );
+    let (_, load) = damaged(load);
+    assert!(cold(&load), "{load:?}");
+}
+
 /// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row
 /// spans within `0..total`; each listed row starts a two-extent entry, and every other entry holds one or two extents.
 fn crossing(total: usize, pairs: &[usize]) -> Vec<usize> {
@@ -2087,7 +2109,7 @@ fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
     let unit = |at: usize| match at {
         0 | 1 => slot.units[at].clone(),
         _ => {
-            let mut torn = sealed(slot.write, slot.capture, at, &unit_0(0, 0, named));
+            let mut torn = sealed(slot.write, slot.capture, at, &unit_0(1, 0, 0, named));
             torn[UNIT_LEN - 1] ^= 1;
             torn
         }
@@ -2135,7 +2157,7 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
             let entries = one_tenure(least, sized);
             let mut slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
                 if at == 0 {
-                    *payload = unit_0(stated, least, named);
+                    *payload = unit_0(1, stated, least, named);
                 } else {
                     let count = 8 + (least - 1) * row_len(0) + 80;
                     payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());
@@ -2170,3 +2192,5 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
         }
     }
 }
+
+mod second_read;

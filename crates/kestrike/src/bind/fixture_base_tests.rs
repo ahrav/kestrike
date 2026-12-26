@@ -3,16 +3,17 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::os::fd::BorrowedFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{euid, not_run};
 use crate::bind::local_fs::{Magic, type_of};
-use crate::bind::prepare_state_dir;
+use crate::bind::{Place, prepare_state_dir};
 use crate::scratch::{
-    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, own_dir, select, select_on,
+    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, mount_id, mount_of, own_dir,
+    select, select_on,
 };
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
@@ -237,8 +238,15 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
     let open = dir_at(&own.0, "open", 0o777);
     let stand_in = dir_at(&own.0, "home", 0o700);
     let other = kernel.wrapping_add(1).max(1);
-    let walked = select_on(&open, None, kernel, Some(&format!("{other}\n")), &type_of)
-        .expect_err("a base that others can write refuses every owner");
+    let walked = select_on(
+        &open,
+        None,
+        kernel,
+        Some(&format!("{other}\n")),
+        &type_of,
+        &mount_of,
+    )
+    .expect_err("a base that others can write refuses every owner");
     assert!(
         walked.starts_with("scratch base ") && !walked.contains(OVERFLOW_UID),
         "the temporary base's walk refuses at one of its levels: {walked}"
@@ -252,6 +260,7 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
         euid(),
         Some(&format!("{}\n", euid())),
         &never,
+        &mount_of,
     )
     .expect_err("an owner that the reading aliases is refused");
     assert!(
@@ -271,18 +280,8 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
 #[test]
 fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_own_descriptor_reads_a_served_type()
  {
-    let Some(sticky) = ["/tmp", "/var/tmp", "/dev/shm"]
-        .into_iter()
-        .map(Path::new)
-        .find(|dir| {
-            fs::symlink_metadata(dir).is_ok_and(|meta| {
-                meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o1002 == 0o1002
-            }) && checked(dir, euid()).as_deref() == Ok(*dir)
-        })
-    else {
-        return not_run(
-            "this host has no sticky, world-writable directory that root owns and checked accepts",
-        );
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
     };
     let own = Own(own_dir(&private_home_base(), "scratch-private-walk", 0o700));
     let open = dir_at(&own.0, "open", 0o777);
@@ -293,6 +292,7 @@ fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_ow
         euid(),
         read_overflow().as_deref(),
         &type_of,
+        &mount_of,
     )
     .expect_err("a fallback below a sticky directory that others can write is refused");
     assert!(
@@ -312,6 +312,7 @@ fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_ow
         euid(),
         read_overflow().as_deref(),
         &reports_at(&link, libc::FUSE_SUPER_MAGIC),
+        &mount_of,
     )
     .expect_err("a link whose own descriptor reads as FUSE is refused");
     assert!(
@@ -328,7 +329,8 @@ fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_ow
             Some(&link),
             euid(),
             read_overflow().as_deref(),
-            &type_of
+            &type_of,
+            &mount_of
         ),
         Ok(target.join(HOME_BASE)),
         "the control: a private link of the effective user's leads the walk to its target"
@@ -340,6 +342,22 @@ fn private_home_base() -> PathBuf {
     let private = home.join(HOME_BASE);
     prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
     checked(&private, euid()).expect("premise: the home fallback passes the base rule")
+}
+
+const NO_SHARED_STICKY: &str =
+    "this host has no sticky, world-writable directory that root owns and checked accepts";
+
+/// The first of the host's usual sticky directories that root owns, that every account can write and that
+/// [`checked`] accepts for the effective user.
+fn shared_sticky() -> Option<&'static Path> {
+    ["/tmp", "/var/tmp", "/dev/shm"]
+        .into_iter()
+        .map(Path::new)
+        .find(|dir| {
+            fs::symlink_metadata(dir).is_ok_and(|meta| {
+                meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o1002 == 0o1002
+            }) && checked(dir, euid()).as_deref() == Ok(*dir)
+        })
 }
 
 fn identity(file: BorrowedFd<'_>) -> (u64, u64) {
@@ -387,7 +405,12 @@ fn a_scratch_base_on_a_served_file_system_type_is_refused_with_its_metadata_unch
     let base = dir_at(own, "base", 0o700);
     let beside = dir_at(&base, "beside", 0o700);
     assert_eq!(
-        checked_on(&base, euid(), &reports_at(&beside, libc::FUSE_SUPER_MAGIC)),
+        checked_on(
+            &base,
+            euid(),
+            &reports_at(&beside, libc::FUSE_SUPER_MAGIC),
+            &mount_of
+        ),
         Ok(base.clone()),
         "a FUSE type below the base leaves the base's own levels as they are"
     );
@@ -404,12 +427,12 @@ fn a_scratch_base_on_a_served_file_system_type_is_refused_with_its_metadata_unch
         0,
     ] {
         assert_eq!(
-            checked_on(&base, euid(), &reports_at(&base, kind)),
+            checked_on(&base, euid(), &reports_at(&base, kind), &mount_of),
             Err(base.clone()),
             "type {kind:#x} at the base"
         );
         assert_eq!(
-            checked_on(&base, euid(), &reports_at(own, kind)),
+            checked_on(&base, euid(), &reports_at(own, kind), &mount_of),
             Err(own.clone()),
             "type {kind:#x} above the base is refused at that level"
         );
@@ -419,10 +442,12 @@ fn a_scratch_base_on_a_served_file_system_type_is_refused_with_its_metadata_unch
         libc::EXT4_SUPER_MAGIC,
         libc::XFS_SUPER_MAGIC,
         libc::BTRFS_SUPER_MAGIC,
+        libc::F2FS_SUPER_MAGIC,
+        libc::BCACHEFS_SUPER_MAGIC,
         libc::OVERLAYFS_SUPER_MAGIC,
     ] {
         assert_eq!(
-            checked_on(&base, euid(), &reports_at(&base, kind)),
+            checked_on(&base, euid(), &reports_at(&base, kind), &mount_of),
             Ok(base.clone()),
             "type {kind:#x} at the base passes"
         );
@@ -449,7 +474,7 @@ fn a_failed_fstatfs_refuses_the_base_at_the_level_whose_read_failed() {
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
     assert_eq!(
-        checked_on(&base, euid(), &failing),
+        checked_on(&base, euid(), &failing, &mount_of),
         Err(PathBuf::from("/")),
         "a reader that fails at every level refuses the base at /"
     );
@@ -467,7 +492,7 @@ fn a_failed_fstatfs_refuses_the_base_at_the_level_whose_read_failed() {
         }
     };
     assert_eq!(
-        checked_on(&base, euid(), &fails_at_own),
+        checked_on(&base, euid(), &fails_at_own, &mount_of),
         Err(own.clone()),
         "a read that fails at one level refuses the base at that level"
     );
@@ -483,7 +508,7 @@ fn a_failed_fstatfs_refuses_the_base_at_the_level_whose_read_failed() {
         "each level from / down to the refused one is read once"
     );
     assert_eq!(
-        checked_on(&base, euid(), &type_of),
+        checked_on(&base, euid(), &type_of, &mount_of),
         Ok(base.clone()),
         "premise: the kernel's own reading passes the base"
     );
@@ -501,6 +526,7 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
         euid(),
         read_overflow().as_deref(),
         &reports_at(&stand_in, libc::FUSE_SUPER_MAGIC),
+        &mount_of,
     )
     .expect_err("a fallback on a FUSE type is refused before anything is made in it");
     assert!(
@@ -525,6 +551,7 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
         euid(),
         read_overflow().as_deref(),
         &fuse_once_made,
+        &mount_of,
     )
     .expect_err("a FUSE type at the prepared fallback is refused");
     assert!(
@@ -553,6 +580,7 @@ fn a_fallback_with_a_missing_level_before_a_parent_step_is_refused_before_anythi
         euid(),
         read_overflow().as_deref(),
         &reports_at(&served, libc::FUSE_SUPER_MAGIC),
+        &mount_of,
     )
     .expect_err("a fallback through a missing level and `..` is refused");
     let missing = start.join("missing");
@@ -596,7 +624,8 @@ fn a_fallback_link_retargeted_during_the_walk_leaves_the_new_target_untouched() 
             Some(&link),
             euid(),
             read_overflow().as_deref(),
-            &retargets
+            &retargets,
+            &mount_of
         ),
         Ok(first.join(HOME_BASE)),
         "the walk makes the fallback in the target it read"
@@ -635,6 +664,388 @@ fn a_fallback_level_whose_open_fails_is_refused_at_that_level() {
         listed(&shut).is_empty() && listed(&open).is_empty(),
         "the refusal makes nothing below the unsearchable level or in the base"
     );
+}
+
+/// A mount reader that answers `id` for the descriptor of `at`, or fails there where `id` is `None`, and gives
+/// every other descriptor the kernel's reading.
+fn mount_at(at: &Path, id: Option<u64>) -> impl Fn(BorrowedFd<'_>) -> std::io::Result<u64> {
+    let at = identity_of(at);
+    move |file| {
+        if identity(file) == at {
+            id.ok_or_else(|| std::io::ErrorKind::Unsupported.into())
+        } else {
+            mount_of(file)
+        }
+    }
+}
+
+/// The mount ID the kernel reads for `dir`.
+fn kernel_mount(dir: &Path) -> u64 {
+    let held = fs::File::open(dir).unwrap();
+    mount_of(held.as_fd()).unwrap()
+}
+
+/// A mount ID other than the one the kernel reads for `dir`.
+fn another_mount(dir: &Path) -> u64 {
+    kernel_mount(dir).wrapping_add(1)
+}
+
+/// The mount reader on a kernel whose `statx` reports no mount ID: it fails for every descriptor.
+fn unreported(_: BorrowedFd<'_>) -> std::io::Result<u64> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The rule of a mount crossing admits a private level on the mount of the sticky directory directly above
+/// it, admits that sticky directory on a mount of its own below a private directory, as a temporary
+/// directory with its own file system stands below `/`, and admits a level on a mount of its own below a
+/// private level that itself stands below the sticky directory.
+#[test]
+fn a_sticky_directory_on_a_mount_of_its_own_and_a_level_on_that_mount_are_admitted() {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let own = Own(own_dir(sticky, "scratch-one-mount", 0o700));
+    assert_eq!(
+        checked_on(&own.0, euid(), &type_of, &mount_of),
+        Ok(own.0.clone()),
+        "the kernel's readings admit a private level on the sticky directory's mount"
+    );
+    let above = sticky.parent().expect("a sticky directory below `/`");
+    assert_eq!(
+        checked_on(
+            sticky,
+            euid(),
+            &type_of,
+            &mount_at(sticky, Some(another_mount(above)))
+        ),
+        Ok(sticky.to_owned()),
+        "a sticky directory on another mount than the private directory above it passes"
+    );
+    let below = dir_at(&own.0, "below", 0o700);
+    assert_eq!(
+        checked_on(
+            &below,
+            euid(),
+            &type_of,
+            &mount_at(&below, Some(another_mount(&own.0)))
+        ),
+        Ok(below.clone()),
+        "below the sticky directory too, a level on another mount than the private level above it passes"
+    );
+}
+
+/// Where a mount covers an entry directly below a sticky directory that others can write, the walk's
+/// descriptor names the mount's root, and nothing reads the covered entry, which another account can own.
+/// The walk refuses a level whose mount ID differs from that sticky directory's, in its low bits or in its
+/// top bit alone, where the level is the base and where the base stands below it.
+#[test]
+fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refused() {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let own = Own(own_dir(sticky, "scratch-other-mount", 0o700));
+    let level = &own.0;
+    assert_eq!(
+        checked_on(level, euid(), &type_of, &mount_of),
+        Ok(level.clone()),
+        "the control: the kernel's readings admit the level"
+    );
+    let other = another_mount(sticky);
+    for at in [level.as_path(), sticky] {
+        assert_eq!(
+            checked_on(level, euid(), &type_of, &mount_at(at, Some(other))),
+            Err(level.clone()),
+            "another mount ID at {} than at the other end of the edge refuses the level",
+            at.display()
+        );
+    }
+    assert_eq!(
+        checked_on(
+            level,
+            euid(),
+            &type_of,
+            &mount_at(level, Some(kernel_mount(sticky) ^ (1 << 63)))
+        ),
+        Err(level.clone()),
+        "an ID that differs from the sticky directory's in its top bit alone refuses the level"
+    );
+    let below = dir_at(level, "below", 0o700);
+    assert_eq!(
+        checked_on(&below, euid(), &type_of, &mount_of),
+        Ok(below.clone()),
+        "the control: the kernel's readings admit a base below the level"
+    );
+    assert_eq!(
+        checked_on(&below, euid(), &type_of, &mount_at(level, Some(other))),
+        Err(level.clone()),
+        "another mount ID at the level refuses a base below it, at the level that crosses"
+    );
+}
+
+/// Directly below a sticky directory that others can write, two mount IDs that the walk read are its one
+/// ground for ruling a crossing out, so an ID that fails to read, the level's or that directory's, refuses
+/// the level.
+#[test]
+fn a_level_directly_below_a_sticky_directory_is_refused_where_either_mount_id_is_unread() {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let own = Own(own_dir(sticky, "scratch-unread-mount", 0o700));
+    let level = &own.0;
+    assert_eq!(
+        checked_on(level, euid(), &type_of, &mount_of),
+        Ok(level.clone()),
+        "the control: the kernel's readings admit the level"
+    );
+    for unread in [level.as_path(), sticky] {
+        assert_eq!(
+            checked_on(level, euid(), &type_of, &mount_at(unread, None)),
+            Err(level.clone()),
+            "an unread mount ID at {} refuses the level",
+            unread.display()
+        );
+    }
+    assert_eq!(
+        checked_on(level, euid(), &type_of, &unreported),
+        Err(level.clone()),
+        "two unread mount IDs are no equal pair: a kernel whose `statx` reports none refuses the level"
+    );
+}
+
+/// The walk reads both mount IDs of an edge from the descriptors it holds, the ones the type reader judged.
+/// While the walk holds the two, a second open of either directory stands on another descriptor number, so
+/// a walk that looked a name up again for its mount ID would hand the mount reader a descriptor that this
+/// case tells from the held one.
+#[test]
+fn the_walk_reads_the_mount_ids_of_the_two_descriptors_it_holds() {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let own = Own(own_dir(sticky, "scratch-held-mount", 0o700));
+    let (judged, read) = (Cell::new(Vec::new()), Cell::new(Vec::new()));
+    let noted = |seen: &Cell<Vec<((u64, u64), i32)>>, file: BorrowedFd<'_>| {
+        let mut all = seen.take();
+        all.push((identity(file), file.as_raw_fd()));
+        seen.set(all);
+    };
+    let read_type = |file: BorrowedFd<'_>| {
+        noted(&judged, file);
+        type_of(file)
+    };
+    let read_mount = |file: BorrowedFd<'_>| {
+        noted(&read, file);
+        mount_of(file)
+    };
+    assert_eq!(
+        checked_on(&own.0, euid(), &read_type, &read_mount),
+        Ok(own.0.clone()),
+        "premise: the kernel's readings admit a private level on the sticky directory's mount"
+    );
+    let judged = judged.take();
+    let mut held = judged[judged.len() - 2..].to_vec();
+    let mut read = read.take();
+    held.sort_unstable();
+    read.sort_unstable();
+    assert_eq!(
+        read, held,
+        "the mount reader is handed the sticky directory's descriptor and the level's as the type reader \
+         judged them, each by its inode and its descriptor number"
+    );
+}
+
+/// Where the walk refuses a temporary directory for its mount, the selection returns the fallback under an
+/// absolute home that the fallback's walk admits, and makes nothing in the refused directory.
+#[test]
+fn the_selection_takes_the_home_fallback_for_a_temporary_directory_on_another_mount_than_its_sticky_parent()
+ {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let temp = Own(own_dir(sticky, "scratch-mount-temp", 0o700));
+    let temp = &temp.0;
+    let home = Own(own_dir(&private_home_base(), "scratch-mount-home", 0o700));
+    let home = &home.0;
+    let overflow = read_overflow();
+    assert_eq!(
+        select_on(
+            temp,
+            Some(home),
+            euid(),
+            overflow.as_deref(),
+            &type_of,
+            &mount_of
+        ),
+        Ok(temp.clone()),
+        "the control: the kernel's readings select the temporary directory"
+    );
+    assert!(listed(home).is_empty(), "the control makes no fallback");
+    for id in [Some(another_mount(sticky)), None] {
+        assert_eq!(
+            select_on(
+                temp,
+                Some(home),
+                euid(),
+                overflow.as_deref(),
+                &type_of,
+                &mount_at(temp, id)
+            ),
+            Ok(home.join(HOME_BASE)),
+            "mount reading {id:?} at the temporary directory gives the home fallback"
+        );
+    }
+    assert!(
+        listed(temp).is_empty(),
+        "the selection makes nothing in the refused directory"
+    );
+}
+
+/// Only root and the owner make or rename an entry of a private directory, so no other account can make or
+/// rename the name a mount covers there, whoever owns the covered entry. The walk judges no mount ID on such
+/// an edge: another ID passes, and so does a kernel whose `statx` reports none.
+#[test]
+fn a_level_below_a_private_directory_is_admitted_whatever_its_mount_id_reads() {
+    let own = Own(own_dir(
+        &private_home_base(),
+        "scratch-private-mount",
+        0o700,
+    ));
+    let own = &own.0;
+    let base = dir_at(own, "base", 0o700);
+    for id in [Some(another_mount(own)), None] {
+        assert_eq!(
+            checked_on(&base, euid(), &type_of, &mount_at(&base, id)),
+            Ok(base.clone()),
+            "mount reading {id:?} at a level below a private directory"
+        );
+    }
+    assert_eq!(
+        checked_on(&base, euid(), &type_of, &unreported),
+        Ok(base.clone()),
+        "a base of private levels alone passes where no mount ID reads"
+    );
+}
+
+/// [`mount_of`] and [`Place::of`] each ask `statx` for the mount ID of a held descriptor. The two agree on
+/// directories of more than one mount, each held as the walk holds a level.
+#[test]
+fn the_mount_reader_reads_the_mount_id_that_a_held_directory_s_place_holds() {
+    let read = ["/", "/proc"].map(|dir| {
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(dir)
+            .unwrap();
+        let id = mount_of(held.as_fd()).unwrap();
+        assert_eq!(id, Place::of(&held).unwrap().mount, "{dir}");
+        id
+    });
+    assert_ne!(
+        read[0], read[1],
+        "premise: `/` and `/proc` stand on two mounts"
+    );
+}
+
+/// A kernel whose `statx` reports no mount ID leaves the field zero, and two such answers would read as one
+/// mount. [`mount_id`] takes the field only from an answer whose mask reports it.
+#[test]
+fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
+    let answer = |mask: u32| {
+        // SAFETY: `statx` is a record of plain integers, for which zero is a valid value.
+        let mut found: libc::statx = unsafe { std::mem::zeroed() };
+        (found.stx_mask, found.stx_mnt_id) = (mask, 7);
+        mount_id(&found).map_err(|error| error.kind())
+    };
+    let refused = Err(std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        [0, libc::STATX_BASIC_STATS, libc::STATX_MNT_ID].map(answer),
+        [refused, refused, Ok(7)],
+        "the mount ID read from an answer whose mask holds (nothing, the basic fields, which hold no \
+         mount ID, the mount ID)"
+    );
+}
+
+/// Answers each later `statx` system call of this thread that asks for the mount ID alone, as [`mount_of`]
+/// asks, with `errno`, where 0 makes the call return 0 and leaves its record unwritten. Every other call
+/// reaches the kernel, the standard library's `statx` for a level's metadata among them, which asks for
+/// other fields.
+fn refuse_mount_reads(errno: libc::c_int) {
+    let statement = |code: u32, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf,
+        k,
+    };
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let unless = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    // The system call's number is the first word of `seccomp_data`. `statx` takes its mask as the fourth
+    // argument, the 64-bit field at byte 40, and a load reads the 32 bits at its offset in native order.
+    let mask = if cfg!(target_endian = "big") { 44 } else { 40 };
+    let statx = u32::try_from(libc::SYS_statx).expect("a system call number");
+    let refused = crate::bind::tool_tests::errno_action(errno);
+    crate::seccomp::install(
+        &[
+            statement(load, 0, 0),
+            statement(unless, 3, statx),
+            statement(load, 0, mask),
+            statement(unless, 1, libc::STATX_MNT_ID),
+            statement(libc::BPF_RET, 0, refused),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        ],
+        0,
+    );
+}
+
+/// [`checked`] and [`select`] hand the walk the kernel's own mount reader, so where `statx` gives that
+/// reader no mount ID they refuse a level directly below the sticky directory, the selection returns the
+/// home fallback, and a base of private levels passes. A filter answers the reader's `statx` in three rows.
+/// `ENOSYS`, the answer of a kernel that has no `statx`, and `EPERM`, the answer of a sandbox's filter,
+/// reach the reader as a failed call: the GNU C library's fallback for `ENOSYS` refuses the reader's flag
+/// `AT_STATX_DONT_SYNC`. Errno 0 makes the call return 0 with nothing written, so the reader holds its
+/// zeroed record: a call that succeeds with no mount ID in its mask, as a kernel whose `statx` reports no
+/// mount ID answers. A fresh child isolates the filters from the test runner.
+#[test]
+fn checked_and_select_refuse_a_level_directly_below_a_sticky_directory_where_statx_reads_no_mount_id()
+ {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let id = "bind::fixture::base_tests::checked_and_select_refuse_a_level_directly_below_a_sticky_directory_where_statx_reads_no_mount_id";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let temp = Own(own_dir(sticky, "scratch-no-mount-id", 0o700));
+        let temp = &temp.0;
+        let home = Own(own_dir(
+            &private_home_base(),
+            "scratch-no-mount-home",
+            0o700,
+        ));
+        let home = &home.0;
+        assert_eq!(
+            (checked(temp, euid()), select(temp, Some(home), euid())),
+            (Ok(temp.clone()), Ok(temp.clone())),
+            "the control: with the kernel's own answers the level passes and is selected"
+        );
+        for (errno, call) in [
+            (libc::ENOSYS, "fails"),
+            (libc::EPERM, "fails"),
+            (0, "succeeds with no mount ID in its mask"),
+        ] {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    refuse_mount_reads(errno);
+                    assert_eq!(
+                        (
+                            checked(temp, euid()),
+                            select(temp, Some(home), euid()),
+                            checked(home, euid())
+                        ),
+                        (Err(temp.clone()), Ok(home.join(HOME_BASE)), Ok(home.clone())),
+                        "errno {errno} for the mount reader's `statx`, whose call {call}: (the level is \
+                         refused, the selection returns the home fallback, a base of private levels passes)"
+                    );
+                });
+            });
+        }
+    });
 }
 
 fn reports_tmpfs(_: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {

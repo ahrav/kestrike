@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use super::{committed, derive, judge, judge_sources};
 use crate::genmc::refusal::lookup;
 use crate::json::{self, Object, Value};
 use crate::kani::RUN_RECORD;
-use crate::kani::declaration::{batch_files, batches, declaration};
+use crate::kani::declaration::{Declaration, batch_files, batches, declaration};
 use crate::kani::identity::{Host, identity, sha256};
 use crate::kani::surface::{INCLUDED, compiled_sources};
 use crate::paths::tests::Scratch;
@@ -85,14 +86,9 @@ impl Fixture {
             "[[package]]\nname = \"kestrike\"\nversion = \"0.1.0\"\n",
         )
         .expect("the lock is written");
-        let names: Vec<Value> = expected.harnesses.keys().map(|name| string(name)).collect();
-        let mut listed = Object::new();
-        listed.insert("crates/kestrike/src/lib.rs", Value::Array(names));
-        let mut listing = Object::new();
-        listing.insert("standard-harnesses", Value::Object(listed));
         fs::write(
             self.evidence.join("kani-list.json"),
-            json::line(&Value::Object(listing)),
+            json::line(&listed_by_source(&expected)),
         )
         .expect("the listing is written");
         let planned = batches(&expected, Some(profile)).expect("the profile cuts");
@@ -174,6 +170,37 @@ impl Fixture {
         )
         .expect("the record is written");
     }
+}
+
+pub(crate) fn listed_by_source(expected: &Declaration) -> Value {
+    let modules: Vec<(String, &Text)> = expected
+        .sources
+        .iter()
+        .map(|source| {
+            let path = source.to_str().expect("a declared source is UTF-8");
+            let module = path
+                .strip_prefix("crates/kestrike/src/")
+                .and_then(|below| below.strip_suffix(".rs"))
+                .expect("a declared source is a Rust file of the package");
+            (format!("{}::", module.replace('/', "::")), source)
+        })
+        .collect();
+    let mut files: BTreeMap<&Text, Vec<Value>> = BTreeMap::new();
+    for name in expected.harnesses.keys() {
+        let (_, source) = modules
+            .iter()
+            .filter(|(module, _)| name.starts_with(module.as_str()))
+            .max_by_key(|(module, _)| module.len())
+            .unwrap_or_else(|| panic!("no declared source holds {name}"));
+        files.entry(source).or_default().push(string(name));
+    }
+    let mut listed = Object::new();
+    for (source, names) in files {
+        listed.insert(source.clone(), Value::Array(names));
+    }
+    let mut listing = Object::new();
+    listing.insert("standard-harnesses", Value::Object(listed));
+    Value::Object(listing)
 }
 
 pub(crate) fn string(text: &str) -> Value {
@@ -307,9 +334,21 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
             .map(|path| top.join(path))
             .collect()
     };
-    let compiled = listing(&INCLUDED);
-    // The build script of `crates/spdk-sys` compiles one file from outside the two packages: the
-    // committed list names it, and the listing of the two packages alone does not.
+    let reached = local_packages(&top);
+    assert_eq!(reached[0], "crates/kestrike");
+    let further: Vec<&str> = reached[2..]
+        .iter()
+        .map(String::as_str)
+        .chain(INCLUDED)
+        .collect();
+    let mut compiled: Vec<PathBuf> = std::iter::once(top.join("Cargo.toml"))
+        .chain(
+            reached
+                .iter()
+                .map(|package| top.join(package).join("Cargo.toml")),
+        )
+        .collect();
+    compiled.extend_from_slice(&listing(&further)[3..]);
     let included = top.join("crates/kestrike-tools/src/measure/sha256.rs");
     assert!(included.is_file(), "{}", included.display());
     assert_eq!(files.iter().filter(|file| **file == included).count(), 1);
@@ -326,6 +365,181 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     assert_eq!(tail, sources);
     assert_eq!(files[3..3 + compiled.len()], compiled[..]);
     assert_eq!(files.len(), 3 + compiled.len() + sources.len());
+    // The receipt holds each committed file under the digest of the checkout's own file, and
+    // so every tracked file of each local package the build compiles: a receipt that bound
+    // the judge's sources and the run's files alone, or those and the files of the cache
+    // crate alone, or the manifest and the library source of each package alone, would pass
+    // every line above.
+    for file in &files {
+        let bound = file.strip_prefix(&top).expect("under the top");
+        let bound = bound.to_str().expect("a UTF-8 path");
+        let digest = sha256(file).expect("the file hashes");
+        assert_eq!(inputs.get(bound), Some(&string(&digest)), "{bound}");
+    }
+    // The loop above takes its files from the judge's own list. The files that the receipt
+    // owes come from outside the judge: Git's list, by a call of the case's own, of each
+    // package that the case's own walk of the manifests reaches. A judge whose listing left
+    // a tracked file of such a package out would pass the loop above and fails here.
+    for package in &reached {
+        let tracked = tracked(&top, package);
+        assert!(!tracked.is_empty(), "{package}");
+        for name in &tracked {
+            let digest = sha256(&top.join(name)).expect("the file hashes");
+            assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
+        }
+    }
+}
+
+/// `tracked` is each file of `package` that Git tracks in the checkout at `top`, by its path
+/// below the top: one `git ls-files` of the cases' own, apart from the judge's listing, with
+/// no repository named in its environment.
+fn tracked(top: &Path, package: &str) -> Vec<String> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(top);
+    git.args(["ls-files", "-z", "--", package]);
+    for name in crate::git::REPOSITORY_VARIABLES {
+        git.env_remove(name);
+    }
+    let listed = git.output().expect("git starts");
+    let said = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{package}: {said}");
+    let names = String::from_utf8(listed.stdout).expect("paths of UTF-8");
+    let names = names.split('\0').filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
+}
+
+fn local_packages(top: &Path) -> Vec<String> {
+    let mut reached = vec!["crates/kestrike".to_owned()];
+    let mut next = 0;
+    while let Some(package) = reached.get(next).cloned() {
+        next += 1;
+        let manifest = fs::read_to_string(top.join(&package).join("Cargo.toml"))
+            .unwrap_or_else(|error| panic!("{package}: {error}"));
+        let mut built = false;
+        for line in manifest.lines() {
+            if line.starts_with('[') {
+                built = line.ends_with("dependencies]") && !line.contains("dev-dependencies");
+            } else if built && let Some((_, path)) = line.split_once("path = \"../") {
+                let name = path.split('"').next().expect("a path closes");
+                let local = format!("crates/{name}");
+                if !reached.contains(&local) {
+                    reached.push(local);
+                }
+            }
+        }
+    }
+    reached[1..].sort_by_key(|package| (package != "crates/spdk-sys", package.clone()));
+    reached
+}
+
+#[test]
+fn the_committed_list_names_each_local_package_that_a_path_dependency_reaches() {
+    let top = checkout();
+    let reached = local_packages(&top);
+    assert!(
+        reached.contains(&"crates/kept-threads".to_owned()),
+        "the premise: the package names crates/kept-threads by a path, {reached:?}"
+    );
+    let files = committed(&top).expect("the committed files list");
+    for package in reached {
+        for name in ["Cargo.toml", "src/lib.rs"] {
+            let file = top.join(&package).join(name);
+            assert!(file.is_file(), "{}", file.display());
+            assert!(files.contains(&file), "{}", file.display());
+        }
+    }
+}
+
+fn relisted(evidence: &Path, change: impl FnOnce(&mut Object)) {
+    let path = evidence.join("kani-list.json");
+    let text = fs::read_to_string(&path).expect("the listing reads");
+    let Ok(Value::Object(mut listing)) = json::parse(&text) else {
+        panic!("the listing is an object");
+    };
+    let Some(Value::Object(mut files)) = listing.get("standard-harnesses").cloned() else {
+        panic!("the listing maps files");
+    };
+    change(&mut files);
+    listing.insert("standard-harnesses", Value::Object(files));
+    fs::write(&path, json::line(&Value::Object(listing))).expect("the listing is written");
+}
+
+const ROOT: &str = "crates/kestrike/src/lib.rs";
+const PROOF: &str = concat!("kani", "::", "proof");
+
+fn derived(change: impl FnOnce(&mut Object)) -> (Value, Value) {
+    let top = checkout();
+    let fixture = Fixture::new();
+    fixture.identify();
+    fixture.write_runs("pr", |names| verified(names, None));
+    let judged = || {
+        let (report, _) = derive(
+            &top,
+            &fixture.evidence,
+            Some(REVISION),
+            Some("pr"),
+            &fixture.host(),
+        )
+        .expect("the judgment derives");
+        let member = |key: &str| lookup(&report, key).expect("an object").cloned();
+        (
+            member("code").expect("a code"),
+            member("reason").unwrap_or(Value::Null),
+        )
+    };
+    assert_eq!(
+        judged(),
+        (Value::Integer(0u64.into()), Value::Null),
+        "the control credits"
+    );
+    relisted(&fixture.evidence, change);
+    judged()
+}
+
+#[test]
+fn a_listing_with_no_key_for_a_declared_source_that_spells_a_proof_refuses_by_the_source() {
+    let (code, reason) = derived(|files| {
+        let names: Vec<Value> = files
+            .iter()
+            .flat_map(|(_, names)| match names {
+                Value::Array(names) => names.clone(),
+                other => panic!("a list of names, not {other:?}"),
+            })
+            .collect();
+        *files = Object::new();
+        files.insert(ROOT, Value::Array(names));
+    });
+    assert_eq!(code, Value::Integer(2u64.into()));
+    assert_eq!(
+        reason,
+        string(&format!(
+            "the declared source crates/kestrike/src/failover/arbiter_kani.rs spells {PROOF} and \
+             kani-list.json lists no harness in it: the Kani build compiles no harness of that \
+             source"
+        ))
+    );
+}
+
+#[test]
+fn a_listing_with_a_key_that_is_no_declared_source_refuses_by_the_key() {
+    let (code, reason) = derived(|files| {
+        let source = "crates/kestrike/src/failover/loss_kani.rs";
+        let Some(Value::Array(mut names)) = files.get(source).cloned() else {
+            panic!("the listing keys {source}");
+        };
+        assert!(names.len() > 1, "the source keeps a harness");
+        let moved = names.pop().expect("a name");
+        files.insert(source, Value::Array(names));
+        files.insert(ROOT, Value::Array(vec![moved]));
+    });
+    assert_eq!(code, Value::Integer(2u64.into()));
+    assert_eq!(
+        reason,
+        string(&format!(
+            "kani-list.json lists a harness in 'crates/kestrike/src/lib.rs', which is no \
+             declared source that spells {PROOF}: the source rule read no harness there"
+        ))
+    );
 }
 
 type Plant = (&'static str, fn(&Path), &'static str);
@@ -335,7 +549,7 @@ type Plant = (&'static str, fn(&Path), &'static str);
 #[test]
 fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
     let top = checkout();
-    let plants: [Plant; 7] = [
+    let plants: [Plant; 9] = [
         (
             "pins absent",
             |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
@@ -359,6 +573,21 @@ fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_it
             "pins other",
             |evidence| fs::write(evidence.join("pins.txt"), "- other\n").expect("written"),
             "pins.txt is not the provenance identity.json records",
+        ),
+        (
+            "pins of 4097 lines",
+            |evidence| {
+                fs::write(evidence.join("pins.txt"), "- pin\n".repeat(4097)).expect("written");
+            },
+            "pins.txt holds more than 4096 lines",
+        ),
+        (
+            "pins of 1048577 bytes",
+            |evidence| {
+                let line = "\u{1}".repeat((1 << 20) + 1);
+                fs::write(evidence.join("pins.txt"), line).expect("written");
+            },
+            "pins.txt holds more than 1048576 bytes",
         ),
         (
             "listing a link",

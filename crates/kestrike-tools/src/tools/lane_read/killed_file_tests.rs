@@ -12,9 +12,9 @@ use std::time::Duration;
 use rustix::fs::FileType;
 
 use super::super::super::answer;
-use super::super::super::unheld::on_procfs;
 use super::super::super::unheld::tests::closing::{node, opened, watched};
-use super::super::{Found, found, found_within, killed};
+use super::super::super::unheld::{Unopened, on_procfs};
+use super::super::{Found, found, found_within, killed, reading, said};
 use super::{ABSENT, COMMAND, OWN, UNKNOWN, UNSTATED, behind, unread};
 use crate::paths::tests::Scratch;
 
@@ -199,6 +199,19 @@ fn an_open_that_fails_on_an_entry_that_may_stand_reads_as_unknown_with_the_error
     let long = scratch.0.join("e".repeat(256));
     assert_eq!(read(&long), unread("[Errno 36] File name too long"));
     assert_eq!(read(&scratch.0.join("absent/end")), ABSENT);
+}
+
+/// `Status` and `Reopened` carry errors from querying metadata on the held `O_PATH` descriptor and
+/// from reopening it, so their `ENOENT` leaves the end unknown. `Named` carries the error from
+/// opening the name, whose `ENOENT` is a vacant name.
+#[test]
+fn enoent_reads_as_an_absent_end_file_from_the_open_by_name_alone() {
+    let error = || io::Error::from_raw_os_error(libc::ENOENT);
+    let line = |unopened: Unopened| said(OsStr::new("step"), &reading(Err(unopened)));
+    let unknown = unread("[Errno 2] No such file or directory");
+    assert_eq!(line(Unopened::Status(error())), unknown);
+    assert_eq!(line(Unopened::Reopened(error())), unknown);
+    assert_eq!(line(Unopened::Named(error())), ABSENT);
 }
 
 #[test]

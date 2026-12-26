@@ -392,7 +392,7 @@ impl<'s, P: Platform> Registration<'s, P> {
     /// [`KeyHasher::route_unpaid`](crate::index::KeyHasher::route_unpaid);
     /// the hash charge and every other step land where the unrouted call
     /// puts them. The caller that supplies the route hints the search's
-    /// summary line, then its bucket and window lines for a tag the summary
+    /// summary line, then its bucket lines for a tag the summary
     /// admits; this call's validation hints each candidate's record line.
     /// Always inlined, so a batch keeps each element's route in registers.
     #[inline(always)]
@@ -773,7 +773,7 @@ fn validate<'s, P: Platform>(
     }
     // A write hint for the record's line ahead of its first load requests
     // the line exclusive in one transfer, for the word load and the
-    // retain's exchange that follows. When the record lies in the key's
+    // retain's exchange that follows. When a lookup derived its own route and the record lies in the key's
     // placement window, the window's hint requested the same line earlier;
     // a reader on another core that retains this object or its line
     // neighbour takes the line back in between.

@@ -333,40 +333,111 @@ fn frame_tags_are_exact_truncated_hmacs_of_the_mac_input() {
     assert_eq!(datagram[176..192], hand_hmac(&KEY, &input)[..16]);
 }
 
-/// A header-only GET tagged alone and then authenticated alone compresses every block of its chain through the one-chain `sha2` kernel, and its tag is the hand-built HMAC of its MAC input. Each ring's memo starts empty, so the client's tag runs the kernel for the first block, for the two middle header blocks in one run, for the padding block and for the outer block, four runs, and the owner's authentication runs it for the same four: eight runs, so a block compressed another way lowers the count. On a host without `sha2` and `sha3` the line reports the kernel unreached and the tag still matches.
+/// Each ring starts with an empty memo. When `one.present` is true, client tagging and owner authentication each call `Sha2One` once for the first block and `Sha2OneTail` once for the remaining blocks.
 #[test]
 fn a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel() {
     use crate::isa_witness::{Kernel, detected, runs, witness};
     let (owner_ring, client_ring) = rings();
-    let one = detected!(aarch64: "sha2", "sha3");
+    let mut one = detected!(aarch64: "sha2", "sha3");
+    one.present &= cfg!(all(target_endian = "little", not(miri)));
     let present = one.present;
-    let before = runs(Kernel::Sha2One);
+    let kernels = [Kernel::Sha2One, Kernel::Sha2OneTail];
+    let before = kernels.map(runs);
     let mut datagram = Vec::new();
+    let sealing = || {
+        datagram = sealed(
+            &client_ring,
+            PeerId(0),
+            &get(3, 1, CLIENT_NONCE),
+            &[],
+            Direction::ClientToOwner,
+        );
+        let frame = parsed(&datagram);
+        assert!(authenticate(&owner_ring, &frame, PeerId(0), Direction::ClientToOwner).is_ok());
+    };
     witness(
         "hmac-lone",
-        one,
+        one.clone(),
         || runs(Kernel::Sha2One),
         || {
-            datagram = sealed(
-                &client_ring,
-                PeerId(0),
-                &get(3, 1, CLIENT_NONCE),
-                &[],
-                Direction::ClientToOwner,
-            );
-            let frame = parsed(&datagram);
-            assert!(authenticate(&owner_ring, &frame, PeerId(0), Direction::ClientToOwner).is_ok());
+            witness("hmac-lone-tail", one, || runs(Kernel::Sha2OneTail), sealing);
         },
     );
     assert_eq!(
-        runs(Kernel::Sha2One) - before,
-        if present { 8 } else { 0 },
-        "a lone header-only chain runs the kernel four times to tag and four to authenticate"
+        std::array::from_fn(|at| runs(kernels[at]) - before[at]),
+        if present { [2, 2] } else { [0, 0] },
+        "a lone header-only chain compresses its first block and ends in one pass, to tag and to authenticate"
     );
     let mut input = vec![0x00, 0xE1, 0x00, 0x01, 1];
     input.extend_from_slice(&[0; 11]);
     input.extend_from_slice(&datagram[..176]);
     assert_eq!(datagram[176..192], hand_hmac(&KEY, &input)[..16]);
+}
+
+/// Tagging a 16-byte single-slice body or authenticating a DATA or PUT DATA frame reuses the memoized first block. When `one.present` is true, each operation makes a single kernel call to `Sha2OneTail`. PUT DATA authentication hints the body line once.
+#[test]
+fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let (owner_ring, client_ring) = rings();
+    let mut one = detected!(aarch64: "sha2", "sha3");
+    one.present &= cfg!(all(target_endian = "little", not(miri)));
+    let ends = if one.present { [0, 1] } else { [0, 0] };
+    let kernels = [Kernel::Sha2One, Kernel::Sha2OneTail];
+    let counted = |operation: &dyn Fn()| -> [usize; 2] {
+        let before = kernels.map(runs);
+        operation();
+        std::array::from_fn(|at| runs(kernels[at]) - before[at])
+    };
+    let hints = || crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
+    let sealed_get = sealed(
+        &client_ring,
+        PeerId(0),
+        &get(3, 1, CLIENT_NONCE),
+        &[],
+        Direction::ClientToOwner,
+    );
+    let digest = [0xD1u8; 16];
+    let input = MacInput {
+        endpoint: ENDPOINT,
+        direction: Direction::ClientToOwner,
+        header: sealed_get.first_chunk().unwrap(),
+        body: [&digest, &[]],
+    };
+    let tagging = || {
+        assert_eq!(
+            client_ring.tag(PeerId(0), &input),
+            Some(hand_tag(&KEY, &input))
+        );
+    };
+    assert_eq!(counted(&tagging), ends, "a 16-byte slice tagged alone");
+    let data = sealed(
+        &owner_ring,
+        PeerId(0),
+        &data_of(OWNER_NONCE),
+        &[7; 20],
+        Direction::OwnerToClient,
+    );
+    let data = parsed(&data);
+    let verifying =
+        || assert!(authenticate(&client_ring, &data, PeerId(0), Direction::OwnerToClient).is_ok());
+    verifying();
+    assert_eq!(
+        counted(&verifying),
+        ends,
+        "a DATA frame authenticated alone"
+    );
+    let put = put_datagram(&client_ring, 16, 2, false);
+    let put = parsed(&put);
+    let verifying =
+        || assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
+    verifying();
+    let hinted = hints();
+    assert_eq!(
+        counted(&verifying),
+        ends,
+        "a PUT DATA frame of 16 bytes authenticated alone"
+    );
+    assert_eq!(hints() - hinted, 1, "its one body line is hinted once");
 }
 
 /// The ring caches first-block SHA-256 states per peer, direction, and kind parity. Tags must match full-input HMACs across cache reuse, same-parity eviction by CANCEL, and switches between directions, peers and endpoints.

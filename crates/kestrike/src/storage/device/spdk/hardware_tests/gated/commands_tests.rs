@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1501,34 +1502,119 @@ fn holding(
 
 #[test]
 fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+        let (publish, entered, release) = holding(pending);
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let entered = entered.recv_timeout(Duration::from_secs(10));
+        writer.withdraw();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        entered.expect("the premise: the writer enters its publication");
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert!(
+            reported.is_err(),
+            "the held writer has no answer: {reported:?}"
+        );
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the running writer, and the released writer ends and is joined"
+        );
+    });
+}
+
+type Sampled = Result<Vec<String>, Vec<String>>;
+
+type OwnersEnd = (Sampled, i32, Result<Option<i64>, String>);
+
+fn ended_beside<R>(
+    writer: super::commands::Readying,
+    base: &super::super::cell::inputs::Base,
+    release: R,
+) -> (Option<OwnersEnd>, usize, usize) {
     use super::super::cell::commands::end_published;
     use super::super::cell::exercise::{Ended, end_status};
-    let dir = unlocked();
-    let base = based(&dir);
-    let digest = "ab".repeat(32);
-    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
-    let (publish, entered, release) = holding(pending);
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = super::commands::Readying::start(
-        std::fs::File::open(&dir),
-        (&base, 2, &digest),
-        publish,
-        Arc::clone(&stop),
-    );
-    entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    writer.withdraw();
+    use super::commands::WRITERS;
+    let owned = base.clone();
     let (sent, result) = std::sync::mpsc::channel();
     let owner = std::thread::spawn(move || {
         let reported = writer.reported();
-        assert!(reported.is_err(), "the ready writer is held");
-        let exit = end_published(&base, 2, Ended::Failed);
-        let status = end_status(&base.state, 2, &base);
-        sent.send((exit, status)).unwrap();
+        let exit = end_published(&owned, 2, Ended::Failed);
+        let status = end_status(&owned.state, 2, &owned);
+        let _ = sent.send((reported, exit, status));
     });
-    let observed = result.recv_timeout(Duration::from_secs(10));
+    let observed = result.recv_timeout(Duration::from_secs(10)).ok();
+    let kept = WRITERS.unfinished();
     drop(release);
-    owner.join().unwrap();
-    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+    let joined = owner.join();
+    let begun = std::time::Instant::now();
+    while WRITERS.unfinished() != 0 && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let left = WRITERS.unfinished();
+    WRITERS.join_finished(kept_threads::forget_payload);
+    joined.expect("the owner's thread");
+    (observed, kept, left)
+}
+
+struct Latch(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl Drop for Latch {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+        let _ = self.1.recv_timeout(Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let (dropping, dropped) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let latch = Latch(dropping, released);
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                let _ = &latch;
+                put(dir, name, bytes, form)
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let dropped = dropped.recv_timeout(Duration::from_secs(10));
+        let confirmed = writer.confirmed();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        dropped.expect("the premise: the writer drops its publisher");
+        assert!(
+            confirmed,
+            "the premise: the writer answered ahead of its teardown"
+        );
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert_eq!(reported, Ok(Vec::new()), "the sampled answer");
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the writer in teardown, and the released writer ends and is joined"
+        );
+    });
 }
 
 #[test]
@@ -1559,6 +1645,37 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
         ended.load(Ordering::Acquire),
         "the writer's captures dropped ahead of finished's return"
     );
+}
+
+#[test]
+fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor ran on the joining thread");
+        }
+    }
+    struct Thrower;
+    impl Drop for Thrower {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let thrower = Thrower;
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &thrower;
+            put(dir, name, bytes, form)
+        },
+    );
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    let note = "the ready record's writer panicked behind its answer".to_owned();
+    assert_eq!(started.finished(), Ok(vec![note]));
 }
 
 fn unlocked() -> std::path::PathBuf {
@@ -2119,6 +2236,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
     let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
+    assert_eq!(body.matches("join(").count(), 0, "{body}");
 }
 
 /// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
@@ -2556,7 +2674,9 @@ struct HeldServing {
     released: bool,
 }
 
-type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+type Served<T = custody::Cycle> = std::thread::JoinHandle<(String, T)>;
+
+type Captured<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2567,7 +2687,7 @@ const CAPTURED: usize = 1 << 20;
 /// `Cut` is the reason `read_serving` returns a serving thread unjoined.
 #[derive(Debug)]
 enum Cut {
-    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    /// `read_serving` reads elapsed time at or above `limit`, then observes `owner` unfinished.
     Limit,
     /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
     Bytes,
@@ -2579,8 +2699,17 @@ fn read_serving(
     owner: Served,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
+    limits: (Duration, Duration),
+) -> Captured {
+    read_serving_by(owner, || packet(reader), reached, limits)
+}
+
+fn read_serving_by<T>(
+    owner: Served<T>,
+    mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
+    reached: impl Fn() -> bool,
     (stall, limit): (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+) -> Captured<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -2593,7 +2722,7 @@ fn read_serving(
     let began = Instant::now();
     loop {
         let finished = owner.is_finished();
-        let taken = match packet(reader) {
+        let taken = match take() {
             Ok(taken) => taken,
             Err(failed) => return Err((Cut::Stream(failed), owner)),
         };
@@ -2611,7 +2740,9 @@ fn read_serving(
         if finished && drained {
             break;
         }
-        if !finished && began.elapsed() >= limit {
+        // At the limit, the second `is_finished()` check lets the loop keep reading if `owner` finished
+        // during `take`.
+        if began.elapsed() >= limit && !owner.is_finished() {
             return Err((Cut::Limit, owner));
         }
     }
@@ -2626,6 +2757,33 @@ fn read_serving(
         released: Serving::try_installed().is_ok(),
     };
     Ok((held, text, cycle))
+}
+
+/// `HeldEnd` is the result of `exercise::ending` for start 1: the status and the clean-stop claim, `None`
+/// when no entry stands, or the error of a failed read or parse.
+type HeldEnd = Result<Option<(i64, bool)>, String>;
+
+fn held_end(state: &std::path::Path, base: &super::super::cell::inputs::Base) -> HeldEnd {
+    super::super::cell::exercise::ending(state, 1, base)
+}
+
+#[test]
+fn the_held_owner_s_end_is_an_error_where_the_record_does_not_read_and_none_where_it_is_absent() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    assert_eq!(held_end(&setup.state, &base), Ok(None), "no entry stands");
+    let name = super::super::cell::exercise::record_name("end", 1);
+    let entry = setup.state.join(name);
+    std::fs::write(&entry, [0xff]).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(unread.is_err(), "bytes that are no text: {unread:?}");
+    std::fs::remove_file(&entry).unwrap();
+    std::fs::create_dir(&entry).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(
+        unread.is_err(),
+        "a directory at the record's name: {unread:?}"
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -2645,11 +2803,11 @@ impl Row {
     }
 }
 
-fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
+fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
     use std::os::fd::AsFd;
 
     use super::super::cell::binding::Binder;
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::Exercise;
     use super::super::cell::owner::Refused;
     const STALL: Duration = Duration::from_secs(20);
     let Row {
@@ -2665,7 +2823,8 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
     let state = cycle.state.clone();
-    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let base = exercise.base.clone();
+    let ended = move || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
     let owner = move || {
@@ -2702,7 +2861,10 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     // The hook suppresses the row's panic report during stderr capture.
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
-        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
+        let reached = || {
+            let stands = || !matches!(ended(), Ok(None));
+            logged.load(Ordering::Acquire) && (unwinds || stands())
+        };
         read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
     });
     std::panic::set_hook(hook);
@@ -2746,12 +2908,12 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             [&whole("1"), &whole("unwound")],
             "the refused tenure, then the unwound one"
         );
-        let end = refused.2.as_deref().unwrap_or_default();
-        assert!(
-            end.contains("\"status\":1"),
-            "the refused tenure's end: {end}"
+        assert_eq!(
+            refused.2,
+            Ok(Some((1, false))),
+            "the refused tenure's end states status 1 and no clean stop"
         );
-        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        assert_eq!(unwound.2, Ok(None), "the unwound tenure publishes no end");
         let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let release = "cell: the watched binder answers its release with no node to read\n";
         let parse = [
@@ -2800,6 +2962,58 @@ fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
     assert!(
         matches!(cut, Cut::Limit),
         "the limit ends the read: {cut:?}"
+    );
+}
+
+/// The worker stores its result before thread-local teardown drops `Ended`. The first poll waits for the drop
+/// signal, and the limit of zero has passed when that poll returns.
+#[test]
+fn the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), joined_inside_the_poll);
+}
+
+fn joined_inside_the_poll() {
+    use std::sync::mpsc::{Sender, channel};
+    struct Ended(Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    thread_local! {
+        static ENDED: RefCell<Option<Ended>> = const { RefCell::new(None) };
+    }
+    const HELD: Duration = Duration::from_secs(60);
+    let (release, held) = channel::<()>();
+    let (end, ended) = channel::<()>();
+    let owner = std::thread::spawn(move || {
+        ENDED.set(Some(Ended(end)));
+        let _ = held.recv_timeout(HELD);
+        ("ended".to_owned(), ())
+    });
+    let polls = Cell::new(0);
+    let take = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            release.send(()).unwrap();
+            ended.recv_timeout(HELD).unwrap();
+        }
+        Ok(None)
+    };
+    let limits = (Duration::ZERO, Duration::ZERO);
+    let read = read_serving_by(owner, take, || true, limits);
+    let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
+        let joined = owner.join();
+        panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
+    });
+    assert_eq!(
+        (held.exit.as_str(), text.len(), polls.get()),
+        ("ended", 0, 2),
+        "the reader drains once more behind the thread's end and joins it"
     );
 }
 
@@ -2899,7 +3113,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         };
         for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
             report(&format!("row {row} starts"));
-            held_owner(served);
+            let _ended = held_owner(served);
         }
         return;
     }
@@ -3287,7 +3501,10 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
     let ended = |env: &[(&str, &str)]| {
         let root = custody::root();
-        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let env: Vec<_> = [(HELD, root.as_os_str())]
+            .into_iter()
+            .chain(env.iter().map(|&(key, value)| (key, OsStr::new(value))))
+            .collect();
         let started = crate::exact_child::ExactChild::spawn(CASE, &env);
         let started = started.map_err(|error| format!("the child's start: {error}"));
         let limit = Duration::from_secs(60);
@@ -3437,6 +3654,149 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
         (tenured.open, tenured.code.as_str(), &tenured.ended),
         (Opened::Cold, "opened fresh", &None),
         "{tenured:?}"
+    );
+}
+
+/// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
+/// the exercise shape's concurrency would run it at the least PUT cap. A workload file whose
+/// `rates.concurrency` reads 15 goes through `carried` into [`super::commands::handed`], by which the command's
+/// tenure pairs its shape with what `carried` returned. The figures are worked by hand. The serial exercise
+/// shape places 8 response buffers and 16 receive-write buffers, and 2 read operations over 8 response buffers
+/// at two a read back 2 slots. A width of 15 is a PUT cap of 15, the table's and its one peer's, so the endpoint
+/// is 15 PUTs beside 2 read-backed slots, a table of 17 that the one peer may fill, and the storage's 15 fill
+/// records and one need 16 receive-write buffers. Over the placed arena a simulated tenure of the handoff opens
+/// fresh on 16 of 16, and over 15 receive-write buffers it is refused `bounds` with both figures. A handoff of
+/// the shape's concurrency, 1, would give the least PUT cap, 2, and a tenure that opens over the 15. A file that
+/// reads 8 gives 8 PUTs and a table of 10 over the same arena, where a handoff of the widest the arena holds
+/// would give 15. The cases without hardware that enter the command's own tenure end at its admission or at its
+/// arena's placement, ahead of every read of the width, so the command's text is read: `served` binds what
+/// `carried` returned once and hands that binding to the tenure, and the tenure names its argument in its
+/// parameter and in one call of `handed`, binds `shape` once and builds no wide shape of its own. A text read
+/// holds those lines as written and no value of a run.
+#[test]
+fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let crash = super::instants::Given::default();
+    // The workload file at `width` through the command's own reading: the key count, the exercise shape and
+    // what `carried` returned for it.
+    let carried_at = |width: u32| {
+        let stating = format!("\"concurrency\": {width},");
+        let wide = stated.replace("\"concurrency\": 2,", &stating);
+        assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+        std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let workload = std::fs::read(&exercise.workload).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&workload);
+        let carried = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+        let (_, shape) = exercise.shaped(&workload, None).unwrap();
+        assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+        (exercise.keys, shape, carried)
+    };
+    // The endpoint's PUT cap and its one peer's, the read-backed slots and that peer's, the table and that
+    // peer's share of it, and the wire slots of a session and of the serve core.
+    let endpoint_of = |handed: &sizing::Wide<'_>,
+                       arena: &crate::storage::BufferArena<TestPlatform>| {
+        let config = super::owner::endpoint(handed, arena);
+        (
+            (config.put.puts, config.put.peer_puts),
+            (config.get_reserve, config.peer_get_reserve),
+            (config.request_slots, config.peer_requests),
+            (config.caps.slots, config.serve.slots),
+        )
+    };
+    let (keys, shape, carried) = carried_at(15);
+    let (handed, pattern) = super::commands::handed(&shape, carried);
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    assert_eq!(
+        endpoint_of(&handed, &placed),
+        ((15, 15), (2, 2), (17, 17), (17, 17)),
+        "the endpoint a tenure of the handoff starts"
+    );
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: handed.shape.clone(),
+            width: Some(handed.width),
+            pattern,
+            keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let tenured = tenured_over(&placed);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let short = super::owner_tests::arena_of((8, bytes), (15, bytes), 1);
+    let tenured = tenured_over(&short);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let (_, serial, carried) = carried_at(8);
+    let (lesser, _) = super::commands::handed(&serial, carried);
+    assert_eq!(
+        endpoint_of(&lesser, &placed),
+        ((8, 8), (2, 2), (10, 10), (10, 10)),
+        "the endpoint of a handoff below the widest the placed arena holds"
+    );
+    // The hop from `served` into the tenure, which no case without hardware observes, is read as text.
+    let source = include_str!("commands.rs");
+    let body = |opening: &str| {
+        let from = &source[source.find(opening).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let served = body("\npub(crate) fn served(");
+    let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
+                 Ok(pattern) => pattern,\n";
+    assert_eq!(served.matches(bound).count(), 1, "{bound}");
+    assert_eq!(
+        (
+            served.matches("            (shape, pattern),\n").count(),
+            served.matches("pattern").count()
+        ),
+        (1, 4),
+        "the binding is the tenure's argument and stands nowhere else"
+    );
+    let tenure = body("\nfn tenure(");
+    let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";
+    assert_eq!(tenure.matches(paired).count(), 1, "{paired}");
+    assert_eq!(
+        (
+            tenure.matches("carried").count(),
+            tenure.matches("handed(").count(),
+            tenure.matches("let shape").count()
+        ),
+        (2, 1, 1),
+        "the argument stands in the parameter and in the one call of `handed`, and `shape` is bound once"
+    );
+    assert!(
+        !tenure.contains("Wide {"),
+        "the tenure builds no wide shape of its own"
     );
 }
 

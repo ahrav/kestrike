@@ -10,7 +10,7 @@ use super::super::disk::{CommandToken, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
 use super::super::identify_tests::{SERIAL, padded};
-use super::attach_tests::{CONFIG, bind_driver, own, script_controller, stop};
+use super::attach_tests::{CONFIG, ROLLBACK, bind_driver, own, script_controller, stop};
 use super::checks::IdentityPart;
 use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{
@@ -82,8 +82,9 @@ fn free(setup: &Setup, bdf: &str) -> bool {
     !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
 }
 
-const READS: [Call; 4] = [
+const READS: [Call; 5] = [
     Call::ControllerData,
+    Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceFacts,
@@ -184,11 +185,13 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             }
             (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
                 let log = calls();
+                let (log, rollback) = log.split_at(log.len() - ROLLBACK.len());
+                assert_eq!(rollback, ROLLBACK, "{kind} {entry}");
                 assert_eq!(
                     (
-                        count(&log, Call::GetFeature),
-                        count(&log, Call::Admin),
-                        count(&log, Call::ControllerData)
+                        count(log, Call::GetFeature),
+                        count(log, Call::Admin),
+                        count(log, Call::ControllerData)
                     ),
                     (0, 0, 1),
                     "{kind} {entry}: {log:?}"
@@ -667,36 +670,37 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let refused = attach_with(&setup, &mut registration, config).err();
-        let (log, notices, answers) =
+        let (whole, notices, answers) =
             SCRIPT.with_borrow(|script| (calls(), script.notices, script.answers.clone()));
-        let polled = admin_answers(&log, &answers);
+        let (log, rollback) = whole.split_at(whole.len() - ROLLBACK.len());
+        assert_eq!(rollback, ROLLBACK, "{name}: {whole:?}");
+        let mut polled = admin_answers(&whole, &answers);
+        polled.pop();
         let polls: Vec<Answer> = polls.iter().map(|&rc| Answer::Rc(rc)).collect();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
-        let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
+        let behind_last = last_admin.map(|at| log.get(at + 1)) == Some(Some(&Call::ControllerData));
         let second_read: &[Call] = if reread {
             &[
                 Call::ControllerData,
                 Call::ActiveNamespace,
                 Call::Namespace,
                 Call::NamespaceData,
-                Call::Detach,
             ]
         } else {
-            &[Call::Detach]
+            &[]
         };
         let tail = last_admin.map(|at| &log[at + 1..]);
         assert_eq!(tail, Some(second_read), "{name}: {log:?}");
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
         assert_eq!(polled, polls, "{name}: {log:?}");
         assert_eq!(
-            count(&log, Call::ControllerData),
+            count(log, Call::ControllerData),
             1 + usize::from(reread),
             "{name}: {log:?}"
         );
         assert_eq!(behind_last, reread, "{name}: {log:?}");
         assert!(!log.contains(&Call::AllocQpair), "{name}");
-        assert_eq!(log.last(), Some(&Call::Detach), "{name}");
-        assert_eq!(count(&log, Call::Detach), 1, "{name}: {log:?}");
+        assert_eq!(count(&whole, Call::Detach), 1, "{name}: {whole:?}");
         assert!(names_the_connected_controller(&[Call::Detach]), "{name}");
         assert_eq!(
             SCRIPT.with_borrow(|script| script.noticed_in.clone()),

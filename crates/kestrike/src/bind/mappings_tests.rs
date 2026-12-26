@@ -77,7 +77,17 @@ pub(crate) fn eni(next_hops: usize) -> EniBinding {
     }
 }
 
-/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and empty network lists.
+/// `text` with its one `from` replaced by `to`.
+pub(crate) fn replaced_once(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the record holds {from:?} once: {text}"
+    );
+    text.replace(from, to)
+}
+
+/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and an empty route list.
 #[test]
 fn owner_and_client_files_round_trip() {
     let dir = scratch("sections");
@@ -92,7 +102,7 @@ fn owner_and_client_files_round_trip() {
     quiet.net = NetState {
         mtu: NonZeroU32::new(1500).unwrap(),
         up: false,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     quiet.next_hops.clear();
@@ -140,6 +150,10 @@ fn incomplete_sections_are_refused() {
             good.replace("eni.mac=0a:11:22:33:44:55", "eni.mac=0a:11"),
             "eni.mac",
         ),
+        (
+            good.replace("eni.ipv4=10.0.1.5", "eni.ipv4=10.0.1"),
+            "eni.ipv4",
+        ),
         (good.replace("@0a:00:00:00:01:00", "@zz"), "eni.next_hops"),
         (
             good.replace("eni.original_driver=ena", "eni.original_driver=e/na"),
@@ -156,6 +170,399 @@ fn incomplete_sections_are_refused() {
         );
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// The next hops read from a valid owner file whose `eni.next_hops` value is `hops` in place of the two next
+/// hops the writer recorded, every other line as the writer left it.
+fn read_with_next_hops(
+    name: &str,
+    hops: &str,
+) -> Result<Vec<(std::net::Ipv4Addr, [u8; 6])>, MappingsError> {
+    let dir = scratch(name);
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    owner.write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let written = "eni.next_hops=10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01";
+    assert!(
+        good.contains(written),
+        "premise: the valid text records its two next hops: {good}"
+    );
+    fs::write(
+        &path,
+        good.replace(written, &format!("eni.next_hops={hops}")),
+    )
+    .unwrap();
+    let read = Mappings::read(&path);
+    fs::remove_dir_all(dir).unwrap();
+    read.map(|read| read.eni.expect("the file records its ENI").next_hops)
+}
+
+/// The all-zero MAC names no station. A file that records it as a peer's next hop is refused naming the field:
+/// the start's stations would address every datagram to that peer to it.
+#[test]
+fn a_next_hop_under_the_all_zero_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@00:00:00:00:00:00;10.0.1.10@0a:00:00:00:01:01";
+    let read = read_with_next_hops("zero-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// A group MAC names every station of its group. The second peer's `0b:00:00:00:01:01` differs from the valid
+/// text's `0a:00:00:00:01:01` in the group bit alone, the lowest bit of the first byte, and the file that
+/// records it is refused naming the field. The first entry stands as the writer left it, so a decode that
+/// holds the first entry alone to the rule admits the file.
+#[test]
+fn a_next_hop_under_a_group_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0b:00:00:00:01:01";
+    let read = read_with_next_hops("group-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// One peer address recorded under two MACs names two stations for one peer, and the start's stations would
+/// take the first in the file's order with no line said. The first peer's pair repeats as it stood, which the
+/// read admits; the second peer, `10.0.1.10`, then stands under the first peer's MAC, and the file is refused
+/// naming the field. The MAC is one the file already holds and the address is not the first, so a decode that
+/// asks whether it has seen the MAC at all, or that keeps the first address alone, admits the file.
+#[test]
+fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01;10.0.1.9@0a:00:00:00:01:00;\
+                10.0.1.10@0a:00:00:00:01:00";
+    let read = read_with_next_hops("two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// The binder resolves one MAC for each hop address: a peer's own address inside the ENI's subnet, the
+/// subnet's router for every peer outside it. `10.0.2.7` and `10.0.3.8` both lie outside `10.0.1.0/24` and
+/// leave through `10.0.1.1`, so a file that gives them two MACs names two stations for one hop, and it is
+/// refused naming the field. Each address stands once and each MAC names one station, so a decode that holds
+/// one MAC for each peer address admits the file.
+#[test]
+fn two_peers_behind_the_router_under_two_macs_are_refused_naming_the_field() {
+    let hops = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// Two peers behind the router under the router's one MAC are read as written. A peer of the subnet beside a
+/// peer behind the router keeps a MAC of its own, since its hop is its own address: a decode that held every
+/// next hop of a file to one MAC, or to the router's, refuses the second text.
+#[test]
+fn peers_behind_the_router_share_its_mac_and_a_peer_of_the_subnet_keeps_its_own() {
+    let (router, own) = ([0x0a, 0, 0, 0, 1, 0], [0x0a, 0, 0, 0, 1, 1]);
+    let shared = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-one-mac", shared).unwrap(),
+        [
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router)
+        ]
+    );
+    let beside = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-and-subnet", beside).unwrap(),
+        [([10, 0, 1, 9].into(), own), ([10, 0, 2, 7].into(), router)]
+    );
+}
+
+/// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
+/// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
+/// order, each repeat as an entry of its own: the first pair twice side by side, and once more behind the
+/// second peer in another spelling of the same six bytes, `0:0:0:0:1:0`, since the read compares a peer's
+/// MACs as bytes. The gateway's MAC, `00:00:00:00:01:00`, names one station under a first byte of zero: it
+/// differs from the refused all-zero MAC in one byte.
+#[test]
+fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order() {
+    let hops = "10.0.1.9@00:00:00:00:01:00;10.0.1.9@00:00:00:00:01:00;10.0.1.10@00:00:00:00:01:00;\
+                10.0.1.9@0:0:0:0:1:0";
+    let read = read_with_next_hops("admitted-hops", hops).unwrap();
+    let gateway = [0, 0, 0, 0, 1, 0];
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), gateway),
+            ([10, 0, 1, 9].into(), gateway),
+            ([10, 0, 1, 10].into(), gateway),
+            ([10, 0, 1, 9].into(), gateway),
+        ]
+    );
+}
+
+/// A peer at the address of the subnet's router, `10.0.1.1` in `10.0.1.0/24`, is its own hop, and that address
+/// is the hop of every peer outside the subnet. So a file that gives it one MAC and a peer behind the router
+/// another names two stations for one hop address and is refused naming the field, and a file that gives the
+/// two one MAC is read as written. A decode that holds the peers outside the subnet to one MAC, and each peer
+/// of the subnet to its own, admits the first text.
+#[test]
+fn a_peer_at_the_router_s_own_address_shares_the_hop_of_the_peers_behind_the_router() {
+    let two = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-address-two-macs", two);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+    let router = [0x0a, 0, 0, 0, 1, 0];
+    let one = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-address-one-mac", one).unwrap(),
+        [
+            ([10, 0, 1, 1].into(), router),
+            ([10, 0, 2, 7].into(), router)
+        ]
+    );
+}
+
+/// A start addresses each peer to the MAC of the first next hop the record holds under the peer's address
+/// (`native::stations`), and over the next hops of a file the read admits that MAC is the address's
+/// only one. The text holds a peer of the subnet under a MAC of its own beside two peers behind the router, at
+/// two addresses, under the router's MAC, and then the peer of the subnet once more. The second routed peer's
+/// MAC and the repeat's are spelled in uppercase, which the read takes as the same bytes. The start is given
+/// the three peers in another order than the file's, so stations paired with the recorded MACs by position
+/// would address each peer to another's.
+#[test]
+fn a_start_s_stations_send_each_peer_to_the_one_mac_the_read_admits_for_its_address() {
+    let (own, router) = ([0x0a, 0, 0, 0, 1, 1], [0x0a, 0, 0, 0, 1, 0]);
+    let hops = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0A:00:00:00:01:00;\
+                10.0.1.9@0A:00:00:00:01:01";
+    let read = read_with_next_hops("stations", hops).unwrap();
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), own),
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router),
+            ([10, 0, 1, 9].into(), own),
+        ]
+    );
+    let mut record = sample(None);
+    let mut binding = eni(0);
+    binding.next_hops = read;
+    record.eni = Some(binding);
+    let peers = [
+        ([10, 0, 3, 8].into(), 9100),
+        ([10, 0, 1, 9].into(), 9200),
+        ([10, 0, 2, 7].into(), 9300),
+    ];
+    let (_, sent) = crate::native::stations(&record, 7000, &peers).unwrap();
+    let addressed: Vec<_> = sent
+        .iter()
+        .map(|station| (station.ip, station.port, station.mac))
+        .collect();
+    assert_eq!(
+        addressed,
+        [
+            ([10, 0, 3, 8], 9100, router),
+            ([10, 0, 1, 9], 9200, own),
+            ([10, 0, 2, 7], 9300, router),
+        ]
+    );
+}
+
+/// A client's record, the ENI alone, and an owner's, the ENI beside a controller, each with one next hop. Under
+/// a second next hop, the sample's two peers would stand behind the router of a changed subnet under two MACs,
+/// and the next hops' rule would refuse a row ahead of the ENI's own fields.
+fn layouts() -> [(&'static str, Mappings); 2] {
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    let mut client = owner.clone();
+    client.nvme = None;
+    [("a client's record", client), ("an owner's record", owner)]
+}
+
+/// The line of the one address the record fixture's ENI saves, as the encoder writes it.
+const SAVED: &str = "eni.addresses=10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+
+/// The texts a row replaces in a record's text, each with its replacement.
+type Replaced<'a> = &'a [(&'a str, &'a str)];
+
+/// What `Mappings::read` and `OwnerLock::mappings` each make of one file: the encoder's text of `record` with
+/// each line of `edits` replaced by the text beside it. An answer is `as written` for a read equal to
+/// `written`, the field a `Format` refusal names, or what else the read returned.
+fn read_by_both(
+    record: &Mappings,
+    edits: &[(&str, String)],
+    written: &Mappings,
+) -> [(&'static str, String); 2] {
+    let _live = Live::enter();
+    let dir = scratch("both-reads");
+    let path = dir.join("mappings");
+    record.write(&path).unwrap();
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (line, replacement) in edits {
+        text = replaced_once(&text, line, replacement);
+    }
+    fs::write(&path, &text).unwrap();
+    let answer = |read: Result<Mappings, MappingsError>| match read {
+        Ok(read) if read == *written => "as written".to_owned(),
+        Ok(read) => format!("admitted as {read:?}"),
+        Err(MappingsError::Format(field)) => field.to_owned(),
+        Err(other) => format!("{other:?}"),
+    };
+    let by_path = answer(Mappings::read(&path));
+    let held = OwnerLock::acquire(&dir).unwrap();
+    let locked = answer(held.mappings());
+    drop(held);
+    fs::remove_dir_all(dir).unwrap();
+    [("Mappings::read", by_path), ("OwnerLock::mappings", locked)]
+}
+
+/// A record's `eni.ipv4` is an address the ENI can hold in the subnet `eni.cidr` records: one inside that
+/// subnet that is none of the unspecified address, a loopback address, a multicast address and the limited
+/// broadcast address. Each row replaces those two lines, and
+/// the record's one saved address by the row's own so that the saved addresses hold it and the answer turns on
+/// the address in its subnet alone,
+/// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
+/// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
+/// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, `127.0.0.1` lies in `127.0.0.0/8` and is a
+/// loopback address, `255.255.255.255` lies in `255.255.255.0/24` and is the limited broadcast address, and
+/// `198.51.100.5` is of none of the four classes and lies outside `192.0.2.0/24`: each is refused naming the
+/// field. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
+/// are that subnet's network address `192.0.2.0` and its broadcast address `192.0.2.255`, which the rule does
+/// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the four
+/// rows of a refused class, one that holds it to the four classes alone admits the row outside its subnet, one
+/// that leaves out one class's test admits that class's row, and one that also refused a subnet's
+/// network or broadcast address refuses one of the last two.
+#[test]
+fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_is_refused_by_both_reads()
+ {
+    let rows = [
+        ("0.0.0.0", "0.0.0.0/24", None),
+        ("233.252.0.1", "233.252.0.0/24", None),
+        ("198.51.100.5", "192.0.2.0/24", None),
+        ("127.0.0.1", "127.0.0.0/8", None),
+        ("255.255.255.255", "255.255.255.0/24", None),
+        ("192.0.2.5", "192.0.2.0/24", Some([192, 0, 2, 5])),
+        ("192.0.2.0", "192.0.2.0/24", Some([192, 0, 2, 0])),
+        ("192.0.2.255", "192.0.2.0/24", Some([192, 0, 2, 255])),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        for (ipv4, cidr, admitted) in rows {
+            let mut written = record.clone();
+            let binding = written.eni.as_mut().unwrap();
+            let address = std::net::Ipv4Addr::from(admitted.unwrap_or([192, 0, 2, 5]));
+            binding.eni.ipv4 = address;
+            binding.eni.cidr = ([192, 0, 2, 0].into(), 24);
+            binding.net.addresses = vec![format!("{address}/24")];
+            let expected = match admitted {
+                Some(_) => "as written",
+                None => "eni.ipv4",
+            };
+            let edits = [
+                ("eni.ipv4=10.0.1.5\n", format!("eni.ipv4={ipv4}\n")),
+                ("eni.cidr=10.0.1.0/24\n", format!("eni.cidr={cidr}\n")),
+                (SAVED, format!("eni.addresses={ipv4}/24\n")),
+            ];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{ipv4} in {cidr}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the address in its CIDR, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.ipv4` is one of the addresses its `eni.addresses` saves. A bind publishes its record only
+/// where the device's captured addresses hold the ENI's address, so a record whose saved list lacks it, an
+/// empty list among them, is one no bind wrote, and a start would send from an address the record does not
+/// show the ENI to hold. The encoder's text of a client's and of an owner's record holds `10.0.1.5` in
+/// `10.0.1.0/24` and saves that one address. With `eni.ipv4` alone replaced by `10.0.1.6`, inside the subnet
+/// and of no refused class, and with the saved list alone emptied, the read by the file's path and the read
+/// under the owner lock each refuse the record naming `eni.ipv4`. With the address and its saved address both
+/// replaced by `10.0.1.6` the record is read as written, so the address's change alone is no ground of the
+/// refusal. A decode that holds the address to its subnet and its classes alone admits the first two rows.
+#[test]
+fn an_eni_address_that_the_record_s_saved_addresses_lack_is_refused_by_both_reads() {
+    let address = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n");
+    let moved = "eni.addresses=10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+    let rows: [(&str, Replaced<'_>, bool); 3] = [
+        (
+            "the address changed beside its saved address",
+            &[address],
+            false,
+        ),
+        (
+            "the saved list emptied",
+            &[(SAVED, "eni.addresses=\n")],
+            false,
+        ),
+        (
+            "the address and its saved address changed together",
+            &[address, (SAVED, moved)],
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        let binding = written.eni.as_mut().unwrap();
+        binding.eni.ipv4 = [10, 0, 1, 6].into();
+        binding.net.addresses = vec!["10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute".into()];
+        for (row, edits, admitted) in rows {
+            let expected = if admitted { "as written" } else { "eni.ipv4" };
+            let edits: Vec<(&str, String)> = (edits.iter())
+                .map(|(from, to)| (*from, (*to).to_owned()))
+                .collect();
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{row}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the row, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.mac` names one station: it is neither all zeros nor a group address, which covers
+/// broadcast. Each row replaces that line alone in the encoder's text of a client's and of an owner's record,
+/// and the read by the file's path and the read under the owner lock answer alike over the same bytes. The
+/// all-zero MAC, the group MAC `01:00:5e:90:10:01` and the broadcast MAC are each refused naming the field;
+/// `00:00:5e:00:53:01` is read as written. A decode that refuses the all-zero MAC alone admits the second and
+/// the third row.
+#[test]
+fn an_eni_mac_that_names_no_single_station_is_refused_by_both_reads() {
+    let rows = [
+        ("00:00:00:00:00:00", "eni.mac"),
+        ("01:00:5e:90:10:01", "eni.mac"),
+        ("ff:ff:ff:ff:ff:ff", "eni.mac"),
+        ("00:00:5e:00:53:01", "as written"),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        written.eni.as_mut().unwrap().eni.mac = [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01];
+        for (mac, expected) in rows {
+            let edits = [("eni.mac=0a:11:22:33:44:55\n", format!("eni.mac={mac}\n"))];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{mac}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the MAC, the layout, the reader: its answer) {wrong:#?}"
+    );
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -525,6 +932,119 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
     );
 }
 
+/// A record's displaced name is its name with `.displaced` behind it. Each writer, and the watermark log's
+/// constructor, refuses a name whose ASCII bytes end in that suffix, by the match of the staging suffix: in
+/// any ASCII case, with bytes outside ASCII passed over and trailing periods dropped. The refusal is
+/// `InvalidInput` ahead of the first step, with a text that holds the name and the suffix, and the entries at
+/// the name and at its staging name stand as they stood. No such name is a staging name: the staging reader
+/// maps none, so a staging sweep lists no entry under one. A name that holds the suffix's letters short of
+/// its end is a record's name and is written.
+#[test]
+fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name()
+ {
+    use super::held_directory::HeldDirectory;
+    use super::mappings::staged_record;
+    use super::record_step::{SCRIPT, Script};
+    use crate::storage::store::FileLog;
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    type Writer = fn(&Path, &str) -> std::io::Result<()>;
+    let writers: [(&str, Writer); 4] = [
+        ("write", |dir, name| sample(None).write(&dir.join(name))),
+        ("write_kept", |dir, name| {
+            Mappings::write_kept(&dir.join(name), b"written").map(drop)
+        }),
+        ("write_bytes_in", |dir, name| {
+            let held = HeldDirectory::open(dir)?;
+            Mappings::write_bytes_in(&held, OsStr::new(name), b"written")
+        }),
+        ("FileLog::new", |dir, name| {
+            FileLog::new(dir.join(name)).map(drop)
+        }),
+    ];
+    let kept = |entry: &Path| {
+        let inode = fs::symlink_metadata(entry).ok().map(|meta| meta.ino());
+        (fs::read_to_string(entry).ok(), inode)
+    };
+    let displaced = [
+        "backup.displaced",
+        "backup.DISPLACED",
+        "backup.diSplaced",
+        "backup.tmp.displaced",
+        ".displaced",
+        "backup.dis\u{ad}placed",
+        "backup.displaced\u{200b}",
+        "backup\u{e9}.DISPLACED",
+        "backup.displaced.",
+        "backup.DISPLACED..",
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in writers {
+        for name in displaced {
+            let dir = scratch("displaced-name");
+            let entries = [dir.join(name), dir.join(format!("{name}.tmp"))];
+            for entry in &entries {
+                fs::write(entry, b"kept").unwrap();
+            }
+            let before = entries.each_ref().map(|entry| kept(entry));
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let written = write(&dir, name);
+            let reached = SCRIPT.take().unwrap().reached.len();
+            let after = entries.each_ref().map(|entry| kept(entry));
+            fs::remove_dir_all(&dir).unwrap();
+            let named = written.as_ref().err().is_some_and(|error| {
+                let text = error.to_string();
+                text.contains(&format!("{name:?}")) && text.contains("\".displaced\"")
+            });
+            let kind = written.map_err(|error| error.kind());
+            seen.push((writer, name, kind, named, reached, after));
+            expected.push((writer, name, Err(ErrorKind::InvalidInput), true, 0, before));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the error names the name and the suffix, the steps reached, (the \
+         text, the inode) of the entries at the name and at its staging name)"
+    );
+    let staged = displaced.map(|name| staged_record(name.as_bytes()).is_some());
+    assert_eq!(staged, [false; 10], "no displaced name is a staging name");
+
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in &writers[..3] {
+        for name in [
+            "backup.displace",
+            "backup.displaced.bak",
+            "backup.displacedx",
+            "backupdisplaced",
+            "displaced",
+            "backup\u{e9}.displace",
+            "backup.displace.",
+        ] {
+            let dir = scratch("record-name");
+            let written = write(&dir, name).map_err(|error| error.kind());
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((*writer, name, written, names));
+            expected.push((*writer, name, Ok(()), vec![name.into()]));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the directory's entries)"
+    );
+}
+
 #[test]
 fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use super::held_directory::HeldDirectory;
@@ -559,7 +1079,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
         "(through a held directory, the writes of the staging name and of the record's name, the entries)"
     );
     let logs = [staging, record].map(|name| {
-        FileLog::new(std::path::Path::new("state").join(name))
+        FileLog::new(std::env::temp_dir().join(name))
             .map(drop)
             .map_err(|error| error.kind())
     });
@@ -709,7 +1229,7 @@ fn the_lock_reads_the_next_hops_of_the_longest_peer_list() {
             let octet = |place: usize| 100 + (at / place % 156) as u8;
             (
                 [octet(1), octet(156), octet(156 * 156), 255].into(),
-                [0xff; 6],
+                [0xfe; 6],
             )
         })
         .collect();
@@ -782,7 +1302,12 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
     let dir = scratch("cidr");
     let path = dir.join("mappings");
     let mut mappings = sample(None);
-    mappings.eni = Some(eni(1));
+    // `10.0.1.77` lies in `10.0.1.77/p` under every prefix, so the ENI's address stays inside each subnet a
+    // row records and the read's answer turns on the CIDR alone. The record saves that address.
+    let mut binding = eni(1);
+    binding.eni.ipv4 = [10, 0, 1, 77].into();
+    binding.net.addresses = vec!["10.0.1.77/24".into()];
+    mappings.eni = Some(binding);
     mappings.write(&path).unwrap();
     let good = fs::read_to_string(&path).unwrap();
     assert!(good.contains("eni.cidr=10.0.1.0/24\n"));
@@ -869,6 +1394,188 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     }
     fs::remove_dir_all(dir).unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A write of a record that holds a next hop the read refuses returns `InvalidInput` and leaves the record
+/// that stood at the path byte for byte: the encoder reads each record back through the read ahead of its
+/// install. Each refused record is the valid one changed in its next hops: the second hop under the all-zero
+/// MAC; that hop under its MAC with the group bit set; a third entry added, of the second hop's address under
+/// the first peer's MAC, with both entries left as they were; and both peers moved behind the router, each
+/// under the MAC it had.
+#[test]
+fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    let change = |edit: fn(&mut Vec<(std::net::Ipv4Addr, [u8; 6])>)| {
+        let mut mappings = owner.clone();
+        edit(&mut mappings.eni.as_mut().unwrap().next_hops);
+        mappings
+    };
+    let refused = vec![
+        ("the all-zero MAC", change(|hops| hops[1].1 = [0; 6])),
+        ("a group MAC", change(|hops| hops[1].1[0] |= 1)),
+        (
+            "a peer address under two MACs",
+            change(|hops| hops.push((hops[1].0, hops[0].1))),
+        ),
+        (
+            "two peers behind the router under two MACs",
+            change(|hops| {
+                hops[0].0 = [10, 0, 2, 7].into();
+                hops[1].0 = [10, 0, 3, 8].into();
+            }),
+        ),
+    ];
+    let wrong = not_refused_over(&owner, refused);
+    assert!(
+        wrong.is_empty(),
+        "(the changed next hop, the write's answer, the standing record's bytes as they stood): {wrong:?}"
+    );
+}
+
+/// The rows of `refused` that `Mappings::write` does not refuse over `control` as it must: (the row, the write's
+/// answer, whether the standing record's bytes stayed) for each row whose answer is not `InvalidInput` or whose
+/// write changed the standing record. Ahead of each row `control` is written afresh and read back as itself,
+/// and its bytes are the standing record's, so a row's answer turns on no row before it.
+fn not_refused_over(
+    control: &Mappings,
+    refused: Vec<(&'static str, Mappings)>,
+) -> Vec<(&'static str, Result<(), std::io::ErrorKind>, bool)> {
+    let dir = scratch("refused-write");
+    let path = dir.join("mappings");
+    let mut wrong = Vec::new();
+    for (row, mappings) in refused {
+        control.write(&path).unwrap();
+        assert_eq!(
+            Mappings::read(&path).unwrap(),
+            *control,
+            "the control reads back as written"
+        );
+        let stood = fs::read(&path).unwrap();
+        let written = mappings.write(&path).map_err(|error| error.kind());
+        let kept = fs::read(&path).unwrap() == stood;
+        if written != Err(std::io::ErrorKind::InvalidInput) || !kept {
+            wrong.push((row, written, kept));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+    wrong
+}
+
+/// A write of a record whose ENI address the read refuses returns `InvalidInput` and leaves the record that
+/// stood at the path byte for byte, a client's and an owner's alike: the encoder reads each record back
+/// through the read ahead of its install. The standing record holds `192.0.2.5` in `192.0.2.0/24`, which the
+/// writer admits and the read returns as written. Each refused record differs from it in the address, the one
+/// address it saves, which is that address, and its
+/// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `198.51.100.5` beside
+/// `192.0.2.0/24`, `127.0.0.1` in `127.0.0.0/8`, and `255.255.255.255` in `255.255.255.0/24`.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_record_stays() {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let addressed = |ipv4: [u8; 4], network: [u8; 4], prefix: u8| {
+            let mut mappings = record.clone();
+            let binding = mappings.eni.as_mut().unwrap();
+            binding.eni.ipv4 = ipv4.into();
+            binding.eni.cidr = (network.into(), prefix);
+            binding.net.addresses = vec![format!("{}/{prefix}", binding.eni.ipv4)];
+            mappings
+        };
+        let written = not_refused_over(
+            &addressed([192, 0, 2, 5], [192, 0, 2, 0], 24),
+            vec![
+                ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4], 24)),
+                (
+                    "233.252.0.1 in 233.252.0.0/24",
+                    addressed([233, 252, 0, 1], [233, 252, 0, 0], 24),
+                ),
+                (
+                    "198.51.100.5 beside 192.0.2.0/24",
+                    addressed([198, 51, 100, 5], [192, 0, 2, 0], 24),
+                ),
+                (
+                    "127.0.0.1 in 127.0.0.0/8",
+                    addressed([127, 0, 0, 1], [127, 0, 0, 0], 8),
+                ),
+                (
+                    "255.255.255.255 in 255.255.255.0/24",
+                    addressed([255; 4], [255, 255, 255, 0], 24),
+                ),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+/// A write of a record whose saved addresses lack the ENI's address returns `InvalidInput` and leaves the
+/// record that stood at the path byte for byte, a client's and an owner's alike. The standing record holds
+/// `10.0.1.5` and saves it. One refused record holds `10.0.1.6` beside that saved address; the other holds
+/// `10.0.1.5` and saves no address.
+#[test]
+fn a_write_of_a_record_whose_saved_addresses_lack_the_eni_s_address_is_refused_and_the_standing_record_stays()
+ {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let changed = |edit: fn(&mut EniBinding)| {
+            let mut mappings = record.clone();
+            edit(mappings.eni.as_mut().unwrap());
+            mappings
+        };
+        let written = not_refused_over(
+            &record,
+            vec![
+                (
+                    "the address changed beside its saved address",
+                    changed(|binding| binding.eni.ipv4 = [10, 0, 1, 6].into()),
+                ),
+                (
+                    "the saved list emptied",
+                    changed(|binding| binding.net.addresses.clear()),
+                ),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the row, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+/// A write of a record whose ENI MAC the read refuses returns `InvalidInput` and leaves the record that stood
+/// at the path byte for byte, a client's and an owner's alike. The standing record holds the MAC
+/// `00:00:5e:00:53:01`, which the writer admits and the read returns as written. Each refused record differs
+/// from it in the MAC alone: all zeros, the group MAC `01:00:5e:90:10:01`, and broadcast.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_mac_is_refused_and_the_standing_record_stays() {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let under = |mac: [u8; 6]| {
+            let mut mappings = record.clone();
+            mappings.eni.as_mut().unwrap().eni.mac = mac;
+            mappings
+        };
+        let written = not_refused_over(
+            &under([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+            vec![
+                ("00:00:00:00:00:00", under([0; 6])),
+                (
+                    "01:00:5e:90:10:01",
+                    under([0x01, 0x00, 0x5e, 0x90, 0x10, 0x01]),
+                ),
+                ("ff:ff:ff:ff:ff:ff", under([0xff; 6])),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the MAC, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
 }
 
 #[test]
@@ -1489,7 +2196,8 @@ fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_st
                     Mappings::write_private(path, WRITTEN)
                 }),
                 ("write_kept_over", |path, read| {
-                    Mappings::write_kept_over(path, WRITTEN, read)
+                    let (directory, name) = super::HeldDirectory::containing(path)?;
+                    Mappings::write_kept_over(&directory, name, WRITTEN, read)
                 }),
             ];
             for (form, write) in forms {
@@ -1621,7 +2329,9 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
         let stood = named.then(|| fs::metadata(&path).unwrap().ino());
         let read = fs::File::open(&other).unwrap();
         set(seam);
-        let written = Mappings::write_kept_over(&path, WRITTEN, &read);
+        let written = super::HeldDirectory::containing(&path).and_then(|(directory, name)| {
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+        });
         let unreached = taken();
         let left = (
             fs::read(&path).ok(),

@@ -10,9 +10,10 @@ use std::path::Path;
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
+#[cfg(target_os = "linux")]
+use super::roots::sibling_with;
 use super::roots::{
-    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text,
-    sibling_with, source_text,
+    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text, source_text,
 };
 
 /// The library root of `package` as [`placed_root`] reads it, by its name and its text.
@@ -421,6 +422,30 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
     let error = crate_roots(&package).unwrap_err();
     assert_eq!(error.path(), source.join("lib.rs"));
     assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn a_root_within_the_limit_once_spliced_reads_whatever_the_order_of_its_includes() {
+    let limit: usize = 8 << 20;
+    let (grow, shrink) = ("include!(\"grow\");", "include!(\"a_part_with_no_text\");");
+    for calls in [[grow, shrink], [shrink, grow]] {
+        let scratch = Scratch::new("root-sum-order");
+        let package = scratch.0.join("package");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("grow"), "a".repeat(grow.len() + 8)).unwrap();
+        fs::write(source.join("a_part_with_no_text"), "").unwrap();
+        let padding = "/".repeat(limit - grow.len() - shrink.len() - 3);
+        let text = format!("{}\n{padding}\n{}\n", calls[0], calls[1]);
+        assert_eq!(text.len(), limit);
+        fs::write(source.join("lib.rs"), &text).unwrap();
+        let spliced = limit + 8 - shrink.len();
+        let roots = crate_roots(&package).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].1.len(), spliced, "{calls:?}");
+        let (_, placed) = placed_root(&package, false).unwrap().unwrap();
+        assert_eq!(placed.text.len(), spliced, "{calls:?}");
+    }
 }
 
 /// In CR CR LF, the second CR pairs with LF and the first is lone. `placed_root` checks an
@@ -878,4 +903,141 @@ fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declarat
         assert!(words.contains("feature = \"wide\""), "{id}: {words}");
     }
     assert!(declares("known::t").unwrap());
+}
+
+/// On a case-folding directory the kernel can spell a package otherwise than its caller does.
+/// The rename models the difference between the held package's path and the caller's spelling.
+/// The caller's spelling is vacant after the rename when `taken` is false and names a
+/// replacement directory when `taken` is true.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_spliced() {
+    for taken in [false, true] {
+        let scratch = Scratch::new("sibling-respelled");
+        let package = scratch.0.join("package");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let inside = source.join("inside");
+        fs::write(&inside, "body").unwrap();
+        let respelled = || {
+            fs::rename(&package, scratch.0.join("moved")).unwrap();
+            if taken {
+                fs::create_dir(&package).unwrap();
+            }
+        };
+        assert_eq!(
+            sibling_with(&inside, &package, respelled).as_deref(),
+            Some("body"),
+            "a directory at the caller's spelling: {taken}"
+        );
+    }
+}
+
+/// The held package is the directory the caller's path named at the hold, so an include is judged
+/// against it where another directory holds that path at the check.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is_left_as_written() {
+    let scratch = Scratch::new("sibling-replaced");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let other = scratch.0.join("other");
+    fs::create_dir_all(other.join("src")).unwrap();
+    fs::write(other.join("src/outside"), "body").unwrap();
+    let part = source.join("part");
+    symlink(other.join("src/outside"), &part).unwrap();
+    assert_eq!(sibling_with(&part, &package, || {}), None);
+    let replaced = || {
+        fs::rename(&package, scratch.0.join("kept")).unwrap();
+        fs::rename(&other, &package).unwrap();
+    };
+    assert_eq!(sibling_with(&part, &package, replaced), None);
+    assert_eq!(
+        sibling_with(&package.join("src/outside"), &package, || {}).as_deref(),
+        Some("body")
+    );
+}
+
+/// The kernel writes ` (deleted)` behind the path of a held directory whose name is removed, so
+/// that text is the path of a directory `sample (deleted)` beside a removed package `sample`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_left_as_written() {
+    let scratch = Scratch::new("package-removed");
+    let package = scratch.0.join("sample");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let named = scratch.0.join("sample (deleted)");
+    fs::create_dir(&named).unwrap();
+    fs::write(named.join("outside"), "body").unwrap();
+    let part = source.join("part");
+    symlink(named.join("outside"), &part).unwrap();
+    let removed = || {
+        fs::remove_file(&part).unwrap();
+        fs::remove_dir(&source).unwrap();
+        fs::remove_dir(&package).unwrap();
+    };
+    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(
+        sibling_with(&named.join("outside"), &named, || {}).as_deref(),
+        Some("body")
+    );
+}
+
+/// `soft_descriptor_limit` sets the soft limit on open descriptors and returns the limit it
+/// replaced.
+#[cfg(target_os = "linux")]
+fn soft_descriptor_limit(soft: libc::rlim_t) -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        let replaced = limit.rlim_cur;
+        limit.rlim_cur = soft;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+        replaced
+    }
+}
+
+/// `sibling_with` can read the include with four descriptor slots free. Running the test in a
+/// child process preserves the parent's descriptor limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
+    use crate::restart::{case_id, rerun, started_alone};
+
+    const NAME: &str = "a_sibling_include_is_read_where_four_descriptor_slots_are_free";
+    const ROLE: &str = "KESTRIKE_SIBLING_FOUR_SLOTS";
+    if started_alone(ROLE, &case_id(module_path!(), NAME)).is_none() {
+        let command = std::process::Command::new(std::env::current_exe().unwrap());
+        return rerun(command, module_path!(), NAME, ROLE);
+    }
+    let scratch = Scratch::new("sibling-slots");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let inside = source.join("inside");
+    fs::write(&inside, "body").unwrap();
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor's number and touches no memory of the
+    // caller.
+    let free =
+        |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD, 0 as libc::c_ulong) } < 0;
+    let fourth = (0..libc::c_int::MAX).filter(free).nth(3).unwrap();
+    let replaced = soft_descriptor_limit(libc::rlim_t::try_from(fourth + 1).unwrap());
+    let opened: Vec<_> = (0..5).map(|_| File::open(&inside)).collect();
+    let fits: Vec<bool> = opened.iter().map(Result::is_ok).collect();
+    let fifth = opened[4]
+        .as_ref()
+        .err()
+        .and_then(std::io::Error::raw_os_error);
+    drop(opened);
+    let read = sibling_with(&inside, &package, || {});
+    soft_descriptor_limit(replaced);
+    assert_eq!(fits, [true, true, true, true, false]);
+    assert_eq!(fifth, Some(libc::EMFILE));
+    assert_eq!(read.as_deref(), Some("body"));
 }

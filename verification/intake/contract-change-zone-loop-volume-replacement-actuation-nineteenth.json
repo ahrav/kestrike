@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-nineteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation states two Fence alarms at the fence's bound: a settling wait of a fence that a changed witness of its attempt restarted, behind its last sighting and its last detach, alarms Fence past the bound, which counts from the fence's first tick across every version a peer moves; and a settled flip that finds no write left on a tick past the bound alarms Fence in place of waiting Budget, writing nothing. The record had the bound's alarm on a step that lists a bound instance or reads its listing unread, and a held flip's alarm on ticks whose write it reached.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clauses \"past the same bound each settling wait of a fence that a changed witness of its attempt restarted\" and \"on a tick with no write left as well\". failover::zone_loop::tests::replace::barrier::version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_follows_once_they_stop writes the shard record and the receipt back in turn ahead of each pairing and reads Fence within a tick of the bound and the flip a settle period after the moves stop; a_version_moved_alone_in_each_settle_period_keeps_the_fence_s_start_and_raises_fence_at_its_first_bound holds the fence's start across each move of either version alone; a_full_record_flip_past_its_bound_on_a_tick_with_no_write_left_raises_fence_and_writes_nothing reads Fence and no store commit on a tick with no write left past the bound. Each fails with the change taken out: Wait(Settling) at the bound, a fence start moved by a version, Wait(Budget)."
+  }
+}

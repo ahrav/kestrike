@@ -4,11 +4,20 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use super::*;
-use crate::chaos_harness::tests::{absent, wait_gone};
+use crate::chaos_harness::tests::{absent, childless, uptime, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
 const ARN: &str = "arn:aws:sts::123456789012:assumed-role/bsw-worker/i-0123456789abcdef0";
+
+/// The body of the stand-in of `gh` for a login whose token lacks the scope `workflow`.
+const LOGIN: &str = r#"case "$4" in
+--include) printf 'HTTP/2.0 200 OK\nX-OAuth-Scopes: repo\n\n{}';;
+*) echo octo-cat;;
+esac"#;
+/// The identity line that [`LOGIN`] gives.
+const LOGIN_LINE: &str = "unix user <user>; aws role <role>; github login, reduced: it may not write \
+                       workflow files\n";
 
 /// The stand-ins of `id`, `gh` and `aws` in one directory, which is the whole `PATH` of a probe's
 /// commands. Each stand-in is a shell script that uses built-in commands and programs it names by
@@ -19,7 +28,7 @@ impl Stand {
     fn new() -> Self {
         let stand = Self(Scratch::new("chaos-harness-reach"));
         stand.program("id", "echo tsw");
-        stand.program("gh", "echo octo-cat");
+        stand.program("gh", LOGIN);
         stand.program("aws", &format!("echo {ARN}"));
         stand
     }
@@ -30,6 +39,17 @@ impl Stand {
 
     fn file(&self, name: &str) -> String {
         fs::read_to_string(self.0.0.join(name)).expect("the stand-in wrote its file")
+    }
+
+    fn stamped(&self, name: &str, body: &str) {
+        let stamp = format!(r#"read -r up idle < /proc/uptime; echo "$up" > "$STAND/{name}-up""#);
+        self.program(name, &format!("{stamp}\n{body}"));
+    }
+
+    fn stamp(&self, name: &str) -> Duration {
+        let line = self.file(&format!("{name}-up"));
+        let stamp = line.strip_suffix('\n').and_then(uptime);
+        stamp.unwrap_or_else(|| panic!("{name} wrote {line:?}, which is no uptime"))
     }
 
     fn environ(&self, more: &[(&str, &str)]) -> Environ {
@@ -183,26 +203,21 @@ fn an_error_line_gives_its_code_for_the_probes_operation_alone() {
 }
 
 #[test]
-fn identity_writes_the_user_and_the_login_and_no_role_name_or_account_number() {
+fn identity_writes_the_kind_of_each_credential_and_no_name_or_account_number() {
     let stand = Stand::new();
     let (code, out, err) = stand.probe(&["identity"]);
-    assert_eq!(
-        (code, out.as_str(), err.as_str()),
-        (
-            0,
-            "unix user tsw; aws role <role>; github login octo-cat\n",
-            ""
-        )
-    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, LOGIN_LINE, ""));
     stand.program(
         "aws",
         "echo arn:aws:sts::123456789012:assumed-role/123456789012/s",
     );
     let (code, out, _) = stand.probe(&["identity"]);
-    assert_eq!(
-        (code, out.as_str()),
-        (0, "unix user tsw; aws role <role>; github login octo-cat\n")
-    );
+    assert_eq!((code, out.as_str()), (0, LOGIN_LINE));
+    stand.program("gh", &LOGIN.replace("repo", "repo, workflow"));
+    let (code, out, _) = stand.probe(&["identity"]);
+    let held = "unix user <user>; aws role <role>; github login, not reduced: it may write workflow \
+                files\n";
+    assert_eq!((code, out.as_str()), (0, held));
 }
 
 /// A fence receipt contains the identity line and the fence command's output.
@@ -235,8 +250,7 @@ fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role
     let stand = Stand::new();
     stand.program("aws", &body);
     let identity = stand.probe(&["identity"]);
-    let line = "unix user tsw; aws role <role>; github login octo-cat\n";
-    assert_eq!(identity, (0, line.to_owned(), String::new()));
+    assert_eq!(identity, (0, LOGIN_LINE.to_owned(), String::new()));
     for (fence, _) in fences {
         let command = [&["aws"], fence.arguments].concat();
         let (code, output, err) = stand.probe(&command);
@@ -323,7 +337,7 @@ fn identity_exits_2_with_its_cause_for_each_answer_it_cannot_read() {
         cause(&stand),
         "reach: cannot read the GitHub login of github.com\n"
     );
-    stand.program("gh", "echo octo-cat");
+    stand.program("gh", LOGIN);
     stand.program("aws", "echo arn:aws:iam::123456789012:user/tsw");
     let role = "reach: cannot read the AWS role from aws sts get-caller-identity\n";
     assert_eq!(cause(&stand), role);
@@ -587,7 +601,8 @@ fn token_scope_reads_one_scope_list_of_the_response_headers() {
         (code, out.as_str(), err.as_str()),
         (
             1,
-            "the token lacks the scope workflow; its scopes are gist, read:org, repo\n",
+            "the token may not write workflow files: it lacks the scope workflow; its scopes are \
+             gist, read:org, repo\n",
             ""
         )
     );
@@ -754,16 +769,246 @@ fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
         "id",
         r#"/usr/bin/sleep 600 & echo "$!" > "$STAND/pid"; echo tsw"#,
     );
-    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let elapsed = started.elapsed();
     assert_eq!(
         (code, err.as_str()),
         (2, "reach: id ran past the probe's 2 s\n")
     );
+    assert_eq!(out, "", "the probe wrote an answer beside its cause");
+    assert!(
+        elapsed >= Duration::from_secs(2),
+        "the probe ended {elapsed:?} after its start, ahead of its deadline of 2 s"
+    );
+    assert!(childless(), "the probe left a command unreaped");
     let sleeper = stand.file("pid");
     assert!(
         wait_gone(&sleeper),
         "the descendant that held the stream got SIGKILL"
     );
+}
+
+struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+type Turn<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
+
+fn beside<'a, T: Send + 'a, W>(
+    over: &'a std::sync::atomic::AtomicBool,
+    turns: impl IntoIterator<Item = Turn<'a, T>>,
+    work: impl FnOnce() -> W,
+) -> (W, Vec<T>) {
+    std::thread::scope(|scope| {
+        let ends = Ends(over);
+        let started: Vec<_> = turns.into_iter().map(|turn| scope.spawn(turn)).collect();
+        let worked = work();
+        drop(ends);
+        let returned = started
+            .into_iter()
+            .map(|thread| thread.join().expect("a thread beside the work"));
+        (worked, returned.collect())
+    })
+}
+
+#[test]
+fn a_thread_beside_the_work_is_told_to_end_where_a_later_start_panics() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (over, told) = (AtomicBool::new(false), AtomicBool::new(false));
+    let waits = || {
+        let cutoff = std::time::Instant::now() + Duration::from_secs(5);
+        while !over.load(Ordering::SeqCst) && std::time::Instant::now() < cutoff {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        told.store(over.load(Ordering::SeqCst), Ordering::SeqCst);
+    };
+    let first: Turn<'_, ()> = Box::new(waits);
+    let failing =
+        std::iter::from_fn(|| -> Option<Turn<'_, ()>> { panic!("the second start fails") });
+    let turns = std::iter::once(first).chain(failing);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        beside(&over, turns, || ());
+    }));
+    assert!(unwound.is_err(), "the failed start unwinds");
+    assert!(
+        told.load(Ordering::SeqCst),
+        "the first thread ran to its own cutoff of 5 s"
+    );
+}
+
+const TABLE: &str = r#"/usr/bin/find /proc/$$/fd -mindepth 1 -printf '%f -> %l\n'"#;
+
+const GATE: &str = r#"n=$(/usr/bin/wc -l < "$LISTED")
+while [ "$(/usr/bin/wc -l < "$LISTED")" -lt "$((n + 3))" ]; do /usr/bin/sleep 0.01; done"#;
+
+fn tabled(place: &str, name: &str) -> String {
+    let table = format!("{place}/table-{name}-$$");
+    format!("/usr/bin/find /proc/$$/fd -mindepth 1 -fprintf \"{table}\" '%f -> %l\\n' || exit 9")
+}
+
+type Table = Vec<(String, String)>;
+
+fn table(text: &str) -> Table {
+    let held = |line: &str| {
+        let held = line.split_once(" -> ");
+        let held = held.filter(|(number, _)| number.parse::<u32>().is_ok());
+        let (number, target) = held.unwrap_or_else(|| panic!("{line:?} is no line of a table"));
+        (number.to_owned(), target.to_owned())
+    };
+    text.lines().map(held).collect()
+}
+
+fn tables(place: &std::path::Path) -> Vec<(String, Table)> {
+    let mut tables = Vec::new();
+    for entry in fs::read_dir(place).expect("the tables' directory") {
+        let name = entry.expect("the tables' directory").file_name();
+        let name = name.to_str().expect("an entry's name is text");
+        let Some((command, _)) = name
+            .strip_prefix("table-")
+            .and_then(|at| at.split_once('-'))
+        else {
+            continue;
+        };
+        let text = fs::read_to_string(place.join(name)).expect("a table");
+        tables.push((command.to_owned(), table(&text)));
+    }
+    tables
+}
+
+fn streams(name: &str, table: &[(String, String)]) -> [String; 2] {
+    let target = |number: &str| {
+        let held = table.iter().find(|(held, _)| held == number);
+        held.map(|(_, target)| target.as_str())
+    };
+    assert_eq!(target("0"), Some("/dev/null"), "{name}: {table:?}");
+    ["1", "2"].map(|number| {
+        let stream = target(number);
+        let stream = stream.unwrap_or_else(|| panic!("{name} lacks {number}: {table:?}"));
+        let copies = table.iter().filter(|(_, target)| target == stream).count();
+        assert_eq!(
+            copies, 1,
+            "{name} holds {stream} on {copies} descriptors: {table:?}"
+        );
+        stream.to_owned()
+    })
+}
+
+#[test]
+fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurrent_forks() {
+    use std::os::unix::process::CommandExt as _;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ROUNDS: usize = 4;
+    let stand = Stand::new();
+    let recorded = |name: &str| tabled("$STAND", name);
+    stand.program("id", &format!("{}\n{GATE}\necho tsw", recorded("id")));
+    stand.program("gh", &format!("{}\n{LOGIN}", recorded("gh")));
+    stand.program("aws", &format!("{}\necho {ARN}", recorded("aws")));
+    let bench = Scratch::new("chaos-harness-beside");
+    let campaign = bench.0.join("campaign");
+    let swept = tabled("$PWD", "campaign");
+    script(&campaign, &format!("#!/bin/sh\n{swept}\n{GATE}\nexit 7\n"));
+    let lister = Scratch::new("chaos-harness-lister");
+    let (list, listed) = (lister.0.join("list"), lister.0.join("listed"));
+    script(&list, &format!("#!/bin/sh\n{TABLE}\n"));
+    fs::File::create_new(&listed).expect("the count of listings");
+    let over = AtomicBool::new(false);
+    let forks = || {
+        let mut listings = Vec::new();
+        while !over.load(Ordering::SeqCst) {
+            let mut lists = Command::new(&list);
+            lists.stdin(Stdio::null()).stderr(Stdio::null());
+            // The empty hook makes the standard library start the listing through `fork`.
+            // SAFETY: the `pre_exec` hook only constructs `Ok(())`, an async-signal-safe
+            // operation after `fork`.
+            unsafe {
+                lists.pre_exec(|| Ok(()));
+            }
+            let output = lists.output().expect("the listing starts");
+            assert!(output.status.success(), "{output:?}");
+            listings.push(String::from_utf8(output.stdout).expect("the listing is text"));
+            let mut count = fs::OpenOptions::new().append(true).open(&listed);
+            let counted = count.as_mut().map(|count| count.write_all(b"listed\n"));
+            assert!(matches!(counted, Ok(Ok(()))), "{counted:?}");
+        }
+        listings
+    };
+    let counted = listed.to_str().expect("the count's path is text");
+    let rounds = || {
+        for round in 0..ROUNDS {
+            assert_eq!(
+                stand.probe_in(&["identity"], &[("LISTED", counted)], DEADLINE),
+                (0, LOGIN_LINE.to_owned(), String::new()),
+                "round {round}"
+            );
+            let interrupt = process::Interrupt::new();
+            let deadline = crate::json::Integer::from(60_u64);
+            let mut stopper = crate::chaos_harness::Stopper::new(&interrupt, &deadline);
+            let argv = [campaign.clone().into_os_string(), OsString::from("sweep")];
+            let environ = vec![(OsString::from("LISTED"), listed.clone().into_os_string())];
+            let out = bench.0.join(format!("{round}.out"));
+            let err = bench.0.join(format!("{round}.err"));
+            let exit = stopper.run(&argv, &environ, &bench.0, &out, &err);
+            assert_eq!(exit, Ok(Some(7)), "round {round}");
+        }
+    };
+    let turns: [Turn<'_, Vec<String>>; 2] = [Box::new(forks), Box::new(forks)];
+    let ((), listings) = beside(&over, turns, rounds);
+    assert!(
+        childless(),
+        "the probe or the stopper left a command unreaped"
+    );
+    let places = [&stand.0.0, &bench.0].map(|place| fs::canonicalize(place).expect("a scratch"));
+    let probed = tables(&stand.0.0);
+    assert_eq!(probed.len(), 4 * ROUNDS, "{probed:?}");
+    let mut pipes = Vec::new();
+    for (name, table) in &probed {
+        let held = streams(name, table);
+        let piped = held.iter().all(|stream| stream.starts_with("pipe:["));
+        assert!(piped, "{name}: {table:?}");
+        pipes.extend(held);
+    }
+    let swept = tables(&bench.0);
+    let mut files: Vec<_> = swept
+        .iter()
+        .map(|(name, table)| streams(name, table).map(PathBuf::from))
+        .collect();
+    files.sort();
+    let captured =
+        |round: usize| ["out", "err"].map(|stream| places[1].join(format!("{round}.{stream}")));
+    assert_eq!(files, (0..ROUNDS).map(captured).collect::<Vec<_>>());
+    let held = places.iter().map(PathBuf::as_path);
+    for held in held.chain(pipes.iter().map(Path::new)) {
+        assert_eq!(
+            crate::paths::tests::held_beneath(held),
+            0,
+            "this process holds a descriptor at or below {}",
+            held.display()
+        );
+    }
+    let leaked = |(number, target): &&(String, String)| {
+        let below = |place: &PathBuf| Path::new(target).starts_with(place);
+        number != "1" && (pipes.contains(target) || places.iter().any(below))
+    };
+    for listing in listings.iter().flatten() {
+        let table = table(listing);
+        let null = (String::from("0"), String::from("/dev/null"));
+        assert!(
+            table.contains(&null),
+            "a listing lacks its input: {table:?}"
+        );
+        let held: Vec<_> = table.iter().filter(leaked).collect();
+        assert_eq!(
+            held,
+            Vec::<&(String, String)>::new(),
+            "a program started beside the probe and the stopper holds a descriptor of theirs"
+        );
+    }
 }
 
 struct Closed;
@@ -918,12 +1163,9 @@ fn drained_keeps_one_byte_past_the_limit_and_reads_the_stream_to_its_end() {
 #[test]
 fn identity_starts_each_command_with_its_words_and_takes_no_login_of_a_failed_gh() {
     let stand = Stand::new();
-    let recorded = r#"for word in "$@"; do echo "$word"; done > "$STAND/words.$0""#;
+    let recorded = r#"for word in "$@"; do echo "$word"; done >> "$STAND/words.$0""#;
     stand.program("id", &format!("{recorded}; echo tsw").replace("$0", "id"));
-    stand.program(
-        "gh",
-        &format!("{recorded}; echo octo-cat").replace("$0", "gh"),
-    );
+    stand.program("gh", &format!("{recorded}; {LOGIN}").replace("$0", "gh"));
     stand.program(
         "aws",
         &format!("{recorded}; echo {ARN}").replace("$0", "aws"),
@@ -932,7 +1174,8 @@ fn identity_starts_each_command_with_its_words_and_takes_no_login_of_a_failed_gh
     assert_eq!(stand.file("words.id"), "-un\n");
     assert_eq!(
         stand.file("words.gh"),
-        "api\n--hostname\ngithub.com\nuser\n--jq\n.login | strings\n"
+        "api\n--hostname\ngithub.com\nuser\n--jq\n.login | strings\n\
+         api\n--hostname\ngithub.com\n--include\n/\n"
     );
     assert_eq!(
         stand.file("words.aws"),
@@ -974,20 +1217,26 @@ fn the_commands_of_one_probe_share_its_deadline() {
         return;
     }
     let stand = Stand::new();
-    stand.program("id", "/usr/bin/sleep 2; echo tsw");
-    stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
+    stand.stamped("id", "/usr/bin/sleep 2; echo tsw");
+    stand.stamped("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
     let started = std::time::Instant::now();
-    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
     let elapsed = started.elapsed();
     assert_eq!(
         (code, err.as_str()),
         (2, "reach: gh ran past the probe's 3 s\n")
     );
+    assert_eq!(out, "", "the probe wrote an answer beside its cause");
     assert!(
         elapsed >= Duration::from_secs(3) && elapsed < Duration::from_millis(4500),
         "the second command ended {elapsed:?} after the probe's start"
     );
     assert!(absent(&stand.file("pid")), "the command was reaped");
+    let held = stand.stamp("gh").checked_sub(stand.stamp("id"));
+    assert!(
+        held.is_some_and(|held| held >= Duration::from_secs(2)),
+        "gh started {held:?} of the kernel's uptime behind id, which holds 2 s of the probe's 3 s"
+    );
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(60));
     stand.program("id", r#"echo ran > "$STAND/id-ran""#);
@@ -1012,11 +1261,18 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     let stand = Stand::new();
     stand.program(
         "id",
-        r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
+        r#"exec > /dev/null 2>&1; echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#,
     );
+    let started = std::time::Instant::now();
     let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let elapsed = started.elapsed();
     let cause = "reach: id ran past the probe's 2 s\n";
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_millis(3500),
+        "the probe ended {elapsed:?} after its start, under a deadline of 2 s"
+    );
+    assert!(childless(), "the probe left a command unreaped");
     assert!(
         absent(&stand.file("pid")),
         "the command was killed and reaped"
@@ -1100,7 +1356,7 @@ fn token_scope_reads_no_scope_list_from_the_response_body() {
 }
 
 /// The probe prints [`ROLE`] for the role `campaign` that the `aws` stand-in of [`searched`] reports.
-const ANSWER: &str = "unix user tsw; aws role <role>; github login octo\n";
+const ANSWER: &str = LOGIN_LINE;
 
 /// `searched` runs `identity` with `path` as the commands' `PATH`, each `<W>` in it standing for
 /// a scratch directory that holds: `ok` and `odd`, each with the three stand-ins, those of `odd`
@@ -1120,7 +1376,7 @@ fn stands() -> Scratch {
     let arn = "arn:aws:sts::123456789012:assumed-role/campaign/i-0123456789abcdef0";
     for (name, body, exit) in [
         ("id", "echo tsw", 7),
-        ("gh", "echo octo", 3),
+        ("gh", LOGIN, 3),
         ("aws", &*format!("echo {arn}"), 5),
     ] {
         script(&at("ok").join(name), &format!("#!/bin/sh\n{body}\n"));
@@ -1242,10 +1498,34 @@ fn a_command_stopped_under_a_tracer_is_the_scripts_negative_exit_and_is_killed_a
 }
 
 const USER_READ: &str = "api --hostname github.com user --jq .login | strings\n";
+const ROOT_READ: &str = "api --hostname github.com --include /\n";
+const LISTING: &str = "api --hostname github.com installation/repositories --jq \
+                       select(.total_count == 1) | .repositories | select(length == 1) | \
+                       .[0].full_name | strings\n";
+const TOKEN_READ: &str = "auth token --hostname github.com\n";
+
+/// The token the stand-in of `gh` holds, and its SHA-256 as `sha256sum` gives it.
+const TOKEN: &str = "ghs_a-stand-in-token";
+const TOKEN_SHA256: &str = "1bb3aec1915f3e0c7321117ee8097edbf7fc7243758087641b61586e07f448e4";
+
+/// github.com's answers to the making of [`TOKEN`] with and without the right to workflow files, as a
+/// token's maker keeps them.
+fn answers() -> [String; 2] {
+    let answer = |right: &str| {
+        format!(
+            r#"{{"expires_at": "9999-12-31T23:59:59Z", "installation_sha256": "{}",
+"permissions": {{"contents": "write", "metadata": "read"{right}}},
+"repositories": ["octo-org/hello-world"], "token_sha256": "{TOKEN_SHA256}"}}"#,
+            "0".repeat(64)
+        )
+    };
+    [answer(r#", "workflows": "write""#), answer("")]
+}
 
 /// `installed` sets the stand-in of `gh` under the token of a GitHub App installation: the read
-/// of the user ends with [`INTEGRATION`] and exit 1, and `listed` answers the read of the
-/// installation's repositories. The stand-in appends the words of each call to the file `calls`.
+/// of the user ends with [`INTEGRATION`] and exit 1, `listed` answers the read of the
+/// installation's repositories, the read of the API's root lists no scopes, and the read of the
+/// token gives [`TOKEN`]. The stand-in appends the words of each call to the file `calls`.
 fn installed(stand: &Stand, listed: &str) {
     let refused = r#"{"message":"Resource not accessible by integration","status":"403"}"#;
     stand.program(
@@ -1255,10 +1535,20 @@ fn installed(stand: &Stand, listed: &str) {
 case "$4" in
 user) echo '{refused}'; echo '{INTEGRATION}' >&2; exit 1;;
 installation/repositories) {listed};;
+--include) printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{{}}';;
+github.com) echo {TOKEN};;
 *) exit 9;;
 esac"#
         ),
     );
+}
+
+/// `answered` runs the probe on `args` with `answer` in the file that [`MADE`] names.
+fn answered(stand: &Stand, args: &[&str], answer: &str) -> (u8, String, String) {
+    let file = stand.0.0.join("answer.json");
+    fs::write(&file, answer).expect("the answer's file");
+    let file = file.to_str().expect("a UTF-8 path");
+    stand.probe_in(args, &[(MADE, file)], DEADLINE)
 }
 
 #[test]
@@ -1266,28 +1556,175 @@ fn identity_takes_a_login_from_the_user_read_and_starts_no_read_of_an_installati
     let stand = Stand::new();
     stand.program(
         "gh",
-        &format!(r#"echo "$*" >> "$STAND/calls"; echo octo-cat; echo '{INTEGRATION}' >&2"#),
+        &format!(r#"echo "$*" >> "$STAND/calls"; echo '{INTEGRATION}' >&2; {LOGIN}"#),
     );
     let (code, out, err) = stand.probe(&["identity"]);
-    let line = "unix user tsw; aws role <role>; github login octo-cat\n";
-    assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
-    assert_eq!(stand.file("calls"), USER_READ);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, LOGIN_LINE, ""));
+    assert_eq!(stand.file("calls"), format!("{USER_READ}{ROOT_READ}"));
 }
 
 #[test]
-fn identity_names_an_app_installation_by_its_one_repository_where_the_user_read_is_refused() {
-    let stand = Stand::new();
-    installed(&stand, "echo octo-org/hello-world");
-    let (code, out, err) = stand.probe(&["identity"]);
-    let line = "unix user tsw; aws role <role>; github app installation (octo-org/hello-world)\n";
-    assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
-    let listing = "api --hostname github.com installation/repositories --jq select(.total_count \
-                   == 1) | .repositories | select(length == 1) | .[0].full_name | strings\n";
-    assert_eq!(stand.file("calls"), format!("{USER_READ}{listing}"));
-    installed(&stand, "echo octo-org/123456789012");
-    let (code, out, _) = stand.probe(&["identity"]);
-    let redacted = "unix user tsw; aws role <role>; github app installation (octo-org/<account>)\n";
-    assert_eq!((code, out.as_str()), (0, redacted));
+fn identity_gives_the_right_of_an_app_installation_where_the_user_read_is_refused() {
+    let head = "unix user <user>; aws role <role>; github app installation on one repository";
+    let rights = [
+        "not reduced: it may write workflow files",
+        "reduced: it may not write workflow files",
+    ];
+    for (answer, right) in answers().iter().zip(rights) {
+        let stand = Stand::new();
+        installed(&stand, "echo octo-org/hello-world");
+        let (code, out, err) = answered(&stand, &["identity"], answer);
+        assert_eq!(
+            (code, out, err),
+            (0, format!("{head}, {right}\n"), String::new())
+        );
+        assert_eq!(
+            stand.file("calls"),
+            format!("{USER_READ}{LISTING}{TOKEN_READ}")
+        );
+    }
+}
+
+/// Every call of `gh` reads, and no line of the probe holds the token.
+#[test]
+fn token_scope_reads_the_right_of_an_app_token_from_the_answer_to_its_making() {
+    let [holding, lacking] = answers();
+    let given = |answer: &str| {
+        let stand = Stand::new();
+        installed(&stand, "echo octo-org/hello-world");
+        let answer = answered(&stand, &["token-scope", "workflow"], answer);
+        let reads = format!("{ROOT_READ}{LISTING}{TOKEN_READ}");
+        let calls = stand.file("calls");
+        assert!(reads.starts_with(&calls), "{calls}");
+        assert!(
+            !answer.1.contains(TOKEN) && !answer.2.contains(TOKEN),
+            "{answer:?}"
+        );
+        answer
+    };
+    let lacks = "the token may not write workflow files: github.com's answer to its making lists no \
+                 permission workflows, and it lists contents=write, metadata=read\n";
+    assert_eq!(given(&lacking), (1, lacks.to_owned(), String::new()));
+    let holds = "the token may write workflow files: github.com's answer to its making lists \
+                 workflows=write\n";
+    assert_eq!(given(&holding), (0, holds.to_owned(), String::new()));
+    let cause = |cause: &str| format!("reach: the answer that CHAOS_TOKEN_ANSWER names {cause}\n");
+    let unknown = cause("has a form this probe does not know");
+    let another = cause("is to the making of another token than the one gh holds");
+    let elsewhere = cause("lists other repositories than github.com lists for the token");
+    let ended = cause("is of a token that has ended");
+    let unread = "reach: cannot read the JSON file that CHAOS_TOKEN_ANSWER names\n";
+    let year = "9999-12-31T23:59:59Z";
+    let zeros = "0".repeat(64);
+    let world = r#"["octo-org/hello-world"]"#;
+    for (from, to, cause) in [
+        (
+            r#""workflows": "write""#,
+            r#""workflows": "read""#,
+            &unknown,
+        ),
+        (
+            r#""workflows": "write""#,
+            r#""workflows": "none""#,
+            &unknown,
+        ),
+        (r#""workflows": "write""#, r#""workflows": true"#, &unknown),
+        (r#""metadata": "read""#, r#""metadata": "some""#, &unknown),
+        (r#""metadata": "read""#, r#""Meta data": "read""#, &unknown),
+        ("permissions", "permission", &unknown),
+        ("repositories", "repository", &unknown),
+        ("installation_sha256", "installation", &unknown),
+        (&zeros, "1234", &unknown),
+        (
+            r#"{"expires_at""#,
+            r#"{"token": "a", "expires_at""#,
+            &unknown,
+        ),
+        (year, "2026-12-24", &unknown),
+        (world, r#""octo-org/hello-world""#, &unknown),
+        (TOKEN_SHA256, &TOKEN_SHA256[1..], &unknown),
+        (TOKEN_SHA256, &zeros, &another),
+        (world, r#"["octo-org/second"]"#, &elsewhere),
+        (
+            world,
+            r#"["octo-org/hello-world", "octo-org/second"]"#,
+            &elsewhere,
+        ),
+        (world, "[]", &elsewhere),
+        (year, "2026-11-20T00:00:00Z", &ended),
+        (
+            r#"{"expires_at""#,
+            r#"{"permissions": {}, "expires_at""#,
+            &unread.to_owned(),
+        ),
+        ("}", "", &unread.to_owned()),
+    ] {
+        assert!(holding.contains(from), "{from}");
+        let refused = (2, String::new(), cause.clone());
+        assert_eq!(given(&holding.replace(from, to)), refused, "{from}: {to}");
+    }
+    let bare = lacking.replace(r#""contents": "write", "metadata": "read""#, "");
+    assert_eq!(given(&bare), (2, String::new(), unknown));
+}
+
+/// github.com's answers to two makings of 24 December 2026, as the maker of both tokens kept them. The
+/// digest of the installation's id is a made-up one. The two askings differed in `workflows` alone.
+#[test]
+fn the_answers_recorded_at_two_makings_give_the_two_rights_until_the_tokens_end() {
+    let kept = |permissions: &str, end: &str, token: &str| {
+        let answer = format!(
+            r#"{{"expires_at": "{end}", "installation_sha256": "{}", "permissions": {permissions},
+"repositories": ["ahrav/kestrike"], "token_sha256": "{token}"}}"#,
+            "0".repeat(64)
+        );
+        crate::json::parse(&answer).expect("the answer is JSON")
+    };
+    let read = |permissions: &str, end: &str, token: &str, now: &str| {
+        let answer = kept(permissions, end, token);
+        made_right(&answer, token, "ahrav/kestrike", now)
+    };
+    let without = (
+        r#"{"contents": "read", "metadata": "read"}"#,
+        "2026-12-24T22:56:29Z",
+        "7985a9a234c789cf19c9b22fc807287be386e2bb07232c4590cd31b8e1217844",
+    );
+    let with = (
+        r#"{"contents": "read", "metadata": "read", "workflows": "write"}"#,
+        "2026-12-24T22:56:42Z",
+        "f54bfdc1d73393d6278c2991bc9285d44c268cf83f23637046606163da68ff81",
+    );
+    let lacks = "the token may not write workflow files: github.com's answer to its making lists no \
+                 permission workflows, and it lists contents=read, metadata=read";
+    let holds = "the token may write workflow files: github.com's answer to its making lists \
+                 workflows=write";
+    for ((permissions, end, token), right) in [(without, (false, lacks)), (with, (true, holds))] {
+        let right = Ok((right.0, right.1.to_owned()));
+        assert_eq!(read(permissions, end, token, "2026-12-24T21:56:50Z"), right);
+        assert_eq!(read(permissions, end, token, "2026-12-24T22:56:28Z"), right);
+        let ended = Err("is of a token that has ended");
+        assert_eq!(read(permissions, end, token, end), ended);
+        assert_eq!(read(permissions, end, token, "2026-12-25T00:00:00Z"), ended);
+    }
+}
+
+#[test]
+fn an_app_token_whose_making_left_no_answer_is_exit_2_ahead_of_any_read_of_the_token() {
+    let none = "reach: github.com reported no OAuth scope list for this token, as for a fine-grained \
+                or app token, so this probe cannot bound it\n";
+    let absent = "reach: cannot read the JSON file that CHAOS_TOKEN_ANSWER names\n";
+    for (set, cause) in [
+        (&[][..], none),
+        (&[(MADE, "")], none),
+        (&[(MADE, "/nonexistent/answer.json")], absent),
+    ] {
+        for args in [&["identity"][..], &["token-scope", "workflow"]] {
+            let stand = Stand::new();
+            installed(&stand, "echo octo-org/hello-world");
+            let answer = stand.probe_in(args, set, DEADLINE);
+            assert_eq!(answer, (2, String::new(), cause.to_owned()), "{args:?}");
+            assert!(!stand.file("calls").contains(TOKEN_READ), "{args:?}");
+        }
+    }
 }
 
 #[test]
@@ -1350,7 +1787,7 @@ fn identity_refuses_an_installation_whose_repository_read_gives_no_single_full_n
         let stand = Stand::new();
         installed(&stand, listed);
         stand.program("aws", r#"echo ran > "$STAND/aws-ran""#);
-        let (code, out, err) = stand.probe(&["identity"]);
+        let (code, out, err) = answered(&stand, &["identity"], &answers()[1]);
         assert_eq!(
             (code, out.as_str(), err.as_str()),
             (2, "", cause),

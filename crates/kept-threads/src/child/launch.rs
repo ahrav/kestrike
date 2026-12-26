@@ -55,6 +55,8 @@ use std::ptr;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
+use crate::descriptor::{UNDECODED, decoded};
+
 // `raw` requires a 64-bit `c_long` because it passes `c_long` words to
 // the variadic `syscall`; on x32 `c_long` holds 32 bits.
 #[cfg(not(all(
@@ -349,13 +351,6 @@ const UNREAD_SIGNALS: Signals = Signals::MAX;
 /// mask or record as the caller set it. The kernel's error numbers are
 /// positive.
 const UNREAD: libc::c_int = -1;
-
-/// The kernel's highest error number. A call that fails returns the
-/// negated error number, a value in `-MAX_ERRNO..=-1`.
-const MAX_ERRNO: libc::c_int = 4095;
-
-/// [`called`] returns `Err(UNDECODED)` for a raw result below `-MAX_ERRNO`.
-const UNDECODED: libc::c_int = -2;
 
 fn call_error(errno: libc::c_int) -> io::Error {
     let told = match errno {
@@ -890,14 +885,16 @@ impl Launched {
     fn ended_by(mut self, until: Moment) {
         let mut reported = false;
         loop {
-            match self.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => {}
-                Err(_) => return self.kept(),
+            let reaped = self.try_wait();
+            if let Ok(Some(_)) = reaped {
+                return;
             }
             let Some(left) = until.spare() else {
                 return self.killed(true);
             };
+            if reaped.is_err() {
+                return self.kept();
+            }
             if reported {
                 if paused(left.min(PACE)) {
                     continue;
@@ -1762,8 +1759,8 @@ impl Launched {
     /// `released` makes one [`Self::try_wait`] and returns `true` where the
     /// child is reaped, by this wait or an earlier one, or where the wait
     /// answers `ECHILD`, as it does for a child the kernel has released. It
-    /// returns `false` for a child that still runs and for every other
-    /// wait error.
+    /// returns `false` for a child that still runs, for a traced child's stop
+    /// and for every other wait error.
     pub(super) fn released(&mut self) -> bool {
         match self.try_wait() {
             Ok(status) => status.is_some(),
@@ -1883,21 +1880,6 @@ unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long,
     // SAFETY: `called` requires its caller to satisfy `raw`'s contract,
     // including the rules for a `clone3` that creates a process.
     decoded(unsafe { raw(number, words) })
-}
-
-/// `result` follows the `syscall` and `clock_gettime` convention: -1
-/// signals failure, and `errno` identifies the error.
-/// `decoded` reads the calling thread's `errno`, so the caller passes the result of that thread's latest C library call.
-fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
-    if result >= 0 {
-        return Ok(result);
-    }
-    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    if result == -1 && (1..=MAX_ERRNO).contains(&errno) {
-        Err(errno)
-    } else {
-        Err(UNDECODED)
-    }
 }
 
 /// `waits` asks through `descriptor` for the state of a process the caller

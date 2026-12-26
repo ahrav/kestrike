@@ -157,9 +157,9 @@ pub(super) fn rise_to_end(
     control: &SimControl,
     gate: &HostGate,
     renewal: &mut Renewal<'_>,
-    (world, outage): (&World, u64),
+    world: &World,
 ) -> Run {
-    rise_moving(owner, control, gate, renewal, (world, outage, false))
+    rise_moving(owner, control, gate, renewal, (world, 0, false))
 }
 
 fn rise_moving(
@@ -615,9 +615,12 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
 #[test]
 fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
-    for state in [LabelState::Pending, LabelState::Committed] {
-        let held = label(state, id);
-        let device = cut_with(&own_roots, None);
+    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
+        let held = state.and_then(|state| label(state, id));
+        let device = match state {
+            Some(_) => cut_with(&own_roots, None),
+            None => media(MEDIA),
+        };
         let world = World::new();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
@@ -658,8 +661,7 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
         let rising = match started {
             Err(unbrought) => Rising::Short(unbrought.exit.clone()),
             Ok(mut owner) => {
-                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)))
-                    .rising
+                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world)).rising
             }
         };
         assert!(start_held, "{state:?}: the start itself holds the tenure");
@@ -867,7 +869,7 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
             "a handle whose enrolled read names the tenure on another active volume",
             one_turn(&mut owner, &control, &gate, Some(&mut misbound), &world),
         );
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
         assert_eq!(
             (run.rising, run.label.map(|label| label.state)),
             (Rising::Live, Some(LabelState::Committed)),
@@ -1284,7 +1286,7 @@ fn live_then<T>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)));
+    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
     let then = held(&run);
     drop(owner);
     (run, then)
@@ -1358,6 +1360,13 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
             enrolled.version(),
             after,
             "{reach:?}: the enrollment follows each acknowledged write"
+        );
+        let fresh = crate::storage::store_tests::client(&store)
+            .read::<ShardRecord>(key())
+            .expect("a fresh read");
+        assert_eq!(
+            enrolled, &fresh,
+            "{reach:?}: the enrollment is the read a fresh client takes behind the commit"
         );
     }
 }
@@ -1438,9 +1447,13 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
 #[test]
 fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
     use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::host::cause::Cause;
     use crate::host::recover::{Recovery, Role, survey};
     use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::storage::OpenReason;
+    use crate::storage::store::StoreError;
     use crate::storage::store::sim::Arm;
     for reach in [Reach::Instance, Reach::Attached] {
         let store = fresh_store(single(
@@ -1454,7 +1467,16 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
         }
         store.schedule(Arm::Timeout { commit: true });
         let (unknown, _) = recovered(&store, (&device, true), &arena);
-        assert!(matches!(unknown, Recovery::Ended(_)), "{reach:?}");
+        let Recovery::Ended(ended) = unknown else {
+            panic!("{reach:?}: the fresh sequence did not end")
+        };
+        assert_eq!(
+            ended.cause,
+            Some(Cause::Open(OpenReason::SingleReach(
+                SingleReachCheck::Bump(StoreError::Unknown)
+            ))),
+            "{reach:?}: the lost reply is the bump's"
+        );
         let record = crate::failover::restart::tests::shard_now(&store);
         assert_eq!(record.attempts, 1, "{reach:?}: the unknown bump committed");
         assert_eq!(record.label, None, "{reach:?}");
@@ -1568,7 +1590,7 @@ fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, 
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
+    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
     let kept = *device.borrow() == before;
     (
         run,
@@ -1928,7 +1950,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (world, 0)));
+        let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, world));
         assert_eq!(run.rising, Rising::Live, "{run:?}");
         owner
     } else {
@@ -2361,6 +2383,11 @@ fn a_driven_enrollment_writes_its_label_pending_over_blank_roots_and_commits_it_
         enrolled.label.map(|label| label.state),
         Some(LabelState::Committed)
     );
+    assert_eq!(
+        crate::storage::volume_fixture::root_formats(&device, 4096),
+        [enrolled.label.map(|label| label.id); 2],
+        "each RESET root decodes to the committed label's ID"
+    );
 }
 
 #[test]
@@ -2422,63 +2449,91 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
         assert!(held_short(&run), "{commit}: {run:?}");
     }
+    for write in [1, 2] {
+        use crate::host::recover_reach_tests::{recovered, tenure};
+        let store = single_store();
+        let device = media(MEDIA);
+        let cut = enroll_through(&store, &device, Some((write, Arm::Hold)));
+        assert!(!cut.live, "{write}: the bring-up holds on its parked write");
+        assert_eq!(
+            (cut.label.map(|label| label.state), cut.writes),
+            [(None, 0), (Some(LabelState::Pending), 2)][write - 1],
+            "{write}: the parked write is unapplied"
+        );
+        let store = store_copy(&store);
+        let own = cut_with(&device, None);
+        let arena = arena_with(16, 9);
+        let (recovery, control) = recovered(&store, (&own, true), &arena);
+        assert_eq!(
+            store.release(),
+            [Outcome::NotCommitted(Refusal::Condition)],
+            "{write}: the parked write lands behind the restart's bump and loses its condition"
+        );
+        assert_eq!(
+            shard_now(&store).1.label,
+            cut.label,
+            "{write}: the label stands as the cut left it"
+        );
+        let id = enrolled(&live_from(tenure(recovery), &control, &store));
+        if let Some(pending) = cut.label {
+            assert_eq!(id, pending.id, "the own device keeps its ID");
+        }
+    }
 }
 
-/// `SOURCE_BOUND` limits the size of an accepted source file, in bytes.
-const SOURCE_BOUND: u64 = 1 << 20;
-
-/// `production_sources` selects regular `.rs` files under `dir`, skipping any whose path relative to `root` contains
-/// `test`.
-fn production_sources(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    found: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let named = |path: &std::path::Path, error: &dyn std::fmt::Display| {
-        format!("{}: {error}", path.display())
-    };
-    for entry in std::fs::read_dir(dir).map_err(|error| named(dir, &error))? {
-        let entry = entry.map_err(|error| named(dir, &error))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|error| named(&path, &error))?;
-        let name = (path
-            .strip_prefix(root)
-            .map_err(|error| named(&path, &error))?)
-        .to_string_lossy()
-        .into_owned();
-        if kind.is_dir() {
-            if !name.ends_with("tests") {
-                production_sources(root, &path, found)?;
+fn production_tokens(text: &str) -> Vec<&str> {
+    let tokens = crate::oracle::guard_tests::tokens(text);
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        match test_module_len(&tokens[at..]) {
+            Some(len) => at += len,
+            None => {
+                kept.push(tokens[at]);
+                at += 1;
             }
-            continue;
         }
-        if !kind.is_file() {
-            return Err(named(&path, &"neither a regular file nor a directory"));
-        }
-        if !name.ends_with(".rs") || name.contains("test") {
-            continue;
-        }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .map_err(|error| named(&path, &error))?;
-        let opened = file.metadata().map_err(|error| named(&path, &error))?;
-        if !opened.is_file() {
-            return Err(named(&path, &"the opened entry is no regular file"));
-        }
-        let mut text = String::new();
-        file.take(SOURCE_BOUND + 1)
-            .read_to_string(&mut text)
-            .map_err(|error| named(&path, &error))?;
-        if text.len() as u64 > SOURCE_BOUND {
-            return Err(named(&path, &format!("longer than {SOURCE_BOUND} bytes")));
-        }
-        found.push((name, text));
     }
-    Ok(())
+    kept
+}
+
+fn closed(tokens: &[&str], open: usize, (left, right): (&str, &str)) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        if *token == left {
+            depth += 1;
+        } else if *token == right {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(at + 1);
+            }
+        }
+    }
+    None
+}
+
+fn test_module_len(rest: &[&str]) -> Option<usize> {
+    if !rest.starts_with(&["#", "[", "cfg", "(", "test", ")", "]"]) {
+        return None;
+    }
+    let mut at = 7;
+    while rest.get(at) == Some(&"#") {
+        at = closed(rest, at + 1, ("[", "]"))?;
+    }
+    if rest.get(at) == Some(&"pub") {
+        at += 1;
+        if rest.get(at) == Some(&"(") {
+            at = closed(rest, at, ("(", ")"))?;
+        }
+    }
+    if rest.get(at) != Some(&"mod") {
+        return None;
+    }
+    match *rest.get(at + 2)? {
+        ";" => Some(at + 3),
+        "{" => closed(rest, at + 2, ("{", "}")),
+        _ => None,
+    }
 }
 
 const PLANTED_WITNESS: &str = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }";
@@ -2521,20 +2576,34 @@ fn witness_minting(client: &str) -> Result<(), String> {
 
 #[test]
 fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    production_sources(&root, &root, &mut sources).unwrap_or_else(|error| panic!("{error}"));
+    use crate::oracle::guard_tests::{test_source, workspace};
+    let sources: Vec<(&str, &str)> = (workspace().iter())
+        .filter(|(path, _)| !test_source(path))
+        .filter_map(|(path, text)| Some((path.strip_prefix("crates/kestrike/src/")?, &**text)))
+        .collect();
     assert!(sources.len() > 100, "premise: the crate's sources are read");
-    let source = |suffix: &str| {
-        let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
-        &found.expect("the source file").1
+    let planted = "struct Held {\n    #[cfg(test)]\n    seen: bool,\n}\nmod live {\n    fn a() { label_pending(); }\n}\n#[cfg(test)]\nmod tests {\n    fn b() { label_commit(); { } }\n}\nfn c() { label_committed(); }\n#[cfg(test)]\n#[path = \"x.rs\"]\npub(crate) mod more;\nfn d() { label_pending(); }\n";
+    let kept = production_tokens(planted);
+    let kept = |word: &str| kept.iter().filter(|token| **token == word).count();
+    assert_eq!(
+        (
+            kept("label_pending"),
+            kept("label_commit"),
+            kept("label_committed")
+        ),
+        (2, 0, 1),
+        "control: a test-only field skips nothing, and each test module is skipped to its own end"
+    );
+    let source = |path: &str| {
+        let found = sources.iter().find(|(name, _)| *name == path);
+        found.expect("the source file").1
     };
     let client = source("storage/store/client.rs");
     witness_minting(client).unwrap_or_else(|error| panic!("{error}"));
     let attribute = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)";
     let unattributed = client.replacen(attribute, &attribute["    #[cfg(test)]\n".len()..], 1);
     assert_ne!(
-        &unattributed, client,
+        unattributed, client,
         "premise: the control takes the attribute off"
     );
     assert!(
@@ -2546,7 +2615,7 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         "impl Enrolled {\n    pub(crate) fn mint(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }\n\n",
         1,
     );
-    assert_ne!(&minted, client, "premise: the control adds a constructor");
+    assert_ne!(minted, client, "premise: the control adds a constructor");
     assert!(
         witness_minting(&minted).is_err(),
         "control: a second Self( construction fails the check"
@@ -2571,38 +2640,10 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         ),
         "the handle enrolls an Enrollment alone"
     );
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let tokens = |text: &str, word: &str| {
-        text.match_indices(word)
-            .filter(|&(at, _)| {
-                !text[..at].chars().next_back().is_some_and(ident)
-                    && !text[at + word.len()..].chars().next().is_some_and(ident)
-            })
-            .count()
-    };
-    let code = |text: &str| {
-        let mut kept = Vec::new();
-        let mut lines = text.lines().peekable();
-        while let Some(line) = lines.next() {
-            let module = line == "#[cfg(test)]"
-                && lines.peek().is_some_and(|next| {
-                    !next.starts_with(char::is_whitespace)
-                        && next.split_whitespace().any(|word| word == "mod")
-                });
-            if module {
-                if lines.next().is_some_and(|next| next.ends_with('{')) {
-                    lines.by_ref().find(|body| *body == "}");
-                }
-            } else if !line.trim_start().starts_with("//") {
-                kept.push(line);
-            }
-        }
-        kept.join("\n")
-    };
-    for (name, text) in &sources {
-        let code = code(text);
-        let named =
-            ["label_pending", "label_commit", "label_committed"].map(|word| tokens(&code, word));
+    for &(name, text) in &sources {
+        let code = production_tokens(text);
+        let named = ["label_pending", "label_commit", "label_committed"]
+            .map(|word| code.iter().filter(|token| **token == word).count());
         let expected = [
             ("host/renewal.rs", [1, 1, 0]),
             ("storage/store/client.rs", [3, 1, 2]),
@@ -2610,13 +2651,13 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
             ("failover/flip_kani.rs", [2, 0, 2]),
         ]
         .iter()
-        .find(|(file, _)| name.ends_with(file))
+        .find(|(file, _)| name == *file)
         .map_or([0; 3], |&(_, count)| count);
         assert_eq!(
             named, expected,
             "{name}: the tokens label_pending, label_commit and label_committed outside comments and test modules"
         );
-        if !name.ends_with("storage/store/client.rs") {
+        if name != "storage/store/client.rs" {
             assert!(
                 !text.contains("Enrolled(") && !text.contains("map(Enrolled)"),
                 "{name}: a witness is minted in the store client alone"
@@ -2628,7 +2669,7 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         );
         let planted = ["host/recover.rs", "failover/single_reach.rs"]
             .iter()
-            .filter(|file| name.ends_with(*file))
+            .filter(|file| name == **file)
             .count();
         assert_eq!(
             text.matches("Enrolled::planted").count(),
@@ -2639,4 +2680,4 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
 }
 
 #[path = "serve_generation_tests.rs"]
-mod generation_tests;
+pub(crate) mod generation_tests;

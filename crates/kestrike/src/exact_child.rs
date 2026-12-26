@@ -8,6 +8,7 @@
 //! descriptors closed. Callers release every fixture and lock-holding test
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
+use std::ffi::OsStr;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,20 @@ pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
     child::run_through(quiet, id, deadline, body);
 }
 
+/// Panics unless the calling process has the marker of a case's child. A process it forks, a
+/// thread that unshares its descriptor table and a command it spawns outside [`spawn_quiet`]
+/// each inherit descriptors from the one-case child. A test helper that makes such a start calls
+/// `child_only` first.
+#[track_caller]
+pub(crate) fn child_only() {
+    let marked = child::marked();
+    assert!(
+        marked,
+        "this start belongs in a one-case child: reach it through `exact_child::run` or \
+         `ExactChild::spawn`, or start under `spawn_quiet`"
+    );
+}
+
 /// One supervised child of this crate running one test ID: a
 /// [`child::ExactChild`] that spawned through [`spawn_quiet`]. Dropping an
 /// unsettled supervisor attempts to kill and reap its child.
@@ -53,7 +68,7 @@ impl ExactChild {
     /// # Errors
     ///
     /// As [`child::ExactChild::spawn`].
-    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub(crate) fn spawn(id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         child::ExactChild::spawn_through(quiet, id, env).map(Self)
     }
 
@@ -69,7 +84,7 @@ impl ExactChild {
         program: &str,
         leading: &[&str],
         id: &str,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
     ) -> io::Result<Self> {
         child::ExactChild::spawn_under_through(quiet, program, leading, id, env).map(Self)
     }

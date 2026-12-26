@@ -795,18 +795,29 @@ fn check_names_the_descriptors_directory_where_it_does_not_resolve_at_a_read_ope
     assert_eq!(
         check_through(&absent, &kind),
         Err(format!(
-            "{}: {} does not resolve, which a check needs",
+            "{}: {} does not resolve, which the read needs",
             seed.display(),
             absent.display()
         )),
         "a directory that does not resolve"
     );
-    let empty = scratch.0.join("empty");
-    fs::create_dir(&empty).unwrap();
+    let planted = scratch.0.join("planted");
+    fs::create_dir(&planted).unwrap();
+    for number in 0..1024 {
+        fs::write(
+            planted.join(number.to_string()),
+            text(COMMIT, KEPT.0, KEPT.1),
+        )
+        .unwrap();
+    }
     assert_eq!(
-        check_through(&empty, &kind),
-        Err(format!("{}: NotFound", seed.display())),
-        "a directory that resolves and holds no descriptor's name"
+        check_through(&planted, &kind),
+        Err(format!(
+            "{}: {} is no directory of a procfs, which the read needs",
+            seed.display(),
+            planted.display()
+        )),
+        "a directory off procfs that holds a file under each descriptor's number"
     );
     assert_eq!(check(&kind), Ok(()));
 }

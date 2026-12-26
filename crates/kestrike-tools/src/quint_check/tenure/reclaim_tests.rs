@@ -68,7 +68,7 @@ fn depth(v: &Value) -> u32 {
     number(v).try_into().unwrap()
 }
 
-fn recipes() -> [(&'static str, &'static [String]); 46] {
+fn recipes() -> [(&'static str, &'static [String]); 47] {
     [
         ("RECLAIM_ROOTS_PAUSED", &RECLAIM_ROOTS_PAUSED),
         ("PAUSED_ENDED", &PAUSED_ENDED),
@@ -81,6 +81,7 @@ fn recipes() -> [(&'static str, &'static [String]); 46] {
         ("FAILED_LATE", &FAILED_LATE),
         ("STALE_CAS_RECOVERY", &STALE_CAS_RECOVERY),
         ("REKEYED", &REKEYED),
+        ("REKEYED_ALONE", &REKEYED_ALONE),
         ("REKEYED_POLL", &REKEYED_POLL),
         ("REKEYED_SUCCESSOR", &REKEYED_SUCCESSOR),
         ("REKEYED_OLDER", &REKEYED_OLDER),
@@ -154,10 +155,11 @@ fn replacements() -> [(&'static str, Replacement); 4] {
 const OTHERS: [&str; 3] = ["RECLAIM_INVARIANTS", "FOUR", "RECLAIM_ROOTS"];
 
 #[rustfmt::skip]
-const NAMES: [&str; 70] = [
+const NAMES: [&str; 71] = [
     "TAKEOVER_IGNORES_E", "HOSTS_LINE", "RECLAIM_INIT", "RECLAIM_INVARIANTS", "FOUR", "RECLAIM_ROOTS_PAUSED",
     "PAUSED_ENDED", "LATE_REGISTER", "REGISTERED_ENDED", "REATTACHED", "ENDED_PREDECESSOR", "RACED", "STALE_CAS",
-    "FAILED_LATE", "STALE_CAS_RECOVERY", "REKEYED", "REKEYED_POLL", "REKEYED_SUCCESSOR", "REKEYED_OLDER",
+    "FAILED_LATE", "STALE_CAS_RECOVERY", "REKEYED", "REKEYED_ALONE", "REKEYED_POLL", "REKEYED_SUCCESSOR",
+    "REKEYED_OLDER",
     "TENURE_KEY_REKEYS", "DEPOSED_REKEYS", "REATTACHED_UNENROLLED", "UNREGISTERED_PREEMPT", "ENDED_ARM",
     "UNREGISTERED_ARM", "PAIR_DROPPED_ARM", "UNREGISTERED_ARM_END", "LISTED_KEY_REMOVED_ARM", "LISTED_KEY_REMOVED_END",
     "UNREGISTERED_END", "MISSING_OWNER", "ENDED_BEFORE_REPORT_2", "OWNER_ENDED", "FOREIGN_POLL", "DEPOSED_SERVING",
@@ -172,7 +174,7 @@ const NAMES: [&str; 70] = [
 ];
 
 #[test]
-fn the_recording_holds_the_70_names_in_order_and_each_falls_in_one_compared_group() {
+fn the_recording_holds_the_71_names_in_order_and_each_falls_in_one_compared_group() {
     let names: Vec<&str> = VALUES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, NAMES);
     let mut compared: Vec<&str> = recipes().iter().map(|(name, _)| *name).collect();
@@ -188,12 +190,12 @@ fn the_recording_holds_the_70_names_in_order_and_each_falls_in_one_compared_grou
 #[test]
 fn every_named_value_builds_without_a_stop() {
     let built = recipes().len() + FOUR.len() + RECLAIM_ROOTS.len();
-    assert_eq!(built, 46 + 1 + 4);
+    assert_eq!(built, 47 + 1 + 4);
     assert_eq!(REFUSES_ENDED_HOLDER.0, TAKEOVER_HOLDER);
 }
 
 #[test]
-fn the_46_named_recipes_are_the_recorded_lists() {
+fn the_47_named_recipes_are_the_recorded_lists() {
     for (name, ours) in recipes() {
         assert_eq!(ours, texts(value(name)), "{name}");
     }

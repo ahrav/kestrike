@@ -9,6 +9,7 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
@@ -16,6 +17,7 @@ use kestrike_tools::json::{Object, Value};
 use kestrike_tools::process::Interrupt;
 use kestrike_tools::test_run::{Host, Request, Run};
 use kestrike_tools::text::Text;
+use regex::Regex;
 
 use super::standins;
 use crate::pre_push_checks::push::fresh;
@@ -193,10 +195,32 @@ impl State {
 }
 
 pub fn host(uname: &str, cpu: &str) -> Host {
+    let words: Vec<&str> = uname.split(' ').collect();
     Host {
-        uname: Text::from(uname.replace("<node>", NODE)),
+        kernel: Text::from(words[2]),
+        architecture: Text::from(words[4]),
+        processors: Some(4),
         cpu: Text::from(cpu),
     }
+}
+
+pub fn published(text: &str) -> String {
+    static HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^( *)"cpu": (".*"),\n *"uname": "\S+ \S+ (\S+) .* (\S+) \S+"$"#)
+            .expect("the pattern compiles")
+    });
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^( *"(?:package_root|path)": ")(?:[^"\n]*/)?([^"/\n]+")"#)
+            .expect("the pattern compiles")
+    });
+    static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"("command": ?\[\s*")(?:[^"\n]*/)?([^"/\n]+")"#).expect("the pattern compiles")
+    });
+    let host =
+        "$1\"architecture\": \"$4\",\n$1\"cpu\": $2,\n$1\"kernel\": \"$3\",\n$1\"processors\": 4";
+    let text = HOST.replace_all(text, host);
+    let text = NAMED.replace_all(&text, "$1$2");
+    COMMAND.replace_all(&text, "$1$2").into_owned()
 }
 
 /// `repository` creates a Git repository at `tree` with one commit of `tracked.txt` dated
@@ -231,7 +255,7 @@ fn repository(tree: &Path, kind: &str) -> String {
 
 fn git(tree: &Path, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new("git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=t",

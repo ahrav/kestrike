@@ -58,6 +58,7 @@ fn fixture(reach: Reach, attempts: u32) -> (Shared, Inputs) {
         instance: crate::failover::sim::instance_of_host(host(SPARE)),
     };
     let request = Retirement::new(
+        sid(),
         active,
         Role::Active,
         Target::of(&stored),
@@ -218,6 +219,7 @@ fn the_flip_guard_stands_behind_its_callers_past_stale_and_spare_checks() {
             let recorder = Recorder::new(&store);
             let before = all_commits(&store);
             let behind = Retirement::new(
+                sid(),
                 inputs.request.volume,
                 Role::Active,
                 stale(&store),
@@ -315,6 +317,71 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
                 "{name} stale at E = {attempts}"
             );
         }
+    }
+}
+
+#[test]
+fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let stored_format = |store: &Shared| {
+        let held = store.0.borrow();
+        held.current(&Key::Shard(sid())).unwrap().value[5]
+    };
+    for format in [5, 6] {
+        let named = (format == 6).then(|| host(SPARE + 1));
+        for name in ENTRIES {
+            let stale_targets: &[bool] = match name {
+                "reserve" | "add_spare" => &[false, true],
+                _ => &[false],
+            };
+            for &stale_target in stale_targets {
+                let (store, inputs) = fixture(Reach::Shared, 2);
+                rewrite(&store, |record| ShardRecord {
+                    standby: named,
+                    ..ending_at(record, NARROW_END + 1)
+                });
+                assert_eq!(stored_format(&store), format);
+                let seen = run(&store, &inputs, name, stale_target);
+                let case = format!("{name} over format {format}, stale {stale_target}");
+                let refusal = match name {
+                    "enroll_standby" => Answer::Standby(Err(StandbyRefusal::Tenure)),
+                    _ => Answer::Step(Err(ReconcileError::Conflict)),
+                };
+                assert_eq!(seen.answer, refusal, "{case}");
+                assert_eq!(seen.commits.0, seen.commits.1, "{case}");
+                let shard = Request::Read(Key::Shard(sid()));
+                let active = Request::Read(Key::Volume(record().active));
+                let expected = match name {
+                    "reserve" => vec![Request::Read(Key::Standbys(ZONE)), shard],
+                    "designate" | "enroll_standby" | "record_standby" => vec![active, shard],
+                    _ => vec![shard],
+                };
+                assert_eq!(seen.requests, expected, "{case}");
+            }
+        }
+        let (store, _) = fixture(Reach::Shared, 2);
+        rewrite(&store, |record| ShardRecord {
+            standby: named,
+            ..ending_at(record, NARROW_END + 1)
+        });
+        let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
+        assert_eq!(ready, Ok(false), "format {format}");
+    }
+    for name in ENTRIES {
+        let (store, inputs) = fixture(Reach::Shared, 2);
+        rewrite(&store, |record| ending_at(record, NARROW_END));
+        assert_eq!(stored_format(&store), 2);
+        let seen = run(&store, &inputs, name, false);
+        let guard = [
+            Answer::Standby(Err(StandbyRefusal::Tenure)),
+            Answer::Step(Err(ReconcileError::Conflict)),
+        ];
+        assert!(
+            !guard.contains(&seen.answer),
+            "{name} over a chain that ends at 2^32 - 1: {:?}",
+            seen.answer
+        );
     }
 }
 
@@ -677,7 +744,7 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert!(!answer.unwrap().named());
-            assert_eq!(all_commits(&store), before + 1);
+            assert_eq!(all_commits(&store), before + 2);
             assert_eq!(stored_volume(&store, active), ended(&held, SPARE));
             continue;
         }
@@ -686,7 +753,8 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
             Err(ReconcileError::SingleReach),
             "{reach:?}"
         );
-        assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{reach:?}");
+        let reads = [Key::Volume(active), Key::Shard(sid())].map(Request::Read);
+        assert_eq!(requests, reads, "{reach:?}");
         assert_eq!(all_commits(&store), before, "{reach:?}");
         assert_eq!(stored_volume(&store, active), held, "{reach:?}");
     }
@@ -710,17 +778,20 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
             let recorder = Recorder::new(&store);
             let answer = recorded(&recorder).end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(SPARE),
                 seq,
-                lookup,
+                &row(host(SPARE), lookup),
+                &[],
+                crate::failover::reconcile::Judged::Exempt,
             );
             let requests = recorder.take();
             let context = format!("{reach:?} {lookup:?}");
             if reach == Reach::Shared {
                 assert!(!answer.unwrap().named(), "{context}");
-                assert_eq!(all_commits(&store), before + 1, "{context}");
+                assert_eq!(all_commits(&store), before + 2, "{context}");
                 assert_eq!(
                     stored_volume(&store, active),
                     ended(&held, SPARE),
@@ -733,7 +804,8 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 Err(ReconcileError::SingleReach),
                 "{context}"
             );
-            assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{context}");
+            let reads = [Key::Volume(active), Key::Shard(sid())].map(Request::Read);
+            assert_eq!(requests, reads, "{context}");
             assert_eq!(all_commits(&store), before, "{context}");
             assert_eq!(stored_volume(&store, active), held, "{context}");
         }
@@ -764,7 +836,7 @@ fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_and_attempt_co
             assert_eq!(answer.map(drop), Err(refusal), "{context}");
             assert_eq!(
                 recorder.take(),
-                [Request::Read(Key::Shard(sid()))],
+                [Key::Volume(volume), Key::Shard(sid())].map(Request::Read),
                 "{context}"
             );
             assert_eq!(all_commits(&store), before, "{context}");
@@ -828,7 +900,7 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), record().active, host(SPARE))
+        .detachable(ZONE, &shard_held(&store), record().active, host(SPARE), &[])
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -858,7 +930,8 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             let before = all_commits(&store);
 
             let recorder = Recorder::new(&store);
-            let detach = recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE));
+            let detach =
+                recorded(&recorder).detachable(ZONE, &shard_held(&store), active, host(SPARE), &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -873,7 +946,8 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             );
 
             let recorder = Recorder::new(&store);
-            let relist = recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE));
+            let relist =
+                recorded(&recorder).relisted(ZONE, &shard_held(&store), active, host(SPARE), &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -905,6 +979,8 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
+                || Err(crate::failover::attachments::Unlisted),
             );
             let requests = recorder.take();
             if single {
@@ -947,7 +1023,9 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
         let hook_on = |store: &Shared| {
             let racing = store.clone();
             hooked(store, Key::Volume(active), Point::AfterWrite, move || {
-                rewrite(&racing, |record| ShardRecord { reach, ..record });
+                if reach != Reach::Shared {
+                    rewrite(&racing, |record| ShardRecord { reach, ..record });
+                }
             })
         };
         let store = standby_world(&[], &[]);
@@ -991,5 +1069,54 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
             "{reach:?}"
         );
         assert_eq!(enrolled.map(drop), Err(StandbyRefusal::Tenure), "{reach:?}");
+    }
+}
+
+#[test]
+fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_receipt_write() {
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    for (end, named, format) in [
+        (NARROW_END, None, 2),
+        (NARROW_END + 1, None, 5),
+        (NARROW_END + 1, Some(host(SPARE + 1)), 6),
+    ] {
+        let (store, _) = spared();
+        let mut reconciler = reconciler(&store);
+        attach(&mut reconciler, vol("vol-0e"), 15);
+        rewrite(&store, |record| ShardRecord {
+            standby: named,
+            ..ending_at(record, end)
+        });
+        let stored_format = store.0.borrow().current(&Key::Shard(sid())).unwrap().value[5];
+        assert_eq!(stored_format, format);
+        let target = Target::of(&stored(&store).1);
+        let before = all_commits(&store);
+        let active = reconciler.retire(sid(), record().active).map(drop);
+        let refusal = match format {
+            2 => ReconcileError::Named,
+            _ => ReconcileError::Conflict,
+        };
+        assert_eq!(active, Err(refusal), "format {format}");
+        let displaced = reconciler.retire(sid(), vol("vol-0e")).map(drop);
+        let after_displaced = all_commits(&store);
+        let request = drop_request(sid(), vol("vol-0b"), target);
+        let spare = reconciler.retire_spare(sid(), &request).map(drop);
+        let after_spare = all_commits(&store);
+        match format {
+            2 => {
+                assert_eq!((displaced, spare), (Ok(()), Ok(())));
+                assert!(after_displaced > before && after_spare > after_displaced);
+            }
+            _ => {
+                assert_eq!(displaced, Err(ReconcileError::Conflict), "format {format}");
+                assert_eq!(spare, Err(ReconcileError::Conflict), "format {format}");
+                assert_eq!(
+                    (after_displaced, after_spare),
+                    (before, before),
+                    "format {format}"
+                );
+            }
+        }
     }
 }

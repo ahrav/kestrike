@@ -145,6 +145,14 @@ impl Exit {
             Self::Gate(Gate(())) => Gate::CODE,
         }
     }
+
+    pub fn unwritten(self) -> Self {
+        match self {
+            Self::Supervisor(Supervisor::Success) => Self::Supervisor(Supervisor::Held),
+            Self::Sim(Sim::Counts) => Self::Sim(Sim::Incomplete),
+            exit => exit,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6,25 +6,26 @@ use std::rc::Rc;
 
 use kestrike_tools::gameday::ends_observation;
 use kestrike_tools::host_stop::{
-    Disk, LockError, Number, Request, Signal, System, check_reviewed, check_stopped, launch_time,
-    lock,
+    Departure, Disk, LockError, Number, Request, Signal, System, check_reviewed, check_stopped,
+    launch_time, lock,
 };
 use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::repr_float;
 
 use super::after_stop::flip;
 use super::late_reads::at_reading;
+use super::open_stop::open_end;
 use super::plane::{Action, CALLER, CHANGES, RECORD, STATUS, Shape, State, calendar, string};
 use super::restoring::{digest, replace_mark, restore_alone, write_json};
 use super::steps::{Step, TakenLock, errno, links};
-use super::stop_run::{instance_row, mkfifo, operator_seconds, seconds, time};
+use super::stop_run::{instance_row, mkfifo, names, operator_seconds, seconds, time};
 use super::{COPY, Case, guardrails, listing, member, set, tail, text_of};
 use crate::host_stop_support::{START, TARGET, free_lock, object, value, write};
 
 const POLL: f64 = 5.0;
 const SKEW: f64 = 5.0;
 
-fn shorten_bounds(case: &mut Case, deadline: i64) {
+pub(crate) fn shorten_bounds(case: &mut Case, deadline: i64) {
     for (key, seconds) in [
         ("effect_timeout_seconds", 5),
         ("observe_seconds", 5),
@@ -52,7 +53,8 @@ fn restore_writes_restoration_once_the_target_runs_with_both_checks_ok() {
     assert_eq!(case.restore(None), 0, "{}", case.output());
     assert!(
         case.stdout().ends_with(&format!(
-            "host-stop-controller: {TARGET} runs again with both status checks ok\n"
+            "host-stop-controller: {TARGET} runs again with both status checks ok; a new run \
+             takes a new export of the snapshot, cut after this start\n"
         )),
         "{}",
         case.stdout()
@@ -444,6 +446,9 @@ fn restore_is_refused_without_a_stop_mark() {
         set(&mut rows[3], &["standby"], string("h3"));
     });
     assert_eq!(case.run(), 1, "{}", case.output());
+    assert_eq!(names(&case), ["abort", "roles"]);
+    let last = format!("{}\n", super::restore_line(false, true));
+    assert!(case.stdout().ends_with(&last), "{}", case.stdout());
     case.assert_restore_refused(None, "injection/stop.json cannot be read");
 }
 
@@ -546,12 +551,16 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
         Some(&path),
         &injection.join("abort.json"),
         &case.evidence,
+        &super::steps(),
         Number::from(now),
         &stop,
         kestrike_tools::gameday::FILE_LIMIT,
     )
     .expect("a review dated at the abort's time");
-    assert_eq!(found, (digest(&path), Number::from(aborted_at)));
+    assert_eq!(
+        found,
+        (digest(&path), Number::from(aborted_at), Departure::Answered)
+    );
     write_json(&path, &review);
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     let reviewed_digest = digest(&path);
@@ -563,11 +572,91 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
     assert_eq!(text_of(&restoration, "reviewed_sha256"), reviewed_digest);
 }
 
+fn form_of(output: &str) -> &str {
+    let refusal = output
+        .lines()
+        .last()
+        .expect("the refused restore printed a line");
+    let opens = refusal.find('{').expect("the form opens");
+    let closes = refusal.rfind('}').expect("the form closes");
+    assert_eq!(&refusal[closes..], "}; nothing written", "{refusal}");
+    &refusal[opens..=closes]
+}
+
+fn filled_in(form: &str, steps: Option<&str>, at: f64) -> String {
+    let time = form
+        .find("\"time\": <")
+        .expect("the form leaves its time open");
+    let named = form[..time].replace("\"<the reviewer's name>\"", "\"the operator\"");
+    assert_ne!(named, form[..time], "the form leaves its reviewer open");
+    let named = match steps {
+        Some(steps) => {
+            let open = "<the text that run printed behind \"GD-2's restoration steps: \", as a JSON \
+                        string>";
+            let copied = named.replace(open, &super::json(&string(steps)));
+            assert_ne!(copied, named, "the form leaves its steps open");
+            copied
+        }
+        None => named,
+    };
+    format!("{named}\"time\": {at:?}}}")
+}
+
 #[test]
-fn after_an_abort_with_no_stop_shown_an_older_launch_dates_the_restoration_at_the_abort() {
+fn the_form_restore_prints_after_an_abort_is_the_record_it_admits_once_filled_in() {
+    let mut case = Case::new("restore-form");
+    let (path, _) = case.aborted_run();
+    let aborted_at = time(&case.marks()["abort"]);
+    let seen = case.output().len();
+    case.assert_restore_refused(None, "an abort stands: restore needs --reviewed");
+    let output = case.output();
+    let form = form_of(&output[seen..]).to_owned();
+    let open = format!(
+        "\"time\": <the POSIX second the steps were done, from the abort's time {aborted_at:?} to \
+         the start of the restore that reads this record>}}"
+    );
+    assert!(form.ends_with(&open), "{form}");
+    assert!(!path.starts_with(&case.evidence), "{path:?}");
+    fs::write(&path, &form).expect("the form is written");
+    case.assert_restore_refused(Some(&path), "the reviewed record is not strict JSON");
+    let dated = format!(
+        "{}\"time\": {aborted_at:?}}}",
+        &form[..form.len() - open.len()]
+    );
+    fs::write(&path, dated).expect("the record is written");
+    case.assert_restore_refused(
+        Some(&path),
+        "the reviewed record's reviewer is the form's placeholder <the reviewer's name>: fill in \
+         the reviewer's name; nothing written",
+    );
+    fs::write(&path, filled_in(&form, None, aborted_at)).expect("the record is written");
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    assert_eq!(
+        text_of(&case.marks()["restoration"], "reviewed_sha256"),
+        digest(&path)
+    );
+    let seen = case.output().len();
+    case.assert_restore_refused(None, "injection/restoration.json exists");
+    assert!(
+        !case.output()[seen..].contains("--reviewed"),
+        "{}",
+        &case.output()[seen..]
+    );
+}
+
+#[test]
+fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind_an_answered_request()
+ {
     let mut case = Case::new("restore-older");
     let (path, review) = case.aborted_run();
     write_json(&path, &review);
+    let marks = case.marks();
+    let answered = text_of(&marks["abort"], "detail");
+    assert!(
+        answered.starts_with("the stop request was sent and answered; "),
+        "{answered}"
+    );
+    let aborted = time(&marks["abort"]);
     case.plane
         .borrow_mut()
         .instances
@@ -579,14 +668,29 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_the_restoration_at_th
         .shape(RECORD, shapes(200, launch_shape(None)));
     assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
     assert!(!case.marks().contains_key("restoration"));
+    let unread = format!(
+        ": a read failed: LaunchTime None is no UTC time YYYY-MM-DDTHH:MM:SS[.fraction] ending \
+         in Z or +00:00{}",
+        open_end(aborted)
+    );
+    assert!(case.stdout().ends_with(&unread), "{}", case.stdout());
     case.plane.borrow_mut().shape(RECORD, Vec::new());
-    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    let start = case.log().len();
+    assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
     let marks = case.marks();
     assert!(!marks.contains_key("stopped"));
-    assert_eq!(time(&marks["restoration"]), time(&marks["abort"]));
-    assert_eq!(
-        text_of(&marks["restoration"], "reviewed_sha256"),
-        digest(&path)
+    assert!(!marks.contains_key("restoration"));
+    let reason = format!(
+        ": the target's record dates its last launch at 0.0, not more than 5 s after the abort \
+         at {}, so it shows no start after the stop request{}",
+        repr_float(aborted),
+        open_end(aborted)
+    );
+    assert!(case.stdout().ends_with(&reason), "{}", case.stdout());
+    assert!(
+        !case.ops()[start..]
+            .iter()
+            .any(|op| CHANGES.contains(&op.as_str()))
     );
 }
 
@@ -629,7 +733,79 @@ fn a_review_names_the_steps_the_aborted_run_printed_whatever_the_catalog_holds_a
         Some(&path),
         "steps other than those the aborted run printed",
     );
-    write_json(&path, &review);
+    let seen = case.output().len();
+    case.assert_restore_refused(
+        None,
+        "with its reviewer and its time filled in and its steps copied whole, line breaks \
+         included, from the text the aborted run printed, since the catalog holds other steps now, {",
+    );
+    let output = case.output();
+    let form = form_of(&output[seen..]).to_owned();
+    let stdout = case.stdout();
+    let printed = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("GD-2's restoration steps: "))
+        .expect("the aborted run printed its steps");
+    assert_eq!(
+        printed,
+        super::steps(),
+        "premise: the run printed the steps it read"
+    );
+    let record = filled_in(&form, Some(printed), time(&case.marks()["abort"]));
+    fs::write(&path, record).expect("the record is written");
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    assert_eq!(
+        text_of(&case.marks()["restoration"], "reviewed_sha256"),
+        digest(&path)
+    );
+}
+
+#[test]
+fn steps_with_a_line_break_are_reviewed_from_the_text_the_aborted_run_printed() {
+    let broken = "start the instance again\nthen read the store's replacement receipts";
+    let catalog = |steps: &str| {
+        let mut catalog = crate::host_stop_support::met();
+        let gd2 = crate::host_stop_support::gd2_mut(&mut catalog);
+        match gd2.get_mut("restoration") {
+            Some(Value::Object(restoration)) => restoration.insert("steps", string(steps)),
+            other => panic!("{other:?} is the restoration"),
+        }
+        super::json(&catalog)
+    };
+    let mut case = Case::new("restore-steps-broken");
+    fs::write(&case.catalog, catalog(broken)).expect("the catalog is written");
+    let (path, _) = case.aborted_run();
+    let stdout = case.stdout();
+    let line = "GD-2's restoration steps: ";
+    let printed = &stdout[stdout.find(line).expect("the run printed its steps") + line.len()..];
+    let last = printed
+        .find("\nhost-stop-controller: ")
+        .expect("the abort's last line follows the steps");
+    let printed = &printed[..last];
+    assert_eq!(printed, broken, "the run printed the steps whole");
+    let steps_sha256 = kestrike_tools::python::hexdigest(broken.as_bytes());
+    let detail = text_of(&case.marks()["abort"], "detail");
+    assert!(detail.ends_with(&steps_sha256), "{detail}");
+
+    fs::write(&case.catalog, catalog("start the instance")).expect("the catalog is written");
+    let seen = case.output().len();
+    case.assert_restore_refused(
+        None,
+        "and its steps copied whole, line breaks included, from the text the aborted run printed, \
+         since the catalog holds other steps now, {",
+    );
+    let output = case.output();
+    let form = form_of(&output[seen..]).to_owned();
+    let aborted_at = time(&case.marks()["abort"]);
+    let joined = printed.replace('\n', " ");
+    fs::write(&path, filled_in(&form, Some(&joined), aborted_at)).expect("the record is written");
+    case.assert_restore_refused(
+        Some(&path),
+        "steps other than those the aborted run printed",
+    );
+    let record = filled_in(&form, Some(printed), aborted_at);
+    assert!(record.contains("again\\nthen"), "{record}");
+    fs::write(&path, record).expect("the record is written");
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     assert_eq!(
         text_of(&case.marks()["restoration"], "reviewed_sha256"),
@@ -745,6 +921,12 @@ fn restore_refuses_an_unrecorded_end_and_an_undeclared_instance() {
     case.assert_restore_refused(None, "injection/stop.json holds the keys");
     replace_mark(&injection, "stop.json", &stop);
     case.assert_restore_refused(None, "neither stopped.json nor abort.json");
+    let ending = format!(
+        "restore records nothing; follow GD-2's restoration steps, as the catalog holds them at \
+         this restore: {}; nothing written\n",
+        super::steps()
+    );
+    assert!(case.output().ends_with(&ending), "{}", case.output());
     fs::write(injection.join("stopped.json"), "{}").expect("stopped.json is written");
     match crate::host_stop_support::at_mut(&mut case.operator, &["instances"]) {
         Value::Array(instances) => instances.retain(|id| *id != string(TARGET)),

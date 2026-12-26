@@ -12,7 +12,8 @@ use std::{
 };
 
 const USAGE: &[u8] =
-    b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n";
+    b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | \
+                       own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY\n";
 
 fn script(name: &str) -> String {
     fs::read_to_string(top().join("scripts").join(name)).expect("the script reads")
@@ -73,12 +74,23 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
         "cell_unit-2a3b",
         "cargo",
     ];
+    let own = "peak-rss own \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\" \\";
+    assert!(lane.contains(own), "{own}");
     for (pattern, name) in patterns.iter().zip(names) {
-        fs::write(&record, format!("{name}\texit 0\t1024\n")).unwrap();
         let path = record.to_str().unwrap();
-        let out = bounded(started(&top(), &["check", path, pattern, "1"]), LIMIT);
+        let (row, words, tree) = if *pattern == "cargo" {
+            ("\n", vec!["check", path, pattern, "1"], "")
+        } else {
+            (
+                "\t512\n",
+                vec!["own", path, pattern, "1", "1"],
+                ", and the largest process of its tree at 1 MiB resident, within that tree's bound of 1 MiB",
+            )
+        };
+        fs::write(&record, format!("{name}\texit 0\t1024{row}")).unwrap();
+        let out = bounded(started(&top(), &words), LIMIT);
         let line = format!(
-            "the library's test process {name} (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n"
+            "the library's test process {name} (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB{tree}\n"
         );
         assert_eq!(
             ended(&out),
@@ -135,8 +147,14 @@ fn each_command_ends_alike_under_a_top_that_does_not_exist() {
 }
 
 #[test]
-fn a_word_list_outside_the_three_commands_is_the_usage_line_and_exit_2() {
-    for words in [&[][..], &["-h"], &["holds", "a", "b"]] {
+fn a_word_list_outside_the_four_commands_is_the_usage_line_and_exit_2() {
+    for words in [
+        &[][..],
+        &["-h"],
+        &["holds", "a", "b"],
+        &["own", "r", "n", "1"],
+        &["own", "r", "n", "1", "2", "3"],
+    ] {
         let out = bounded(started(&top(), words), LIMIT);
         assert_eq!(ended(&out), (Some(2), &b""[..], USAGE), "{words:?}");
     }

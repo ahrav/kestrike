@@ -27,6 +27,9 @@ pub(super) enum Word {
     /// no abort, no end, none in flight, or a status other than success, the preempt's abort and a
     /// reservation conflict, which takes the trial's credit also beside a witness and which the meeting
     /// counts under `event` or under `other`.
+    /// In the own key's form the witness is the other keys', and a veto there is a write in flight at the
+    /// owner's own fence whose success was taken no sooner than the fence's end, which the meeting counts
+    /// under `success`: a trial with one is counted apart, also beside a witness.
     Apart,
     /// One side's word alone, by what that side recorded. For a side that wrote, it places a success ahead of
     /// the round that met the fence, a witness among the writes in flight at the meeting, and no write in
@@ -41,6 +44,9 @@ pub(super) enum Word {
     /// trial and does not make one. In the other keys' form, whether a stamped write of the trial completed
     /// ahead of the fence's start is read over the holder's record and the issuer's together. In the restart's
     /// form one process holds the writes and the fence, and the trial's one record holds both.
+    /// In the own key's form one side wrote, sent the fence and scanned: the word places the writer's part,
+    /// with a write that the owner's own fence aborted as its witness and no veto, a fence that completed, a
+    /// Report that confirmed it, and scans that found neither a landing nor a failure.
     Counted,
 }
 

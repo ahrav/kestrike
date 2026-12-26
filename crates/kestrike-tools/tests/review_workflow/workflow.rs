@@ -51,7 +51,7 @@ const PLAIN: &str = "[A-Za-z0-9._-]+";
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 60] = [
+pub const FRAME: [&str; 65] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -69,6 +69,11 @@ pub const FRAME: [&str; 60] = [
     "    permissions:",
     "    env:",
     "    steps:",
+    "      - name: Exact name of the base branch",
+    "        env:",
+    "          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}",
+    "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}",
+    "        run: |",
     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "        with:",
     "          ref: ${{ github.event.pull_request.head.sha }}",

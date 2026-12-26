@@ -110,8 +110,7 @@ impl Verus {
     fn cached(&self) {
         let install = self.prefix.join("verus-x86-linux");
         fs::create_dir_all(&install).expect("the cache is made");
-        fs::copy(self.lane.path("verus-launcher"), install.join("verus"))
-            .expect("the launcher copies");
+        executable(&install.join("verus"), LAUNCHER);
     }
 
     fn run(&self, env: &[(&str, &str)]) -> Run {

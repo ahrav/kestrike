@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_provider}`; `{escalation_owner}` for a lone loss that step A1 of RB-correlated-hold does not admit and its section's escalation does not cover. |
 | Entry points | `volume-lost` (page); `read-defect` (ticket). |
-| Evidence | The alarm record and the fields read, in `{evidence_store}`. |
+| Evidence | The alarm record, the fields read and what step G3 keeps, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
 
@@ -24,8 +24,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `volume-lost` | page | The loop reads an active volume lost: EC2 state `error` on `loss_ticks` (2) consecutive complete observations. For a record of shared reach, a loss alone provisions a replacement while the shard's generation is below the last one a replacement can activate, and none at that generation, and a loss beside another impaired or lost volume holds it; a record of `Instance` or `Attached` reach is retained for every evidence (`loss::decide`): its row reads `LossUnconfirmed` until the loss is decided and then `Protected`, or `Initial` at `E = 0`. The alarm reads a zone count (`zones.volumes.lost`), which counts each of these cases, and names no volume. The count takes the active volume of every shard the tick read by that volume's health, whatever state the shard's row reads (`Builder::shard` in `failover/report/status/build.rs`), and the plan reads a retirement request ahead of the receipt and of the volume's health (`assess` in `failover/zone_loop/plan.rs`). So a lost volume whose owner's entry requests retirement counts here while its row reads `RetirementRequested`, and while the row reads so the plan advances no replacement for the shard (`replacements` in the same file). | the shard rows' `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the zone's volumes joined with their status checks, and the id of each one in state `error` (step G1); the rows of the table in step G1's Deviation, which judge each recorded volume; the count is `zones.volumes.lost`, which only `status.sealed` holds: `status.json` prints no count of volumes by health, and the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)) | A row that reads `Replacing` or `LossUnconfirmed`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone). A row that reads `ReplacementHeld`: [RB-correlated-hold](RB-correlated-hold.md), from its step 1. A row that reads `ReplacementExhausted`, which `replacement-exhausted` pages as well: [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation). Each recorded volume goes by the table in step G1's Deviation, behind the row's procedure: where a row of that table says lone loss, [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. A row that reads `RetirementRequested`: the lost volume can be its active volume, and no replacement advances while the request stands, so [RB-retirement](RB-retirement.md) serves the request, which its Entry conditions admit by the row's state, and whose step 3 first holds a `foreign-format` request with a root version of `0x8005` or unread, or a newer build's root while a rollback is open, at no exit, whatever the list reads. Step 1 of [RB-correlated-hold](RB-correlated-hold.md) lists the row with the zone's impaired and lost volumes and reads `replacement#<shard>` behind it: for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and record only, release nothing and escalate, and its step 4 leaves the shard's receipt held; for every other request, with two or more volumes in that list, or with a receipt that reads `held: true`, that procedure goes on from its step 1 beside the retirement. Behind the `RetirementRequested` row its steps 1 to 3, which write nothing, run as they stand, and [its step 4](RB-correlated-hold.md#step-4-release-the-hold), the release, runs on shared reach for every held receipt one generation above the shard record once its step 3 found the shard's active volume lost and the Target proof holds: the retirement takes no exit beside a held receipt until that release, and where no diagnosis found the active volume lost the hold stays and the request goes to that procedure's escalation. With the row's volume alone in the list and no held receipt, step 1's invariant of two volumes does not hold and its Deviation, which speaks of a held replacement, does not apply: record the list, stop that procedure there and follow [RB-retirement](RB-retirement.md) alone, beside the rows of step G1's table for the volume. |
-| `read-defect` | ticket | A read of the tenure failed its header or chunk check, and the count rose once for that read. A rise can be a read the client saw as a miss: a get that finds at its object's first extent a header of another key's record of its own extent's length and of the object's count of extents ends `Missing` and counts here; one of another count of extents fails its length check ahead of the key's comparison, ends `IntegrityError` and counts here too. Such a record has four causes: a write the device acknowledged and did not keep, or laid elsewhere; a warm load that restored the object's index entry over a unit a later fill took; a write of a deposed owner that the device served behind the fence; and a collision of two keys' fingerprints, where a get of one key reads the other's record and counts once. A read that the device answered from another extent can give the same reading and leaves both records as they were: a later read of the object can complete, and that does not clear the rise. `{oncall}` reads a rise as a defect of the volume until a read of the volume shows otherwise, records the rising series with its tenure (`entries.tenure`) and its volume, and neither dismisses a first-extent miss as a collision nor reads every rise as a lost write. The report entry's warm-load account (`entries.retention`), which is fixed for the tenure, and its last recovery attempt (`entries.recovery`) are context for the causes: neither attributes one rise, and neither clears a rise by itself. The volume status that step G1 reads does not show which key's record an extent holds and does not by itself clear a rise, and a read of the record on the device is `TBD - BLOCKS EXECUTION`, so a rise that continues is escalated with the volume, as the procedure says. | `entries.read_defects` | Observation; escalate to `{escalation_provider}` with the volume when the count keeps rising. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
+| `volume-lost` | page | The loop reads an active volume lost: EC2 state `error` on `loss_ticks` (2) consecutive complete observations. For a record of shared reach, a loss alone provisions a replacement while the shard's generation is below the last one a replacement can activate, and none at that generation, and a loss beside another impaired or lost volume holds it; a record of `Instance` or `Attached` reach is retained for every evidence (`loss::decide`): its row reads `LossUnconfirmed` until the loss is decided and then `Protected`, or `Initial` at `E = 0`. The alarm reads a zone count (`zones.volumes.lost`), which counts each of these cases, and names no volume. The count takes the active volume of every shard the tick read by that volume's health, whatever state the shard's row reads (`Builder::shard` in `failover/report/status/build.rs`), and the plan reads a retirement request ahead of the receipt and of the volume's health (`assess` in `failover/zone_loop/plan.rs`). So a lost volume whose owner's entry requests retirement counts here while its row reads `RetirementRequested`, and while the row reads so the plan advances no replacement for the shard (`replacements` in the same file). | the shard rows' `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the zone's volumes joined with their status checks, and the id of each one in state `error` (step G1); the rows of the table in step G1's Deviation, which judge each recorded volume; the count is `zones.volumes.lost`, which `status.json` prints as `part.volumes.lost` beside the other three counts of volumes by health ([reading the reconciler status](README.md#reading-the-reconciler-status)) | A row that reads `Replacing` or `LossUnconfirmed`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone). A row that reads `ReplacementHeld`: [RB-correlated-hold](RB-correlated-hold.md), from its step 1. A row that reads `ReplacementExhausted`, which `replacement-exhausted` pages as well: [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation). Each recorded volume goes by the table in step G1's Deviation, behind the row's procedure: where a row of that table says lone loss, [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. A row that reads `RetirementRequested`: the lost volume can be its active volume, and no replacement advances while the request stands, so [RB-retirement](RB-retirement.md) serves the request, which its Entry conditions admit by the row's state, and whose step 3 first holds, at no exit and whatever the list reads, a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds. Step 1 of [RB-correlated-hold](RB-correlated-hold.md) lists the row with the zone's impaired and lost volumes and reads `replacement#<shard>` behind it: for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and record only, release nothing and escalate, and its step 4 leaves the shard's receipt held; for every other request, with two or more volumes in that list, or with a receipt that reads `held: true`, that procedure goes on from its step 1 beside the retirement. Behind the `RetirementRequested` row its steps 1 to 3, which write nothing, run as they stand, and [its step 4](RB-correlated-hold.md#step-4-release-the-hold), the release, runs on shared reach for every held receipt one generation above the shard record once its step 3 found the shard's active volume lost and the Target proof holds: the retirement takes no exit beside a held receipt until that release, and where no diagnosis found the active volume lost the hold stays and the request goes to that procedure's escalation. With the row's volume alone in the list and no held receipt, step 1's invariant of two volumes does not hold and its Deviation, which speaks of a held replacement, does not apply: record the list, stop that procedure there and follow [RB-retirement](RB-retirement.md) alone, beside the rows of step G1's table for the volume. |
+| `read-defect` | ticket | A read of the tenure failed its header or chunk check, and the count rose once for that read. A rise can be a read the client saw as a miss: a get that finds at its object's first extent a header of another key's record of its own extent's length and of the object's count of extents ends `Missing` and counts here; one of another count of extents fails its length check ahead of the key's comparison, ends `IntegrityError` and counts here too. Such a record has four causes: a write the device acknowledged and did not keep, or laid elsewhere; a warm load that restored the object's index entry over a unit a later fill took; a write of a deposed owner that the device served behind the fence; and a collision of two keys' fingerprints, where a get of one key reads the other's record and counts once. A read that the device answered from another extent can give the same reading and leaves both records as they were: a later read of the object can complete, and that does not clear the rise. `{oncall}` reads a rise as a defect of the volume until a read of the volume shows otherwise, records the rising series with its tenure (`entries.tenure`) and its volume, and neither dismisses a first-extent miss as a collision nor reads every rise as a lost write. The report entry's warm-load account (`entries.retention`), which is fixed for the tenure, and its last recovery attempt (`entries.recovery`) are context for the causes: neither attributes one rise, and neither clears a rise by itself. The volume status that step G1 reads does not show which key's record an extent holds and does not by itself clear a rise, and a read of that record on the serving device is `TBD - BLOCKS EXECUTION`, so a rise that continues is escalated with the volume, as the procedure says. A tenure's first reading above zero counts as a rise where the monitor holds no earlier reading of the count for that host, shard and volume at the tenure, and holds the report of the same writer boot one sequence below it with no entry of the shard at the tenure on any volume; that rise starts a firing unless the row is already firing for that host, shard and volume. The whole reading is then the tenure's failed reads up to that report: behind a restart or a takeover it can be the reads that failed between the tenure's first serving turn and its first sealed report, and the reading does not date them. No entry in the report below does not show that the tenure is new: a monitor that holds no earlier report of the tenure can raise in this way defects that an earlier report carried. In every other case the first reading is the series' baseline and fires nothing: on the first report of a writer boot, where the monitor does not hold the report one sequence below, and where that report held an entry of the tenure, whatever its counts read. So where this guide is open behind a restart or a takeover, `{oncall}` reads the earliest entry of the new tenure that the reports at hand show with a count, whether or not the row fired on it: a count above zero of `entries.read_defects` there, read beside `entries.served` and `entries.tenure`, is defects of that tenure, since the count starts at zero with the tenure and never falls; where no report at hand shows such an entry, `{oncall}` records that. | `entries.read_defects` | Observation; escalate to `{escalation_provider}` with the volume when the count keeps rising. Behind the escalation, step G3 scans an image of the volume; its report neither names the record a counted read failed on nor clears the rise. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
 
 ### Step G1: Read the alarm's series
 
@@ -37,8 +37,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading a host report](README.md#reading-a-host-report)). For `volume-lost`, which reads a zone count, list the
   zone's volumes with their state:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
-  and their status checks with `describe-volume-status` under the same zone filter, join the two listings by
-  volume id, and record the id of each volume the joined listing shows in state `error`: the Deviation judges
+  and their status checks with `describe-volume-status` under the same zone filter, join them by volume id with
+  the form of [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings),
+  and record the id of each volume the joined listing shows in state `error`: the Deviation judges
   each recorded volume by its id on every later listing. A `Replacing` row's `volume`
   names the created replacement, not the lost volume. For each shard row of `status.json`, read its shard record
   and decode it with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)),
@@ -78,7 +79,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
   Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
-  volume of S in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. A
+  volume of S in state `error` goes by row 5 where its status reads `ok`, `warning` or `impaired` and by row 6 where its status is
+  missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
   `slot:` line for its shard, or where the census's own read prints `no item`, which the reconciler reads as an
   empty census: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. Where six reads of this
@@ -95,8 +97,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   since the row prints no volume and the shard record's `active:` line names the volume only once the record is
   read and decoded. So go to step G2 with that row and record the match as unread where the record is not: step 3 of the row's procedure, RB-retirement, applies its rule
   for a lost active volume only to a request whose volume the zone's list holds in state `error`, and holds
-  first a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while
-  a rollback is open. The rows follow what the loop reads. A volume with no status value, or one
+  first a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds. The rows
+  follow what the loop reads. A volume with no status value, or one
   the listing leaves out, has no health (`volume_health` and `VolumeMemory::health` in
   `failover/zone_loop/evidence.rs`); state `error` with a status value reads lost once `loss_ticks` complete
   listings in a row show it so, and impaired before; `creating`, `deleting` and `deleted` with a status value,
@@ -104,21 +106,33 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `ok` reads available. The count takes the active volume of each shard the tick read by that health
   (`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it leaves out a
   replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in
-  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health, and on
-  a record whose store read was incomplete the row's guard on `zones.flags.store` leaves the alarm's series as
-  it stood (`failover/report/alarms.json`). The plan reads a retirement request and a receipt's state first,
+  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health. Where
+  the count reads zero, on a record whose store read was incomplete the row's guard on `zones.flags.store`
+  leaves the alarm's series as it stood (`failover/report/alarms.json`). A record that counts a lost volume
+  fires the row whatever `complete.store` reads. The count carries a volume whose last judgement read lost through a
+  tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
+  still shows state `error` and reads impaired or has no health (LOST-CARRIED in
+  `failover/report/status/build.rs`), so a volume that stays in state `error` keeps one firing across a run of
+  failed listings and the one complete listing behind it. A failed listing right behind that complete listing
+  finds no kept volume, counts none lost, and the row can fire again for the same volume. A volume that left state `error` counts by that listing's judgement at once. The row reads the
+  zone's count: a loss that begins while another volume counts as lost raises no page of its own. A firing of the row stops at a status that counts no lost
+  volume, and the row fires again at the next status that counts one (`again` of the row, one clear report). The plan reads a retirement request and a receipt's state first,
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a
   record of shared reach reads a replacement state, and a record of `Instance` or `Attached` reach reads
   `Initial` at `E = 0` or `Protected`, with a blocker only where the owner's side gives one (`assess` and
   `Zone::protected` in the same file). An impaired volume reads `VolumeImpaired`. A volume with no health gives
   no loss state and no `VolumeImpaired`: a start or a step in flight whose active volume has no health becomes
   idle in the plan, which keeps the enrollment's state and supplies `ControlPlaneUnavailable` where the
-  enrollment gave no blocker, and work that is already idle gets no such mark. Only `status.sealed` holds the count: `status.json` prints no count of volumes by
-  health, the alarm record carries none, and the read of the sealed status is `TBD - BLOCKS EXECUTION`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+  enrollment gave no blocker, and work that is already idle gets no such mark. `status.json` prints the count as
+  `part.volumes.lost`, beside `available`, `impaired` and `unknown` under `part.volumes`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)); the alarm record carries none.
   `read-defect` fires on a rise of its count, and the count rises once for each failed read, a read of an
   object that fails its header or chunk check: each such read adds one, so a record that fails its check counts
-  at each read of it, and neither an index miss nor a refill adds one. A count that stands still across two
+  at each read of it, and neither an index miss nor a refill adds one. A tenure's first reading above zero is
+  a rise where the monitor holds no earlier reading of the count and holds the report of the same writer boot
+  one sequence below it with no entry of the tenure, and in every other case it is the series' baseline,
+  which fires nothing and is defects of the tenure all the same.
+  A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
   counted stand; go to step G2.
 - **Retry or reconcile:** read the next report.
@@ -137,3 +151,33 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened.
+
+### Step G3: Read the volume's records
+
+- **Effect:** READ-ONLY
+- **Precondition:** the `read-defect` row's escalation has handed over an image: a volume made from a snapshot
+  of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
+  The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
+  that and stop: this step makes none.
+- **Target proof:** the handover names the image and its source volume, and the source is the volume the
+  alarm's series names. Ahead of each scan the path is that image: for a volume, the serial of its controller
+  under `/sys/class/nvme/` reads the handed-over volume's id without its hyphen; for a file, the handover's
+  record of it. With a link missing or differing, stop.
+- **Action:** `kestrike-inspect --image <image>`, run alone, with each stream sent to a new file outside the
+  image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
+- **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
+  `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
+- **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
+- **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
+  fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
+  cannot tell from a damaged record in service. Exit 1 with `0 records found`, or with no `whole block` on the
+  `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
+  what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
+  no report stands; keep what was written as incomplete. On any complete report, a slot of the `roots:` line
+  that names a version of another encoding, without `another role`, goes to the escalation with that version.
+  Give what the step kept to the escalation.
+- **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under
+  one inspector that differ outside the `image` line go to the escalation together; equal reports clear
+  nothing.
+- **Rollback or roll-forward:** none.
+- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the target proof's readings.

@@ -12,7 +12,7 @@ use kestrike::failover::zone_loop::directory::{
 };
 use serde_json::json;
 
-use super::{ConfigError, load};
+use super::{ConfigError, load, target};
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
@@ -394,7 +394,7 @@ fn a_configuration_record_written_as_an_array_is_refused() {
             config[record] = serde_json::Value::Array(values.collect());
         });
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("expected a JSON object")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{record}: {error:?}"
         );
     }
@@ -426,13 +426,52 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
     }
 }
 
+/// A parse error of the configuration file prints no value of the file: a marker string in the place of
+/// `format`, of a number, of a number outside its field's range and of a record reads as the error's kind with
+/// its line and column, through `load` and through `target`, the loader of `check`. An unknown field keeps
+/// the name the file gives it.
+#[test]
+fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
+    const MARKER: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let scratch = Scratch::new("no-value");
+    let wrong = "configuration file: a value of the wrong type at line 1 column ";
+    let range = "configuration file: a value its field does not take at line 1 column ";
+    for (field, value, kind) in [
+        ("format", json!(MARKER), wrong),
+        ("zone", json!(MARKER), wrong),
+        ("owner", json!(MARKER), wrong),
+        ("pages", json!(0), range),
+        ("zone", json!(70_000), range),
+    ] {
+        let path = scratch.config(|config| config[field] = value.clone());
+        let loaded = load(&path).err().expect("the configuration is refused");
+        let targeted = target(&path).expect_err("the configuration is refused");
+        for text in [loaded.to_string(), targeted.to_string()] {
+            assert!(text.starts_with(kind), "{field}: {text}");
+            let place = text.strip_prefix(kind).unwrap();
+            assert!(
+                place.bytes().all(|byte| byte.is_ascii_digit()),
+                "{field}: {text}"
+            );
+            assert!(!text.contains(MARKER), "{field}: {text}");
+        }
+    }
+    let unknown = refusal(&scratch, |config| config[MARKER] = json!(1));
+    assert!(
+        unknown.to_string().starts_with(&format!(
+            "configuration file: unknown field `{MARKER}`, expected one of "
+        )),
+        "{unknown}"
+    );
+}
+
 #[test]
 fn a_null_optional_limit_is_refused() {
     let scratch = Scratch::new("null-limit");
     for field in ["population_cap", "host_hold", "tick_us"] {
         let error = refusal(&scratch, |config| config[field] = serde_json::Value::Null);
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("invalid type: null")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{field}: {error:?}"
         );
     }
@@ -454,6 +493,8 @@ fn the_first_failed_zone_check_is_the_one_named() {
         error.to_string(),
         "zone configuration refused: Zero(TickUs)"
     );
+    let floor = refusal(&scratch, |config| config["tick_us"] = json!(10));
+    assert_eq!(floor.to_string(), "zone configuration refused: TickFloor");
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
         matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
@@ -663,4 +704,55 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
         "entries": entries,
     });
     assert_eq!(loaded, stated);
+}
+
+#[test]
+fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
+    let scratch = Scratch::new("times-each");
+    let path = scratch.config(|config| {
+        config["report_period_us"] = json!(12_000);
+        config["tick_us"] = json!(7_000);
+        config["stopped_dwell_us"] = json!(310);
+        config["impaired_dwell_us"] = json!(190);
+        config["attach_settle_us"] = json!(31);
+        config["attach_stuck_us"] = json!(910);
+        config["detach_settle_us"] = json!(320_000_000);
+        config["debt_max_us"] = json!(1_000_000_000);
+        config["enroll_stuck_us"] = json!(330);
+        config["create_settle_us"] = json!(340);
+        config["standby_target_us"] = json!(650_000);
+        config["create_backoff_us"] = json!(61);
+        config["create_backoff_max_us"] = json!(620);
+        config["attach_window_us"] = json!(630);
+    });
+    assert_eq!(
+        load(&path).unwrap().times(),
+        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+         tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
+         attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
+         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); owner, in the owners' unit: \
+         window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    assert_eq!(super::seconds(0), "0 s");
+    assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");
+}
+
+/// The tick floor is 1,000 microseconds: a `tick_us` one below it is refused, and the floor itself loads.
+#[test]
+fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
+    let scratch = Scratch::new("tick-floor");
+    let loaded = |tick_us: u64| {
+        let path = scratch.config(|config| config["tick_us"] = json!(tick_us));
+        load(&path)
+            .map(|service| service.bounds.config().tick_us)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        loaded(999),
+        Err("zone configuration refused: TickFloor".to_owned())
+    );
+    assert_eq!(loaded(1_000), Ok(1_000));
 }

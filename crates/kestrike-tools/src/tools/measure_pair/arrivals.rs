@@ -7,15 +7,20 @@
 //! order. A row holds the volume from its start to its end where it is a GET that hit or a
 //! fill that was acknowledged or ended in an error; a GET that missed, was refused or failed
 //! and a fill that was refused are taken to hold nothing. A row arrives beside a request in
-//! flight where it starts at or ahead of the greatest end among the holding rows ahead of it,
-//! behind a short gap where it starts less than [`IDLE_US`] microseconds behind that end, idle
-//! from that gap on, and first where no holding row stands ahead of it, so its predecessor is
-//! unknown. Beside is read from requests and not from commands: a hit of several commands
+//! flight where it starts ahead of the greatest end among the holding rows ahead of it, behind
+//! a short gap where it starts at that end or less than 250 microseconds behind it, idle from
+//! that gap on, and first where no holding row stands ahead of it, so its predecessor is
+//! unknown: a row that ended at the microsecond of a start has ended, so that start is a gap
+//! of 0. The rule of the four forms, with their words and the gap, is the raw tool's, `form`
+//! and `FORMS` of `measure_raw_pair::arrival`, which both tools read by; the walk above is
+//! this tool's own. Beside is read from requests and not from commands: a hit of several commands
 //! counts as holding between two of them, and the print says so.
 //!
 //! For each body size among the hits, in ascending order, one line gives the count of each
-//! form; the idle share of the arrivals whose form is known, rounded down to a thousandth, or
-//! the words that none is known; the median of end less start for each form; and the median,
+//! form; the idle share of the successful reads whose form is known, where a successful read
+//! is a GET that hit and no miss, as a decimal of three places rounded down, ahead of the
+//! count of those reads, or the words that no form is known, in the one print both tools
+//! share, `idle_share` of that module; the median of end less start for each form; and the median,
 //! the 99th percentile and the greatest of the hits' starts less their intended sends. For
 //! each body size among the steady fills, each of which stands directly behind its miss in a
 //! file the schedule took, one line gives their count and the median, the 99th percentile
@@ -26,30 +31,13 @@
 
 use std::collections::BTreeMap;
 
-use super::run::{Form, Request, Run, Stage, thousandths};
+use super::run::{Form, Request, Run, Stage};
 use crate::measure::bounds::{P50, P99, Quantile};
 use crate::measure::samples::Outcome;
+use crate::tools::measure_raw_pair::arrival::{FORMS, form, idle_share};
 
-/// The least gap, in microseconds, with no request in flight behind which an arrival is idle.
-const IDLE_US: u64 = 250;
-
-// The words of the forms state the gap.
-const _: () = assert!(IDLE_US == 250);
-
-/// The four forms of an arrival, in the order of a line's counts, each with its count's words
-/// and its median's.
-const FORMS: [(&str, &str); 4] = [
-    ("arrived beside a request in flight", "beside"),
-    (
-        "behind a gap shorter than 250 microseconds with none in flight",
-        "short gap",
-    ),
-    (
-        "idle behind 250 microseconds or more with none in flight",
-        "idle",
-    ),
-    ("first or with an unknown predecessor", "first or unknown"),
-];
+/// Each form's word ahead of its median, in the order of [`FORMS`].
+const MEDIANS: [&str; 4] = ["beside", "short gap", "idle", "first or unknown"];
 
 const BESIDE: &str = "beside is read from requests and not from commands: a hit, or a fill that \
                       was acknowledged or failed, is taken to hold the volume from its start to \
@@ -95,16 +83,11 @@ pub(super) fn observed(run: &Run) -> Vec<String> {
     let mut hits: BTreeMap<u64, ([Vec<u64>; 4], Vec<u64>)> = BTreeMap::new();
     let mut held: Option<u64> = None;
     for row in order {
-        let form = match held {
-            None => 3,
-            Some(held) if row.start_us <= held => 0,
-            Some(held) if row.start_us - held < IDLE_US => 1,
-            Some(_) => 2,
-        };
+        let place = form(held, row.start_us);
         let flown = row.end_us - row.start_us;
         if !row.fill && row.outcome == Outcome::Hit {
             let (forms, lags) = hits.entry(row.bytes).or_default();
-            forms[form].push(flown);
+            forms[place].push(flown);
             // The end less the intended send, less the end less the start.
             lags.push(row.latency_us - flown);
         }
@@ -118,18 +101,17 @@ pub(super) fn observed(run: &Run) -> Vec<String> {
     }
     let mut lines = Vec::new();
     for (size, (mut forms, mut lags)) in hits {
-        let counts = FORMS.iter().zip(&forms);
+        // The line's verb stands ahead of the first form's words.
+        let counts = FORMS.iter().zip(&forms).enumerate();
         let counts: Vec<String> = counts
-            .map(|((words, _), flown)| format!("{} {words}", flown.len()))
+            .map(|(at, (words, flown))| {
+                let verb = if at == 0 { "arrived " } else { "" };
+                format!("{} {verb}{words}", flown.len())
+            })
             .collect();
-        let known = forms[..3].iter().map(Vec::len).sum::<usize>() as u128;
-        let share = match thousandths(forms[2].len() as u128, known) {
-            Some(share) => {
-                format!("idle share {share} of the {known} arrivals whose form is known")
-            }
-            None => "no arrival's form is known, so no idle share is given".to_owned(),
-        };
-        let medians = FORMS.iter().zip(&mut forms).map(|((_, word), flown)| {
+        let known = forms[..3].iter().map(Vec::len).sum::<usize>();
+        let share = idle_share(forms[2].len(), known);
+        let medians = MEDIANS.iter().zip(&mut forms).map(|(word, flown)| {
             flown.sort_unstable();
             format!("{word} {}", ranked(flown, P50))
         });

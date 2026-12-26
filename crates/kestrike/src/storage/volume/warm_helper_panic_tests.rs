@@ -25,7 +25,7 @@
 //! Each test decides what it saw into plain values, lets its fixtures go, and asserts last.
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, fence_page_zero, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, fence_page_zero, stored_c, takeover_of,
 };
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store_tests::client as store_client;
@@ -97,6 +97,7 @@ fn attached(a: &TenureA, plant: Plant, read: Option<u8>) -> Seen {
     let reservation = a_holds_c_registered();
     // The premises: the production takeover succeeds and names A's checkpoint as the warm source.
     let mut card = Card::new(c_pair(), &reservation);
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut store_client(&records), &stored_c(), &mut card)
         .expect("the named standby's takeover");

@@ -192,6 +192,37 @@ fn a_source_that_is_no_utf8_ends_the_summary_ahead_of_a_fifo_in_a_later_director
 }
 
 #[test]
+fn a_fifo_at_a_source_s_name_ends_the_summary_with_no_wait_for_a_writer() {
+    let made = Arc::new(Mutex::new(None));
+    let (sender, receiver) = mpsc::channel();
+    let shared = Arc::clone(&made);
+    std::thread::spawn(move || {
+        let ended = summarized(|src| {
+            let pipe = src.join("pipe.rs");
+            fifo(&pipe);
+            *shared.lock().expect("the path is kept") = Some(pipe);
+            Vec::new()
+        });
+        let _ = sender.send(ended);
+    });
+    let Ok(ended) = receiver.recv_timeout(Duration::from_secs(20)) else {
+        let pipe = made.lock().expect("the path is kept").clone();
+        let writer = pipe.map(|pipe| {
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(pipe)
+        });
+        panic!("the summary did not end in 20 seconds; the FIFO's writer: {writer:?}");
+    };
+    let reason = refused(ended);
+    assert!(
+        reason.ends_with("/pipe.rs: it is no regular file"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_directory_989_directories_below_the_tree_ends_the_summary_behind_its_heading() {
     let nested = |depth: usize| {
         summarized(|src| {
@@ -213,7 +244,7 @@ fn a_directory_989_directories_below_the_tree_ends_the_summary_behind_its_headin
 const FEW: &str = "KESTRIKE_TOOLS_FEW_DESCRIPTORS";
 
 #[cfg(target_os = "linux")]
-const LIMIT: u64 = 128;
+const LIMIT: libc::rlim_t = 128;
 
 #[cfg(target_os = "linux")]
 const DEEP: usize = 300;
@@ -282,7 +313,7 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
                 }
             }
             assert!(
-                u64::try_from(held).is_ok_and(|held| held > LIMIT),
+                libc::rlim_t::try_from(held).is_ok_and(|held| held > LIMIT),
                 "{held} of {DEEP} directories have a later sibling"
             );
             ended

@@ -1002,6 +1002,8 @@ impl Host {
         };
         let found = Mutex::new(Ok(Vec::new()));
         let round = |seen: &mut BTreeSet<Listed>| {
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("walkRound");
             // A listing reads on from where the directory's last one ended,
             // so each round lists through a descriptor of its own.
             let table = os.open(c".").map_err(|_| Unanswered::Unread)?;
@@ -2791,7 +2793,7 @@ fn last_task(loadavg: &str) -> Option<u32> {
 /// `stat`: the number on its `processes` line. The kernel adds one to it
 /// as it enters a task, a thread included, under the lock that makes the
 /// task visible to a listing.
-fn entered(stat: &str) -> Option<u64> {
+pub(super) fn entered(stat: &str) -> Option<u64> {
     let count = stat
         .lines()
         .find_map(|line| line.strip_prefix("processes "))?;

@@ -45,7 +45,16 @@ pub(crate) const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.js
 pub(crate) const EARLIER: [&str; 3] = ["pins.txt", "build.txt", "below/step.txt"];
 
 /// The row a test process would put in place of the peak record: the library at 1 MiB.
-pub(crate) const PLANTED_ROW: &str = "kestrike-0123abcd\texit 0\t1024\n";
+pub(crate) const PLANTED_ROW: &str = "kestrike-0123abcd\texit 0\t1024\t1024\n";
+pub(crate) const TREE_BOUND: u64 = 256;
+
+pub(crate) fn verdict_of(own: u64, relation: &str, bound: u64, tree: u64) -> String {
+    format!(
+        "the library's test process kestrike-0123abcd (exit 0) peaked at {own} MiB resident, \
+         {relation} its bound of {bound} MiB, and the largest process of its tree at {tree} MiB \
+         resident, within that tree's bound of {TREE_BOUND} MiB\n"
+    )
+}
 
 /// The library's pattern of `UNIT_TEST_PROCESSES`, the one test binary of the stand-in suite
 /// whose name it matches.
@@ -477,6 +486,7 @@ fn library() {
     if words.first().map(String::as_str) != Some("--exact") {
         let resident = vec![1u8; 64 << 20];
         std::hint::black_box(&resident);
+        crate::peak_rss::leave_own();
         std::process::exit(0);
     }
     let evidence = PathBuf::from(std::env::var_os("EVIDENCE").expect("the binary has EVIDENCE"));
@@ -850,6 +860,7 @@ impl Suite {
         format!(
             "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
              STABLE_CARGO=(cargo \"+$STABLE\")\nLIBRARY_PEAK_MIB={bound}\n\
+             LIBRARY_TREE_PEAK_MIB={TREE_BOUND}\n\
              UNIT_TEST_PROCESSES=({LIBRARY_PROCESS})\n{case}\n\
              CHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
              started() {{\n{judged}}}\n{suite}started {watchdog}\ncp \"$EVIDENCE/run.txt\" {read}\n\
@@ -1127,7 +1138,10 @@ pub(crate) fn rows(suite: &Suite) -> Vec<Vec<String>> {
         .lines()
         .map(|row| {
             let fields: Vec<String> = row.split('\t').map(str::to_owned).collect();
-            assert_eq!(fields.len(), 3, "{row:?} is a row of the peak record");
+            assert!(
+                matches!(fields.len(), 3 | 4),
+                "{row:?} is a row of the peak record"
+            );
             fields
         })
         .collect()
@@ -1161,7 +1175,7 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
         ended.stdout
     );
     let verdict = first(
-        r"\A::error::(the library's test process kestrike-0123abcd \(exit 0\) peaked at (\d+) MiB resident, above its bound of 32 MiB\n)\z",
+        r"\A::error::(the library's test process kestrike-0123abcd \(exit 0\) peaked at (\d+) MiB resident, above its bound of 32 MiB, and the largest process of its tree at (\d+) MiB resident, within that tree's bound of 256 MiB\n)\z",
         behind_the_suite(&ended).2,
     );
     let rows = rows(suite);
@@ -1172,16 +1186,18 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
             ["sim_worker-4567", "exit 0"]
         ]
     );
-    let peak: u64 = rows[0][2].parse().expect("the library's peak is a count");
+    assert_eq!(rows[1].len(), 3, "the later binary leaves no own peak");
+    let tree: u64 = rows[0][2].parse().expect("the tree's peak is a count");
+    let peak: u64 = rows[0][3].parse().expect("the library's peak is a count");
     assert!(
-        peak >= 64 << 10,
-        "the library's row holds the 64 MiB the binary wrote: {peak}"
+        peak >= 64 << 10 && peak <= tree,
+        "the library's row holds the 64 MiB the binary wrote: {peak} within {tree}"
     );
-    let figure: u64 = verdict[2].parse().expect("the lane's figure is a count");
+    let figures = [2, 3].map(|at| verdict[at].parse::<u64>().expect("a count"));
     assert_eq!(
-        figure,
-        peak.div_ceil(1024),
-        "the lane's figure is the runner's row"
+        figures,
+        [peak.div_ceil(1024), tree.div_ceil(1024)],
+        "the lane's figures are the runner's row"
     );
     let behind = format!("{}- red: {}", held_line(&suite.evidence()), &verdict[1]);
     assert_the_case_that_mounts_ran_ahead_of_the_suite(suite, accounts, &behind);

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-mc-reserve-transcription",
+  "kind": "contract-change",
+  "changed": "The invariant of record mc-reserve-transcription names the failed-write mark in the mask of the return clear: FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED, in place of FLAGS | VISITED | STATE | POLICY | MARKER. return_extent of crates/kestrike/src/storage/reserve.rs clears WRITE_FAILED of crates/kestrike/src/storage/word.rs in its one Relaxed fetch_and and reads the mark from the word that read-modify-write replaced, so the returned word is the Free value of its incarnation and the next claim's compare-exchange from that value holds behind a fill whose write the device failed. The binding reserve-return-clear of verification/genmc/expected.json binds that operand, and reuse_word of verification/genmc/packages/kernels/src/grace_kernel.rs clears the same mask. No access of the grace kernel sets the mark, so the kernel's clear of it changes no value a case explores. The binding holds both sides to the operand's text and the Relaxed ordering, production's clear ahead of its count assertion and the kernel's ahead of the next claim, and the Loom kernel storage::failed_write_model explores the mark against the return. The record's tests, controls and reference stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "mc-reserve-transcription"
+  }
+}

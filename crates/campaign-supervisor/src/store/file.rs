@@ -103,6 +103,10 @@ impl Opened {
         self.identity.size
     }
 
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())
+    }
+
     /// Fills `buffer` with the file's bytes from `offset`.
     ///
     /// # Errors
@@ -116,6 +120,11 @@ impl Opened {
         let status = step::call(Step::Stat, || self.file.metadata())?;
         let modified = (status.mtime(), status.mtime_nsec());
         Ok(status.size() == self.identity.size && modified == self.identity.modified)
+    }
+
+    pub(crate) fn current(&self) -> io::Result<Identity> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        Ok(Identity::from(&status))
     }
 
     /// `shared` takes the file's shared `flock`, which the handle keeps
@@ -137,6 +146,34 @@ impl Opened {
             true => Ok(()),
             false => Err(super::host::renamed(path)),
         }
+    }
+
+    pub(crate) fn settled(
+        &self,
+        wait: std::time::Duration,
+        path: &Path,
+        bound: u64,
+    ) -> io::Result<u64> {
+        self.shared(wait, path)?;
+        let measured = step::call(Step::Stat, || self.file.metadata()).and_then(|status| {
+            let length = status.len();
+            let newline = super::host::last_newline(&self.file, length, bound)?;
+            match newline {
+                Some(at) => Ok(at.saturating_add(1)),
+                None if length <= bound => Ok(0),
+                None => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the list ends in a record past the line bound with no newline",
+                )),
+            }
+        });
+        let synced = measured.and_then(|end| {
+            step::call(Step::Sync, || self.file.sync_all())?;
+            super::host::sync_parent(path)?;
+            Ok(end)
+        });
+        let released = self.file.unlock();
+        synced.and_then(|end| released.map(|()| end))
     }
 
     /// The file's permission bits now, read from its descriptor.

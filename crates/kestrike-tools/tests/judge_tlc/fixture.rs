@@ -8,8 +8,9 @@
 //! section for each action of the case's `coverage`, or `Tick`; `put`'s `CBegin` section also lists the
 //! span 2:1-2:3 of `tla/Lifecycle.tla` with 0. Each violation's log reports 7 distinct states and a
 //! trace: the initial state, a step of the first mutated action of a kill case, then a step of the
-//! case's declared last action where it declares one. `exclude-keeps-binding`'s log carries a coverage
-//! report between its trace and its summary.
+//! case's declared last action where it declares one, and for a temporal control of the loss fence TLC's
+//! back-to-state line. `exclude-keeps-binding`'s log carries a coverage report between its trace and its
+//! summary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -45,6 +46,9 @@ pub(crate) const REPORT_END: &str = "End of statistics.\n";
 pub(crate) const TRACE: &str = "Error: The behavior up to this point is:";
 pub(crate) const COUNTEREXAMPLE: &str =
     "Error: The following behavior constitutes a counter-example:";
+/// The back edge of the healthy log of each temporal control of the loss fence.
+pub(crate) const BACK_TO_STATE: &str =
+    "Back to state 1: <Tick line 1, col 1 to line 1, col 2 of module M>\n";
 /// The files of the evidence directory's top that [`Fixture::write`] writes, and the judge's two
 /// outputs, which [`Fixture::write`] removes.
 const TOP_FILES: [&str; 8] = [
@@ -235,6 +239,9 @@ fn tlc_log(checkout: &Checkout, case: &Case, states: &[String; 2]) -> String {
             body.push_str(&format!(
                 "State {number}: <{last}(1) line 1, col 1 to line 1, col 2 of module M>\n"
             ));
+        }
+        if tla_check::needs_lasso(case) {
+            body.push_str(BACK_TO_STATE);
         }
         if case.name == "exclude-keeps-binding" {
             body.push_str(REPORT_OPEN);

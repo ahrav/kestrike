@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::super::recorded_tests::held;
+use super::super::recorded_tests::{DIFFERS, held};
 use super::super::{Case, DISPATCH, Expected};
 use super::*;
 
@@ -106,7 +106,7 @@ fn a_recipe_reaches_the_instance_and_the_argv_and_a_setting_keeps_its_constant_s
 
 #[test]
 fn a_mutation_target_must_occur_once() {
-    let model = std::fs::read_to_string(source().join("binder.qnt")).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "binder.qnt");
     let mut f = named("binder-mutant-lock-gap").fields().clone();
     for (target, count) in [("no such text", 0), ("rawNames(", 2), ("\"bound\"", 1)] {
         assert_eq!(model.matches(target).count(), count, "{target}");
@@ -187,7 +187,8 @@ fn the_model_reads_as_utf_8_with_line_feeds_and_a_failed_read_names_its_path() {
 
 #[test]
 fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_model() {
-    let model = crate::text::newlines(std::fs::read_to_string(source().join(MODEL)).unwrap());
+    let model = crate::quint_check::sweep_tests::source_text(&source(), MODEL);
+    let model = crate::text::newlines(model);
     let mut edited = 0;
     for case in cases().unwrap() {
         let f = case.fields();
@@ -211,7 +212,7 @@ fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_mode
 
 #[test]
 fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model() {
-    let model = std::fs::read_to_string(source().join(MODEL)).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), MODEL);
     let declared: Vec<&str> = model
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("action "))
@@ -236,7 +237,7 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
 
 #[test]
 fn the_cases_texts_and_argv_are_the_rows_recorded_from_the_script_and_a_changed_row_fails() {
-    let differ = "the cases differ from the recorded rows";
+    let differ = DIFFERS;
     let planted = [
         [
             "st.driver.nth(d) == 0 and st.overrides.nth(d) == 0",

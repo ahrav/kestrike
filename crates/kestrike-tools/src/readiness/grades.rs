@@ -12,9 +12,9 @@ use std::ops::ControlFlow;
 
 use super::verdict::day_number;
 use super::{
-    CELL_GRADES, Committed, Confirm, DELEGATE, GAMEDAY, GAMEDAYS, HIT_GRADES, PRESERVATION,
-    REAL_PATH, acceptance_cell, acceptance_stop, bound, dated_source, fis_grade, gameday_grade,
-    graded, unjudged, unlived, unusable,
+    CELL_GRADES, Committed, Confirm, DELEGATE, GAMEDAY, GAMEDAYS, HIT_GRADES, ORDER, PRESERVATION,
+    REAL_PATH, RUNBOOKS_ITEM, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, bound,
+    check_alarms, dated_source, fis_grade, gameday_grade, graded, unjudged, unlived, unusable,
 };
 use crate::acceptance::{LaneEntry, lane_verdict};
 use crate::hit_gate::Refusal;
@@ -348,6 +348,126 @@ pub fn runbook_grade(name: &Text, entries: &[Value], ev: &Object) -> Result<Obje
     }
 }
 
+/// The member of a `VERIFIED` grade of [`runbooks_grade`] that holds the earliest rehearsal date
+/// among the entries it graded, which [`valid_until`](super::valid_until) ages.
+pub const OLDEST: &str = "oldest_rehearsal";
+
+/// `runbooks_grade` grades `item`, the item [`RUNBOOKS_ITEM`], over the alarm catalog `ctx` holds
+/// under its pin, by the first rule that applies:
+///
+/// 1. an absent catalog gives `MISSING`;
+/// 2. catalog rows whose runbook no entry of `entries` names give `MISSING`, with each such row in
+///    the reason, in the catalog's order, and behind them every entry the other rows name that
+///    reads another grade than `VERIFIED`, graded as rule 4 grades it, in the order of `entries`;
+/// 3. a catalog of no row gives `MISSING`;
+/// 4. otherwise the worst grade, by [`ORDER`], over the entries the rows name, the first of them
+///    in the order of `entries`: each entry's [`runbook_grade`], aged where `ageing` holds the
+///    item's `max_age_days` and the judging day, as [`grade_item`] ages a dated grade, with the
+///    aged reason behind `runbook <id>: `. A `VERIFIED` result holds, under [`OLDEST`], the
+///    earliest rehearsal date among the graded entries beside the first entry's reason and
+///    identity. A result of another grade names, behind its reason, every other entry that
+///    reads another grade than `VERIFIED`, in the order of `entries`.
+///
+/// # Errors
+///
+/// `runbooks_grade` passes on the errors of [`check_alarms`] and [`runbook_grade`], and returns a
+/// fault for an entry that is no object or holds no text `id`, a row that is no object or holds
+/// no text `runbook`, a grade outside [`ORDER`] and, where it ages a grade, the faults of
+/// [`grade_item`]'s ageing.
+fn runbooks_grade(
+    ctx: &Committed,
+    entries: &[Value],
+    ev: &Object,
+    ageing: Option<(&Value, &Value)>,
+) -> Result<Object, Refusal> {
+    let missing = |reason: Text| Ok(graded("MISSING", reason, Value::Null));
+    let Some(rows) = check_alarms(&ctx.context)? else {
+        return missing(text!(
+            "the alarm catalog is absent, so no row names a runbook for item ",
+            RUNBOOKS_ITEM
+        ));
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let what = "a runbook index entry";
+        match member(object(entry, what)?, "id", what)? {
+            Value::String(id) => ids.push(id),
+            _ => return Err(fault("a runbook index entry's id is no text")),
+        }
+    }
+    let (mut named, mut uncovered) = (Vec::new(), Vec::new());
+    for (alarm, row) in rows.iter() {
+        let what = "an alarm catalog row";
+        let Value::String(runbook) = member(object(row, what)?, "runbook", what)? else {
+            return Err(fault("an alarm catalog row's runbook is no text"));
+        };
+        if ids.contains(&runbook) {
+            named.push(runbook);
+        } else {
+            uncovered.push(text!(
+                "alarm ",
+                alarm,
+                " names runbook ",
+                runbook,
+                ", which has no index entry"
+            ));
+        }
+    }
+    let mut worst: Option<(usize, Object, &Text)> = None;
+    let mut oldest: Option<Text> = None;
+    let mut open = Vec::new();
+    for id in ids.into_iter().filter(|id| named.contains(id)) {
+        let mut grade = runbook_grade(id, entries, ev)?;
+        if let Some((age, today)) = ageing
+            && let Some((aged, reason)) = overage(&grade, age, today)?
+        {
+            grade = regraded(grade, aged, text!("runbook ", id, ": ", reason));
+        }
+        let read = member(&grade, "grade", "the grade")?;
+        let place = ORDER.iter().position(|name| is(read, name));
+        let place = place.ok_or_else(|| fault("a runbook's grade stands outside ORDER"))?;
+        if let Some(Value::Object(identity)) = grade.get("identity")
+            && let Some(Value::String(date)) = identity.get("date")
+            && oldest.as_ref().is_none_or(|held| date < held)
+        {
+            oldest = Some(date.clone());
+        }
+        if place != 0 {
+            open.push(id);
+        }
+        if worst.as_ref().is_none_or(|(held, ..)| place > *held) {
+            worst = Some((place, grade, id));
+        }
+    }
+    if !uncovered.is_empty() {
+        let mut reason = Text::join("; ", &uncovered);
+        if !open.is_empty() {
+            reason = text!(reason, "; also unresolved: ", Text::join(", ", open));
+        }
+        return missing(reason);
+    }
+    match (worst, oldest) {
+        (None, _) => missing(text!(
+            "the alarm catalog holds no row, so item ",
+            RUNBOOKS_ITEM,
+            " names no runbook"
+        )),
+        (Some((0, mut grade, _)), Some(oldest)) => {
+            grade.insert(OLDEST, Value::String(oldest));
+            Ok(grade)
+        }
+        (Some((_, mut grade, shown)), _) => {
+            open.retain(|id| *id != shown);
+            if !open.is_empty() {
+                let reason = str_of(member(&grade, "reason", "the grade")?);
+                let also = text!(reason, "; also unresolved: ", Text::join(", ", open));
+                grade.insert("reason", Value::String(also));
+            }
+            Ok(grade)
+        }
+    }
+}
+
 fn index_entry<'v>(entries: &'v [Value], name: &Text) -> Result<&'v Object, Refusal> {
     for found in entries {
         let entry = object(found, "a runbook index entry")?;
@@ -642,7 +762,8 @@ fn gameday_item_grade(
 ///    [`lane_verdict`]; for a lane that is not null, the grade [`bound`] gives it under the
 ///    verdict's identity; else the [`CELL_GRADES`] grade with the reasons joined by `; ` or
 ///    `credited`;
-/// 6. `runbook:<id>`: [`runbook_grade`] over `entries`;
+/// 6. `runbook:<id>`: [`runbook_grade`] over `entries`; [`RUNBOOKS_SOURCE`]: the unaged grade of
+///    `runbooks_grade` over the runbooks the alarm catalog's rows name;
 /// 7. `<GAMEDAY>:<package>`: [`gameday_grade`] uses the catalog entry at the package's position in
 ///    [`GAMEDAYS`], marked `run_record_graded` when [`unusable`] returns `None` for the run;
 /// 8. `hit-gate`: [`hit_grade`] under `ctx.document.qualification.pacing.phase` for any hit-gate
@@ -699,6 +820,9 @@ pub fn source_grade(
     if head == "record" {
         return record_grade(&rest, ctx, ev, revision);
     }
+    if *source == RUNBOOKS_SOURCE {
+        return runbooks_grade(ctx, entries, ev, None);
+    }
     if head == "runbook" {
         return runbook_grade(&rest, entries, ev);
     }
@@ -734,7 +858,9 @@ fn day_of(value: &Value, what: &str) -> Result<i64, Refusal> {
 }
 
 /// When `applicability` differs from `applicable`, `grade_item` returns `NOT APPLICABLE` with its
-/// `not_applicable` reason where its `approver` is truthy, and `MISSING` otherwise. Every other
+/// `not_applicable` reason where its `approver` is truthy, and `MISSING` otherwise. An item of
+/// the source [`RUNBOOKS_SOURCE`] takes the grade of `runbooks_grade` with each entry aged by the
+/// item's `max_age_days` against the inputs' `date`, and returns through [`unjudged`]. Every other
 /// item takes its [`source_grade`] under `inputs.revision`. A grade other than `VERIFIED`, a null
 /// `max_age_days`, or a source for which [`dated_source`] returns false suffices to return through
 /// [`unjudged`]. Otherwise the age is the count of calendar days from the identity's `date` to the
@@ -781,12 +907,36 @@ pub fn grade_item(
     let Value::String(revision) = member(inputs, "revision", "the inputs")? else {
         return Err(fault("the inputs' revision is no text"));
     };
-    let result = source_grade(item, record, ctx, ev, revision, entries, confirms)?;
-    let age = member(item, "max_age_days", "the item")?;
     let today = inputs.get("date").unwrap_or(&Value::Null);
+    let result = if is(member(item, "source", "the item")?, RUNBOOKS_SOURCE) {
+        let age = member(item, "max_age_days", "the item")?;
+        runbooks_grade(ctx, entries, ev, Some((age, today)))?
+    } else {
+        source_grade(item, record, ctx, ev, revision, entries, confirms)?
+    };
+    let age = member(item, "max_age_days", "the item")?;
     let verified = is(member(&result, "grade", "the grade")?, "VERIFIED");
     if !verified || *age == Value::Null || !dated_source(member(item, "source", "the item")?)? {
         return unjudged(result, item, confirms);
+    }
+    match overage(&result, age, today)? {
+        Some((grade, reason)) => Ok(regraded(result, grade, reason)),
+        None => unjudged(result, item, confirms),
+    }
+}
+
+/// `overage` returns the grade and the reason that the age `age` gives the `VERIFIED` grade
+/// `result` on the judging day `today`, by the rules [`grade_item`] states: `UNVERIFIED` where
+/// `today` or the identity's `date` is null or absent and where the date stands after `today`,
+/// and `STALE` where the count of days between them is above `age`. It returns `None` for a grade
+/// other than `VERIFIED`, a null `age` and an age the evidence is within.
+fn overage(
+    result: &Object,
+    age: &Value,
+    today: &Value,
+) -> Result<Option<(&'static str, Text)>, Refusal> {
+    if !is(member(result, "grade", "the grade")?, "VERIFIED") || *age == Value::Null {
+        return Ok(None);
     }
     let when = match result.get("identity") {
         Some(identity) if python::truthy(identity) => object(identity, "the identity")?
@@ -796,7 +946,7 @@ pub fn grade_item(
     };
     if *today == Value::Null || *when == Value::Null {
         let reason = Text::from("the inputs or the evidence name no date to age it by");
-        return Ok(regraded(result, "UNVERIFIED", reason));
+        return Ok(Some(("UNVERIFIED", reason)));
     }
     let days = day_of(today, "the judging day")? - day_of(when, "the evidence's date")?;
     if days < 0 {
@@ -806,21 +956,20 @@ pub fn grade_item(
             ", after the judging day ",
             str_of(today)
         );
-        return Ok(regraded(result, "UNVERIFIED", reason));
+        return Ok(Some(("UNVERIFIED", reason)));
     }
     let older = python::less(age, &Value::Integer(Integer::from(days.unsigned_abs())))
         .ok_or_else(|| fault("an age of evidence orders with no integer"))?;
-    if older {
-        let reason = text!(
+    let reason = || {
+        text!(
             "the evidence of ",
             str_of(when),
             " is older than ",
             str_of(age),
             " days"
-        );
-        return Ok(regraded(result, "STALE", reason));
-    }
-    unjudged(result, item, confirms)
+        )
+    };
+    Ok(older.then(|| ("STALE", reason())))
 }
 
 #[cfg(test)]

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-removable-gone-stands-behind-no-older-force-detach",
+  "kind": "contract-change",
+  "changed": "Four invariants say which gone entry of a full volume record leaves for another host's entry. standby-attach-binds-instance, standby-designation-names-one-enrolled-host and volume-record-format-3-reader kept a gone entry that stands behind an older attach or ended entry of its own host. zone-loop-attach-reclaim kept the gone entry by which a host with an attach, a force-detach or an ended entry reads fenced. VolumeRecord::removable_gone in failover/records.rs is now one rule for both: a gone entry of another host stays while the record holds an older attach, ended entry or force-detach of its own host. Behind a force-detach the removal left the host's mark bare, so VolumeRecord::fenced failed a host that it had passed. No writer of the tree appends a force-detach; the decoder admits one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "The invariants state the change in \"or an older force-detach of that host\", in \"and no older force-detach of it\" and in \"takes another host's while the record holds an older attach, force-detach or ended entry of that host\". failover::reconcile_deposition_tests::a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate holds a seventh record, a force-detach, the gone entry and a mark: the gone entry is no candidate, Closed::of reads EntryCap where it is the only one, the fence's mark refuses Conflict with no commit, and VolumeRecord::fenced passes the host in each record ahead of the mark's write and behind it. Without the force-detach in the rule the case fails at that record's candidates."
+  }
+}

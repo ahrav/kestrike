@@ -9,8 +9,10 @@
 //!
 //! The package's binary `kestrike-owner` (`src/bin/kestrike-owner/`), the
 //! owner process of a lab host, refuses every invocation with exit status
-//! 2. A default build prints one line, its refusal, and a build under the
-//! lab cfg prints a line that names it a lab build ahead of that refusal.
+//! 2 in a default build, which prints one line, its refusal. A build under
+//! the lab cfg prints a line that names it a lab build first; it answers
+//! three words, `init`, `reset` and `run`, and refuses every other
+//! invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under
 //! the lab cfg alone; this library names that cfg nowhere. Naming either lab
@@ -57,6 +59,6 @@ pub mod ec2;
 pub use client::{Call, Client, Fault, Stage};
 pub use clock::{Clock, SystemClock};
 pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
-pub use credentials::{REFRESH_MARGIN, REFRESH_WAIT, Role};
-pub use dynamo::{OpenError, Table};
-pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire};
+pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
+pub use dynamo::{CallFaults, Faults, OpenError, Table};
+pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire};

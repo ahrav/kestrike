@@ -42,6 +42,7 @@ mod bringup;
 mod custody;
 mod handoff;
 mod issuing;
+mod own_key;
 mod refusals;
 mod rounds;
 mod stall;
@@ -242,7 +243,8 @@ fn kept<'a>(
     let mut writer = side.writer(number, in_flight);
     writer.start(table, arena, &rig.pace);
     let ready = |writer: &Writer| writer.ready.is_some();
-    write_until(side, &mut writer, (&mut *table, arena), ready, STEP).unwrap();
+    let bound = rig.pace.now() + STEP;
+    write_until(side, &mut writer, (&mut *table, arena), ready, bound).unwrap();
     let device = &rig.pace.devices[0];
     let tokens = device.ready(Stage::Execute);
     tokens.iter().for_each(|token| device.hold(*token));
@@ -264,7 +266,8 @@ fn drained<'a>(
     writer: &mut Writer,
 ) {
     let collected = |writer: &Writer| writer.tokens().is_empty();
-    write_until(side, writer, (table, &rig.arenas[0]), collected, STEP).unwrap();
+    let bound = rig.pace.now() + STEP;
+    write_until(side, writer, (table, &rig.arenas[0]), collected, bound).unwrap();
 }
 
 /// Every cell of a stamped block names the writer's run, the trial, the write and the block: the cell's bytes are

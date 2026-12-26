@@ -11,8 +11,8 @@
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
 //! the binding; [`designated`] names a standby and keeps every other field; [`label_pending`] and
 //! [`label_committed`] keep `(g, owner, E)` and change only the label. So every tenure writer either keeps `(g, E)`
-//! and the owner, or raises `(g, E)` in
-//! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
+//! and the owner, or raises `(g, E)` in lexicographic order. Every write that changes `(g, owner, E)` therefore
+//! advances `(g, E)`: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
 //! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, and requires the
@@ -35,9 +35,20 @@
 //! view of its records (`net::owner_view`) and, through `serving`, the attach, readiness, enrollment and
 //! designation steps of a standby in [`reconcile`](super::reconcile). The census reservation of `reconcile` and
 //! the restart's volume read ahead of its lineage preempt ask `reconcile::foreign` of the record they read. The
-//! steps of `reconcile` that end an attach entry, give the witness of its detach and mark it gone ask
-//! `reconcile::nameable` of it, as the zone loop's attach step does ahead of its request to the provider. Over a
-//! survey that shows the name the zone loop plans none of these steps and no step of the shard's enrollment. Beside
+//! steps of `reconcile` that end an attach entry, give the witness of its detach and mark it gone refuse such a
+//! record, and the zone loop's attach step refuses it ahead of its request to the provider. Of those steps, the
+//! ones that take a zone (`end_attach_bound`, `detachable`, `relisted`, and `release_attach` through its witness)
+//! keep one exit, for the attach entry of the shard's own candidate. The shard that runs the exit can never
+//! enroll that candidate there, and where the named shard's record does not name the volume active no step of
+//! that shard ends the entry, so it would hold one of the volume's attach places for as long as the name stands.
+//! Where the named shard's record names the volume active, that shard can enroll the host and its own stuck rule
+//! can end the entry; the exit's pair test and the exact-version write of its end guard such an enrollment. The
+//! exit takes an entry that binds its instance, of a host that holds no pair in the record, the host that the
+//! zone's census lists on the shard's slot and not on the named shard's, where the named shard's record names
+//! that host in no role, neither owner, standby nor holder of its spare (`Reconciler::entry_exits`). Over a
+//! survey that shows the name the zone loop plans the end, the detach and the gone mark of that entry alone, by
+//! the same three tests, keeps the shard's census slot until the entry reads gone, and plans no step of the
+//! shard's enrollment. Beside
 //! a shard read that returned no value, the owner's view reads the own volume's record under such a name as it
 //! reads a retired one and the owner withdraws with no flip request; the owner's poll
 //! (`Volume::owner_poll` in `storage`) takes no pair of such a record into the pairs its authority holds recorded.
@@ -310,12 +321,7 @@ pub fn label_pending(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -347,12 +353,7 @@ pub fn label_committed(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -362,6 +363,13 @@ pub fn label_committed(
         }),
         ..*read
     })
+}
+
+fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool {
+    read.shard == shard
+        && Target::of(read) == target
+        && read.attempts != 0
+        && read.reach != Reach::Shared
 }
 
 /// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s

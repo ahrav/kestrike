@@ -2888,7 +2888,8 @@ fn crate_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the cases' file reaches the crate through its `use` items alone, which name the port cases'
-/// bring-up with the rule it holds the pools' reports to and the dataplane it lends, the inventory's stations,
+/// bring-up with the rule it holds the pools' reports to, the dataplane it lends and the value under which an
+/// owner case ignores SIGTERM outside its serving loop, the inventory's stations,
 /// the private-directory check, the transport's datagram and packet types, the fragment length, the serving
 /// time and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame
 /// check reads or writes a raw datagram.
@@ -2899,7 +2900,7 @@ fn the_cases_file_names_no_type_of_the_cache() {
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
-use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
+use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::serving::Serving;

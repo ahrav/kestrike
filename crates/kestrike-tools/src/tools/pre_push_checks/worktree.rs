@@ -67,7 +67,7 @@
 //! `.git/worktrees` directory that holds only its `locked` file; Git lists no such worktree, the removal
 //! names a tree Git does not know, and the entry stays.
 
-use std::cell::LazyCell;
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
@@ -85,6 +85,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
+use std::time::Instant;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
@@ -93,9 +94,11 @@ use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid}
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
+use super::clock::{Monotonic, took};
 use super::lock::{self, Held, Unheld};
+use super::piped::Piped;
 use super::place::{self, Place};
-use super::{Exit, NAME, fail, failed, say, shown};
+use super::{Exit, NAME, fail, failed, say, selected, shown};
 
 #[path = "comparison.rs"]
 mod comparison;
@@ -198,12 +201,11 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
-/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// failed checks' entries. A row refused before its
 /// `cargo` starts gives its command, `: ` and the refusal's reason.
 /// Each check starts in `environ` with the worktree as its working directory and
 /// its own process group. Contract and judge rows capture standard output and compare it with
-/// each selecting ref's base. Other rows use the tool's three streams and fail on nonzero exit.
+/// each selecting ref's base.
 /// For an admission with a planned base, `--base` and that commit follow its command.
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
@@ -240,9 +242,9 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
+    let cleanup = |tree: &Path, ran: Result<Ran, Ended>, end: &dyn Fn()| {
         let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
-        cleared(ran, tree, tip, say, remove, clear, end)
+        swept(ran, tree, tip, say, remove, clear, end)
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let parent = checks
@@ -547,6 +549,33 @@ pub(super) fn cleared(
     Ok(failures)
 }
 
+/// `Ran` pairs a tip's check failures with the pending end line of its last row.
+pub(super) type Ran = (Vec<String>, Option<String>);
+
+pub(super) fn swept(
+    ran: Result<Ran, Ended>,
+    tree: &Path,
+    tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
+    remove: impl FnOnce() -> (bool, Option<String>),
+    clear: impl FnOnce() -> io::Result<()>,
+    end: &dyn Fn(),
+) -> Result<Vec<String>, Exit> {
+    let (ran, last) = match ran {
+        Ok((failures, last)) => (Ok(failures), Cell::new(last)),
+        Err(ended) => (Err(ended), Cell::new(None)),
+    };
+    let written = Cell::new(Ok(()));
+    let ended = || {
+        end();
+        if let Some(line) = last.take().filter(|_| cancel::check().is_ok()) {
+            written.set(say(&line));
+        }
+    };
+    let ran = cleared(ran, tree, tip, &say, remove, clear, ended);
+    settled(ran, written.get())
+}
+
 /// A row with `tools_target` keeps its build in [`TOOLS_TARGET`] under `top`, past the worktree's
 /// removal, with Cargo's cache of rustc's answers disabled.
 fn checks_in(
@@ -556,13 +585,17 @@ fn checks_in(
     tip: &Text,
     checks: &[Check],
     mut unit: Option<&mut Unit<'_>>,
-) -> Result<Vec<String>, Ended> {
+) -> Result<Ran, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     let environ = plan.environ();
     add(environ, tree, tip)?;
     let mut failures = Vec::new();
+    let mut pending: Option<String> = None;
     for check in checks {
         cancel::check().map_err(Ended::Cancelled)?;
+        if let Some(line) = pending.take() {
+            say(&line).map_err(Ended::Stream)?;
+        }
         let row = check.row();
         let argv = row.argv;
         let based: Vec<OsString> = match plan.admission_base(tip) {
@@ -576,6 +609,7 @@ fn checks_in(
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
         said.map_err(Ended::Stream)?;
+        let clock = Monotonic(Instant::now());
         let (program, args) = if row.image {
             let tool = argv
                 .strip_prefix(&LAUNCHER[..])
@@ -590,6 +624,7 @@ fn checks_in(
             continue;
         }
         let paired = matches!(check, Check::Contract | Check::Judges);
+        let mut piped = None;
         let output = paired
             .then(|| comparison::capture(tree))
             .transpose()
@@ -660,6 +695,12 @@ fn checks_in(
                 started.env_clear();
                 crate::environ::give(&mut started, environ);
                 set(&mut started).map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
+                if !paired {
+                    let (reader, writer) = Piped::new()
+                        .map_err(|error| Ended::Fault(format!("{command}: {error}")))?;
+                    started.stdout(writer);
+                    piped = Some(RefCell::new(reader));
+                }
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -669,15 +710,30 @@ fn checks_in(
                     .spawn(started, true)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
-                if paired {
-                    tracked(&mut unit.groups, leader, locked, cancel::kept_comparison).map(Some)
-                } else {
-                    tracked(&mut unit.groups, leader, locked, cancel::kept)
-                        .map(|passed| Some(i32::from(!passed)))
+                match &piped {
+                    None => {
+                        tracked(&mut unit.groups, leader, locked, cancel::kept_comparison).map(Some)
+                    }
+                    Some(piped) => {
+                        let read = || piped.borrow_mut().pass();
+                        let done = || piped.borrow_mut().drained();
+                        let wait = |leader: &mut Child| cancel::kept(leader, read, done);
+                        let passed = tracked(&mut unit.groups, leader, locked, wait);
+                        piped.borrow_mut().close(&mut Monotonic(Instant::now()));
+                        let passed = piped.borrow().judged(passed);
+                        passed.map(|passed| Some(i32::from(!passed)))
+                    }
                 }
             }
         };
         let code = code.map_err(|unwaited| ended(program, unwaited))?;
+        let piped = piped.map(RefCell::into_inner);
+        let line = format!("pre-push: {}: {}", short(tip), took(&command, &clock));
+        if paired {
+            say(&line).map_err(Ended::Stream)?;
+        } else {
+            pending = Some(line);
+        }
         if let Some(file) = output {
             let held = failures.len();
             let read = comparison::text(file);
@@ -685,6 +741,7 @@ fn checks_in(
                 .as_ref()
                 .map_err(String::clone)
                 .and_then(|text| comparison::report(*check, text, code));
+            let listed = *check == Check::Contract && report.is_ok();
             match report {
                 Ok(report) => {
                     for pair in plan.comparisons(tip, *check) {
@@ -709,33 +766,47 @@ fn checks_in(
                             tip,
                             base,
                         };
-                        failures.extend(base_results(
-                            plan.environ(),
-                            top,
-                            &arms,
-                            *check,
-                            &report,
-                            &label,
-                        )?);
+                        let reasons =
+                            base_results(plan.environ(), top, &arms, *check, &report, &label)?;
+                        let mut by = String::new();
+                        if *check == Check::Judges && !reasons.is_empty() {
+                            by = format!("{}: ", selected::clause(plan, tip, *check, Some(base)));
+                            cancel::check().map_err(Ended::Cancelled)?;
+                        }
+                        failures.extend(
+                            reasons
+                                .into_iter()
+                                .map(|reason| format!("{label}: {by}{reason}")),
+                        );
                     }
                 }
                 Err(error) => failures.push(format!("{command}: tip {}: {error}", short(tip))),
             }
-            // When a row adds a failure and `read` succeeds, the hook replays the tip's output on
-            // standard output, where a row that inherits the stream prints it.
             if failures.len() > held
+                && !listed
                 && let Ok(text) = &read
             {
                 super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
             }
-        } else if code != Some(0) {
+            continue;
+        }
+        if let Some(piped) = &piped {
+            piped.sent().map_err(Ended::Stream)?;
+        }
+        if code != Some(0) {
+            let mut failure = command;
+            if let Some(piped) = piped {
+                let by = selected::clause(plan, tip, *check, None);
+                cancel::check().map_err(Ended::Cancelled)?;
+                failure = format!("{failure}: {by}; {}", piped.failed());
+            }
             failures.push(match advice(*check) {
-                Some(advice) => format!("{command}: {advice}"),
-                None => command,
+                Some(advice) => format!("{failure}: {advice}"),
+                None => failure,
             });
         }
     }
-    Ok(failures)
+    Ok((failures, pending))
 }
 
 /// The launcher and the base Cargo run both build in a private worktree. Only a fresh target
@@ -914,6 +985,7 @@ fn base_results(
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
+    let clock = Monotonic(Instant::now());
     let Arms {
         tip_tree,
         tip: head,
@@ -921,22 +993,18 @@ fn base_results(
     } = *arms;
     let skipped = |why: &str| -> Result<Vec<String>, Ended> {
         say(&format!("pre-push: {label}: {why}, so {}", alone(check))).map_err(Ended::Stream)?;
-        Ok(tip
-            .refusals(&comparison::Report::empty(check))
-            .into_iter()
-            .map(|reason| format!("{label}: {reason}"))
-            .collect())
+        Ok(tip.refusals(&comparison::Report::empty(check)))
     };
     match in_history(environ, base, head)? {
         Ok(true) => (),
         Ok(false) => return skipped("the tip's history ends short of this commit"),
-        Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+        Err(reason) => return Ok(vec![reason]),
     }
     let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let run = || {
         match add(environ, &tree, base) {
             Err(Ended::Git(error)) => {
-                return Ok(vec![format!("{label}: checkout failed: {error}")]);
+                return Ok(vec![format!("checkout failed: {error}")]);
             }
             added => added?,
         }
@@ -948,7 +1016,7 @@ fn base_results(
         match added {
             Ok(false) => (),
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
-            Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
+            Err(error) => return Ok(vec![format!("{marker}: {error}")]),
         }
         if check == Check::Contract {
             match older_than_validator(environ, &tree, base, marker)? {
@@ -958,11 +1026,11 @@ fn base_results(
                         "this commit's tree holds {marker} and no entry at {VALIDATOR}"
                     ));
                 }
-                Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+                Err(reason) => return Ok(vec![reason]),
             }
         }
         if let Err(reason) = private_build(top, &tree, base)? {
-            return Ok(vec![format!("{label}: {reason}")]);
+            return Ok(vec![reason]);
         }
         let file = comparison::capture(&tree)
             .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
@@ -983,6 +1051,7 @@ fn base_results(
         });
         let mut child = started.map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let code = cancel::comparison(&mut child).map_err(|why| ended(label, why))?;
+        say(&format!("pre-push: {}", took(label, &clock))).map_err(Ended::Stream)?;
         let read =
             comparison::text(file).and_then(|text| comparison::report(check, &text, Some(code)));
         let failures = match read {
@@ -998,12 +1067,13 @@ fn base_results(
                     report.count()
                 ))
                 .map_err(Ended::Stream)?;
+                for item in tip.standing(&report) {
+                    say(&format!("pre-push: {label}: on the base as well: {item}"))
+                        .map_err(Ended::Stream)?;
+                }
                 tip.refusals(&report)
-                    .into_iter()
-                    .map(|reason| format!("{label}: {reason}"))
-                    .collect()
             }
-            Err(error) => vec![format!("{label}: {error}")],
+            Err(error) => vec![error],
         };
         Ok(failures)
     };

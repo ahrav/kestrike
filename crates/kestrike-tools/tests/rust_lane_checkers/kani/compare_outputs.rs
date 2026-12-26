@@ -220,9 +220,9 @@ fn planting(lane: &Lane) {
         &cargo,
         &format!(
             "#!/usr/bin/env bash\n\
-             if [ ! -e \"$STUB_DONE\" ]; then\n  : > \"$STUB_DONE\"\n\
-             \x20 if [ -n \"${{STUB_KEPT:-}}\" ]; then\n    ln -s \"$STUB_KEPT\" \"$STUB_LINK\"\n\
-             \x20 else\n    mkfifo \"$STUB_LINK\"\n    cat \"$STUB_LINK\" > /dev/null 2>&1 &\n  fi\n\
+             if [ ! -e \"$STUB_DONE\" ]; then\n\
+             \x20 if [ -n \"${{STUB_KEPT:-}}\" ]; then\n    ln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"\n\
+             \x20 elif mkfifo \"$STUB_LINK\"; then\n    : > \"$STUB_DONE\"\n    cat \"$STUB_LINK\" > /dev/null 2>&1 &\n  fi\n\
              fi\n\
              exec {} \"$@\"\n",
             quoted(&kept)
@@ -561,7 +561,10 @@ fn the_cargo_a_comparison_starts_inherits_none_of_the_options_the_script_turns_o
     );
     assert_eq!(step.code, Some(1), "{step:?}");
     fixture.assert_judged("compared\n", "inherited options");
-    let inherited = env_dump(&dump).get("BASHOPTS").cloned().unwrap_or_default();
+    let inherited = env_dump(&dump)
+        .get("BASHOPTS")
+        .cloned()
+        .expect("the stand-in cargo inherited a BASHOPTS");
     let on: Vec<&str> = inherited
         .split(':')
         .filter(|option| OFF.contains(option))

@@ -224,7 +224,8 @@ impl Fleet<'_> {
             self.degraded.successive.interrupted = Some(tenure);
             if self.config.planted(Plant::InterruptedActivation) {
                 let host = self.topology.members[member].host;
-                self.activations.push((at, tenure, host));
+                self.activations
+                    .push((at, tenure, host, super::BringUp::Rising));
                 self.planted = true;
             }
         }
@@ -260,10 +261,12 @@ impl Fleet<'_> {
                 pair: serving.own,
             };
             table.entries.push(entry);
+            drop(table);
+            serving.detaches = false;
             self.planted = true;
         }
         if self.config.planted(Plant::StaleDeviceEffect) {
-            serving.scripts_conflict = false;
+            serving.fence(false);
             self.planted = true;
         }
         // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving: over
@@ -290,7 +293,7 @@ impl Fleet<'_> {
                     world,
                     serving,
                     invalidate,
-                    super::actors::duties,
+                    &mut super::actors::duties_alone,
                 ),
             )
         };
@@ -351,7 +354,9 @@ impl Fleet<'_> {
         let held = super::super::hold(serving, invalidate) == Ok(true);
         let world = &mut self.cells[at].world;
         let turn = super::actors::duties_between_reports;
-        let acknowledged = held && super::duties_acknowledged(world, serving, invalidate, turn);
+        let mut turn = |_: &mut super::World, serving: &mut super::Serving<'_>| turn(serving);
+        let acknowledged =
+            held && super::duties_acknowledged(world, serving, invalidate, &mut turn);
         assert_eq!(
             super::super::reports(serving),
             reports,
@@ -476,7 +481,11 @@ impl Fleet<'_> {
     /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle
     /// stays open until the host loop's horizon stops the run as stalled.
     pub(super) fn double_win_due(&self) -> bool {
-        self.successive().is_some() && self.config.planted(Plant::DoubleWinner) && !self.planted
+        let waits = self.successive() == Some(Cell::Returning)
+            && self.cells[super::hosts::TAKEN].wait_exits.is_empty();
+        self.successive().is_some()
+            && self.config.planted(Plant::DoubleWinner)
+            && (!self.planted || waits)
     }
 
     /// The `DoubleWinner` plant of a successive cell, once each round. The winning write is the first version of
@@ -500,7 +509,7 @@ impl Fleet<'_> {
         }
         let at = super::hosts::TAKEN;
         let shard = self.cells[at].placement.shard;
-        let Some(&(_, boot, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
+        let Some(&(_, boot, _, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
             return;
         };
         let key = Key::Shard(shard);
@@ -518,7 +527,7 @@ impl Fleet<'_> {
         let (before, winner) = (decoded(base), decoded(&versions[won]));
         let served = 2 * u64::from(winner.attempts);
         let activated =
-            (self.activations.iter()).any(|(of, tenure, _)| *of == at && tenure.a == served);
+            (self.activations.iter()).any(|(of, tenure, _, _)| *of == at && tenure.a == served);
         let due = self.losses.iter().any(|loss| !loss.episode.due.is_empty());
         // The script's faults have settled: the write lands after the cell's heal, so no later episode sends a GET
         // to the tenure it deposes.
@@ -599,12 +608,16 @@ pub(super) fn script(cell: Cell) -> Vec<super::faults::Episode> {
     }
 }
 
-/// s2's record names H5 owner and a third host, other than H0 and H5, standby.
+/// s2's record names H5 as owner and a third host as standby, and s2's recovery history contains an entry for H5.
 fn third_named(fleet: &Fleet<'_>) -> bool {
     let record = fleet.record_now(super::hosts::TAKEN);
     let host = |member: usize| fleet.topology.members[member].host;
     let third = record
         .standby
         .is_some_and(|standby| standby != host(0) && standby != host(super::hosts::TAKER));
-    record.owner == host(super::hosts::TAKER) && third
+    let recovered = fleet.cells[super::hosts::TAKEN]
+        .recoveries
+        .iter()
+        .any(|of| of.host == host(super::hosts::TAKER));
+    record.owner == host(super::hosts::TAKER) && third && recovered
 }

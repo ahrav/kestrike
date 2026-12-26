@@ -21,7 +21,8 @@ labels! {
     Class, pub CLASSES, [
         /// The owner's entry at the shard record's tenure reads serving and carries no refusal.
         Served,
-        /// The owner's entry reads a recovery in progress, or a serving state short of serving.
+        /// The owner's entry reads a recovery in progress, a serving state short of serving, or serving with a
+        /// refusal.
         /// `Recovering` is the fallback after the `Blocked`, `Served` and `Withdrawn` checks.
         Recovering,
         /// The owner's entry reads withdrawn or closed.
@@ -44,18 +45,18 @@ labels! {
     /// A shard's standby state in an exception row.
     Standby, pub STANDBYS, [
         /// The record names a standby whose host reads live and holds a live attach of the active volume with its
-        /// pair enrolled.
+        /// pair enrolled, and the loop does not read that standby silent.
         Named,
         /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
         /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
         /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
         /// standby and its exposure.
         Enrolling,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for at most the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is at most the zone's
+        /// standby target.
         Within,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for longer than the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is longer than the zone's
+        /// standby target.
         Past,
         /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
         /// of the active volume with its pair enrolled and its host reads unknown or in conflict, in every survey
@@ -150,11 +151,25 @@ labels! {
     StoreAlarm, pub STORE_ALARMS, [Clear, Regression, Checkpoint, Log, Namespace]
 }
 
+labels! {
+    /// A shard alarm begins when a zone loop step returns `Foreign` or `Fence`, or when the shard exceeds the unserved
+    /// bound.
+    Alarmed, pub ALARMS, [Foreign, Fence, Unserved]
+}
+
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
-/// The highest end a shard record can hold, one past the last LSN a journal can issue, the limit of the LSN budget.
+/// `LSN_END_MAX` is one past the last LSN a journal can issue.
 pub const LSN_END_MAX: u64 = crate::storage::LSN_LIMIT + 1;
+
+/// A reader accepts `NARROW_END` or `LSN_READ_LIMIT + 1` as the LSN budget limit.
+pub const LSN_END_LIMITS: [u64; 2] = [
+    crate::failover::records::NARROW_END,
+    crate::storage::LSN_READ_LIMIT + 1,
+];
+
+const _: () = assert!(LSN_END_MAX == LSN_END_LIMITS[0] || LSN_END_MAX == LSN_END_LIMITS[1]);
 
 /// The survey blockers, one count slot each.
 pub const BLOCKERS: usize = Blocker::COUNT;
@@ -280,8 +295,8 @@ pub struct Budgets {
     /// The highest next LSN, with the limit [`LSN_END_MAX`]. A shard record's next LSN is
     /// [`suffix_start`](crate::storage::checkpoint::suffix_start): the end of its last suffix, or its cut when it
     /// holds no suffix. A record that holds neither a checkpoint nor a suffix reads 0, and a chain that ends at
-    /// `LSN_LIMIT + 1` reads the limit. The shard record codec holds every recorded end and cut at or below
-    /// `LSN_LIMIT + 1` (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_END_MAX`].
+    /// `LSN_LIMIT + 1` reads the limit. A wide shard record can hold an end or a cut past `LSN_LIMIT + 1`
+    /// (BOUNDED-MANIFEST), and the builder reports the limit for it.
     pub lsn: Members,
 }
 
@@ -304,6 +319,8 @@ pub struct Events {
     pub creates: [u32; CREATES.len()],
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
+    pub alarms: [u32; ALARMS.len()],
+    pub begun: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby

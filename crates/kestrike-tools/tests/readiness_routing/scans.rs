@@ -37,6 +37,7 @@ pub(super) const STORE_ALARM: &str = "zones.store.alarm";
 pub(super) const JOURNAL_LINE: &str = "`ClientWithdrawn`";
 pub(super) const WARM_UP_FLAG: &str = "zones.flags.warm-up";
 pub(super) const SEALED_WORDS: &str = "`status.sealed`";
+pub(super) const PART_WORDS: &str = "`part.";
 const PRINTED_LABELS: &str = "zones.gate.";
 
 static NAMED_ID: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([a-z0-9][a-z0-9-]*)`"));
@@ -47,11 +48,15 @@ static DEVIATION: LazyLock<Value> = LazyLock::new(|| {
         .unwrap_or_else(|error| panic!("the cut of step G1's Deviation reads as JSON: {error}"))
 });
 
-/// `cells_of` strips `line`, trims its leading and trailing `|` characters, cuts the rest at each `|`
-/// whose byte before is no backslash and trims white space from each cell, so `\|` stays inside its
-/// cell, inside a code span too.
+/// `cells_of` preserves a `|` and its immediately preceding backslash in the same cell, even inside
+/// a code span.
 pub(super) fn cells_of(line: &str) -> Vec<String> {
-    let inner = text::strip_str(line).trim_matches('|');
+    let row = text::strip_str(line);
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let inner = match row.strip_suffix('|') {
+        Some(inner) if !inner.ends_with('\\') => inner,
+        _ => row,
+    };
     let bytes = inner.as_bytes();
     let (mut cells, mut start) = (Vec::new(), 0);
     for (at, byte) in bytes.iter().enumerate() {
@@ -119,6 +124,7 @@ fn unspanned(text: &str) -> String {
     let (mut kept, mut at) = (String::with_capacity(text.len()), 0);
     for span in readiness::spans(text) {
         kept.push_str(&text[at..span.start]);
+        kept.push(' ');
         at = span.end;
     }
     kept.push_str(&text[at..]);
@@ -220,8 +226,6 @@ pub(super) fn guides(entries: &[Value]) -> Result<Guides<'_>, String> {
     Ok(guides)
 }
 
-/// `decision_cells` strips the line, trims leading and trailing `|` characters and splits at each
-/// remaining `|`. It returns `None` unless exactly one line matches.
 pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = table_lines(text)
         .into_iter()
@@ -231,13 +235,7 @@ pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let [line] = lines[..] else {
         return None;
     };
-    Some(
-        text::strip_str(line)
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| text::strip_str(cell).to_owned())
-            .collect(),
-    )
+    Some(cells_of(line))
 }
 
 fn first_read(text: &str, alarm: &str) -> String {
@@ -397,7 +395,7 @@ pub(super) fn still_counts(
     Ok(found)
 }
 
-pub(super) fn sealed_unmarked(
+pub(super) fn part_unnamed(
     rows: &[Value],
     entries: &[Value],
     read: &Read,
@@ -409,11 +407,17 @@ pub(super) fn sealed_unmarked(
             continue;
         };
         let first = first_read(&read_or_refuse(read, path)?, word(row, "id")?);
-        let sealed = SEALED_LABEL
+        let unnamed = SEALED_LABEL
             .captures_iter(&first)
             .filter_map(|label| label.get(1))
-            .any(|label| !label.as_str().starts_with(PRINTED_LABELS));
-        if sealed && !(first.contains(SEALED_WORDS) && first.contains(TBD)) {
+            .map(|label| label.as_str())
+            .filter(|label| !label.starts_with(PRINTED_LABELS))
+            .any(|label| {
+                let path = label.strip_prefix("zones.").unwrap_or(label);
+                !first.contains(&format!("{PART_WORDS}{path}`"))
+            });
+        let blocked = first.contains(SEALED_WORDS) && first.contains(TBD);
+        if unnamed || blocked {
             found.push((word(row, "id")?.to_owned(), path.to_owned()));
         }
     }

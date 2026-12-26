@@ -2,13 +2,15 @@
 //! and reaps every child it starts while its waits succeed, whichever way
 //! the child ends.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
+use crate::bind::fixture::with_non_utf8_base;
 use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
@@ -54,14 +56,14 @@ fn a_control_child() {
             std::process::exit(4);
         }
         Ok("locks") => {
-            let dir = std::env::var(LOCKS).unwrap();
-            let lock = fs::canonicalize(format!("{dir}/0000:00:1f.0.lock")).unwrap();
+            let dir = PathBuf::from(std::env::var_os(LOCKS).unwrap());
+            let lock = fs::canonicalize(dir.join("0000:00:1f.0.lock")).unwrap();
             let held = fs::read_dir("/proc/self/fd")
                 .unwrap()
                 .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
                 .filter(|target| *target == lock)
                 .count();
-            let refused = DeviceLock::acquire(dir.as_ref(), "0000:00:1f.0")
+            let refused = DeviceLock::acquire(&dir, "0000:00:1f.0")
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
@@ -124,7 +126,7 @@ fn join(group: libc::pid_t) -> bool {
 }
 
 fn control(scenario: &str) -> ExactChild {
-    ExactChild::spawn(CONTROL, &[(SCENARIO, scenario)]).unwrap()
+    ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new(scenario))]).unwrap()
 }
 
 /// A process keeps its `/proc` entry, as a zombie, until its parent collects
@@ -412,7 +414,8 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
 }
 
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
-    let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
+    let (spawned, signals) =
+        attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
         panic!("a spawn whose creation or wait fails returns a supervisor");
     };
@@ -644,6 +647,21 @@ fn a_test_that_declares_another_id_panics_before_it_spawns() {
 }
 
 #[test]
+fn child_only_panics_in_the_test_process_and_returns_in_a_case_s_child() {
+    let id =
+        "exact_child_tests::child_only_panics_in_the_test_process_and_returns_in_a_case_s_child";
+    let refused = panic::catch_unwind(exact_child::child_only).err();
+    let message = refused.as_ref().map(|refused| panic_text(&**refused));
+    if exact_child::is_child(id) {
+        assert_eq!(message, None);
+    } else {
+        let message = message.expect("the call panics in a process with no marker");
+        assert!(message.contains("belongs in a one-case child"), "{message}");
+    }
+    exact_child::run(id, DEADLINE, || {});
+}
+
+#[test]
 fn a_child_that_exits_nonzero_or_fails_its_test_fails() {
     for (scenario, code) in [("exit", 3), ("panic", 101)] {
         let child = control(scenario);
@@ -821,24 +839,24 @@ fn released_reads_each_lookup_outcome_and_parent() {
 
 #[test]
 fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "exact-child-locks", 0o700);
-    let lock = DeviceLock::acquire(&dir, "0000:00:1f.0").unwrap();
-    let outcome = ExactChild::spawn(
-        CONTROL,
-        &[(SCENARIO, "locks"), (LOCKS, dir.to_str().unwrap())],
-    )
-    .unwrap()
-    .finish(Instant::now() + DEADLINE);
-    drop(lock);
-    fs::remove_dir_all(&dir).unwrap();
-    let Outcome::Completed { reports } = &outcome else {
-        panic!("{outcome:?}");
-    };
-    assert_eq!(
-        reports.last().map(String::as_str),
-        Some("lock descriptors 0 refused true"),
-        "the parent's lock stays held by the parent alone"
-    );
+    with_non_utf8_base(|dir| {
+        let lock = DeviceLock::acquire(dir, "0000:00:1f.0").unwrap();
+        let outcome = ExactChild::spawn(
+            CONTROL,
+            &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
+        )
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+        drop(lock);
+        let Outcome::Completed { reports } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            reports.last().map(String::as_str),
+            Some("lock descriptors 0 refused true"),
+            "the parent's lock stays held by the parent alone"
+        );
+    });
 }
 
 #[test]

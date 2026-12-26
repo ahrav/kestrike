@@ -660,7 +660,7 @@ fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 12 + OTHER_ROOT_READS;
+    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -1264,5 +1264,131 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     assert!(unrenewed, "{cut:?}");
     assert!(turns.get() < 32, "the loop ended at turn {}", turns.get());
     assert!(!sim.attached(), "the driver is stopped");
+}
+
+impl Scratch {
+    /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
+    /// the calling thread's effective user.
+    ///
+    /// # Panics
+    ///
+    /// `selected` panics with the selection's refusal: the crate's rule admits neither candidate, the rule
+    /// refuses `temp` and `home` names no absolute fallback, or the selection refuses the effective user by its
+    /// reading of the kernel's overflow user ID. It panics as `under` does where the directory cannot be made
+    /// or held under the selected base.
+    pub(super) fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
+        match crate::scratch::select(temp, home, super::super::commands_tests::euid()) {
+            Ok(base) => Self::under(&super::super::binding::scratch_base(base)),
+            Err(refusal) => panic!("{refusal}"),
+        }
+    }
+}
+
+/// The crate's rule refuses a directory of mode 0777 at its own level on every host: its group and others can
+/// write it, and it is not sticky. It refuses a private directory below a directory of that mode on the way to
+/// it. With an absolute home whose fallback the rule admits, the selection makes the fallback under it, so
+/// `selected` makes its root there for either refused directory, and so do `Scratch::new` and the simulator
+/// that `Sim::shaped` builds in a child whose temporary directory is the first of them; with no home the
+/// selection refuses, and `selected` panics with that refusal, as `Scratch::new` does, called alone and by the
+/// simulator, in a child whose home is relative. Each child's reports are compared whole, so a child that
+/// reports a root beside a refusal fails the case. Throughout, the first refused directory holds no entry and
+/// keeps its pinned modification time, which an entry made there and removed would move.
+#[test]
+fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::reach::",
+        "the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal",
+    );
+    const UNDER: &str = "root under ";
+    const REFUSED: &str = "refused ";
+    fn base_of(root: &std::path::Path) -> std::path::PathBuf {
+        std::fs::canonicalize(root.parent().unwrap()).unwrap()
+    }
+    if crate::exact_child::is_child(ID) {
+        crate::exact_child::report(&crate::exact_child::entered(ID));
+        let fixture = || base_of(Scratch::new().path());
+        let simulator = || {
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let simulated = Sim::shaped(&arena, &shape());
+            base_of(simulated.device_path.parent().unwrap())
+        };
+        let builds: [fn() -> std::path::PathBuf; 2] = [fixture, simulator];
+        for build in builds {
+            let told = match std::panic::catch_unwind(build) {
+                Ok(under) => format!("{UNDER}{under:?}"),
+                Err(refusal) => format!("{REFUSED}{:?}", refusal.downcast_ref::<String>()),
+            };
+            crate::exact_child::report(&told);
+        }
+        return;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    let home = home.expect("premise: HOME names an absolute directory");
+    let owner = super::super::commands_tests::euid();
+    let own = Scratch::new();
+    let refused = own.path().join("refused");
+    std::fs::create_dir(&refused).unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let held = std::fs::File::open(&refused).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    let open = own.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let below = open.join("private");
+    private(&below);
+    crate::scratch::select(&refused, Some(&home), owner)
+        .expect("premise: the rule admits the fallback under HOME");
+    let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
+    let refusal = crate::scratch::select(&refused, None, owner)
+        .expect_err("premise: with no home the selection refuses the directory");
+    crate::scratch::select(&below, None, owner)
+        .expect_err("premise: the selection refuses a private directory below one that others can write");
+
+    for temp in [&refused, &below] {
+        let scratch = Scratch::selected(temp, Some(&home));
+        assert_eq!(
+            base_of(scratch.path()),
+            fallback,
+            "the root's parent directory is the home fallback: {}",
+            temp.display()
+        );
+    }
+    let text = refused.as_os_str();
+    let told = |env: &[(&str, &std::ffi::OsStr)]| {
+        let told = super::super::tools_tests::told_by_a_child_this_process_reaps(ID, env);
+        let made = |line: &String| line.starts_with(UNDER) || line.starts_with(REFUSED);
+        told.into_iter().filter(made).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        told(&[("TMPDIR", text)]),
+        vec![format!("{UNDER}{fallback:?}"); 2],
+        "a child's `Scratch::new` and its simulator make their roots under the home fallback"
+    );
+    assert_eq!(
+        told(&[("TMPDIR", text), ("HOME", "relative".as_ref())]),
+        vec![format!("{REFUSED}{:?}", Some(&refusal)); 2],
+        "with no absolute home a child's `Scratch::new` panics with the selection's refusal, under its simulator too"
+    );
+    let ended = std::panic::catch_unwind(|| drop(Scratch::selected(&refused, None)));
+    let ended = ended.expect_err("with no fallback the fixture panics");
+    assert_eq!(
+        ended.downcast_ref::<String>(),
+        Some(&refusal),
+        "the panic carries the selection's refusal"
+    );
+    let entries: Vec<_> = std::fs::read_dir(&refused).unwrap().collect();
+    assert!(
+        entries.is_empty(),
+        "the refused directory holds {entries:?}"
+    );
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was made in the refused directory and removed"
+    );
 }
 }

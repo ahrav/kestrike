@@ -386,6 +386,24 @@ fn the_command_writes_json_or_reports_its_refusal() {
         string(field(object(&json::parse(&out).unwrap()), "attempt")),
         "local"
     );
+    for option in [
+        ["--archive-rows", "rows.txt"],
+        ["--archive-rows-sha256", "rows"],
+    ] {
+        let mut alone = argv.clone();
+        alone.extend(option.map(OsString::from));
+        assert_eq!(
+            captured(&alone, &top),
+            (
+                1,
+                String::new(),
+                "qualified-envelope: a run names --archive-rows and --archive-rows-sha256 \
+                 together, and this run names one\n"
+                    .to_owned()
+            ),
+            "{option:?}"
+        );
+    }
     let at = argv.iter().position(|a| a == "--build-minutes").unwrap();
     argv[at + 1] = "1".into();
     let (code, out, err) = captured(&argv, &top);

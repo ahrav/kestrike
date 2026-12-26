@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-cycles-keep-fleet-oracles-under-legal-faults-ninth",
+  "kind": "contract-change",
+  "changed": "One limit of the invariant of fleet-cycles-keep-fleet-oracles-under-legal-faults in verification/obligations.json loses a clause. Of the restart beside a store outage of its owner processes, a composed kind the draw leaves out, the limits read: and which fails no verdict on roots 1 to 1024 when added to this draw, roots 42, 389 and 816 alone ending without credit pass, unrun by the witness untouched-shard-requests on roots 42 and 816 and by the witness reservations on root 389. They now read: and which no case of this record adds to the draw. No other word of the invariant changes, and no test, control, transition or reference of the record changes with it.",
+  "property_action": {
+    "action": "none",
+    "reason": "No record, rule or model is added and no property is widened: the clause stated the result of a probe of roots 1 to 1024 that no case runs, and the record's one case runs roots 1 to 8 of a draw that leaves that kind out (cycles::Kinds::DRAWN). The new clause states what the case shows of the kind and claims less."
+  }
+}

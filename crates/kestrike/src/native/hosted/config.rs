@@ -165,6 +165,22 @@ pub struct Slot {
     pub endpoints: Vec<u32>,
 }
 
+/// The function that maps a key to a slot of a hosted client, named from a closed set. The function reads the key and the slot count alone, for get, put and invalidate alike; the declared shard numbers place no key. A service gives every client of one shard set the same member beside the same slot order and count, and nothing on the wire checks any of the three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFunction {
+    /// The cluster profiles' key number modulo the slot count, [`key_number`](driver::key_number): byte 0 of the 32-byte key less 100, wrapping within a byte, modulo the slot count. Bytes 1 through 31 are not read.
+    KeyNumber,
+}
+
+impl KeyFunction {
+    /// The function the request driver is built with for this member. The match names every member and no catch-all arm, so a later member stops the build here until it names its function.
+    pub(crate) fn function(self) -> driver::KeyFunction {
+        match self {
+            Self::KeyNumber => driver::key_number,
+        }
+    }
+}
+
 /// What one hosted client starts from.
 ///
 /// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, and for each entry the fixed bytes of its record in the table and of its waiter in the table's lock, at the sizes the build gives them. The start charges the total to its budget of `dataplane.engine_bytes` in one debit, first, ahead of the allocation and of any native step: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes. It refuses a total that cannot be formed as a configuration error that names `entries`, and one that passes the budget as a configuration error that names `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it. The budget limits what the runtime charges, not the memory of the process.
@@ -183,6 +199,8 @@ pub struct Config {
     pub clients: Vec<ClientConfig>,
     /// The slots in configuration order: the shard each declares and the endpoints that may serve it. This runtime serves one owner endpoint, so one slot that holds endpoint 0 alone. The owner at that endpoint is offered a request only while its activating READY named the declared shard.
     pub slots: Vec<Slot>,
+    /// The function that maps a key to a slot by the slot order and count, from the closed set. The request driver is built with it once, at the start's driver stage. Over this runtime's one slot every member places every key in that slot.
+    pub key_function: KeyFunction,
     /// Requests the handle holds at once: the entries of the completion table, and of the driver's.
     pub entries: u32,
     /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both. One of the two may be zero; both zero are refused, naming `body_cap`, since an entry's buffer then holds no byte.
@@ -210,6 +228,7 @@ impl std::fmt::Debug for Config {
             .field("key_epoch", &self.key_epoch)
             .field("clients", &self.clients)
             .field("slots", &self.slots)
+            .field("key_function", &self.key_function)
             .field("entries", &self.entries)
             .field("metadata_cap", &self.metadata_cap)
             .field("body_cap", &self.body_cap)
@@ -237,7 +256,7 @@ pub enum ConfigError {
     HugepageDir,
     /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero stays the burst's to refuse.
     DataplaneBatch,
-    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the file could not be read, it is no client's inventory, recording a storage controller or no network interface, it records another host's or another boot's devices, or the running host's own instance ID or boot ID cannot be read, as the text says. A directory of the path that does not stand, or that stands on no local file system type, is refused with the directories another user owns or can write, by the one sentence of that rule; and a read of the host that the rule needs and that fails, of the starting thread's user, of the mount table or of the kernel's overflow user ID, refuses the start by what could not be read.
+    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, as the text says. A directory of the path that does not stand, or that stands on no local file system type, is refused with the directories another user owns or can write, each by the sentence of the check it failed; and a read of the host that the rule needs and that fails, of the starting thread's user, of the mount table or of the kernel's overflow user ID, refuses the start by what could not be read.
     Mappings(String),
     /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,

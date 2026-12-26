@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-sends-no-detach-behind-a-hold-second",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-sends-no-detach-behind-a-hold adds to its LIMITS what the barrier-to-request window leaves: the one request that goes out behind a hold latched after the barrier's receipt write-back leaves the shard as a detach sent just ahead of the hold leaves it. The hold's own writes (the receipt held and HOLD-BARRIER's shard write-back) refuse the flip and every commit parked at an earlier shard read and each later survey waits Held, the receipt's reread ahead of a second request stops the batch, and the request is one graceful detach that writes no record and leaves the volume's bytes as they were. tla/README.md states the same under the window with the code's lines.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-sends-no-detach-behind-a-hold",
+    "reason": "The model, its cases and its pins are unchanged, and DetachUnheld claims what it claimed: the added clause states the cost of the window the record's LIMITS already name, read from the code at this change (Reconciler::latch and hold_barrier, the receipt checks of flip_to, the Held wait of ZoneLoop::replace, Reconciler::barred_stands ahead of each later request, Attacher::detach and fence_sent). loss-fence and loss-fence-turning pass with DetachUnheld among Safety's invariants, and LfNoHeldRequest reaches the window."
+  }
+}

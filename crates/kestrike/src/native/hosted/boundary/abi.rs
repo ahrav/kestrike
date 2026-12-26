@@ -13,7 +13,7 @@ use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
 pub const VERSION: u32 = 1;
-/// A call that did what it was asked.
+/// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
 pub const REFUSED: i32 = 1;
@@ -89,7 +89,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words, but for the key function, which the boundary's build fixes at the closed set's one member: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -164,7 +164,7 @@ pub struct StopReport {
     pub outcome: u8,
 }
 
-/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing.
+/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` are the request driver's counts of the gets the engine refused at admission, a get once for a cause, under `refusals_present`; an absent group's members read zero and say nothing.
 ///
 /// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
 #[repr(C)]
@@ -215,7 +215,7 @@ pub struct LoanToken {
     pub generation: u64,
 }
 
-/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so a put made at or after its deadline is refused as invalid though its stamp stands ahead of the deadline.
+/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so, while admission is open, a put made at or after its deadline is refused as invalid, also where its stamp stands ahead of the deadline. Behind a stop a put is refused as stopped, whatever its deadline. Its stamp is its lend's in either case.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmitResult {

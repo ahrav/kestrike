@@ -6,10 +6,11 @@
 //! in the install itself, which is no install record of the checkout.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::string::{String, ToString};
+use std::time::{Duration, Instant};
 use std::vec::Vec;
-use std::{fs, io};
+use std::{fs, io, thread};
 
 /// Stands in for the install's include root in a normalized target line.
 pub const INCLUDE_ROOT: &str = "-I<includedir>";
@@ -23,6 +24,15 @@ pub const INSTALLS: &str = "installs";
 
 /// The directory of generated outputs under `src/generated`.
 pub const OUTPUTS: &str = "outputs";
+
+/// The file under `src/generated` that each writer of an install record locks exclusively and
+/// the build locks shared through [`shared`].
+pub const LOCK: &str = "lock";
+
+/// The build uses a 60-second deadline when polling for the shared lock. [`shared`] reports a
+/// timeout if an attempt at or after the deadline still blocks. A writer holds the lock across
+/// its record's write, its rename and the sweep.
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 const TARGET: &str = "Target: ";
 const SANITIZER: &str = "Sanitizer: ";
@@ -52,6 +62,14 @@ const RECORD_BYTES_MAX: usize = 1 << 20;
 /// the flag has another value, opens without it.
 #[cfg(target_os = "linux")]
 const O_NONBLOCK: i32 = 0o4000;
+/// Linux's `O_NOFOLLOW`, under which an open refuses a link at the last name of its path, or
+/// under `O_PATH` gives the link itself. The two architectures the crate's install records name
+/// give it two values, and [`entry`] opens by it on a Linux host of either whose C library is
+/// not musl.
+#[cfg(all(target_os = "linux", target_arch = "aarch64", not(target_env = "musl")))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", not(target_env = "musl")))]
+const O_NOFOLLOW: i32 = 0o400_000;
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -186,6 +204,223 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
     Ok(opened.metadata()?.is_file().then_some(opened))
 }
 
+/// Creates the file at `path`, open for reading and writing, with the permission bits of `like`
+/// and the owner's read bit. The file is made exclusively, so an entry that stands at the path
+/// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file's mode at its creation
+/// is no wider than those bits, which the mask of the process may narrow, so a copy of a file
+/// that others may not read is at no moment open to them; the bits are then set whole, and its
+/// owner reads the file where `like` is read through a group alone.
+///
+/// # Errors
+///
+/// The system's error for a file that is not created or whose permissions are not set.
+pub fn created(path: &Path, like: &fs::Metadata) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let bits = like.permissions().mode() & 0o777 | 0o400;
+        options.mode(bits);
+        fs::Permissions::from_mode(bits)
+    };
+    #[cfg(not(unix))]
+    let permissions = like.permissions();
+    let file = options.open(path)?;
+    file.set_permissions(permissions).map(|()| file)
+}
+
+/// An install's prefix, resolved once and held open. [`Held::open`] resolves the prefix, each
+/// link followed, and opens the directory at the resolved path; [`Held::record`] and
+/// [`Held::archive`] resolve a file's name and open the resolved file beneath that directory,
+/// which stays the one opened whatever is renamed over its path. On a host other than Linux on
+/// AArch64 or x86-64, and on one whose C library is musl, nothing is opened beneath a
+/// directory, [`Held::open`] gives `None`, and
+/// an install gives no digest.
+pub struct Held {
+    root: PathBuf,
+    directory: fs::File,
+}
+
+/// Opens `name`, an entry of the open directory `directory` or, with none, the directory at the
+/// resolved path `name`. The entry is opened through the directory's descriptor under
+/// `/proc/self/fd` and under `O_NOFOLLOW`, so a link at that name is not followed: with `named`
+/// set under `O_PATH`, which gives a descriptor that names the entry, a link itself among them,
+/// and asks no leave to read or list it, and else for reading without a wait. A directory
+/// opened by its path is handed on only where its own name, read through its descriptor, is
+/// that path: an ancestor exchanged for a link behind the path's resolution is refused.
+///
+/// The function is built for a C library other than musl. The standard library clears the bits
+/// of the access mode from the flags it is handed, and musl's access mode holds the bit of
+/// `O_PATH`: under musl an open with `named` set is an open for reading, which waits at a FIFO
+/// that stands under the name.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(target_env = "musl")
+))]
+fn entry(directory: Option<&fs::File>, name: &Path, named: bool) -> io::Result<fs::File> {
+    use std::os::fd::AsRawFd as _;
+    const O_PATH: i32 = 0o10_000_000;
+    let through = |held: &fs::File| std::format!("/proc/self/fd/{}", held.as_raw_fd());
+    let place = directory.map_or_else(|| name.into(), |held| Path::new(&through(held)).join(name));
+    let mut options = fs::File::options();
+    options.read(true);
+    let flags = if named { O_PATH } else { O_NONBLOCK };
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags | O_NOFOLLOW);
+    let opened = options.open(place)?;
+    if directory.is_none() && fs::read_link(through(&opened))? != name {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(opened)
+}
+
+/// On every other host no entry is opened.
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(target_env = "musl")
+)))]
+fn entry(_: Option<&fs::File>, _: &Path, _: bool) -> io::Result<fs::File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+impl Held {
+    /// Resolves `prefix` and holds the directory it names, or gives `None` where either fails.
+    pub fn open(prefix: &Path) -> Option<Self> {
+        Self::at(fs::canonicalize(prefix).ok()?)
+    }
+
+    /// Holds the directory at `root`, a resolved prefix, as [`entry`] opens it: `None` where
+    /// the path leads to no directory, or to one whose own name is another.
+    pub fn at(root: PathBuf) -> Option<Self> {
+        let directory = entry(None, &root, true).ok()?;
+        let held = directory.metadata().ok()?.is_dir();
+        held.then_some(Self { root, directory })
+    }
+
+    /// The install's `lib` under the resolved prefix.
+    pub fn lib(&self) -> PathBuf {
+        self.root.join(LIB.trim_start_matches('/'))
+    }
+
+    /// Whether an entry of whatever type stands under `name`, one plain file name, in the
+    /// prefix's own `lib`, asked
+    /// beneath the held directory with no link followed, and not by the library directory's
+    /// path: `None` where that `lib` is no directory or the lookup fails other than as not
+    /// found.
+    pub fn stands(&self, name: &str) -> Option<bool> {
+        let lib = Path::new(LIB.trim_start_matches('/'));
+        let lib = entry(Some(&self.directory), lib, true).ok()?;
+        if !lib.metadata().ok()?.is_dir() {
+            return None;
+        }
+        match entry(Some(&lib), Path::new(name), true) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// The place below the resolved prefix of the install's build record, `build.txt` in
+    /// [`RECORD_DIRECTORY`], where its name resolves to a regular file under that prefix: a link
+    /// at `share`, at the record's directory or at `build.txt` is followed where it stays under
+    /// the prefix, and a record that a link leads to outside it gives `None`, as does a prefix
+    /// that resolves to a name that is no UTF-8.
+    pub fn record_below(&self) -> Option<PathBuf> {
+        let directory = std::format!("{}{RECORD_DIRECTORY}", self.root.to_str()?);
+        self.resolved(Path::new(&record_file(&directory)), &self.root)
+    }
+
+    /// The install's build record at [`Held::record_below`], opened as [`Held::beneath`] opens it.
+    pub fn record(&self) -> Option<fs::File> {
+        self.beneath(&self.record_below()?)
+    }
+
+    /// The archive at `path`, opened as [`Held::beneath`] opens it, where the path resolves to a
+    /// file under the prefix's own [`Held::lib`], and `None` for every other.
+    pub fn archive(&self, path: &Path) -> Option<fs::File> {
+        self.beneath(&self.resolved(path, &self.lib())?)
+    }
+
+    /// The place below the resolved prefix of the regular file that `path` resolves to, each
+    /// link followed, where that file stands under `within`, a directory under the prefix. The
+    /// resolved path's type is read here, so a FIFO or a device that stands there is not opened.
+    fn resolved(&self, path: &Path, within: &Path) -> Option<PathBuf> {
+        let file = fs::canonicalize(path).ok()?;
+        if !file.starts_with(within) || !fs::metadata(&file).ok()?.is_file() {
+            return None;
+        }
+        Some(file.strip_prefix(&self.root).ok()?.to_path_buf())
+    }
+
+    /// Opens for reading the regular file at `below`, a place of plain names under the held
+    /// directory, or gives `None`, as it does for a place that holds another component than a
+    /// plain name. Each name is opened in turn as an entry of the directory opened before it,
+    /// as [`entry`] opens it, and the opened entry's own type is read: the last name exchanged
+    /// for a link, a FIFO or a directory behind the resolution that gave `below` is refused, and
+    /// so is a name ahead of it exchanged for a link. A name ahead of it exchanged for another
+    /// directory is opened, as the last name exchanged for another regular file is.
+    /// `None` is also a host whose `/proc` is not mounted.
+    pub fn beneath(&self, below: &Path) -> Option<fs::File> {
+        let plain = |name: &Component| matches!(name, Component::Normal(_));
+        let mut names = below.components().peekable();
+        let mut directory = None;
+        while let Some(name) = names.next().filter(plain) {
+            let file = names.peek().is_none();
+            let held = directory.as_ref().unwrap_or(&self.directory);
+            let opened = entry(Some(held), Path::new(&name), !file).ok()?;
+            let kind = opened.metadata().ok()?;
+            match (file, kind.is_file(), kind.is_dir()) {
+                (true, true, _) => return Some(opened),
+                (false, _, true) => directory = Some(opened),
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+/// Locks [`LOCK`] of the generated tree `root` shared and returns the locked file. Dropping the
+/// file releases the lock.
+///
+/// Each output remains available for as long as a record names it, and from a reader's read of
+/// its record through that reader's last read of the output. Each writer of a record,
+/// `regenerate.sh` and `native/install.sh record`, holds [`LOCK`] exclusively across its
+/// record's write, its rename and the sweep of unnamed outputs. A reader holds it shared across
+/// its reads, so each sweep runs before the first of them or after the last.
+///
+/// The reader opens [`LOCK`] for reading alone, so a build in a read-only checkout takes the
+/// lock.
+///
+/// # Errors
+///
+/// `shared` propagates system errors from opening or locking [`LOCK`]; a tree without the file
+/// gives [`io::ErrorKind::NotFound`]. It returns [`io::ErrorKind::InvalidInput`] for a
+/// non-regular entry at [`LOCK`] and [`io::ErrorKind::TimedOut`] if a shared-lock attempt
+/// returns `WouldBlock` and the subsequent deadline check finds that `wait` has elapsed.
+pub fn shared(root: &Path, wait: Duration) -> io::Result<fs::File> {
+    let path = root.join(LOCK);
+    let file = regular(&path)?.ok_or_else(|| {
+        let reason = std::format!("{} is no regular file", path.display());
+        io::Error::new(io::ErrorKind::InvalidInput, reason)
+    })?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                let reason = std::format!("a writer holds {} after {wait:?}", path.display());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, reason));
+            }
+        }
+    }
+}
+
 /// What an install's build record states of the build that made it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Recorded {
@@ -198,22 +433,19 @@ pub struct Recorded {
     pub archives: String,
 }
 
-/// What the build record of an install states, `file`, which is `build.txt`
-/// in the install's [`record_directory`] or the file that name resolves to:
+/// What the build record of an install states, `opened`, the open file of `build.txt` in the
+/// install's [`record_directory`], as [`Held::record`] opens it:
 /// the digest of the patch set that the
 /// controlled build applied, the value of the record's one line that opens
 /// with `Patches: `, 64 lowercase
 /// hexadecimal digits, and its `Archive: ` lines. A line ends at a line feed, with a carriage return
 /// ahead of it dropped, so a carriage return elsewhere stays in its line.
-/// `None` is an install that gives no digest: one without the record, which
-/// no controlled build made, a record that is no regular file or is not
+/// `None` is a record that gives no digest: one that is not
 /// read, one of more than [`RECORD_BYTES_MAX`] bytes, one that holds no such
 /// line or several, and a line of another value. The function reads no more
-/// of a record than that bound and one byte, into one buffer of that size,
-/// from the file [`regular`] opened.
-pub fn install_patches(file: &Path) -> Option<Recorded> {
+/// of a record than that bound and one byte, into one buffer of that size.
+pub fn install_patches(opened: fs::File) -> Option<Recorded> {
     use io::Read as _;
-    let opened = regular(file).ok()??;
     // The byte above the bound tells a longer record from one of the bound's bytes.
     let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
     let mut bounded = opened.take(RECORD_BYTES_MAX as u64 + 1);
@@ -239,6 +471,43 @@ pub fn install_patches(file: &Path) -> Option<Recorded> {
     })
 }
 
+/// The digest and the file name of each row of `rows`, a record's [`Recorded::archives`]: of each
+/// line that is `Archive: `, a digest, two spaces and a name, as `native/install.sh measure`
+/// writes one for each archive of a library directory. The rows are split at line feeds alone,
+/// so a row whose name ends in a carriage return is no row of the name without it.
+fn described(rows: &str) -> impl Iterator<Item = (&str, &str)> {
+    let rows = rows.split('\n');
+    rows.filter_map(|line| line.strip_prefix(MEASUREMENT[3])?.split_once("  "))
+}
+
+/// The digests that `rows` state for the archive of the installed file name `name`, one for each
+/// row of that name.
+fn stated<'r>(rows: &'r str, name: &'r str) -> impl Iterator<Item = &'r str> {
+    described(rows).filter_map(move |(digest, file)| (file == name).then_some(digest))
+}
+
+/// Whether `rows` hold two rows of one file name, whatever digests the two state and whatever
+/// archive the name is, one that the link does not take among them: such a record gives no
+/// digest, as the reader of the receipts refuses it.
+pub fn repeats(rows: &str) -> bool {
+    let mut names = std::collections::BTreeSet::new();
+    !described(rows).all(|(_, file)| names.insert(file))
+}
+
+/// Whether `rows` state the SHA-256 `digest` for the archive of the installed file name `name`
+/// by the one line they hold of that name: a record that holds two lines of one name states no
+/// digest for it, whatever the two state.
+pub fn states(rows: &str, name: &str, digest: &str) -> bool {
+    let mut stated = stated(rows, name);
+    stated.next() == Some(digest) && stated.next().is_none()
+}
+
+/// Whether `rows` hold a line for the archive of the installed file name `name`, whatever
+/// digest it states: the record then describes an archive under that name.
+pub fn names(rows: &str, name: &str) -> bool {
+    stated(rows, name).next().is_some()
+}
+
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of
@@ -247,8 +516,10 @@ pub fn install_patches(file: &Path) -> Option<Recorded> {
 /// of the install's library directory, and `archives` the SHA-256 of the
 /// record's own [`Recorded::archives`], `None` for a record that holds no
 /// such line. The two are held to one digest wherever the variable is set.
-/// With the variable unset nothing states the linked archives, and the
-/// record is bound to them by its place under the install's prefix alone.
+/// With the variable unset the lane states nothing of the linked archives:
+/// the build holds each copy to the record's own rows where the record
+/// holds any, and a record with none is bound to the archives by its place
+/// under the install's prefix alone.
 /// The variable is read as Cargo keys a rerun on it, as text: a value that
 /// is no UTF-8 reads as unset, so one key of Cargo's gives one result.
 pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&OsStr>) -> Option<String> {
@@ -395,7 +666,12 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
     let mut recorded = Vec::new();
     for entry in fs::read_dir(root.join(INSTALLS))? {
         let record = entry?.path();
-        let text = fs::read_to_string(&record)?;
+        let mut text = String::new();
+        let mut opened = regular(&record)?.ok_or_else(|| {
+            let reason = std::format!("{} is no regular file", record.display());
+            io::Error::new(io::ErrorKind::InvalidData, reason)
+        })?;
+        io::Read::read_to_string(&mut opened, &mut text)?;
         let line = |prefix: &str| {
             text.lines()
                 .find(|line| line.starts_with(prefix))
@@ -413,10 +689,20 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
                 std::format!("{}: {reason}", record.display()),
             )
         })?;
+        let output = value(OUTPUT)?;
+        let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        if output.len() != 16 || !output.bytes().all(digit) {
+            let reason = std::format!(
+                "{} names the output `{}`, which is no 16 lowercase hexadecimal digits",
+                record.display(),
+                output.escape_default()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         recorded.push(Install {
             target: line(TARGET)?.to_string(),
             header_digest: value(HEADER_DIGEST)?,
-            output: value(OUTPUT)?,
+            output,
             record,
             lineage,
         });

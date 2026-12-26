@@ -108,6 +108,10 @@ fn each_cause_of_a_refused_reading_prints_a_label_of_the_closed_list() {
     assert_eq!(printed(COVERED), line("processes-covered"));
 }
 
+/// `HEADER` names the `kestrike-bind` help file relative to the repository
+/// root.
+const HEADER: &str = "crates/kestrike/help/kestrike-bind.md";
+
 /// The text of `path`, a file of the repository named from its root, with
 /// each run of whitespace as one space.
 fn words(path: &str) -> String {
@@ -147,7 +151,7 @@ fn the_bind_runbook_routes_each_label_of_a_refused_reading_as_the_tool_prints_it
 /// no refusal of a reading in its Debug form.
 #[test]
 fn the_tool_s_header_names_each_label_of_a_refused_reading_once() {
-    let header = words("crates/kestrike/src/bin/kestrike-bind.rs");
+    let header = words(HEADER);
     for label in CLOSED {
         let named = format!("`{label}`");
         assert_eq!(header.matches(&named).count(), 1, "{named}");
@@ -174,7 +178,7 @@ fn the_tool_s_header_names_each_label_of_a_refused_reading_once() {
 /// once, so a constant that moves without the header fails here.
 #[test]
 fn the_tool_s_header_states_the_closing_windows_and_their_waits_as_the_walk_holds_them() {
-    let header = words("crates/kestrike/src/bin/kestrike-bind.rs").replace(" //! ", " ");
+    let header = words(HEADER);
     let window = ENTRY.as_millis();
     let reading = (ENTRY * u32::try_from(CLOSINGS).unwrap()).as_secs();
     let check = 3 * reading;

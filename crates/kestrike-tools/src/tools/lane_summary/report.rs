@@ -7,9 +7,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -22,7 +21,7 @@ use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{Stop, get, members, printing, utf8};
-use crate::verify_receipts::bounded_read;
+use crate::verify_receipts::{Link, READ_LIMIT, Unread, bounded_read, open_nowait};
 
 /// How a command the summary started ended.
 pub struct Ran {
@@ -146,45 +145,34 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 }
 
 impl Summary<'_> {
-    /// Whether an entry stands at `name` in the evidence directory, links followed.
-    ///
-    /// # Errors
-    ///
-    /// `exists` refuses a status the system denies for another reason than an absent entry.
-    pub(super) fn exists(&self, name: &str) -> Result<bool, Stop> {
+    /// `record` returns the bytes of the evidence file `name`, or `None` when [`recorded`]
+    /// classifies the name as vacant.
+    pub(super) fn record(&self, name: &str) -> Result<Option<Vec<u8>>, Stop> {
+        recorded(&self.evidence, name, READ_LIMIT)
+    }
+
+    pub(super) fn read(&self, name: &str) -> Result<Option<String>, Stop> {
+        let Some(bytes) = self.record(name)? else {
+            return Ok(None);
+        };
         let path = self.evidence.join(name);
-        match fs::metadata(&path) {
-            Ok(_) => Ok(true),
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(refused(&path, &error)),
-        }
+        String::from_utf8(bytes)
+            .map(|text| Some(newlines(text)))
+            .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))
     }
 
-    /// The text of the evidence file `name` as UTF-8, with `\r\n` and a lone `\r` read as `\n`.
-    ///
-    /// # Errors
-    ///
-    /// `read` refuses a file that cannot be read or is no UTF-8.
-    pub(super) fn read(&self, name: &str) -> Result<String, Stop> {
-        read_text(&self.evidence.join(name))
-    }
-
-    /// `load` returns `Ok(Some(value))` for the evidence file `name` when parsing yields a
-    /// non-null JSON value. Read errors, invalid UTF-8, malformed JSON, and top-level `null`
-    /// yield `Ok(None)`.
-    ///
-    /// # Errors
-    ///
-    /// `load` refuses a document nested past the reader's depth.
     pub(super) fn load(&self, name: &str) -> Result<Option<Value>, Stop> {
-        let Ok(text) = self.read(name) else {
+        let path = self.evidence.join(name);
+        let text = match opened(&path, Link::Refused, READ_LIMIT) {
+            Ok(bytes) => String::from_utf8(bytes).map(newlines).ok(),
+            Err(unopened) if unopened.withheld() => return Err(unopened.stop(&path)),
+            Err(Unopened::Open(_)) if special(&path) => {
+                let path = path.display();
+                return Err(Stop::refused(format!("{path}: it is no regular file")));
+            }
+            Err(_) => None,
+        };
+        let Some(text) = text else {
             return Ok(None);
         };
         match json::parse(&text) {
@@ -221,14 +209,9 @@ impl Summary<'_> {
 
     /// The lines of the evidence's `pins.txt` without the white space behind them, where the
     /// file stands.
-    ///
-    /// # Errors
-    ///
-    /// `pins` refuses what [`Summary::exists`] and [`Summary::read`] refuse.
     pub(super) fn pins(&self, out: &mut String) -> Result<(), Stop> {
-        if self.exists("pins.txt")? {
-            let pins = Text::from(self.read("pins.txt")?.as_str());
-            line(out, &rstrip(&pins))?;
+        if let Some(pins) = self.read("pins.txt")? {
+            line(out, &rstrip(&Text::from(pins.as_str())))?;
         }
         Ok(())
     }
@@ -267,29 +250,50 @@ pub(super) fn vacant(evidence: &Path, path: &Path, error: &io::Error) -> bool {
         && fs::metadata(directory).is_ok_and(|status| status.is_dir())
 }
 
-/// `failure` returns the trimmed text of `evidence/failure.txt`. It returns `None` when the open
-/// fails and [`vacant`] returns true for the open's error. The open fails on a symbolic link at
-/// the name, returns at once for a FIFO and keeps a terminal from becoming the process's
-/// controlling terminal. [`bounded_read`] verifies that the opened file is regular before
-/// reading any bytes.
-///
-/// # Errors
-///
-/// `failure` reports with the path every other open error, an opened file that fails the
-/// regular-file check, a file larger than [`FAILURE_LIMIT`] bytes, and invalid UTF-8.
+enum Unopened {
+    Open(io::Error),
+    Read(Unread),
+}
+
+impl Unopened {
+    fn withheld(&self) -> bool {
+        match self {
+            Self::Open(error) => error.raw_os_error() == Some(libc::ELOOP),
+            Self::Read(unread) => matches!(unread, Unread::Refused(_) | Unread::NoRoom(_)),
+        }
+    }
+
+    fn stop(&self, path: &Path) -> Stop {
+        match self {
+            Self::Open(error) => refused(path, error),
+            Self::Read(unread) => Stop::refused(format!("{}: {unread}", path.display())),
+        }
+    }
+}
+
+fn opened(path: &Path, link: Link, limit: u64) -> Result<Vec<u8>, Unopened> {
+    let file = open_nowait(path, link).map_err(Unopened::Open)?;
+    bounded_read(file, limit).map_err(Unopened::Read)
+}
+
+fn special(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|status| !status.is_file() && !status.is_dir())
+}
+
+fn recorded(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Stop> {
+    let path = evidence.join(name);
+    match opened(&path, Link::Refused, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Unopened::Open(error)) if vacant(evidence, &path, &error) => Ok(None),
+        Err(unopened) => Err(unopened.stop(&path)),
+    }
+}
+
 fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
     let path = evidence.join("failure.txt");
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if vacant(evidence, &path, &error) => return Ok(None),
-        Err(error) => return Err(refused(&path, &error)),
+    let Some(bytes) = recorded(evidence, "failure.txt", FAILURE_LIMIT)? else {
+        return Ok(None);
     };
-    let bytes = bounded_read(file, FAILURE_LIMIT)
-        .map_err(|unread| Stop::refused(format!("{}: {unread}", path.display())))?;
     let text = String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))?;
@@ -302,20 +306,10 @@ fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
 ///
 /// `read_text` refuses a file that cannot be read or is no UTF-8.
 pub(super) fn read_text(path: &Path) -> Result<String, Stop> {
-    let bytes = fs::read(path).map_err(|error| refused(path, &error))?;
+    let bytes = opened(path, Link::Followed, READ_LIMIT).map_err(|unopened| unopened.stop(path))?;
     String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))
-}
-
-/// The text of the file at `path` as UTF-8 with each ill-formed sequence replaced, and with
-/// `\r\n` and a lone `\r` read as `\n`.
-///
-/// # Errors
-///
-/// `read_replaced` refuses a file that cannot be read.
-pub(super) fn read_replaced(path: &Path) -> Result<String, Stop> {
-    crate::genmc::input::read_replaced(path).map_err(|error| refused(path, &error))
 }
 
 /// `text` without the white space at its end, as Python's `str.rstrip()` leaves it.

@@ -374,6 +374,13 @@ fn stated(cell: &[u8]) -> Option<Value> {
     serde_json::from_str(result).ok()
 }
 
+pub(crate) fn failed_as(result: &mut Value, rule: &str) {
+    (result["ok"], result["reason_code"]) = (false.into(), rule.into());
+    if let Some(members) = result.as_object_mut() {
+        members.remove("order");
+    }
+}
+
 /// `resulted` is the gated result for the cell's result object `cell`: the same members, with `format_version`
 /// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false and
 /// `reason_code` is that fact. `None` for an object whose `format_version` is no whole number or whose `ok` is
@@ -382,8 +389,7 @@ pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     let mut result = cell.clone();
     result["format_version"] = json!(cell["format_version"].as_u64()?.to_string());
     if let (true, Some(fact)) = (cell["ok"].as_bool()?, fact) {
-        result["ok"] = json!(false);
-        result["reason_code"] = json!(fact);
+        failed_as(&mut result, fact);
     }
     Some(result)
 }

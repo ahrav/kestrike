@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "The invariant and one control of planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm. The outgoing owner's host took the shard over behind its agent's nomination; it now takes it over at the fence's mark of the ended target. Under the production grace the run settles through the same takeover, so the control plants the takeover at the mark out as well, and it carries the name of that plant.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-to-an-ended-target-parks-it-and-the-outgoing-owner-takes-the-shard-over-warm",
+    "reason": "The invariant states the change in the clauses that begin \"the loop marks H5's ended attach\" and \"under Plant::UnscaledGrace\". net::takeover_history_tests::fleet::planned_handoff_tests::control_a_planned_handoff_to_an_ended_target_with_no_takeover_at_the_mark_leaves_its_shard_unsettled runs the production grace twice, settled with the takeover at the mark and unsettled without it."
+  }
+}

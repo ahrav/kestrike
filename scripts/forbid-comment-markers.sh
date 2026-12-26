@@ -4,7 +4,9 @@
 #   forbid-comment-markers.sh --staged   scan lines added by the staged diff
 #
 # Exit 1 on a match, 2 on a tool failure. The bracketed character keeps the
-# pattern from matching its own spelling in this file.
+# pattern from matching its own spelling in this file. Both scans compare
+# under `LC_ALL=C`, so the marker's ASCII letters match in either case in
+# every locale of the caller.
 set -euo pipefail
 
 PATTERN='commentlin[t]'
@@ -23,7 +25,7 @@ if [ "${1:-}" = "--staged" ]; then
   if [ "$status" -ne 0 ]; then
     report_tool_failure "git diff" "$status"
   fi
-  matches=$(printf '%s\n' "$diff" | awk -v pattern="$PATTERN" '
+  matches=$(printf '%s\n' "$diff" | LC_ALL=C awk -v pattern="$PATTERN" '
     /^\+\+\+ / { file = substr($0, 5); sub(/\t$/, "", file) }
     /^@@ / { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0 }
     /^>/ { if (tolower($0) ~ pattern) print file ":" line ": " substr($0, 2); line++ }
@@ -41,7 +43,7 @@ if [ "${1:-}" = "--staged" ]; then
 fi
 
 status=0
-git grep -n -a -i -E -e "$PATTERN" -- ':/' || status=$?
+LC_ALL=C git grep -n -a -i -E -e "$PATTERN" -- ':/' || status=$?
 if [ "$status" -eq 0 ]; then
   echo "forbidden comment marker found in tracked files" >&2
   exit 1

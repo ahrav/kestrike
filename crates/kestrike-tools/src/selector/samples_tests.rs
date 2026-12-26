@@ -33,7 +33,7 @@ fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
     let Some(Value::Object(stored_rows)) = super::at(&SAMPLES, &["rows"]) else {
         panic!("the sample file holds its rows");
     };
-    assert_eq!(stored_rows.len(), 45);
+    assert_eq!(stored_rows.len(), 49);
     for id in DERIVED {
         assert!(stored(id).is_none(), "{id}");
     }
@@ -77,9 +77,12 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         .find(|row| super::row_id(row) == "fleet-scenarios")
         .expect("the fleet-scenarios row");
     let lines = scenario_lines(row).expect("the lines build");
-    let tail: Vec<String> = lines[lines.len() - 3..]
+    // The digest rows of 125 scenarios from the lane's process and from each fresh process stand
+    // between the situations line and the digests line.
+    let (closing, rows) = (lines.len() - 1, 3 * 125);
+    let tail: Vec<String> = [closing - rows - 2, closing - rows - 1, closing]
         .iter()
-        .map(ToString::to_string)
+        .map(|at| lines[*at].to_string())
         .collect();
     assert!(tail[0].starts_with("fleet: scenarios: "), "{tail:?}");
     assert!(tail[0].ends_with(" hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report"));
@@ -94,6 +97,543 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     let judged =
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
     assert_eq!(judged, Vec::<Text>::new());
+}
+
+const SITUATIONS: &str = "fleet: situations reached: ";
+
+/// The `fleet-scenarios` row of the checkout's inventory with the lines of its sample run.
+fn fleet_sample() -> (Value, Vec<Text>) {
+    let inventory = declared();
+    let (_, lane) = test_lanes(&inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .expect("the long-run lane");
+    let row = super::lane_rows(lane)
+        .iter()
+        .find(|row| super::row_id(row) == "fleet-scenarios")
+        .expect("the fleet-scenarios row")
+        .clone();
+    let lines = scenario_lines(&row).expect("the lines build");
+    (row, lines)
+}
+
+fn reasons(row: &Value, lines: &[Text]) -> Vec<String> {
+    crate::selector::judge_fleet_scenarios(row, lines)
+        .expect("the judge reads the row")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_count_moved_between_two_names_at_an_unchanged_sum_is_refused_by_both_names() {
+    let (row, mut lines) = fleet_sample();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&Text::from(SITUATIONS)))
+        .expect("the situations line");
+    let line = lines[at].to_string();
+    let mut items: Vec<(&str, u32)> = line[SITUATIONS.len()..]
+        .split(", ")
+        .map(|item| {
+            let (name, count) = item.rsplit_once(' ').expect("a name and a count");
+            (name, count.parse().expect("a count"))
+        })
+        .collect();
+    let last = items.len() - 1;
+    let (lowered, raised) = (items[last - 1], items[last]);
+    items[last - 1].1 -= 1;
+    items[last].1 += 1;
+    let moved: Vec<String> = items
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    lines[at] = Text::from(format!("{SITUATIONS}{}", moved.join(", ")));
+    assert_eq!(
+        reasons(&row, &lines),
+        [
+            format!(
+                "the situations line counts {} of {}, {} runs require it",
+                lowered.1 - 1,
+                lowered.0,
+                lowered.1
+            ),
+            format!(
+                "the situations line counts {} of {}, {} runs require it",
+                raised.1 + 1,
+                raised.0,
+                raised.1
+            ),
+        ]
+    );
+}
+
+/// `recounted` is `lines` with the items of its situations line as `change` leaves them.
+fn recounted(lines: &[Text], change: impl FnOnce(&mut Vec<(String, u32)>)) -> Vec<Text> {
+    let mut lines = lines.to_vec();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&Text::from(SITUATIONS)))
+        .expect("the situations line");
+    let line = lines[at].to_string();
+    let mut items: Vec<(String, u32)> = line[SITUATIONS.len()..]
+        .split(", ")
+        .map(|item| {
+            let (name, count) = item.rsplit_once(' ').expect("a name and a count");
+            (name.to_owned(), count.parse().expect("a count"))
+        })
+        .collect();
+    change(&mut items);
+    let written: Vec<String> = items
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    lines[at] = Text::from(format!("{SITUATIONS}{}", written.join(", ")));
+    lines
+}
+
+/// `veto` is the one situation of `false-suspicion`, which runs on 16 roots, and of no other scenario.
+#[test]
+fn a_name_the_row_declares_for_no_scenario_is_refused_on_the_situations_line() {
+    let (row, lines) = fleet_sample();
+    let undeclared = recounted(&lines, |items| {
+        items.push(("zone-unheard-of".to_owned(), 16))
+    });
+    assert_eq!(
+        reasons(&row, &undeclared),
+        ["the situations line counts 16 of zone-unheard-of, 0 runs require it"]
+    );
+    let twice = recounted(&lines, |items| items.push(("veto".to_owned(), 16)));
+    assert_eq!(
+        reasons(&row, &twice),
+        ["the situations line names veto 2 times"]
+    );
+    let unreached = recounted(&lines, |items| {
+        items.push(("zone-unheard-of".to_owned(), 0))
+    });
+    assert_eq!(
+        reasons(&row, &unreached),
+        ["the situations line counts 0 of zone-unheard-of, 0 runs require it"]
+    );
+}
+
+#[test]
+fn a_declared_name_that_the_situations_line_lacks_or_counts_at_zero_is_refused() {
+    let (row, lines) = fleet_sample();
+    let lacking = recounted(&lines, |items| items.retain(|(name, _)| name != "veto"));
+    assert_eq!(
+        reasons(&row, &lacking),
+        ["the situations line lacks veto, 16 runs require it"]
+    );
+    let unreached = recounted(&lines, |items| {
+        let veto = items.iter_mut().find(|(name, _)| name == "veto");
+        veto.expect("the line names veto").1 = 0;
+    });
+    assert_eq!(
+        reasons(&row, &unreached),
+        ["the situations line counts 0 of veto, 16 runs require it"]
+    );
+}
+
+/// The sample counts a run once for a name, as a run reaches it, so a name that a scenario's list
+/// holds twice leaves the lane's sample run uncredited: the judge requires the name once for each
+/// place. `foreign` and `standby-across-flip` name `retirement-requested`, each on 16 roots.
+#[test]
+fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
+    let (mut row, _) = fleet_sample();
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    let Some(Value::Object(hostile)) = object.get_mut("hostile") else {
+        panic!("the hostile table");
+    };
+    let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+        panic!("the foreign entry");
+    };
+    let twice = ["retirement-requested"; 2].map(|name| Value::String(Text::from(name)));
+    foreign.insert("situations", Value::Array(twice.to_vec()));
+    let lines = scenario_lines(&row).expect("the lines build");
+    assert_eq!(
+        reasons(&row, &lines),
+        ["the situations line counts 32 of retirement-requested, 48 runs require it"]
+    );
+}
+
+/// The digest row of `name` on root 1 under `label` in `credit`: `process 1 ` and `process 2 ` name the
+/// two fresh processes, and the empty label gives the row of the lane's own process.
+fn credited_row(label: &str, name: &str, credit: &str) -> Text {
+    Text::from(format!(
+        "fleet: {label}scenario-digest {name} root 1: {credit}; digest {}",
+        "5a".repeat(32)
+    ))
+}
+
+/// [`credited_row`] of a scenario that requires `pass`.
+fn digest_row(label: &str, name: &str) -> Text {
+    credited_row(label, name, "pass")
+}
+
+#[test]
+fn a_process_s_dropped_digest_row_of_impaired_reread_is_refused_under_an_unchanged_closing_line() {
+    let (row, sample) = fleet_sample();
+    let digest = |line: &Text| {
+        let line = line.to_string();
+        line.starts_with("fleet: process ") || line.starts_with("fleet: scenario-digest ")
+    };
+    let mut lines: Vec<Text> = sample.into_iter().filter(|line| !digest(line)).collect();
+    let closing = " scenario digests of root 1 reported alike by two fresh processes";
+    let closes = |lines: &[Text]| {
+        let ends = |line: &&Text| line.to_string().ends_with(closing);
+        lines.iter().filter(ends).count()
+    };
+    assert_eq!(closes(&lines), 1);
+    let mut names: Vec<String> = Vec::new();
+    for member in super::text_list(super::at(&row, &["members"])) {
+        let name = super::scenario_name(&member).to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.push("cycles".to_owned());
+    // Each row holds the credit its scenario requires: its hostile entry's, and `pass` without one.
+    let credit = |name: &str| match super::at(&row, &["hostile", name, "credit"]) {
+        Some(Value::String(credit)) => credit.to_string(),
+        _ => "pass".to_owned(),
+    };
+    for label in ["", "process 1 ", "process 2 "] {
+        lines.extend(
+            names
+                .iter()
+                .map(|name| credited_row(label, name, &credit(name))),
+        );
+    }
+    assert_eq!(reasons(&row, &lines), Vec::<String>::new());
+    let dropped = digest_row("process 2 ", "impaired-reread");
+    lines.retain(|line| *line != dropped);
+    assert_eq!(closes(&lines), 1);
+    assert_eq!(
+        reasons(&row, &lines),
+        ["process 2 reports no digest row of impaired-reread root 1"]
+    );
+}
+
+/// `sampled` is the sample run of the checkout's row with `change` made to its lines.
+fn sampled(change: impl FnOnce(&mut Vec<Text>)) -> Vec<String> {
+    let (row, mut lines) = fleet_sample();
+    change(&mut lines);
+    reasons(&row, &lines)
+}
+
+/// `fault` is the sentence of the fault the judge returns for the sample run's lines against the
+/// checkout's row as `change` leaves it.
+fn fault(change: impl FnOnce(&mut crate::json::Object)) -> String {
+    let (mut row, lines) = fleet_sample();
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    change(object);
+    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+        Err(crate::selector::Error::Fault(sentence)) => sentence.to_string(),
+        other => panic!("a fault, not {other:?}"),
+    }
+}
+
+#[test]
+fn members_and_situations_the_judge_cannot_read_are_faults_that_name_them() {
+    let number = || Value::Integer(crate::json::Integer::from(7u64));
+    let member = Value::String(Text::from("restarts-six root 1"));
+    let without_members = fault(|row| {
+        let mut kept = crate::json::Object::new();
+        for (key, value) in row.iter().filter(|(key, _)| *key != "members") {
+            kept.insert(key.clone(), value.clone());
+        }
+        *row = kept;
+    });
+    assert_eq!(
+        without_members,
+        "the judge cannot read `members` of the row: it is absent"
+    );
+    assert_eq!(
+        fault(|row| row.insert("members", number())),
+        "the judge cannot read the row's `members`: it is of type int"
+    );
+    assert_eq!(
+        fault(|row| row.insert("members", Value::Array(vec![member, number()]))),
+        "the judge cannot read a member of the row: it is of type int"
+    );
+    let named = |names: Vec<Value>| Value::Array(names);
+    let entry = fault(|row| {
+        let Some(Value::Object(hostile)) = row.get_mut("hostile") else {
+            panic!("the hostile table");
+        };
+        let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+            panic!("the foreign entry");
+        };
+        foreign.insert("situations", named(vec![number()]));
+    });
+    assert_eq!(
+        entry,
+        "the judge cannot read a situation name of the hostile entry foreign: it is of type int"
+    );
+    let group = fault(|row| {
+        let Some(Value::Array(judged)) = row.get_mut("judged") else {
+            panic!("the judged table");
+        };
+        let Value::Object(first) = &mut judged[0] else {
+            panic!("a group");
+        };
+        let veto = Value::String(Text::from("veto"));
+        first.insert("situations", named(vec![veto, number()]));
+    });
+    assert_eq!(
+        group,
+        "the judge cannot read a situation name of a group of `judged`: it is of type int"
+    );
+}
+
+#[test]
+fn the_sample_run_holds_each_process_s_digest_rows_and_the_digests_line_credits_nothing_alone() {
+    assert_eq!(sampled(|_| ()), Vec::<String>::new());
+    let row = |line: &Text| line.to_string().contains("scenario-digest ");
+    let found = sampled(|lines| lines.retain(|line| !row(line)));
+    assert_eq!(found.len(), 3 * 125, "{found:?}");
+    assert_eq!(
+        found[0],
+        "the lane's process reports no digest row of restarts-six root 1"
+    );
+    assert_eq!(
+        found[3 * 125 - 1],
+        "process 2 reports no digest row of cycles root 1"
+    );
+    let closes = |line: &Text| line.to_string().contains(" scenario digests of root 1 ");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| !row(line) && !closes(line))),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_changed_value_a_missing_cycles_row_and_a_third_label_are_each_refused() {
+    let value = format!("pass; digest {}", "5a".repeat(32));
+    let changed = format!("pass; digest {}", "5b".repeat(32));
+    let stall = digest_row("process 1 ", "stall");
+    let found = sampled(|lines| {
+        let at = lines.iter().position(|line| *line == stall);
+        let at = at.expect("the row of stall under process 1");
+        lines[at] = lines[at].replace(&Text::from("5a"), &Text::from("5b"));
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "process 1 reports {changed} for stall root 1, the lane's process {value}"
+        )]
+    );
+    let racing = digest_row("process 2 ", "racing");
+    let found = sampled(|lines| {
+        let at = lines.iter().position(|line| *line == racing);
+        let at = at.expect("the row of racing under process 2");
+        lines[at] = lines[at].replace(&Text::from("5a"), &Text::from("5b"));
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "process 2 reports {changed} for racing root 1, the lane's process {value}"
+        )]
+    );
+    let cycles = digest_row("process 2 ", "cycles");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| *line != cycles)),
+        ["process 2 reports no digest row of cycles root 1"]
+    );
+    let third = digest_row("process 3 ", "impaired-reread");
+    assert_eq!(
+        sampled(|lines| lines.push(third)),
+        ["process 3 reports 1 digest rows, where the lane starts processes 1 and 2"]
+    );
+    let own = digest_row("", "stall");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| *line != own)),
+        ["the lane's process reports no digest row of stall root 1"]
+    );
+    assert_eq!(
+        sampled(|lines| lines.push(digest_row("process 2 ", "stall"))),
+        ["process 2 reports 2 digest rows of stall root 1"]
+    );
+}
+
+#[test]
+fn a_digest_row_outside_the_membership_or_the_form_and_a_miscounting_digests_line_are_refused() {
+    let unnamed = Text::from(format!(
+        "fleet: process 1 scenario-digest zone-unheard-of root 1: pass; digest {}",
+        "5a".repeat(32)
+    ));
+    assert_eq!(
+        sampled(|lines| lines.push(unnamed)),
+        ["process 1 reports 1 digest rows outside the row's scenarios on root 1"]
+    );
+    let second = Text::from(format!(
+        "fleet: scenario-digest stall root 2: pass; digest {}",
+        "5a".repeat(32)
+    ));
+    assert_eq!(
+        sampled(|lines| lines.push(second)),
+        ["the lane's process reports 1 digest rows outside the row's scenarios on root 1"]
+    );
+    let cut = Text::from("fleet: process 2 scenario-digest stall root 1: ");
+    assert_eq!(
+        sampled(|lines| lines.push(cut)),
+        ["1 digest rows are outside the row's form"]
+    );
+    let closing = Text::from(" scenario digests of root 1 reported alike by two fresh processes");
+    let recount = |count: &str| {
+        let counted = Text::from(format!("fleet: {count}{closing}"));
+        sampled(|lines| {
+            let at = lines.iter().position(|line| line.ends_with(&closing));
+            lines[at.expect("the digests line")] = counted;
+        })
+    };
+    assert_eq!(
+        recount("124"),
+        [
+            "the digests line counts 124 scenario digests, the row's members name 125 with the drawn cycles"
+        ]
+    );
+    let twice = Text::from(format!("fleet: 125{closing}"));
+    assert_eq!(
+        sampled(|lines| lines.push(twice)),
+        ["2 lines close the scenario digests"]
+    );
+}
+
+/// `valued` is the sample run with the value of the three digest rows of `name`, the lane's own and
+/// those of both fresh processes, replaced by `value`. It replaces the values and adds no row, so the
+/// names, the digests line and its count stand as the sample has them.
+fn valued(name: &str, value: &str) -> Vec<String> {
+    sampled(|lines| {
+        for label in ["", "process 1 ", "process 2 "] {
+            let start = format!("fleet: {label}scenario-digest {name} root 1: ");
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with(&Text::from(start.as_str())));
+            lines[at.expect("the row of the scenario")] = Text::from(format!("{start}{value}"));
+        }
+    })
+}
+
+#[test]
+fn three_equal_values_of_one_scenario_that_hold_no_digest_are_rows_outside_the_form() {
+    // The worker writes a digest row's value as its run's credit word, `; digest ` and the 64
+    // lower-case hexadecimal digits of the report's hash (`digest_line` of the fleet's catalog), and
+    // the credit word is one of four (`Verdict::word`): `pass`, `FAIL [rule] at place`,
+    // `inconclusive [why]` and `unrun [why]`. `stall` is a legal scenario, whose rows require `pass`.
+    let hash = "5a".repeat(32);
+    let outside = [
+        "pass".to_owned(),
+        hash.clone(),
+        format!("digest {hash}"),
+        format!("pass; digest {}", &hash[1..]),
+        format!("pass; digest {hash}5"),
+        format!("pass; digest {}", hash.to_uppercase()),
+        format!("pass; digest {hash} "),
+        format!("passed; digest {hash}"),
+        format!("pass; unrun [why]; digest {hash}"),
+        format!("FAIL [rule]; digest {hash}"),
+        format!("unrun why; digest {hash}"),
+    ];
+    for value in outside {
+        assert_eq!(
+            valued("stall", &value),
+            [
+                "3 digest rows are outside the row's form",
+                "the lane's process reports no digest row of stall root 1",
+                "process 1 reports no digest row of stall root 1",
+                "process 2 reports no digest row of stall root 1",
+            ],
+            "{value}"
+        );
+    }
+    let written = format!("pass; digest {}", "0f".repeat(32));
+    assert_eq!(valued("stall", &written), Vec::<String>::new());
+}
+
+/// A judge that compares the three values of a scenario with one another and not their credit with
+/// the one the scenario requires credits three equal rows that report a failed or an incomplete run.
+/// Each value here stands inside the row's form and is written alike into the lane's own row and into
+/// both fresh processes' rows. `stall` is a legal scenario; `foreign` holds an entry of the row's
+/// `hostile` table, whose `credit` is the failure below; `cycles` names the drawn cycles, which have
+/// no run line.
+#[test]
+fn three_equal_rows_of_a_scenario_are_credited_in_the_credit_it_requires_and_in_no_other() {
+    let hash = "0f".repeat(32);
+    let flip = "FAIL [a recovery requested a flip with no volume lost] at 1 requests";
+    for (name, credit) in [("stall", "pass"), ("foreign", flip), ("cycles", "pass")] {
+        assert_eq!(
+            valued(name, &format!("{credit}; digest {hash}")),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+    let refused = [
+        (
+            "stall",
+            "FAIL [a rule that failed] at 1 requests",
+            "the lane's process reports credit FAIL [a rule that failed] at 1 requests for stall root 1, the row requires pass",
+        ),
+        (
+            "stall",
+            "inconclusive [a reason]",
+            "the lane's process reports credit inconclusive [a reason] for stall root 1, the row requires pass",
+        ),
+        (
+            "stall",
+            "unrun [a hostile profile earns no credit]",
+            "the lane's process reports credit unrun [a hostile profile earns no credit] for stall root 1, the row requires pass",
+        ),
+        (
+            "foreign",
+            "pass",
+            "the lane's process reports credit pass for foreign root 1, the row requires FAIL [a recovery requested a flip with no volume lost] at 1 requests",
+        ),
+        (
+            "foreign",
+            "FAIL [a recovery requested a flip with no volume lost] at 2 requests",
+            "the lane's process reports credit FAIL [a recovery requested a flip with no volume lost] at 2 requests for foreign root 1, the row requires FAIL [a recovery requested a flip with no volume lost] at 1 requests",
+        ),
+        (
+            "cycles",
+            "unrun [a hostile profile earns no credit]",
+            "the lane's process reports credit unrun [a hostile profile earns no credit] for cycles root 1, the row requires pass",
+        ),
+    ];
+    for (name, credit, reason) in refused {
+        assert_eq!(
+            valued(name, &format!("{credit}; digest {hash}")),
+            [reason],
+            "{name} in {credit}"
+        );
+    }
+    // The digest row of `foreign` reads the entry where no run line of `foreign` did, and an entry
+    // without `credit` is the fault it is for a run line.
+    let (mut row, mut lines) = fleet_sample();
+    let run = Text::from("fleet: scenario foreign root ");
+    lines.retain(|line| !line.starts_with(&run));
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    let Some(Value::Object(hostile)) = object.get_mut("hostile") else {
+        panic!("the hostile table");
+    };
+    let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+        panic!("the foreign entry");
+    };
+    foreign.remove("credit");
+    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+        Err(crate::selector::Error::Fault(sentence)) => assert_eq!(
+            sentence.to_string(),
+            "the judge cannot read `credit` of the hostile entry foreign: it is absent"
+        ),
+        other => panic!("a fault, not {other:?}"),
+    }
 }
 
 #[test]
@@ -112,16 +652,16 @@ fn an_empty_or_mixed_sample_list_is_no_sample_list() {
 }
 
 #[test]
-fn fleet_situations_past_a_count_are_refused() {
+fn a_fleet_scenario_whose_situations_are_a_count_is_refused() {
     let row = crate::json::parse(
         r#"{"id": "fleet-scenarios", "members": ["a root 1", "b root 1"],
-            "judged": [{"scenarios": ["a", "b"], "situations": 18446744073709551615, "verdicts": []}]}"#,
+            "judged": [{"scenarios": ["a", "b"], "situations": 2, "verdicts": []}]}"#,
     )
     .expect("JSON");
-    let refused = scenario_lines(&row).expect_err("the total passes a count");
+    let refused = scenario_lines(&row).expect_err("a count names no situation");
     assert_eq!(
         refused.to_string(),
-        "the fleet scenarios reach more situations than a count holds"
+        "a fleet scenario's situations are no list of names"
     );
 }
 

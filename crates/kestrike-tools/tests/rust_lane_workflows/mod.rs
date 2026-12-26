@@ -1452,7 +1452,7 @@ fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
 /// record of the earlier run must keep its bytes.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch() {
+fn a_lane_name_or_a_tlc_profile_in_capitals_ends_at_a_usage_line_under_an_inherited_nocasematch() {
     use std::time::Duration;
 
     use crate::judge_tlc::fixture::top;
@@ -1460,7 +1460,12 @@ fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch
     use crate::rust_lane::Lane;
     use crate::verify_tlc::capture;
 
-    for words in [["TLC", "pr"], ["KANI-COMPARE", "a_harness"]] {
+    const LANES: &str = "usage: rust-lane.sh toolchains|";
+    for (words, usage) in [
+        (["TLC", "pr"], LANES),
+        (["KANI-COMPARE", "a_harness"], LANES),
+        (["tlc", "PR"], "usage: rust-lane.sh tlc pr|scheduled\n"),
+    ] {
         let lane = Lane::new();
         let top = top();
         let (home, evidence) = earlier_tlc_run(&lane);
@@ -1475,10 +1480,7 @@ fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch
             .env_remove("GITHUB_STEP_SUMMARY");
         let run = capture(command, Duration::from_secs(60));
         assert_eq!(run.code, Some(2), "{words:?}: {run}");
-        assert!(
-            run.err().contains("usage: rust-lane.sh toolchains|"),
-            "{words:?}: {run}"
-        );
+        assert!(run.err().contains(usage), "{words:?}: {run}");
         for name in EARLIER_TLC_RUN {
             assert_eq!(
                 fs::read(evidence.join(name)).ok().as_deref(),

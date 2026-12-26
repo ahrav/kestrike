@@ -26,7 +26,8 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{
-    PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue, WriteRefused,
+    LostTries, PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue,
+    WriteRefused,
 };
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::{set_clock, try_reserve_at};
@@ -43,7 +44,7 @@ use crate::storage::{
 };
 
 #[path = "duties_power_cut_tests.rs"]
-mod power_cut_tests;
+pub(crate) mod power_cut_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
@@ -53,7 +54,7 @@ pub(super) const STEP_US: u64 = VIEW_US / 2;
 
 /// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, and `None` with
 /// `filling` left empty when the storage refused the fill's begin or its reservation.
-pub(super) fn fill<'w>(
+pub(crate) fn fill<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -162,12 +163,12 @@ impl<'w> Churn<'w> {
     }
 }
 
-/// The fixture's suffix bounds: once the head lies within 3 blocks of the reserved end, a step records a reserved
-/// end up to 8 blocks past the head, at most the capacity.
+/// When the head lies within 5 blocks of the reserved end, a step records the lesser of the capacity and the
+/// position 8 blocks past the head as the new reserved end.
 pub(super) fn wide() -> SuffixBounds {
     SuffixBounds {
         step: 8,
-        margin: 3,
+        margin: 5,
         ..bounds()
     }
 }
@@ -181,8 +182,8 @@ fn step_duties_every<'w>(
 }
 
 /// [`step_duties`] whose lane reaches the stage's store through `store`, with a step period of `step_us`.
-pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
-    stage: &Stage<'w>,
+pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::storage::Disk>(
+    stage: &Stage<'w, D>,
     store: S,
     policy: Option<CapturePolicy>,
     step_us: u64,
@@ -901,7 +902,7 @@ impl Reached {
 /// The bytes the `fill`th FILL of the seed writes for object `n`: the key's metadata prefix, then a body that opens
 /// with `0xa5`, a byte no warm object's body holds, and carries the fill number, so a refill differs from the warm
 /// object and from the key's earlier fills.
-fn versioned(n: u8, fill: u64) -> Vec<u8> {
+pub(super) fn versioned(n: u8, fill: u64) -> Vec<u8> {
     let mut body = [0xa5; 40];
     body[1..9].copy_from_slice(&fill.to_le_bytes());
     [&object_key(n)[..4], &body[..]].concat()
@@ -1793,21 +1794,7 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
     staged_over(warm_volume_certified(0), |mut stage| {
-        let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-        let mut duties = Duties::new(
-            (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            ),
-            Lane::inline(client, stage.storage),
-            records(),
-            None,
-            SuffixBounds {
-                margin: 1,
-                ..wide()
-            },
-            super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
-        );
+        let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let ended = Cell::new(false);
@@ -2498,8 +2485,8 @@ pub(super) fn default_signal() -> bool {
     DEFAULT_SIGNAL.with(Cell::get)
 }
 
-/// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose one try of the
-/// capture mutex failed, over duties whose last step sampled a due handoff and a due publication: once with
+/// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try
+/// of the capture mutex failed, over duties whose last step sampled a due handoff and a due publication: once with
 /// `roll_due` and the capture's `publish_due` clear and once with both set. Returns the first mismatch with: the
 /// read adopted, the set back on the owner thread, both flags as they were, no signal stored, and a report entry
 /// over [`Duties::observed`] whose `publication_due` reads unavailable while the capture holds no publication due
@@ -2713,6 +2700,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
                 possible,
                 stepped,
                 due,
+                ..
             }) = duties.lane.poll()
             else {
                 panic!("the step completes")
@@ -2758,8 +2746,8 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     }
 }
 
-/// A step that sampled no signal, as `suffix_step` returns when its one try of the capture mutex fails, still
-/// returns its read and the set, and reports its signal as unavailable: `roll_due` and the capture's `publish_due`
+/// A step that sampled no signal, as `suffix_step` returns when its sample's one try of the capture mutex fails,
+/// still returns its read and the set, and reports its signal as unavailable: `roll_due` and the capture's `publish_due`
 /// keep their values and [`Duties::suffix_due`] reads `None`. The report entry's `publication_due` then reads the
 /// capture's flag alone: unavailable while the capture holds no publication due, true while it holds one.
 #[test]
@@ -2778,5 +2766,77 @@ fn duties_that_store_a_default_signal_for_a_step_that_sampled_none_fail_the_chec
     assert_eq!(
         failure,
         "the stored signal: Some(SuffixDue { handoff: false, publication: false }) with the flags false"
+    );
+}
+
+/// The owner adopts a store job's counts of lost tries with the job's completion, and its report holds their sum.
+/// The case holds the capture mutex across three turns that submit a job: the turn of the tenure's first Open,
+/// which loses its placement, and the turns of the next two Steps behind the settled open, each of which loses its
+/// sample. The inline lane runs a job inside its submit and lands the completion for the next turn, so the report
+/// changes on the turn behind each held submission and on no other: by the placement, by one sample, by the second
+/// sample. The Open's repeat, the Step that the turn of the settled open submits and the Steps behind the last
+/// held one run with the mutex free and add nothing.
+#[test]
+fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
+    // The turns whose submission ran under the held mutex, and each turn at which the report's counts changed.
+    let (mut held, mut changed) = (Vec::new(), Vec::new());
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
+        let storage = stage.storage;
+        let (mut turn, mut free_behind) = (0_u32, 0_u32);
+        let mut last = LostTries::default();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                // The inline lane runs a job inside its submit, so a job submitted in a turn that runs under the
+                // capture mutex finds it held. The first Open is submitted by the turn that adopts the Confirm,
+                // or by a turn of an open that waits to be sent.
+                let opening = (duties.open == Open::Confirming && duties.writing)
+                    || (duties.open == Open::Opening && !duties.writing);
+                let hold = match duties.open {
+                    Open::Opened => held.len() < 3,
+                    _ => opening && held.is_empty(),
+                };
+                let sent = duties.open == Open::Opening && duties.writing;
+                let stepping = duties.stepping;
+                let exit = match hold {
+                    true => (storage.with_suffix(|_| duties.turn(owner, now)))
+                        .expect("the capture mutex"),
+                    false => duties.turn(owner, now),
+                };
+                let opened = !sent && duties.open == Open::Opening && duties.writing;
+                let stepped = !stepping && duties.stepping;
+                if hold && (opened || stepped) {
+                    held.push(turn);
+                }
+                free_behind += u32::from(held.len() == 3 && !hold && stepped);
+                let lost = owner.report().lane_lost;
+                if lost != last {
+                    changed.push((turn, lost));
+                    last = lost;
+                }
+                // The serve ends at the second Step submitted behind the last held one, so the report read here
+                // holds the adoption of a Step that ran with the mutex free.
+                exit.or((free_behind == 2).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+    let placement = LostTries {
+        placement: 1,
+        ..LostTries::default()
+    };
+    let [one, two] = [1, 2].map(|sample| LostTries {
+        sample,
+        ..placement
+    });
+    let [open, first, second] = held[..] else {
+        panic!("the turns of the three held submissions: {held:?}")
+    };
+    assert_eq!(
+        changed,
+        [(open + 1, placement), (first + 1, one), (second + 1, two)],
+        "the report's counts change on the turn behind each held submission, by that job's lost try"
     );
 }

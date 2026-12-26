@@ -8,11 +8,25 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use kestrike::failover::rollout::Family;
+
 #[path = "../src/scratch.rs"]
 mod scratch;
 
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
+
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
 
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -24,12 +38,784 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+fn command(args: &[&OsStr]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-bind"));
+    command.env_clear().args(args);
+    command
+}
+
 fn bind(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kestrike-bind"))
-        .env_clear()
-        .args(args)
+    command(args).output().unwrap()
+}
+
+fn first_difference(printed: &[u8], file: &[u8]) -> Option<usize> {
+    (printed.iter().zip(file))
+        .position(|(a, b)| a != b)
+        .or_else(|| (printed.len() != file.len()).then(|| printed.len().min(file.len())))
+}
+
+/// After `--state-dir <dir>`, `--help` and `-h` take effect at once or
+/// after `--release` or `--wc-manifest m --volume vol-0`: each prints the
+/// help file on standard output with its four manifest line forms, exits 0
+/// unprivileged and leaves the state directory absent. `--help` as the value
+/// of `--wc-manifest` is a path, which reaches the privilege check.
+#[test]
+fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
+    let dir = scratch("help");
+    let state = dir.join("state");
+    let run = |args: &[&OsStr]| command(args).current_dir(&dir).output().unwrap();
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let forms = [
+        "kernel=<release>\n",
+        "config_sha256=<hex>\n",
+        "patch=<text>\n",
+        "module=<name>:<file>:<sha256>:<srcversion>\n",
+    ];
+    let synopsis = [
+        "kestrike-bind --wc-manifest <file> <devices>",
+        "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --help\n",
+        "kestrike-bind --version\n",
+        "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
+        "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
+        "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
+        "identity: unverifiable what=<label>",
+        "identity: unverifiable what=canary",
+    ];
+    let rules = [
+        "`--state-dir` names the state directory, `/run/kestrike` where the option is absent, which the tool creates with mode 0700 where it is missing. For a volume that a `kestrike-soak` run follows, `--state-dir` names a directory of mode 0700 that belongs to the user that runs the soak, under ancestors that only root or that user can write, outside `/run` and `/var/run`: a reboot empties those two, and the soak refuses a state directory under them. The bind admits a directory that root owns and alone can write, so one directory passes both where the soak runs as root. The default `/run/kestrike` serves a bind that no soak follows.",
+        "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
+        "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
+        "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the serial looked up is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
+        "a record of another format than this build writes (`Mappings(Version)`), at a release and, for the record of an `--other-state-dir`, at a bind as well; a record of another instance or of another boot at a release (`Mappings(Instance)`, `Mappings(Boot)`);",
+        "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind in that directory refuses with `AlreadyBound`.",
+        "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
+        "The release takes the state directory's lock, whose taking removes a whole or empty staging file of the directory's records as for every bind and release, and the lock of each recorded device, and refuses a device that the record of an `--other-state-dir` names, as every release does: on a host with other owners, give it their directories as the bind gives them.",
+        "A release decides by the record it reads under the state directory's lock: where a bind of this boot has put its record there since the record of the earlier boot was seen, the same command restores that record's devices and prints `released`. So keep every other bind, release and client start off the directory until the release has returned.",
+        "The state directory's lock refuses ahead of every condition, and a device's lock and another owner's record ahead of the conditions of the devices, each with its own line and with the record kept.",
+        "Where the release reaches a condition of the boot ID or of a device and that condition fails, it keeps the record byte for byte and refuses with `Mappings(Boot)`, before any driver write: a boot ID of another form, in the record or as the host reads its own, a record that names another original driver, or a recorded device that is absent, holds other PCI IDs, sits on another driver or on none, as one bound to `vfio-pci` again does, or whose driver link could not be read. For a device, the cause line names it with the PCI IDs and the driver the release read and the original driver the record names.",
+        "a release that restores devices applies the running binary's kernel and VFIO checks to the running host against the manifest the mappings file records, and refuses a binding those checks reject with `Wc` before any driver write, keeping the mappings file. A release that clears the record of an earlier boot writes no driver file and runs none of those checks, so it clears under another kernel or other VFIO modules than the record's manifest names.",
+        "a bind and a release that restores devices refuse another configuration with `Wc(Interface(\"<symbol>\"))`, and a release that clears the record of an earlier boot reads no configuration.",
+        "`AlreadyBound: a mappings record exists in \"<state-dir>\"; the requested bind of volume \"<volume>\" was not performed`",
+        "`Request`: an ENI bind names more than 65,535 peers.",
+        "of `override`, `unbind`, `bind`, `restore`, `mappings` and `network`",
+        "`namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size`, or its PCI function's `driver_override`, is missing or malformed.",
+        "the metadata's `mac`, `device-number`, `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the device's `addr_assign_type`, `device` or `driver_override`, is missing or malformed.",
+        "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
+        "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
+        "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
+        "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
+        "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
+        "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
+        "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
+        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
+        "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
+        "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
+        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
+        "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
+        "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
+        "`--kind` and `--serial` each need `--volume`.",
+        "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
+        "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
+        "the release holds the link-type field of that index's line to the recorded MAC",
+        "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
+        "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
+        "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
+        "`--version` or `-V`, at any place on the command line, a value's place included, answers ahead of `--help` and of every other argument and check.",
+        "`the version text: <error>`: standard output refused the answer to `--version` or `-V`; exit 1.",
+        "`this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: the answer to `--version` or `-V` of a build that recorded none, behind the answer's lines on standard output; exit 1.",
+        "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
+        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
+        "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
+    ];
+    let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    for help in ["--help", "-h"] {
+        for (ahead, behind) in [
+            (&[][..], &[][..]),
+            (&["--release"], &[]),
+            (&["--wc-manifest", "m", "--volume", "vol-0"], &[]),
+            (&["--release", "--volume", "vol-0"], &[]),
+            (&[], &["--bogus"]),
+        ] {
+            let mut args: Vec<&OsStr> = state_dir.to_vec();
+            args.extend(ahead.iter().map(OsStr::new));
+            args.push(help.as_ref());
+            args.extend(behind.iter().map(OsStr::new));
+            let output = run(&args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
+            assert_eq!(
+                first_difference(&output.stdout, &text),
+                None,
+                "{args:?}: {} bytes printed, {} in the file",
+                output.stdout.len(),
+                text.len()
+            );
+            assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for fragment in forms.iter().chain(&synopsis) {
+                assert!(stdout.contains(fragment), "{args:?}: {fragment}");
+            }
+            let prose = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            for rule in rules {
+                assert!(prose.contains(rule), "{args:?}: {rule}");
+            }
+            assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
+            assert!(
+                !prose.contains("Remove those routes and rules before binding"),
+                "{args:?}"
+            );
+            assert_eq!(
+                stdout.matches("[--other-state-dir <dir>]...").count(),
+                2,
+                "{args:?}"
+            );
+            assert!(!stdout.contains("<dir>...]"), "{args:?}");
+            assert!(!state.exists(), "{args:?} created the state directory");
+        }
+        let bare = run(&[help.as_ref()]);
+        assert_eq!(bare.status.code(), Some(0), "{help}");
+        assert_eq!(first_difference(&bare.stdout, &text), None, "{help}");
+        assert!(bare.stderr.is_empty(), "{help}");
+        let refused = run(&[
+            state_dir[0],
+            state_dir[1],
+            "--bogus".as_ref(),
+            help.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{help}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{help}");
+        assert!(
+            stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
+            "{help}: {stderr}"
+        );
+        assert_usage_lines(&stderr);
+        assert!(!state.exists(), "{help} created the state directory");
+    }
+    let serial = run(&[
+        state_dir[0],
+        state_dir[1],
+        "--release".as_ref(),
+        "--serial".as_ref(),
+        "--help".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&serial.stderr);
+    assert_eq!(serial.status.code(), Some(2), "{stderr}");
+    assert!(serial.stdout.is_empty());
+    assert!(
+        stderr.starts_with("kestrike-bind: choose one action; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert_usage_lines(&stderr);
+    let valued = run(&[
+        state_dir[0],
+        state_dir[1],
+        "--wc-manifest".as_ref(),
+        "--help".as_ref(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ]);
+    assert_eq!(valued.status.code(), Some(1));
+    assert!(valued.stdout.is_empty());
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        let stderr = String::from_utf8_lossy(&valued.stderr);
+        assert_eq!(stderr, "kestrike-bind: must run as root\n");
+        assert!(!state.exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_every_argument() {
+    let dir = scratch("version");
+    let state = dir.join("state");
+    let run = |args: &[&OsStr]| command(args).current_dir(&dir).output().unwrap();
+    let formats = [version::both(Family::Mappings)];
+    let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    for asked in ["--version", "-V"] {
+        for (ahead, behind) in [
+            (&[][..], &[][..]),
+            (&["--release"], &[]),
+            (&["--wc-manifest"], &["--volume", "vol-0"]),
+            (&["--bogus"], &[]),
+            (&["--help"], &[]),
+            (&[], &["--help"]),
+            (
+                &["--release", "--volume", "vol-0", "--serial"],
+                &["version"],
+            ),
+        ] {
+            let mut args: Vec<&OsStr> = state_dir.to_vec();
+            args.extend(ahead.iter().map(OsStr::new));
+            args.push(asked.as_ref());
+            args.extend(behind.iter().map(OsStr::new));
+            version::assert_answer("kestrike-bind", &formats, &run(&args), &args);
+            assert!(!state.exists(), "{args:?} created the state directory");
+        }
+        version::assert_answer("kestrike-bind", &formats, &run(&[asked.as_ref()]), &asked);
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let refused = command(&[asked.as_ref()]).stdout(full).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{asked}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.starts_with("kestrike-bind: the version text: "),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{asked}: {stderr}");
+    }
+    for word in ["version", "--Version", "-v", "--version=1"] {
+        let refused = run(&[state_dir[0], state_dir[1], word.as_ref()]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{word}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{word}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-bind: unknown argument {word}; give --wc-manifest"
+            )),
+            "{word}: {stderr}"
+        );
+        assert!(!state.exists(), "{word} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("build-command");
+    let help = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let command = help.split_once("```sh\n").unwrap().1;
+    let command = command.split_once("```").unwrap().0;
+    assert!(
+        command.ends_with(
+            "\nKESTRIKE_SOURCE_REVISION=\"$revision\" cargo build --locked --release -p kestrike --bin kestrike-bind\n"
+        ),
+        "{command}"
+    );
+    let (bin, given) = (dir.join("bin"), dir.join("given"));
+    fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
+            .unwrap();
+    let tool = |program: &str, args: &[&str], at: &std::path::Path| {
+        Command::new(program)
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", &dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIVEN", &given)
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap()
+    };
+    let git = |args: &[&str], at: &std::path::Path| {
+        let output = tool("git", args, at);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "git {args:?}: {stderr}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let built = |at: &std::path::Path| {
+        let [plain, errexit] = ["-c", "-ec"].map(|mode| {
+            let _ = fs::remove_file(&given);
+            let output = tool("sh", &[mode, command], at);
+            (output.status.code(), fs::read_to_string(&given).ok())
+        });
+        assert_eq!(
+            plain,
+            errexit,
+            "{}: `sh -c` and `sh -ec` end alike",
+            at.display()
+        );
+        plain
+    };
+    let with = |revision: &str| (Some(0), Some(revision.to_owned()));
+    let (repo, linked) = (dir.join("repo"), dir.join("linked"));
+    fs::create_dir(&repo).unwrap();
+    git(&["init", "-q"], &repo);
+    fs::write(repo.join("tracked"), "a\n").unwrap();
+    git(&["add", "tracked"], &repo);
+    let author = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let commit = ["commit", "-q", "-m", "The case's one tracked file."];
+    git(&[&author[..], &commit[..]].concat(), &repo);
+    let head = git(&["rev-parse", "HEAD"], &repo);
+    assert!(kestrike::version::is_revision(&head), "{head}");
+    assert_eq!(built(&repo), with(&head), "a clean checkout");
+    fs::write(repo.join("untracked"), "").unwrap();
+    assert_eq!(built(&repo), with(&head), "an untracked file");
+    git(&["worktree", "add", "-q", "--detach", "../linked"], &repo);
+    assert_eq!(built(&linked), with(&head), "a linked worktree");
+    let archive = repo.join("archive");
+    fs::create_dir(&archive).unwrap();
+    assert_eq!(
+        git(&["rev-parse", "HEAD"], &archive),
+        head,
+        "a read that searches upward finds the repository around the archive"
+    );
+    assert_eq!(built(&archive), with(""), "an archive in a work tree");
+    let (plain, unborn) = (dir.join("plain"), dir.join("unborn"));
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(built(&plain), with(""), "a directory with no .git");
+    fs::create_dir(&unborn).unwrap();
+    git(&["init", "-q"], &unborn);
+    assert_eq!(built(&unborn), with(""), "a repository with no commit");
+    let replaced = dir.join("replaced");
+    fs::create_dir(&replaced).unwrap();
+    git(&["init", "-q"], &replaced);
+    let committed = |text: &str| {
+        fs::write(replaced.join("tracked"), text).unwrap();
+        git(&["add", "tracked"], &replaced);
+        git(&[&author[..], &commit[..]].concat(), &replaced);
+        git(&["rev-parse", "HEAD"], &replaced)
+    };
+    let (stored, other) = (committed("a\n"), committed("b\n"));
+    git(&["replace", &stored, &other], &replaced);
+    git(&["checkout", "-q", "--detach", &stored], &replaced);
+    assert_eq!(
+        fs::read_to_string(replaced.join("tracked")).unwrap(),
+        "b\n",
+        "premise: the checkout of the replaced commit holds the other commit's file"
+    );
+    assert_eq!(
+        built(&replaced),
+        with(&format!("{stored}-dirty")),
+        "a replacement ref for the checked-out commit"
+    );
+    fs::write(repo.join("tracked"), "b\n").unwrap();
+    assert_eq!(
+        built(&repo),
+        with(&format!("{head}-dirty")),
+        "a changed tracked file"
+    );
+    fs::write(repo.join(".git/index"), b"no index").unwrap();
+    let (status, given) = built(&repo);
+    assert_ne!(status, Some(0), "a status read that fails ends the command");
+    assert_eq!(given, None, "and starts no build");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[track_caller]
+fn assert_usage_lines(stderr: &str) {
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert!(
+        lines[0].ends_with("; --help prints the usage and requirements"),
+        "the usage line names --help: {stderr}"
+    );
+    match lines[0].starts_with("kestrike-bind: choose one action; give --wc-manifest") {
+        true => {
+            assert_eq!(lines.len(), 3, "{stderr}");
+            assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+            assert!(lines[2].starts_with("kestrike-bind: remedy: "), "{stderr}");
+        }
+        false => assert_eq!(lines.len(), 1, "{stderr}"),
+    }
+}
+
+#[test]
+fn choose_one_action_names_the_condition_the_request_meets() {
+    let dir = scratch("choose-one");
+    let state = dir.join("state");
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["--release", "--peer", "10.0.0.1"],
+            "--release came with --peer, an option of a bind",
+        ),
+        (
+            &["--wc-manifest", "m"],
+            "the command gives none of --release, --volume and --eni",
+        ),
+        (
+            &["--wc-manifest", "m", "--eni", "eni-0123456789abcdef0"],
+            "--eni came with no --peer",
+        ),
+        (
+            &[
+                "--wc-manifest",
+                "m",
+                "--volume",
+                "vol-0123456789abcdef0",
+                "--peer",
+                "10.0.0.1",
+            ],
+            "--peer came with no --eni",
+        ),
+    ];
+    for (extra, cause) in cases {
+        let mut args: Vec<&OsStr> = vec!["--state-dir".as_ref(), state.as_os_str()];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 3, "{extra:?}: {stderr}");
+        assert_eq!(lines[0], usage, "{extra:?}");
+        assert_eq!(
+            lines[1],
+            format!("kestrike-bind: cause: {cause}"),
+            "{extra:?}"
+        );
+        assert!(
+            lines[2].starts_with("kestrike-bind: remedy: "),
+            "{extra:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{extra:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writing help text to `/dev/full` fails with `ENOSPC`, and writing it to
+/// a read-only descriptor fails with `EBADF`. The binary exits 1 on either
+/// failure with one line beginning `kestrike-bind: the help text: ` on
+/// standard error, and exits 1 when standard error is `/dev/full` too.
+#[test]
+fn a_refused_help_write_exits_one() {
+    let dir = scratch("help-refused");
+    let state = dir.join("state");
+    let args: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let read_only = dir.join("read-only");
+    fs::write(&read_only, b"").unwrap();
+    for (what, stdout) in [
+        ("/dev/full", full()),
+        ("a read-only file", fs::File::open(&read_only).unwrap()),
+    ] {
+        let output = command(&args).stdout(stdout).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{what}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.ends_with('\n'), "{what}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{what}: {stderr}");
+        assert!(!state.exists(), "{what} created the state directory");
+    }
+    assert!(fs::read(&read_only).unwrap().is_empty());
+    let output = (command(&args).stdout(full()).stderr(full()))
+        .status()
+        .unwrap();
+    assert_eq!(output.code(), Some(1));
+    assert!(!state.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A failed diagnostic write preserves the exit status for the original
+/// error. Under a file size limit of 0 bytes with `SIGXFSZ` at its default
+/// action, help on a regular file exits 1 with its failure line and an
+/// empty file. When `--help` writes to `/dev/full` and its diagnostic goes
+/// to a capped regular file, the process exits 1. With standard error on
+/// `/dev/full` or on a capped file, a usage refusal ahead of help exits 2
+/// and a bind with a missing `--wc-manifest` file exits 1.
+#[test]
+fn a_refused_line_keeps_the_exit_status() {
+    let dir = scratch("refused-line");
+    let state = dir.join("state");
+    let file = |name: &str| fs::File::create(dir.join(name)).unwrap();
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let help: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")), 0)
         .output()
-        .unwrap()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{:?}: {stderr}",
+        output.status
+    );
+    assert!(
+        stderr.starts_with("kestrike-bind: the help text: "),
+        "{stderr}"
+    );
+    assert!(stderr.ends_with('\n'), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(fs::read(dir.join("help")).unwrap().is_empty());
+    let status = capped(command(&help).current_dir(&dir).stdout(full()), 0)
+        .stderr(file("help-error"))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    assert!(fs::read(dir.join("help-error")).unwrap().is_empty());
+    let absent = dir.join("absent.manifest");
+    let bind: [&OsStr; 6] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        absent.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    for stderr in ["/dev/full", "a capped file"] {
+        let refuse = || match stderr {
+            "/dev/full" => full(),
+            _ => file("refusal"),
+        };
+        for alias in ["--help", "-h"] {
+            for args in [
+                &[
+                    "--state-dir".as_ref(),
+                    state.as_os_str(),
+                    "--bogus".as_ref(),
+                ][..],
+                &[
+                    "--state-dir".as_ref(),
+                    state.as_os_str(),
+                    "--bogus".as_ref(),
+                    alias.as_ref(),
+                ],
+            ] {
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()), 0)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{stderr}: {args:?}");
+                assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
+            }
+        }
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()), 0)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!state.exists(), "{stderr}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `choose one action` refusal exits 2 even when standard error rejects
+/// the cause and remedy lines.
+#[test]
+fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
+    let dir = scratch("refused-slip");
+    let state = dir.join("state");
+    let args: [&OsStr; 5] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--release".as_ref(),
+        "--peer".as_ref(),
+        "10.0.0.1".as_ref(),
+    ];
+    let taken = bind(&args);
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert_eq!(taken.status.code(), Some(2), "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_usage_lines(&stderr);
+    assert_eq!(
+        lines.len(),
+        3,
+        "premise: a first line, a cause and a remedy: {stderr}"
+    );
+    assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+    let first = format!("{}\n", lines[0]);
+    let bound = u64::try_from(first.len()).unwrap();
+    for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
+        let name = format!("slip-{bytes}");
+        let file = fs::File::create(dir.join(&name)).unwrap();
+        let status = capped(command(&args).current_dir(&dir).stderr(file), bytes)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(&name)).unwrap(),
+            kept,
+            "limit {bytes}"
+        );
+    }
+    for (what, run) in refusing(&args, Refused::Errors) {
+        assert_eq!(run.status.code(), Some(2), "{what}: {:?}", run.status);
+        assert!(run.stdout.is_empty(), "{what}");
+    }
+    assert!(!state.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A write to the returned pipe end fails with `EPIPE`: its read end is
+/// closed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for a sibling case's child process, which runs on the host, is bounded with host time"
+)]
+fn closed_pipe() -> fs::File {
+    use std::io::Write;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "premise: a pipe");
+    // SAFETY: `pipe2` succeeded, so each entry is a descriptor this function owns.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    drop(reader);
+    let mut writer = fs::File::from(writer);
+    // A child that another test thread forks between `pipe2` and this drop
+    // holds a copy of the read end until its `execve`, and a write succeeds
+    // while a copy is open.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "premise: the pipe's read end stayed open for ten seconds"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        refusal.raw_os_error(),
+        Some(libc::EPIPE),
+        "premise: a pipe whose reader has gone"
+    );
+    writer
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    Output,
+    Errors,
+}
+
+fn refusing(args: &[&OsStr], refused: Refused) -> [(&'static str, Output); 2] {
+    use std::io::Write;
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let sinks = [
+        ("/dev/full", full.unwrap(), libc::ENOSPC),
+        ("a closed pipe", closed_pipe(), libc::EPIPE),
+    ];
+    sinks.map(|(what, mut sink, errno)| {
+        let error = sink.write(b"x").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno), "premise: {what}");
+        let mut command = command(args);
+        match refused {
+            Refused::Output => command.stdout(sink),
+            Refused::Errors => command.stderr(sink),
+        };
+        (what, command.output().unwrap())
+    })
+}
+
+#[test]
+fn help_exits_0_with_its_whole_text_over_a_standard_error_that_refuses_every_write() {
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Errors) {
+        assert_eq!(run.status.code(), Some(0), "{what}: {:?}", run.status);
+        assert_eq!(first_difference(&run.stdout, &text), None, "{what}");
+    }
+}
+
+#[test]
+fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
+    let dir = scratch("refusing-streams");
+    let state = dir.join("state");
+    let absent = dir.join("absent.manifest");
+    let bind: [&OsStr; 6] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        absent.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&bind, refused) {
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "a bind that the privilege check or a later check refuses, {refused:?} on {what}: {:?}",
+                run.status
+            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
+                        "{what}: standard error takes the refusal's line: {stderr}"
+                    );
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
+        }
+    }
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Output) {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{what}: {:?}", run.status);
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&["--bogus".as_ref()], refused) {
+            assert_eq!(
+                run.status.code(),
+                Some(2),
+                "{refused:?} on {what}: {:?}",
+                run.status
+            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with(
+                            "kestrike-bind: unknown argument --bogus; give --wc-manifest"
+                        ),
+                        "{what}: standard error takes the usage line: {stderr}"
+                    );
+                    assert_usage_lines(&stderr);
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
+        }
+    }
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument
@@ -204,6 +990,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             stderr.contains("; give --wc-manifest"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
@@ -330,7 +1117,7 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
     }
     for case in cases {
         let args: Vec<&OsStr> = case.iter().map(OsString::as_os_str).collect();
-        let output = bind(&args);
+        let output = command(&args).current_dir(&dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
         assert!(
@@ -338,6 +1125,7 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
                 && stderr.contains("[--kind <ebs|nvme|hdd>] [--serial <text>]"),
             "{case:?}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{case:?} created the state directory");
         if case.iter().any(|arg| arg == "--eni") {
             assert!(

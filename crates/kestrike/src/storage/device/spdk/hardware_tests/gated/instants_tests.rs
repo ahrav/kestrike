@@ -23,6 +23,7 @@ use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
 use crate::storage::lenses::HeldExtent;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1494,6 +1495,7 @@ impl Handed<'_> {
             acts,
             report,
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: self.storage,
             session: self.of.1,
             ending: false,
@@ -1765,6 +1767,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             acts,
             report,
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2291,6 +2294,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
                 ..VolumeReport::default()
             },
             table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
             ending: false,
@@ -2324,4 +2328,117 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             "the record counts both acts, whose journal block is written, as owed: {record:?}"
         );
     }
+}
+
+#[test]
+fn a_second_watch_on_a_thread_is_refused_and_the_standing_watch_stays() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch_of = |mark: &Rc<()>| {
+        let mark = Rc::clone(mark);
+        let park = Box::new(move || drop(Rc::clone(&mark)));
+        Watch::of(&dir, &base, (1, 2), None, park).unwrap()
+    };
+    let (standing, second) = (Rc::new(()), Rc::new(()));
+    let _watching = watching(watch_of(&standing));
+    let other = watch_of(&second);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(other)));
+    assert!(refused.is_err(), "a second watch on the thread is refused");
+    assert_eq!(
+        (Rc::strong_count(&standing), Rc::strong_count(&second)),
+        (2, 1),
+        "the standing watch holds its park hook and the refused watch is dropped"
+    );
+}
+
+#[test]
+fn a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::",
+        "a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free",
+    );
+    crate::exact_child::run(case, Duration::from_secs(60), || {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let plain = || Watch::of(&dir, &base, (1, 2), None, Box::new(|| {})).unwrap();
+        let standing = watching(plain());
+        let park = Box::new(move || {
+            let _ = &standing;
+        });
+        let owning = Watch::of(&dir, &base, (1, 2), None, park).unwrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(owning)));
+        assert!(refused.is_err(), "a second watch on the thread is refused");
+        let _third = watching(plain());
+    });
+}
+
+/// An answer states the counts of the storage's locks as they read at its turn: the pool gate's failed tries and
+/// the sum of the shard gates', read from the storage with no lock, so the answer is written while the case holds
+/// the pool gate, and the capture mutex's lost tries of both ends as the turn hands them from the owner's report,
+/// the owner thread's and the store lane's by kind. The record read is the answer to the case's ask.
+#[test]
+fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of_both_ends() {
+    use super::instants::Tries;
+    use crate::storage::attempt_tests::shard_control;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened), Ok(true), "the journal is open");
+    // The two gates' counts are written where they stand, as two distinct values, so a record that crossed them
+    // or read another counter fails the case.
+    let pool = storage.pool().telemetry();
+    pool.failed_tries.store(3, Ordering::Relaxed);
+    (shard_control(&storage).failed_tries).store(5, Ordering::Relaxed);
+    let mut watch = Watch::of(&dir, &base, (1, 2), None, Box::new(|| ())).unwrap();
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let lane = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let turn = Turn {
+        now_us: ASK_PERIOD_US,
+        acts: Counts {
+            taken: 0,
+            acked: 0,
+            flight: None,
+        },
+        report: VolumeReport::default(),
+        table_commands: 0,
+        capture_lost: (lane, 7),
+        storage: &storage,
+        session: (7 << 32) + 1,
+        ending: false,
+        stopped: &|| false,
+        dir: &dir,
+        publish: &publish,
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    // The answer is written while the case holds the pool gate: a read of the gate's count that waited on the
+    // gate, as the pool's report does for its ledger, would not return.
+    let gate = storage.pool().try_lock_quiet().expect("a free pool gate");
+    watch.asked(&turn);
+    gate.release();
+    let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
+    let stated = Tries {
+        pool_gate: 3,
+        shard_gates: 5,
+        capture_owner: 7,
+        capture_lane: LostTries {
+            sample: 1,
+            continuation: 2,
+            certification: 3,
+            extension: 4,
+            placement: 5,
+            open: 6,
+        },
+    };
+    assert_eq!(
+        (record.ask, record.tries),
+        (Some(1), stated),
+        "the answer to the case's ask and its counts: {record:?}"
+    );
 }

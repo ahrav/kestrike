@@ -35,7 +35,7 @@ use crate::failover::zone_loop::evidence::{
 };
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
@@ -208,6 +208,7 @@ pub(crate) struct ReconcilerActor {
     /// The round before which a latency charge defers the actor's next tick.
     pub(crate) waits: u64,
     pub(crate) log: MemLog,
+    pub(crate) deadlines: super::degraded::Deadlines,
 }
 
 impl ReconcilerActor {
@@ -227,6 +228,7 @@ impl ReconcilerActor {
             held: None,
             waits: 0,
             log: MemLog::default(),
+            deadlines: super::degraded::Deadlines::default(),
         }
     }
 
@@ -302,6 +304,7 @@ pub(crate) struct Stepped {
     pub(crate) actor: u32,
     pub(crate) step: Step,
     pub(crate) verdict: Verdict,
+    pub(crate) sent: bool,
 }
 
 impl Stepped {
@@ -591,6 +594,8 @@ pub(crate) enum Aim {
     AttachRecord(VolumeId),
     /// A write of the shard's record that names a standby the current record does not name.
     Designation(crate::net::ownership::Shard),
+    /// A write of the shard's record that raises its generation over the current record's.
+    Flip(crate::net::ownership::Shard),
 }
 
 /// The value a write commits.
@@ -621,6 +626,21 @@ fn recorded_attach(before: Option<&Item>, write: &Write, volume: VolumeId) -> Op
     let added =
         (after.events.iter()).find(|event| event.kind == EventKind::Attach && !seen(event.seq))?;
     added.instance
+}
+
+/// Whether `write` raises the generation of `shard`'s record over `before`, the current record, both values decoding
+/// as records of `shard`. A write-back of the record unchanged is no flip.
+fn flips(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
+    let record = |bytes: &[u8]| {
+        ShardRecord::decode(bytes)
+            .ok()
+            .filter(|record| record.shard == shard)
+    };
+    let prior = before.and_then(|item| record(&item.value));
+    let after = record(written(write));
+    prior
+        .zip(after)
+        .is_some_and(|(prior, after)| after.generation > prior.generation)
 }
 
 /// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
@@ -704,6 +724,31 @@ pub(crate) struct Effected {
     pub(crate) stale: Option<(crate::net::ownership::Shard, super::Stale)>,
     /// Whether a read served the aim.
     pub(crate) stale_served: bool,
+    /// `listings` holds a snapshot of the zone double's attachment listings.
+    pub(crate) listings: Option<Listings>,
+    pub(crate) stall: Option<Option<VolumeId>>,
+    pub(crate) stalled: Option<(VolumeId, InstanceId)>,
+}
+
+/// `Listings` captures the double's next attachment listing result for each listed or scripted volume.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Listings(BTreeMap<VolumeId, Result<Vec<String>, Unlisted>>);
+
+impl Listings {
+    pub(crate) fn of(double: &ZoneDouble) -> Self {
+        let listed = double.volumes.iter().map(|listed| listed.volume);
+        let volumes = listed.chain(double.faults.listings.keys().copied());
+        Self(
+            volumes
+                .map(|volume| (volume, double.next_listing(volume)))
+                .collect(),
+        )
+    }
+
+    /// `of_volume` matches the double's `Err(Unlisted)` fallback for a missing volume.
+    fn of_volume(&self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.0.get(volume).cloned().unwrap_or(Err(Unlisted))
+    }
 }
 
 /// A loop incarnation's crash boundary over the counted shared store: once the incarnation's arm fired, every read
@@ -837,6 +882,11 @@ impl Store for Crashing {
                 {
                     Some((None, *arm))
                 }
+                Some((Aim::Flip(shard), arm))
+                    if *key == Key::Shard(*shard) && flips(before.as_ref(), write, *shard) =>
+                {
+                    Some((None, *arm))
+                }
 
                 _ => None,
             };
@@ -956,6 +1006,14 @@ impl Effects<'_> {
             _ => Some(None),
         }
     }
+
+    /// `relist` refreshes the zone double's attachment snapshot when `Effected::listings` is `Some`.
+    pub(crate) fn relist(&mut self) {
+        let mut effects = self.effects.borrow_mut();
+        if effects.listings.is_some() {
+            effects.listings = Some(Listings::of(self.zone));
+        }
+    }
 }
 
 impl ControlPlane for Effects<'_> {
@@ -963,7 +1021,9 @@ impl ControlPlane for Effects<'_> {
         if self.effects.borrow().dead {
             return Err(Unlisted);
         }
-        ControlPlane::attachments(self.zone, volume)
+        let listed = ControlPlane::attachments(self.zone, volume);
+        self.relist();
+        listed
     }
 }
 
@@ -972,7 +1032,11 @@ impl Provider for Effects<'_> {
         self.sent[0] += 1;
         match self.call(None) {
             None => Err(CreateError::Unknown),
-            Some(_) => Provider::create(self.zone, token, layout),
+            Some(_) => {
+                let created = Provider::create(self.zone, token, layout);
+                self.relist();
+                created
+            }
         }
     }
 
@@ -988,12 +1052,63 @@ impl Provider for Effects<'_> {
     }
 }
 
+impl LoopClock for Effects<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.zone.read_us()
+    }
+}
+
 impl Attacher for Effects<'_> {
     /// An aimed request reaches the zone double once, under the double's own fault for the cell's ending, so the
     /// double logs it and checks its order whether or not it lands.
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        let reply = self.attach_aimed(volume, instance);
+        self.relist();
+        reply
+    }
+
+    fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.sent[2] += 1;
+        match self.call(None) {
+            None => DetachReply::Unknown,
+            Some(_) => {
+                let reply = Attacher::detach(self.zone, witness);
+                self.relist();
+                reply
+            }
+        }
+    }
+}
+
+impl Effects<'_> {
+    fn attach_aimed(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         use crate::failover::zone_loop::tests::world::AttachFault;
         self.sent[1] += 1;
+        let stalls = {
+            let effects = self.effects.borrow();
+            let armed = effects
+                .stall
+                .is_some_and(|only| only.is_none_or(|of| of == volume));
+            armed && !effects.dead && !self.down
+        };
+        if stalls {
+            {
+                let mut effects = self.effects.borrow_mut();
+                effects.calls += 1;
+                effects.stall = None;
+                effects.dead = true;
+                effects.stalled = Some((volume, instance));
+            }
+            let unlanded = AttachFault::Unknown { attached: false };
+            self.zone.faults.attach.push_front(unlanded);
+            return Attacher::attach(self.zone, volume, instance);
+        }
+        if !self.effects.borrow().dead
+            && !self.down
+            && super::held_attach::refuses(volume, instance)
+        {
+            self.zone.faults.attach.push_front(AttachFault::Refuse);
+        }
         let listed = |zone: &mut ZoneDouble| {
             ControlPlane::attachments(zone, &volume)
                 .ok()
@@ -1018,19 +1133,9 @@ impl Attacher for Effects<'_> {
         self.effects.borrow_mut().taken = before.zip(listed(self.zone));
         reply
     }
-
-    fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
-        self.sent[2] += 1;
-        match self.call(None) {
-            None => DetachReply::Unknown,
-            Some(_) => Attacher::detach(self.zone, witness),
-        }
-    }
 }
 
-/// The calls of an actuation that reaches no zone double, a held survey's and the race's: each call panics with its
-/// method's name, so a plan that calls the control plane, the provider, the request sink or the attacher there fails
-/// the run.
+/// Any effect call during the held survey's actuation panics through `Unreached` and fails the run.
 struct Unreached;
 
 impl ControlPlane for Unreached {
@@ -1060,6 +1165,12 @@ impl RequestSink for Effects<'_> {
     }
 }
 
+impl LoopClock for Unreached {
+    fn read_us(&mut self) -> Option<u64> {
+        panic!("an unreached loop clock was read")
+    }
+}
+
 impl Attacher for Unreached {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
         panic!("an unreached attacher's attach was called")
@@ -1067,6 +1178,56 @@ impl Attacher for Unreached {
 
     fn detach(&mut self, _: Witness<'_>) -> DetachReply {
         panic!("an unreached attacher's detach was called")
+    }
+}
+
+/// `RaceCalls` serves reconciler 1's actuation during the race. `attachments` returns `Err(Unlisted)` when reconciler
+/// 1's incarnation is dead; otherwise it reads reconciler 0's `Effected::listings` snapshot. Every create, delivery,
+/// attach and detach panics through [`Unreached`].
+pub(crate) struct RaceCalls {
+    /// Reconciler 0's effect state, which holds the snapshot.
+    pub(crate) zone: Rc<RefCell<Effected>>,
+    /// Reconciler 1's effect state.
+    pub(crate) own: Rc<RefCell<Effected>>,
+}
+
+impl ControlPlane for RaceCalls {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        if self.own.borrow().dead {
+            return Err(Unlisted);
+        }
+        let zone = self.zone.borrow();
+        let listings = zone.listings.as_ref();
+        let listings = listings.expect("the zone double's listings, held while the race is armed");
+        listings.of_volume(volume)
+    }
+}
+
+impl Provider for RaceCalls {
+    fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        Provider::create(&mut Unreached, token, layout)
+    }
+}
+
+impl RequestSink for RaceCalls {
+    fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        RequestSink::deliver(&mut Unreached, host, request)
+    }
+}
+
+impl LoopClock for RaceCalls {
+    fn read_us(&mut self) -> Option<u64> {
+        LoopClock::read_us(&mut Unreached)
+    }
+}
+
+impl Attacher for RaceCalls {
+    fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        Attacher::attach(&mut Unreached, volume, instance)
+    }
+
+    fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        Attacher::detach(&mut Unreached, witness)
     }
 }
 
@@ -1126,6 +1287,17 @@ pub(crate) fn bounds() -> Bounds {
 
 pub(crate) fn loop_now(round: u64) -> u64 {
     round * ROUND_US
+}
+
+struct Stopped {
+    entry: Option<u64>,
+    later: u64,
+}
+
+impl Elapsed for Stopped {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        Some(self.entry.take().unwrap_or(self.later))
+    }
 }
 
 /// The floor the fleet's loops validate their detach settle time against, the harness's scaled
@@ -1450,10 +1622,17 @@ impl Fleet<'_> {
                 ]
             })
             .collect();
+        let round = self.round.saturating_sub(self.host_start);
+        let (mut edges, mut zone_hold) = (0, false);
+        if let Some((from, until)) = self.zone_hold {
+            let (began, ended) = (from <= round, until.is_some_and(|until| until <= round));
+            edges = u64::from(began) + u64::from(ended);
+            zone_hold = began && !ended;
+        }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()),
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
             zone,
-            zone_hold: false,
+            zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
@@ -1772,9 +1951,23 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let logged = Logged::of(survey.plan());
+        let mut logged = Logged::of(&survey);
         self.plant_storm(r);
-        self.actuate_turn(r, survey);
+        let rows = self.recon.outcomes.len();
+        self.actuate_turn(r, survey.clone());
+        let planned = (rows + logged.planned()).min(self.recon.outcomes.len());
+        let zone = self.reconcilers[r].zone;
+        let config = zone_config(zone, self.zone_cells(zone).len(), self.reconcilers[r].cap);
+        let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
+        let bounds = bounds.expect("the bounds the fleet opened the loop under");
+        let periods = (
+            bounds.config().tick_us,
+            bounds.fence_us(),
+            bounds.silent_us(),
+        );
+        let rows = &self.recon.outcomes[rows..planned];
+        let deadlines = &mut self.reconcilers[r].deadlines;
+        logged.overdue = deadlines.overdue(&survey, rows, loop_now(self.round), periods);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
@@ -1898,6 +2091,14 @@ impl Fleet<'_> {
         self.flip_across(r, &survey);
         let gate = StandbyGate::qualified();
         let effects = self.reconcilers[r].effects.clone();
+        let stalls = self.stall_armed(r);
+        effects.borrow_mut().stall = stalls;
+        let stopped = stalls.is_some_and(|only| self.stall_planned(&survey, only));
+        let later = now + u64::from(stopped) * TICK_ROUNDS * ROUND_US;
+        let clock = || Stopped {
+            entry: Some(now),
+            later,
+        };
         let commits = |fleet: &Self| -> Vec<usize> {
             let store = fleet.store.0.borrow();
             let keys = fleet
@@ -1960,6 +2161,7 @@ impl Fleet<'_> {
                 refused: 0,
                 sent: early,
             };
+            calls.relist();
             if let Some((volume, instance)) = planted {
                 let _ = calls.attach(volume, instance);
             }
@@ -1995,11 +2197,15 @@ impl Fleet<'_> {
             let (outcomes, gated) = match plant {
                 Some(plant) => {
                     use crate::failover::rollout::tests::{changed, with_plant};
-                    let outcomes =
-                        with_plant(plant, || zone_loop.actuate(&gate, &survey, now, &mut calls));
+                    let outcomes = with_plant(plant, || {
+                        zone_loop.actuate(&gate, &survey, clock(), &mut calls)
+                    });
                     (outcomes, changed())
                 }
-                None => (zone_loop.actuate(&gate, &survey, now, &mut calls), false),
+                None => (
+                    zone_loop.actuate(&gate, &survey, clock(), &mut calls),
+                    false,
+                ),
             };
             // Under `RequestDropped` and `UnrestartedHealthy` the sink withholds requests, and the run counts as
             // planted from the first one it withheld.
@@ -2040,6 +2246,13 @@ impl Fleet<'_> {
         self.recon.condition += condition;
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
+        }
+        let stalled = effects.borrow_mut().stalled.take();
+        let refused = stalls.and_then(|only| self.stall_refused(&outcomes, only));
+        match (stalled, refused) {
+            (Some(pair), _) => self.stall_held(r, pair, true),
+            (None, Some(pair)) => self.stall_held(r, pair, false),
+            (None, None) => {}
         }
         self.retire_lost();
         let warm = !status.holds.warm_up;
@@ -2139,14 +2352,15 @@ impl Fleet<'_> {
 
     /// The operator retires the crashed hosts to end the zone host hold in the exhausted-attach case.
     fn retire_lost(&mut self) {
-        let shard = super::hosts::ATTACH_CELL as u32 + 1;
-        let acted = match self.config.scenario {
-            Scenario::AttachClosed => (self.recon.reclaims.iter())
-                .any(|&(of, phase, _)| of == shard && phase == Reclaim::End),
-            _ => false,
-        };
-        let due = self.recon.held_ticks() >= RETIRE_TICKS && acted && self.recon.retired.is_empty();
-        if !due {
+        if !self.recon.retired.is_empty() {
+            return;
+        }
+        if let Some(host) = self.retires_down.filter(|_| self.outage.is_some()) {
+            self.recon.retired = vec![host];
+            return;
+        }
+        let exhausted = self.config.scenario == Scenario::AttachClosed;
+        if !exhausted || self.recon.held_ticks() < RETIRE_TICKS {
             return;
         }
         let crashed = (self.hosts.iter()).filter(|host| host.up == super::hosts::Up::Down);
@@ -2239,7 +2453,16 @@ impl Fleet<'_> {
         let volume = self.cells[super::hosts::ATTACH_CELL].placement.volume;
         let instance = self.topology.members[member].instance;
         let at = self.double_at(zone);
-        let reply = self.zones[at].detached(volume, instance);
+        let stored = self.store.0.borrow().current(&Key::Volume(volume)).cloned();
+        let held = stored.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let pinned = h1.zip(held).is_some_and(|(h1, held)| {
+            let entry = held.latest_entry(h1);
+            entry.is_some_and(|(seq, _)| held.pinned(h1, seq).is_some())
+        });
+        let reply = match pinned {
+            true => self.zones[at].detached_fenced(volume, instance),
+            false => self.zones[at].detached(volume, instance),
+        };
         assert_eq!(reply, DetachReply::Accepted, "the plant's own detach");
         self.planted = true;
     }
@@ -2254,12 +2477,13 @@ impl Fleet<'_> {
             return;
         }
         let mut ends = (survey.plan().steps.iter()).filter_map(|step| match *step {
-            Step::End { shard, host } => Some((shard, host)),
+            Step::End { shard, host, .. } => Some((shard, host)),
             _ => None,
         });
         let aimed = if self.config.scenario == Scenario::ZonePaused {
-            let zone = self.reconcilers[r].zone;
-            let leftover = ends.find(|&(shard, host)| self.down_leftover(zone, shard.get(), host));
+            let leftover = ends.find(|&(shard, host)| {
+                (self.zone_log.leftover).contains(&(shard.get(), host.get()))
+            });
             leftover.and_then(|(shard, host)| Some((self.cell_of(shard)?, host)))
         } else {
             let at = super::hosts::ATTACH_CELL;
@@ -2319,7 +2543,7 @@ impl Fleet<'_> {
         let at = at as usize;
         let swept = |cell: &super::Cell| cell.recoveries.len() >= 2;
         let taken = self.cells.get(at).is_some_and(swept) && self.takeover_loads().next().is_none();
-        if self.planted || !taken || !self.host_lost.contains(&at) {
+        if self.planted || !taken || !self.host_lost.iter().any(|(of, _)| *of == at) {
             return;
         }
         self.planted = true;
@@ -2417,15 +2641,26 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_logged = Some(Logged::of(surveyed.plan()));
+        self.race_logged = Some(Logged::of(&surveyed));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()
             .expect("reconciler 1's loop");
         let raced = self.raced.clone();
+        let zone = self.reconcilers[0].zone;
+        assert_eq!(
+            self.reconcilers[1].zone, zone,
+            "the race's reconcilers share a zone"
+        );
+        let listings = Listings::of(&self.zones[self.double_at(zone)]);
+        self.reconcilers[0].effects.borrow_mut().listings = Some(listings);
+        let mut calls = RaceCalls {
+            zone: self.reconcilers[0].effects.clone(),
+            own: self.reconcilers[1].effects.clone(),
+        };
         let then = move || {
             let gate = StandbyGate::qualified();
-            let outcomes = other.actuate(&gate, &surveyed, now, &mut Unreached);
+            let outcomes = other.actuate(&gate, &surveyed, now, &mut calls);
             let outcomes = outcomes.unwrap_or_else(|discard| {
                 panic!("the race's actuation of its own tick's survey: {discard:?}")
             });
@@ -2600,6 +2835,7 @@ impl Fleet<'_> {
         let mut effects = self.reconcilers[0].effects.borrow_mut();
         let unfired = effects.hook.take().is_some();
         effects.after = None;
+        effects.listings = None;
         drop(effects);
         if let Some(moved) = self.moved.borrow_mut().take() {
             self.recon.slot_moved = Some(moved);
@@ -2611,7 +2847,6 @@ impl Fleet<'_> {
         };
         self.reconcilers[1].zone_loop = Some(other);
         self.recon.raced = true;
-        // The race's actuation runs on `Unreached` effects, so its detach list is empty.
         self.logged(1, &survey, &outcomes, &[]);
     }
 
@@ -2673,6 +2908,7 @@ impl Fleet<'_> {
                 actor,
                 step: outcome.step,
                 verdict: outcome.verdict,
+                sent: super::degraded::sent(outcome),
             });
             let Some(at) = self.cell_of(shard) else {
                 continue;
@@ -2694,8 +2930,7 @@ impl Fleet<'_> {
                 (self.recon.reclaims).push((shard.get(), phase, host.get()));
                 if phase == Reclaim::End {
                     let zone = self.reconcilers[r].zone;
-                    let held = status.holds.zone_host;
-                    self.down_ends(zone, &[(shard.get(), host.get())], held);
+                    self.leftover_ended(zone, (shard.get(), host.get()));
                 }
             }
             match (outcome.step, outcome.verdict) {

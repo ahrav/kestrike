@@ -4,7 +4,8 @@ use super::{Failure, check_command, judge, judge_test};
 use crate::genmc::refusal::Code;
 use crate::json::{Integer, Value};
 use crate::rc11::reads::Reads;
-use crate::rc11::test_support::{Top, declaration, field, tests};
+use crate::rc11::test_support::{Top, declaration, declaration_of, field, tests};
+use crate::rc11::{AARCH64, RC11};
 
 const SOMETIMES: &str = "L2a-park-fence-dropped";
 const NEVER: &str = "L1-both-fences";
@@ -334,9 +335,16 @@ fn judged(top: &Top, host: bool) -> Result<usize, String> {
         &fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads"),
     )
     .expect("parses");
-    judge(&top.path, &top.evidence, &expected, host, &mut Reads::new())
-        .map(|results| results.len())
-        .map_err(|failure| failure.to_string())
+    judge(
+        &top.path,
+        &RC11,
+        &top.evidence,
+        &expected,
+        host,
+        &mut Reads::new(),
+    )
+    .map(|results| results.len())
+    .map_err(|failure| failure.to_string())
 }
 
 #[test]
@@ -514,7 +522,7 @@ fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it
             .collect::<Vec<_>>()
     };
     let check = |argv: &[String], host: bool| {
-        check_command(&top.path, name, &expected, &record, argv, host)
+        check_command(&top.path, &RC11, name, &expected, &record, argv, host)
     };
     let held = argv(&[&base, &display, &[&litmus]]);
     assert_eq!(
@@ -583,4 +591,327 @@ fn a_command_other_than_the_declared_one_is_refused_on_the_host_and_away_from_it
         refused.ends_with("ran under another graph directory or checkout than the tests before it"),
         "{refused}"
     );
+}
+
+const K0: &str = "K0-clock-writer-fenced";
+
+#[test]
+fn a_run_of_the_aarch64_set_is_credited_with_the_outcomes_its_own_declaration_states() {
+    let top = Top::of(&AARCH64, "rc11-aarch64-judge");
+    let flagged = |text: String| {
+        text.replace(
+            "\nCondition ",
+            "\nFlag Assuming-common-inner-shareable-domain\nCondition ",
+        )
+    };
+    top.evidence_for(&|_, text| flagged(text));
+    let expected = declaration_of(&AARCH64);
+    let judge_in = |set| {
+        judge(
+            &top.path,
+            set,
+            &top.evidence,
+            &expected,
+            true,
+            &mut Reads::new(),
+        )
+    };
+    let outcomes: Vec<(String, String)> = judge_in(&AARCH64)
+        .unwrap_or_else(|failure| panic!("{failure}"))
+        .into_iter()
+        .map(|(name, judged)| (name, judged.outcome))
+        .collect();
+    let wanted = [
+        (K0, "Never"),
+        ("K1-clock-writer-fence-dropped", "Sometimes"),
+        ("K2-clock-opening-barrier-dropped", "Sometimes"),
+        ("K3-clock-closing-barrier-dropped", "Sometimes"),
+        ("K4-clock-even-store-plain", "Sometimes"),
+        ("K5-clock-writer-load-fence", "Sometimes"),
+        ("K6-clock-writer-fenced-two-updates", "Never"),
+        ("K7-clock-second-update-load-fence", "Sometimes"),
+    ]
+    .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
+    assert_eq!(outcomes, wanted);
+    let other = judge_in(&RC11).expect_err("the litmus files stand in another directory");
+    assert!(
+        other.to_string().starts_with(&format!(
+            "relation defect: {K0} has no readable litmus program: "
+        )),
+        "{other}"
+    );
+    top.evidence_for(&|name, text| match name {
+        K0 => flagged(text)
+            .replace("\nNo\n", "\nOk\n")
+            .replace("Positive: 0 ", "Positive: 1 ")
+            .replace("Never 0 3", "Sometimes 1 3"),
+        _ => flagged(text),
+    });
+    assert_eq!(
+        judge_in(&AARCH64)
+            .expect_err("the base reaches its condition")
+            .to_string(),
+        format!("{K0} is Sometimes, declared Never")
+    );
+}
+
+#[test]
+fn a_command_of_the_aarch64_set_is_held_to_that_set_s_options_and_litmus_directory() {
+    let top = Top::of(&AARCH64, "rc11-aarch64-command");
+    let expected = declaration_of(&AARCH64);
+    let record = crate::json::parse("{\"binary\": {\"path\": \"/bin/herd7\"}}").expect("parses");
+    let litmus = top.litmus(K0).display().to_string();
+    let argv = |model: &str, file: &str| {
+        [
+            "/bin/herd7",
+            "-model",
+            model,
+            "-speedcheck",
+            "false",
+            "-show",
+            "prop",
+            "-o",
+            "/e/graphs",
+            file,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let check = |set, argv: &[String], host| {
+        check_command(&top.path, set, K0, &expected, &record, argv, host)
+            .map_err(|failure| failure.to_string())
+    };
+    assert_eq!(
+        check(&AARCH64, &argv("aarch64.cat", &litmus), true),
+        Ok((
+            "/e/graphs".to_owned(),
+            super::path_parts(&top.path.display().to_string())
+        ))
+    );
+    let declared_command =
+        format!("not herd7 -model aarch64.cat -speedcheck false -show prop -o DIR {K0}.litmus");
+    let away = |set: &str| format!("/srv/checkout/verification/{set}/litmus/{K0}.litmus");
+    for (set, argv, host) in [
+        (&AARCH64, argv("rc11.cat", &litmus), true),
+        (&AARCH64, argv("aarch64.cat", &away("rc11")), false),
+        (&RC11, argv("aarch64.cat", &away("aarch64")), false),
+    ] {
+        let words = check(set, &argv, host).expect_err("refused");
+        assert!(
+            words.starts_with(&format!("{K0} ran [")) && words.ends_with(&declared_command),
+            "{words}"
+        );
+    }
+    assert_eq!(
+        check(&AARCH64, &argv("aarch64.cat", &away("aarch64")), false),
+        Ok((
+            "/e/graphs".to_owned(),
+            ["/", "srv", "checkout"].map(str::to_owned).to_vec()
+        ))
+    );
+}
+
+#[test]
+fn a_sometimes_result_over_fewer_than_two_final_states_is_refused() {
+    let declared = declared(SOMETIMES);
+    let run = |states| {
+        let ok = Herd {
+            header: "Allowed",
+            verdict: "Ok",
+            states,
+            positive: 1,
+            negative: 3,
+        };
+        herd(SOMETIMES, field(&declared, "condition"), &ok)
+    };
+    for states in ["1", "0"] {
+        assert_eq!(
+            outcome(SOMETIMES, &run(states), 0),
+            Err((
+                Code::Mismatch,
+                format!("{SOMETIMES} Sometimes needs two final states, not States {states}"),
+                "completed"
+            ))
+        );
+    }
+    assert_eq!(outcome(SOMETIMES, &run("2"), 0), Ok(()));
+}
+
+type Change<'a> = &'a dyn Fn(&mut crate::json::Object);
+
+fn rewritten(top: &Top, set: &crate::rc11::Set, change: Change<'_>) {
+    let mut expected = declaration_of(set);
+    let Value::Object(members) = &mut expected else {
+        panic!("the declaration is an object");
+    };
+    change(members);
+    top.write_declaration(&expected);
+    top.evidence_for(&|_, text| text);
+}
+
+fn judged_in(top: &Top, set: &crate::rc11::Set) -> Result<usize, String> {
+    let expected =
+        crate::json::parse(&fs::read_to_string(top.path.join(set.expected)).expect("reads"))
+            .expect("parses");
+    judge(
+        &top.path,
+        set,
+        &top.evidence,
+        &expected,
+        true,
+        &mut Reads::new(),
+    )
+    .map(|results| results.len())
+    .map_err(|failure| failure.to_string())
+}
+
+/// The run and the declaration agree on the other model, and the closure, the litmus files and
+/// every outcome pass, so the options alone refuse the run.
+#[test]
+fn options_that_name_another_model_than_the_one_whose_closure_is_pinned_are_refused() {
+    for (set, declared, other) in [
+        (&RC11, "rc11.cat", "sc.cat"),
+        (&AARCH64, "aarch64.cat", "rc11.cat"),
+    ] {
+        let top = Top::of(set, "rc11-other-model");
+        let options = |words: &[&str]| {
+            Value::Array(
+                words
+                    .iter()
+                    .map(|word| Value::String((*word).into()))
+                    .collect(),
+            )
+        };
+        rewritten(&top, set, &|members| {
+            members.insert(
+                "options",
+                options(&["-model", other, "-speedcheck", "false"]),
+            );
+        });
+        let reason = format!(
+            "the declared options ['-model', '{other}', '-speedcheck', 'false'] are not -model, \
+             the declared model '{declared}', -speedcheck and false"
+        );
+        assert_eq!(judged_in(&top, set), Err(reason.clone()), "{}", set.name);
+        let derived = crate::rc11::report::derive(
+            &top.path,
+            set,
+            &top.evidence,
+            None,
+            true,
+            &crate::environ::Environ::new(),
+        )
+        .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(
+            (derived.code, derived.reason),
+            (2, Some(reason)),
+            "{}",
+            set.name
+        );
+        for (words, shown) in [
+            (
+                &["-model", declared, "-speedcheck", "false", "-cat", "sc.cat"][..],
+                format!("['-model', '{declared}', '-speedcheck', 'false', '-cat', 'sc.cat']"),
+            ),
+            (
+                &["-speedcheck", "false"][..],
+                "['-speedcheck', 'false']".to_owned(),
+            ),
+            (
+                &["-model", declared, "-speedcheck", "true"][..],
+                format!("['-model', '{declared}', '-speedcheck', 'true']"),
+            ),
+        ] {
+            rewritten(&top, set, &|members| {
+                members.insert("options", options(words));
+            });
+            assert_eq!(
+                judged_in(&top, set),
+                Err(format!(
+                    "the declared options {shown} are not -model, the declared model \
+                     '{declared}', -speedcheck and false"
+                )),
+                "{}",
+                set.name
+            );
+        }
+        rewritten(&top, set, &|_| {});
+        assert!(judged_in(&top, set).is_ok(), "{}", set.name);
+    }
+}
+
+/// The recorded identity equals each malformed declared closure, so the comparison of the two
+/// passes and the declared closure's own form refuses the run.
+#[test]
+fn a_declared_closure_without_the_declared_model_s_digest_is_refused_beside_an_equal_record() {
+    for set in [&RC11, &AARCH64] {
+        let top = Top::of(set, "rc11-closure");
+        let model = format!("{}.cat", set.name);
+        let without = |members: &mut crate::json::Object, name: &str| {
+            if let Some(Value::Object(closure)) = members.get_mut("closure") {
+                closure.remove(name);
+            }
+        };
+        let held = |members: &mut crate::json::Object, name: &str, value: Value| {
+            if let Some(Value::Object(closure)) = members.get_mut("closure") {
+                closure.insert(name, value);
+            }
+        };
+        let of_model = " holds no digest of the declared model".to_owned();
+        let under = |name: &str| format!(" holds no SHA-256 digest under '{name}'");
+        let short = Value::String("0".repeat(63).into());
+        let upper = Value::String("A".repeat(64).into());
+        let rows: [(Change<'_>, &str, String); 7] = [
+            (
+                &|members| members.insert("closure", Value::Null),
+                "None",
+                of_model.clone(),
+            ),
+            (
+                &|members| members.insert("closure", Value::Object(crate::json::Object::new())),
+                "{}",
+                of_model.clone(),
+            ),
+            (&|members| without(members, &model), "{", of_model),
+            (
+                &|members| without(members, "stdlib.cat"),
+                "{",
+                " holds no digest of stdlib.cat".to_owned(),
+            ),
+            (
+                &|members| held(members, &model, Value::Null),
+                "{",
+                under(&model),
+            ),
+            (
+                &|members| held(members, "stdlib.cat", short.clone()),
+                "{",
+                under("stdlib.cat"),
+            ),
+            (
+                &|members| held(members, &model, upper.clone()),
+                "{",
+                under(&model),
+            ),
+        ];
+        for (change, shown, lack) in rows {
+            rewritten(&top, set, change);
+            if shown == "None" {
+                let identity = top.evidence.join("identity.json");
+                let held = fs::read_to_string(&identity).expect("reads");
+                let record = held.replacen("\"closure\": null, ", "", 1);
+                assert_ne!(record, held);
+                fs::write(&identity, record).expect("writes");
+            }
+            let refused = judged_in(&top, set).expect_err("refused");
+            assert!(
+                refused.starts_with(&format!("the declared closure {shown}"))
+                    && refused.ends_with(&lack),
+                "{}: {refused}",
+                set.name
+            );
+        }
+        rewritten(&top, set, &|_| {});
+        assert!(judged_in(&top, set).is_ok(), "{}", set.name);
+    }
 }

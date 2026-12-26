@@ -190,6 +190,7 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
+    blocks: Vec<u8>,
 }
 
 impl Fed {
@@ -268,6 +269,7 @@ impl Fed {
         Self {
             decode,
             fed: vec![false; units],
+            blocks: Vec::new(),
         }
     }
 
@@ -300,17 +302,32 @@ impl Fed {
             (prefix, 0, &ancestry),
         )
         .unwrap();
-        decode.blocks(
-            0,
-            count,
-            blocks
-                .iter()
-                .flat_map(|unit| unit.iter().copied())
-                .collect(),
-        );
+        let blocks: Vec<u8> = blocks
+            .iter()
+            .flat_map(|unit| unit.iter().copied())
+            .collect();
+        decode.blocks(0, count, blocks.clone());
         Self {
             decode,
             fed: vec![false; units],
+            blocks,
+        }
+    }
+
+    fn confirm(&mut self, bytes: &[u8]) {
+        while let Some(reread) = self.decode.take_reread(|_, _| true) {
+            let job = match reread {
+                Reread::Units { first, count } => {
+                    Some(self.decode.window(first, count, bytes.to_vec()))
+                }
+                Reread::Blocks { lsn, count } => {
+                    let at = lsn as usize * UNIT_LEN;
+                    let again = self.blocks[at..at + count as usize * UNIT_LEN].to_vec();
+                    self.decode.blocks(lsn, count, again);
+                    None
+                }
+            };
+            settle(&mut self.decode, job);
         }
     }
 
@@ -319,6 +336,7 @@ impl Fed {
         self.fed[unit] = true;
         let job = self.decode.window(unit as u32, 1, bytes.to_vec());
         settle(&mut self.decode, Some(job));
+        self.confirm(bytes);
     }
 
     /// Lands `units` as one window from unit `first`.
@@ -329,9 +347,12 @@ impl Fed {
     /// When `units.len() < count`, the decoder treats units in `first + units.len()..first + count` as unread.
     pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
         self.fed[first..first + count].fill(true);
-        let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
-        let job = self.decode.window(first as u32, count as u32, bytes);
+        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+        let job = self
+            .decode
+            .window(first as u32, count as u32, bytes.clone());
         settle(&mut self.decode, Some(job));
+        self.confirm(&bytes);
     }
 
     /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs
@@ -1406,7 +1427,7 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
     overlapping[1].extents = overlapping[0].extents.clone();
     let ours = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let theirs = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let other = Fed::new(theirs.len(), 4);
+    let mut other = Fed::new(theirs.len(), 4);
     let mut stray = Vec::new();
     for (at, unit) in theirs.iter().enumerate() {
         stray.push(run(other.decode.window(at as u32, 1, unit.to_vec())));
@@ -1948,7 +1969,7 @@ fn a_window_opening_an_oversized_entry_reserves_at_most_the_extent_limit() {
         .map(|at| ExtentLocator::new(8 * at, 1).unwrap().bits())
         .collect();
     let units = encode(Crc32c::detect(), checkpoint(5), &[long], u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 1);
+    let mut fed = Fed::new(units.len(), 1);
     let live = crate::instrument::live_bytes();
     let done = run(fed.decode.window(1, 1, units[1].to_vec()));
     let held = crate::instrument::live_bytes().wrapping_sub(live);
@@ -1980,7 +2001,7 @@ fn the_destination_furthest_behind_runs_first() {
 #[test]
 fn a_window_job_keeps_no_spare_capacity_of_its_buffer() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 4);
+    let mut fed = Fed::new(units.len(), 4);
     let live = crate::instrument::live_bytes();
     let mut bytes = Vec::with_capacity(1 << 20);
     bytes.extend_from_slice(&units[1][..]);
@@ -2588,6 +2609,57 @@ fn a_stitched_entry_is_classified_at_its_seal() {
         held(&skipped, &checkpoint_entries[foreign]),
         "control: a seal that keeps unclassified chunks loads the unadmitted entry"
     );
+}
+
+#[test]
+fn a_slot_entry_the_suffix_removed_reads_paired_from_its_chunk_whichever_entry_it_is() {
+    use super::delta::{Cause, Record, identity_of};
+    let inserted = entry(500, 4, 64 * 500);
+    let load = |present: Option<(usize, (u64, u32))>| {
+        let mut checkpoint_entries = entries(60);
+        if let Some((at, pair)) = present {
+            let entry = &mut checkpoint_entries[at];
+            (entry.deadline_ns, entry.lifetime_ms) = pair;
+        }
+        let crc = Crc32c::detect();
+        let units = encode(crc, checkpoint(5), &checkpoint_entries, u32::MAX).unwrap();
+        let removal = |entry: &CaptureEntry| Record::Remove {
+            identity: identity_of(entry),
+            cause: Cause::Evict,
+        };
+        let mut records: Vec<Record> = checkpoint_entries.iter().map(removal).collect();
+        records.push(Record::Insert(inserted.clone()));
+        let mut fed = Fed::with_suffix(units.len(), &records, limits());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, load.slot_found), (Ok(()), 60));
+        let kept = load.shards.iter().flatten().flat_map(Chunk::captured);
+        let kept: Vec<CaptureEntry> = kept.map(|(entry, _)| entry).collect();
+        assert_eq!(
+            kept,
+            std::slice::from_ref(&inserted),
+            "the suffix's insert is the one kept entry"
+        );
+        load
+    };
+    let paired = |load: &SlotLoad| {
+        let chunks = load.shards.iter().flatten();
+        chunks.filter(|chunk| chunk.paired()).count()
+    };
+    assert_eq!(paired(&load(None)), 0, "every saved pair is absent");
+    for at in 0..60 {
+        let present = Some((at, (5_000_000_000, 1_000)));
+        assert_eq!(paired(&load(present)), 1, "the present pair of entry {at}");
+    }
+    for pair in [(5_000_000_000, 0), (0, 1_000)] {
+        assert_eq!(
+            paired(&load(Some((7, pair)))),
+            1,
+            "the half-zero pair {pair:?}"
+        );
+    }
 }
 
 /// A replay terminal of another decode changes nothing here, even after this decode's own replay landed: a foreign

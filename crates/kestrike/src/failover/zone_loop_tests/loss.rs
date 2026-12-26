@@ -922,11 +922,11 @@ fn warm_up_waits_while_a_read_of_a_shard_s_records_goes_unanswered() {
         let mut twin = roomy_fixture(6, 2);
         shard_read(&mut fixture, read);
         let key = shard_read(&mut twin, read);
-        twin.world.log.borrow_mut().clear();
-        surveyed(&mut twin, START);
-        let reads = reads(&twin.world);
-        let index = reads.iter().position(|seen| *seen == key).unwrap();
         for step in 0..30 {
+            twin.world.log.borrow_mut().clear();
+            surveyed(&mut twin, START + step * 10 * S);
+            let reads = reads(&twin.world);
+            let index = reads.iter().position(|seen| *seen == key).unwrap();
             for _ in 0..index {
                 fixture.store.schedule(Arm::Pass);
             }
@@ -1051,7 +1051,9 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         if !erring {
             fixture.world.log.borrow_mut().clear();
             surveyed(&mut fixture, START + 10 * S);
-            let mut again = shard_reads;
+            let mut again = vec![shard_reads[0]];
+            again.extend_from_slice(&shard_reads[4..]);
+            again.extend_from_slice(&shard_reads[1..4]);
             again.extend([absent, late].map(Key::Volume));
             assert_eq!(reads(&fixture.world), again, "the second call");
         }
@@ -1249,14 +1251,15 @@ fn an_issued_receipt_at_the_shard_s_generation_keeps_a_record_less_volume_unknow
     assert_eq!(state(&survey, 1), replacing(), "beside an available volume");
 }
 
-/// Two calls at one instant share a tick at the smallest admitted period, so they count one error observation and
-/// one complete view.
+/// With `tick_us = 1`, two calls at the same instant share a tick, so they count one error observation and one
+/// complete view.
 #[test]
 fn calls_at_one_instant_share_a_tick_at_a_one_microsecond_period() {
     let mut fixture = roomy_fixture(6, 2);
     let mut config = config_of(8);
     config.tick_us = 1;
-    let bounds = config.validate().unwrap();
+    let floor_us = crate::failover::zone_loop::config::DETACH_SETTLE_FLOOR_US;
+    let bounds = config.validate_under_settle_floor(floor_us).unwrap();
     assert_eq!(bounds.config().loss_ticks, 2);
     let recording = Recording {
         inner: AsReconciler(fixture.store.clone()),
@@ -1737,8 +1740,9 @@ fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the
         let committed = store.clone().write(&key, &write);
         assert!(matches!(committed, Outcome::Committed(_)));
     }
-    twin.world.log.borrow_mut().clear();
     surveyed(&mut twin, START);
+    twin.world.log.borrow_mut().clear();
+    surveyed(&mut twin, START + 10 * S);
     let index = reads(&twin.world).iter().position(|seen| *seen == key);
     let survey = surveyed(&mut fixture, START);
     assert_eq!(unobserved(&survey, 2), None);

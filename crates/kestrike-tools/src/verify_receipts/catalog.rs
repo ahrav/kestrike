@@ -10,12 +10,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
+use super::checker::{Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
 use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
-use super::records::{keyed, malformed, records_of};
+use super::quint_declaration::QuintDeclaration;
+use super::records::{absent, keyed, malformed, records_of};
 use super::report::Refusal;
 use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
@@ -65,6 +66,11 @@ pub(super) struct WorkflowJob {
     pub budget: Integer,
     pub upload: bool,
     pub credit: bool,
+    /// Whether a step of the job starts the credit command, whatever the step's condition
+    /// and its spelling. `credit` asks the condition `if: always()` in that one spelling as
+    /// well, for the gate's structure; the check of an uncovered lane reads this member, so
+    /// that a condition the reader does not recognize hides no credit command from it.
+    pub starts_credit: bool,
     /// The architecture of the hosts the job runs on, where its `runs-on` line names one.
     pub arch: Option<Arch>,
 }
@@ -100,6 +106,8 @@ fn decimal(digits: &str) -> Result<Integer, Fault> {
 /// last `runs-on:` line at an indent of four sets its architecture by [`runner_arch`]. A job
 /// uploads where one step holds `uses: actions/upload-artifact`, `if: always()` and
 /// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`.
+/// It starts the credit command where one step holds [`CREDIT_STEP`], under any condition or
+/// none.
 ///
 /// # Errors
 ///
@@ -125,6 +133,7 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
                     budget: Integer::from(0u64),
                     upload: false,
                     credit: false,
+                    starts_credit: false,
                     arch: None,
                 };
                 jobs.push((name, job, Vec::new()));
@@ -146,6 +155,7 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
         .map(|(name, mut job, steps)| {
             job.upload = steps.iter().any(|s| s.upload && s.always && s.strict);
             job.credit = steps.iter().any(|s| s.credit && s.always);
+            job.starts_credit = steps.iter().any(|s| s.credit);
             (name, job)
         })
         .collect())
@@ -231,9 +241,12 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
+/// The Quint declaration is the one parse its command lends it, which the admission's check of
+/// the `blocked` mapping reads too.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
+    declaration: &'a QuintDeclaration<'a>,
     inventory: &'a Value,
     fuzz: &'a [Text],
     qualified: &'a [Text],
@@ -254,11 +267,13 @@ pub(super) struct Catalog<'a> {
 
 impl<'a> Catalog<'a> {
     /// `new` constructs a `Catalog` for the declared `inventory`; `quint` lists the Quint
-    /// runner's cases, `fuzz` names the lanes whose records may name no test, and `qualified`
-    /// the qualified test lanes.
+    /// runner's cases, `declaration` is the command's parse of the Quint declaration, `fuzz`
+    /// names the lanes whose records may name no test, and `qualified` the qualified test
+    /// lanes.
     pub(super) fn new(
         top: &'a Path,
         quint: &'a Runner,
+        declaration: &'a QuintDeclaration<'a>,
         inventory: &'a Value,
         fuzz: &'a [Text],
         qualified: &'a [Text],
@@ -266,6 +281,7 @@ impl<'a> Catalog<'a> {
         Self {
             top,
             quint,
+            declaration,
             inventory,
             fuzz,
             qualified,
@@ -291,7 +307,8 @@ impl<'a> Catalog<'a> {
     }
 
     /// `checker_declaration` returns the declaration for `job`. For Kani, the judge expands the
-    /// returned object's `profiles`.
+    /// returned object's `profiles`. For Quint it is the parse of [`QuintDeclaration`] that the
+    /// command lends.
     ///
     /// # Errors
     ///
@@ -301,6 +318,9 @@ impl<'a> Catalog<'a> {
         let checker =
             Checker::of(job).ok_or_else(|| Fault::new("KeyError", Text::from(job).repr()))?;
         let name = checker.job();
+        if name == QUINT {
+            return self.declaration.value();
+        }
         if !self.declarations.contains_key(name) {
             let declared = checker_declaration(&Starts::own(self.top), REJUDGE, checker)?;
             self.declarations.insert(name, declared);
@@ -966,8 +986,8 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
 
 impl Catalog<'_> {
     /// `refusals` reports `baseline-mismatch` first when the catalog and inventory baselines
-    /// differ. It then reports refusals in record order, followed by those for credited lanes that
-    /// no record names, then those of the enveloped domains.
+    /// differ. It then reports refusals in record order, followed by those for lanes whose job
+    /// starts the credit command and that no record names, then those of the enveloped domains.
     ///
     /// # Errors
     ///
@@ -999,6 +1019,7 @@ impl Catalog<'_> {
         let required = Required::read(inventory, catalog, self.fuzz, self.library)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
+        refusals.extend(absent(catalog)?);
         refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
             if let Some(refused) = malformed(index, record, self.fuzz) {
@@ -1008,7 +1029,7 @@ impl Catalog<'_> {
             self.record(record, (needs, &job), &required, &mut marks, &mut refusals)?;
         }
         for (name, workflow) in jobs {
-            if !workflow.credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
+            if !workflow.starts_credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
                 continue;
             }
             for module in self.modules_of(name.to_str().unwrap_or_default())? {

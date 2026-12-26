@@ -24,7 +24,7 @@ pub(crate) const ROOTS: [&str; 65] = [
 ];
 
 #[rustfmt::skip]
-const ITEMS: [&str; 9] = ["struct", "enum", "union", "trait", "type", "fn", "const", "static", "mod"];
+const ITEMS: [&str; 8] = ["struct", "enum", "union", "trait", "type", "fn", "static", "mod"];
 
 const TYPES: [&str; 6] = ["struct", "enum", "union", "trait", "type", "mod"];
 
@@ -32,12 +32,14 @@ pub(crate) type Bound = (Vec<String>, Vec<Range<usize>>, Vec<(String, Range<usiz
 
 #[rustfmt::skip]
 pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bound, String> {
-    let word = |index: usize| match entries.get(index).map(Entry::kind) {
-        Some(Kind::Ident { .. } | Kind::Punct) => text[entries[index].range()].trim_start_matches("r#"),
+    let written = |index: usize| match entries.get(index).map(Entry::kind) {
+        Some(Kind::Ident { .. } | Kind::Punct) => &text[entries[index].range()],
         _ => "",
     };
+    let word = |index: usize| written(index).trim_start_matches("r#");
     let ident = |index: usize| matches!(entries.get(index).map(Entry::kind), Some(Kind::Ident { .. }));
-    let before = |index: usize| index.checked_sub(1).map_or("", word);
+    let name = |index: usize| ident(index) && !super::KEYWORDS.contains(&written(index));
+    let before = |index: usize| index.checked_sub(1).map_or("", written);
     let top = |at: usize| entries[at].group().is_none();
     let tops = above::top_level(entries);
     let ends = |at: usize| word(at) == ";" || matches!(entries[at].kind(), Kind::Group { bracket: Bracket::Brace, .. });
@@ -47,14 +49,14 @@ pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bo
         ahead.iter().rev().take_while(|prior| !ends(**prior)).any(|prior| conditional(*prior))
     };
     let mut names: Vec<String> = (0..entries.len())
-        .filter(|&at| TYPES.contains(&word(at)) && ident(at) && ident(at + 1) && top(at) && !gated(at))
+        .filter(|&at| TYPES.contains(&written(at)) && ident(at) && name(at + 1) && top(at) && !gated(at))
         .map(|at| word(at + 1).to_owned())
         .collect();
     let declared = names.len();
     let (mut uses, mut parameters) = (Vec::new(), Vec::new());
     for (at, entry) in entries.iter().enumerate() {
         let generic = word(at) == "<"
-            && (before(at) == "impl" || at >= 2 && ident(at - 1) && ITEMS.contains(&word(at - 2)));
+            && (before(at) == "impl" || at >= 2 && name(at - 1) && ITEMS.contains(&written(at - 2)));
         let item_end = || (at + 1..entries.len())
             .filter(|&next| entries[next].group() == entry.group())
             .find(|&next| word(next) == ";" || matches!(entries[next].kind(), Kind::Group { bracket: Bracket::Brace, .. }))
@@ -72,11 +74,11 @@ pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bo
                 ">" => depth - 1,
                 _ => depth,
             };
-            if depth == 1 && ident(next) && word(next) != "const" && matches!(before(next), "<" | ",") {
+            if depth == 1 && ident(next) && written(next) != "const" && matches!(before(next), "<" | ",") {
                 parameters.push((word(next).to_owned(), entry.range().start..item_end()));
             }
         }
-        if word(at) != "use" || !ident(at) {
+        if !above::declares(text, entries, at) {
             continue;
         }
         let end = (at + 1..entries.len())
@@ -93,7 +95,7 @@ pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bo
             if word(leaf) == "::" && matches!(before(leaf), "use" | "," | "") {
                 first = "";
             }
-            if !ident(leaf) || word(leaf) == "as" {
+            if !ident(leaf) || written(leaf) == "as" {
                 continue;
             }
             let mut group = entries[leaf].group().filter(|group| *group > at);

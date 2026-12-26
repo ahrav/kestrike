@@ -1388,7 +1388,7 @@ fn a_tree_removal_fails_where_the_status_of_a_name_it_opened_reads_as_absent() {
 /// in a user and mount namespace of its own. Every other process starts
 /// that child, requires its one case to pass and returns `false`, and so
 /// does a host on which `unshare` makes no such namespace.
-fn in_a_mount_namespace(id: &str) -> bool {
+pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     use std::process::{Command, Stdio};
     const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
     let unshared = ["--user", "--map-root-user", "--mount"];
@@ -2192,21 +2192,118 @@ fn a_held_replacement_leaves_the_entry_whose_name_ends_in_tmp() {
 
 #[test]
 fn a_held_replacement_fails_where_another_file_takes_the_staged_name_ahead_of_its_rename() {
+    use std::os::unix::fs::MetadataExt;
     let case = Case::new();
     let held = super::HeldDir::open(&case.root).expect("the directory opens");
     let name = name("record");
     let staged = case.root.join(".record.tmp");
-    let replaced = super::fixture::observed(
+    let theirs = Rc::new(RefCell::new(None));
+    let put = Rc::clone(&theirs);
+    let (replaced, reached) = super::fixture::traced(
         move |step| {
             if step == Step::Rename {
                 fs::remove_file(&staged).expect("premise: the staged file stands");
-                fs::write(&staged, b"theirs").expect("another file at the staged name");
+                fs::write(&staged, b"hers").expect("another file at the staged name");
+                let file = fs::metadata(&staged).expect("the other file's status");
+                *put.borrow_mut() = Some((file.dev(), file.ino()));
             }
         },
         || held.replace(&name, b"ours"),
     );
     let refused = replaced.expect_err("a file the call did not write is published as its record");
-    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    let published = fs::metadata(case.root.join("record"))
+        .ok()
+        .map(|file| (file.dev(), file.ino()));
+    assert_eq!(
+        (
+            refused.kind(),
+            refused.to_string(),
+            fs::read(case.root.join("record")).ok(),
+            published.is_some() && published == *theirs.borrow(),
+            case.root.join(".record.tmp").exists(),
+            reached
+        ),
+        (
+            std::io::ErrorKind::InvalidData,
+            "another file took the staged name ahead of its rename".to_owned(),
+            Some(b"hers".to_vec()),
+            true,
+            false,
+            vec![Step::Sync, Step::Rename, Step::Check]
+        ),
+        "the refusal, the entry the rename published, by its bytes, which are as many as the \
+         call's, and by its inode, the staged name, and the steps of the call, which end at \
+         the check with no sync of the directory"
+    );
+}
+
+#[test]
+fn a_held_replacement_that_fails_leaves_both_names_as_its_failed_step_found_them() {
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let name = name("record");
+    let read = |entry: &str| fs::read(case.root.join(entry)).ok();
+    fs::write(case.root.join("record"), b"first").expect("a record that stands");
+    fs::create_dir(case.root.join(".record.tmp")).expect("a directory at the staged name");
+    let refused = held
+        .replace(&name, b"second")
+        .expect_err("a directory at the staged name is removed");
+    assert_eq!(
+        (
+            refused.raw_os_error(),
+            read("record"),
+            case.root.join(".record.tmp").is_dir()
+        ),
+        (Some(libc::EISDIR), Some(b"first".to_vec()), true),
+        "a failed removal of the entry at the staged name: its error, the record as it \
+         stood, and the directory at the staged name"
+    );
+    fs::remove_dir(case.root.join(".record.tmp")).expect("the directory leaves");
+    let (whole, reached) = scripted(None, || held.replace(&name, b"second"));
+    whole
+        .expect("the replacement returns")
+        .expect("a replacement");
+    let steps = [Step::Sync, Step::Rename, Step::Check, Step::Sync];
+    assert_eq!(
+        (reached.as_slice(), read("record"), read(".record.tmp")),
+        (steps.as_slice(), Some(b"second".to_vec()), None),
+        "the steps of a whole replacement, the record and the staged name behind it"
+    );
+    let rows: [&[u8]; 4] = [b"the first row", b"the second", b"a third", b"fourth"];
+    for (at, step) in steps.into_iter().enumerate() {
+        fs::write(case.root.join("record"), b"first").expect("a record that stands");
+        if at == 0 {
+            fs::hard_link(case.root.join("record"), case.root.join(".record.tmp"))
+                .expect("a link of the standing record at the staged name");
+        }
+        let fault = Some((at, Outcome::Errno(libc::EIO)));
+        let (failed, reached) = scripted(fault, || held.replace(&name, rows[at]));
+        let failed = failed
+            .expect("the replacement returns")
+            .expect_err("a replacement whose step fails completes");
+        let published = at >= 2;
+        let (record, staged): (&[u8], Option<&[u8]>) = match published {
+            true => (rows[at], None),
+            false => (b"first", Some(rows[at])),
+        };
+        assert_eq!(
+            (
+                failed.raw_os_error(),
+                read("record"),
+                read(".record.tmp"),
+                reached.as_slice()
+            ),
+            (
+                Some(libc::EIO),
+                Some(record.to_vec()),
+                staged.map(<[u8]>::to_vec),
+                &steps[..=at]
+            ),
+            "{step:?} at step {at}: the error, the record, the staged name, and the steps the \
+             call reached, which end at the failed one; the first row finds a link of the \
+             record at the staged name, and each row writes other bytes, fewer than the last"
+        );
+    }
 }
 
 #[test]

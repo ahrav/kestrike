@@ -1,7 +1,7 @@
 //! The module reads the TLC and SANY logs of one run. `outcomes` and `parsed` recognize the ten line
-//! breaks of [`text::is_line_break`]; `listed` and the step readers split at line feeds and strip one
-//! trailing carriage return when present; `uncovered` lets a coverage line's location run across line
-//! feeds, and `state_counts` reads the log as one text. The
+//! breaks of [`text::is_line_break`]; `listed`, `uncovered` and the step readers split at line feeds.
+//! `listed` and the step readers strip one trailing carriage return; `uncovered` accepts one after the
+//! generated count. `state_counts` reads the log as a whole. The
 //! patterns' word and digit classes are [`python::WORD`] and [`python::DIGIT`], those of Python 3.9.
 
 use std::borrow::Cow;
@@ -52,12 +52,14 @@ pub fn parsed(case: &Case, log: &str) -> bool {
             .any(|line| line.to_str() == Some(processed.as_str()))
 }
 
-/// `COVERAGE` matches behind a line's opening `<`: the action, ` line`, a location that runs to the
-/// first `>`, across line feeds where it reaches one, then `: distinct:generated`, an optional carriage
-/// return and the line's end.
-static COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
+/// `OPENED` identifies the action whose previous count a malformed coverage line clears.
+static OPENED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!(r"\A<({word}+) line", word = *python::WORD)));
+
+/// `ENTRY` captures the generated count, the second of an entry's two counts.
+static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
-        r"\A({word}+) line[^>]+>: ({digit}+):({digit}+)\r?(?m:$)",
+        r"\A<{word}+ line[^>]+>: {digit}+:({digit}+)\r?\z",
         word = *python::WORD,
         digit = *python::DIGIT
     ))
@@ -70,24 +72,15 @@ fn count(digits: &str) -> Result<Integer, Error> {
     python::decimal(digits).map_err(refused)
 }
 
-/// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
-/// state; a missing coverage line counts as zero. `uncovered` tries every `<` at the start of `log` or
-/// behind a line feed, so a coverage line inside another's location counts. `case` must have passed
-/// [`Case::checked`].
+/// `uncovered` returns the actions of `case.coverage`, in its order, with an effective generated count of zero.
+/// A malformed or missing entry gives zero.
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
 /// digits.
 pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
-    let lines = format!("\n{log}");
-    let mut generated: HashMap<&str, &str> = HashMap::new();
-    for (at, _) in lines.match_indices("\n<") {
-        if let Some(found) = COVERAGE.captures(&lines[at + 2..]) {
-            let (_, [action, _, states]) = found.extract();
-            generated.insert(action, states);
-        }
-    }
+    let generated = generated(log);
     let zero = Integer::from(0u64);
     let mut missing = Vec::new();
     for action in &case.coverage {
@@ -97,6 +90,26 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
         }
     }
     Ok(missing)
+}
+
+/// A line that matches `HEADER` without a generated count leaves the action's count unchanged.
+fn generated(log: &str) -> HashMap<&str, &str> {
+    let mut generated = HashMap::new();
+    for line in log.split('\n') {
+        let Some(action) = OPENED.captures(line).and_then(|opened| opened.get(1)) else {
+            continue;
+        };
+        match ENTRY.captures(line).and_then(|entry| entry.get(1)) {
+            Some(states) => {
+                generated.insert(action.as_str(), states.as_str());
+            }
+            None if HEADER.is_match(line.strip_suffix('\r').unwrap_or(line)) => {}
+            None => {
+                generated.remove(action.as_str());
+            }
+        }
+    }
+    generated
 }
 
 const REPORT_OPENS: &str = "The coverage statistics at ";
@@ -269,6 +282,15 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
 
 /// TLC opens a trace with this line.
 const INITIAL: &str = "State 1: <Initial predicate>";
+
+/// TLC closes a lasso's trace with this line: the state its cycle returns to and the action of the return.
+static BACK_EDGE: LazyLock<Regex> = LazyLock::new(|| {
+    let (digit, word) = (&*python::DIGIT, &*python::WORD);
+    classes::compiled(&format!(
+        r"\ABack to state (?P<number>[1-9]{digit}*): <{word}+(?:\(.*\))? {}>\z",
+        location(digit, word)
+    ))
+});
 
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
@@ -459,14 +481,38 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
-    if lines[end..].iter().any(|line| {
-        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
-    }) {
+    if continued(&lines[end..]) {
         return false;
     }
     numbered(&lines, start, end)
         .and_then(|mut found| found.pop())
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
+}
+
+fn continued(behind: &[&str]) -> bool {
+    behind.iter().any(|line| {
+        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
+    })
+}
+
+/// `ends_in_lasso` is true when the counterexample's block holds the initial state's line, then steps numbered
+/// 2, 3 and so on, and then, as its last header candidate, TLC's back-to-state line with the number of one of
+/// those states. A trace that ends in stuttering, or whose back-to-state line TLC never printed, makes the
+/// answer false, as does a header candidate behind the block that [`ends_with`] refuses.
+pub fn ends_in_lasso(log: &str) -> bool {
+    let (lines, start, end) = counterexample(log);
+    let Some(last) = (start..end).rfind(|&at| STATE_WORD.is_match(lines[at])) else {
+        return false;
+    };
+    let Some(back) = BACK_EDGE.captures(lines[last]) else {
+        return false;
+    };
+    !continued(&lines[end..])
+        && numbered(&lines, start, last).is_some_and(|steps| {
+            back["number"]
+                .parse::<usize>()
+                .is_ok_and(|number| number <= steps.len() + 1)
+        })
 }
 
 #[cfg(test)]

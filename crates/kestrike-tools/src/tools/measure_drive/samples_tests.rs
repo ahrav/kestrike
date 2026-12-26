@@ -2,9 +2,11 @@
 //! byte, and a header's `patches` as its caller states them.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
 use super::{Counters, Poll, Port};
+use crate::heap;
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
 /// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
@@ -300,5 +302,238 @@ fn a_pair_takes_a_digest_of_64_lowercase_hexadecimal_digits_alone() {
         // The install's digest is named ahead of the commit's.
         let both = Pair::new(Some(other), other);
         assert_eq!(both, Err(unformed("install")), "{other:?}");
+    }
+}
+
+/// The header and a phase's opening and closing line hold the client's names, and the writer
+/// holds each, the whole line ahead of its line feed, to 65,536 bytes, the most the reader of
+/// a driver's file takes of such a line. One name fills each line to its length, a member's
+/// in the header and a counter's in a phase line, and opens with a quote, which the line
+/// states as two bytes, and a letter of two bytes, so the line's encoded bytes are counted
+/// and neither its characters nor the name's own bytes: at 65,536 bytes the line is written
+/// whole with its line feed, and at 65,537 the writer refuses it by its name and its length
+/// and writes no byte of it. The writer flushes the lines ahead of a line it refuses, and a
+/// flush that fails is the output's failure: its error stands in the refusal's place.
+///
+/// The case rejects a writer that bounds a phase's lines and not the header, or one of a
+/// phase's two lines alone, one that bounds the client's names and not the whole line, one
+/// whose bound stands a byte off, counts the line feed, counts characters or counts a name
+/// ahead of its escapes, one that writes part of a line it refuses, and one that drops the
+/// error of the flush ahead of its refusal.
+#[test]
+fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_past_them() {
+    let digest = "0".repeat(64);
+    let header = format!(
+        r#"{{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"{digest}","run":"fixture","members":{{"":7}},"zero_unix_us":0,"patches":null,"caller":"polling","debug_assertions":false}}"#
+    );
+    let opening = r#"{"phase":"steady","begin_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7},"poll_turns":3}"#;
+    let closing = r#"{"phase":"read_back","end_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7}}"#;
+    // Each line with an empty name in the client's place, and the name its refusal gives it.
+    let frames = [
+        (header.as_str(), "the header"),
+        (opening, "the opening line of steady"),
+        (closing, "the closing line of read_back"),
+    ];
+    for (frame, what) in frames {
+        assert_eq!(frame.matches("\"\":7").count(), 1, "{frame}");
+        for bytes in [65_536, 65_537] {
+            // The name's text in the line: `\"`, the letter's two bytes and the filler.
+            let filler = "n".repeat(bytes - frame.len() - 4);
+            let name = format!("\"\u{e9}{filler}");
+            let line = frame.replace("\"\":7", &format!("\"\\\"\u{e9}{filler}\":7"));
+            assert_eq!(line.len(), bytes);
+            let named = BTreeMap::from([(name, 7)]);
+            // The opening line's count of 3 is a runtime's, and the closing line states none.
+            let poll = match what {
+                "the opening line of steady" => Poll::Runtime(Some(3)),
+                _ => Poll::Unstated,
+            };
+            let counters = Counters {
+                port: Port::default(),
+                handle: named.clone(),
+                poll,
+            };
+            let mut out = Vec::new();
+            let mut samples = Samples::new(&mut out, false, None);
+            let written = match what {
+                "the header" => samples.header("io2-served", 1, &digest, "fixture", &named, 0),
+                "the opening line of steady" => {
+                    samples.begin(Phase::Steady, 100, &counters, Some(3))
+                }
+                _ => samples.end(Phase::ReadBack, 100, &counters, None),
+            };
+            if bytes == 65_536 {
+                assert!(written.is_ok(), "{what}: {written:?}");
+                assert_eq!(out, format!("{line}\n").into_bytes(), "{what}");
+                continue;
+            }
+            let refused = written.expect_err("a line past the bound is refused");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{what}");
+            let reason = format!(
+                "{what} holds 65537 bytes, and a line that holds the client's names holds at \
+                 most 65536"
+            );
+            assert_eq!(refused.to_string(), reason);
+            assert!(out.is_empty(), "{what}: {} bytes are written", out.len());
+        }
+    }
+
+    /// An output that takes every byte and fails each flush.
+    struct Unflushed;
+    impl io::Write for Unflushed {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("the output does not flush"))
+        }
+    }
+    let long = BTreeMap::from([("n".repeat(65_536), 7)]);
+    let mut samples = Samples::new(Unflushed, false, None);
+    let failed = samples.header("io2-served", 1, &digest, "fixture", &long, 0);
+    let failed = failed.expect_err("the flush ahead of the refusal fails");
+    assert_eq!(failed.kind(), io::ErrorKind::Other);
+    assert_eq!(failed.to_string(), "the output does not flush");
+}
+
+/// A text of the header and a name of a member or a counter reach their line as JSON text of
+/// one form: a quote and a backslash each behind a backslash, a character below U+0020 as
+/// `\u` and its four hexadecimal digits in lower case, and every other character as it is.
+/// The header's kind, digest and run hold a quote, a backslash, a slash and the characters
+/// U+0008, U+0009, U+000A, U+000C, U+000D and U+001A among them. One map of four names is
+/// the header's members and the counters of an opening and a closing line: the first name
+/// holds U+0000 and U+001F, the last character the form escapes; the second a space, the
+/// first character it leaves as it is, and a slash; the third a quote and a backslash; the
+/// fourth U+007F, U+0080 and a letter of two bytes, at the greatest count. The three lines
+/// are written with those texts as the form states them, a comma between two names and the
+/// names in the order of their bytes.
+///
+/// The case rejects a writer that states a control character by a short escape such as `\n`
+/// or in upper-case digits, one that leaves U+001F as it is or escapes a space, a slash,
+/// U+007F, U+0080 or a letter of two bytes, one that writes a text of the header as it is
+/// given, and one that drops, doubles or trails the comma between two names.
+#[test]
+fn the_lines_of_names_state_each_text_in_the_one_escaped_form_byte_for_byte() {
+    let named = BTreeMap::from([
+        ("\u{0}\u{1f}".to_owned(), 0),
+        (" /".to_owned(), 1),
+        ("\"\\".to_owned(), 2),
+        ("\u{7f}\u{80}\u{e9}".to_owned(), u64::MAX),
+    ]);
+    let counted = |poll| Counters {
+        port: Port {
+            bw_in_allowance_exceeded: Some(u64::MAX),
+            pps_allowance_exceeded: Some(0),
+            rx_missed_frames: Some(1),
+            ..Port::default()
+        },
+        handle: named.clone(),
+        poll,
+    };
+    // The opening line's count of 0 is a runtime's, and at the closing line the runtime
+    // gives none.
+    let (ahead, behind) = (
+        counted(Poll::Runtime(Some(0))),
+        counted(Poll::Runtime(None)),
+    );
+    let mut out = Vec::new();
+    let mut samples = Samples::new(&mut out, true, None);
+    let lines = [
+        samples.header(
+            "k\"\\/\u{8}",
+            u64::MAX,
+            "\t\n\u{c}",
+            "\r\u{1a}",
+            &named,
+            u64::MAX,
+        ),
+        samples.begin(Phase::Load, u64::MAX, &ahead, Some(0)),
+        samples.end(Phase::ReadBack, 0, &behind, None),
+    ];
+    assert!(lines.iter().all(Result::is_ok), "{lines:?}");
+    // The four names as each line states them: U+007F, U+0080 and the letter stand as they
+    // are between the last name's quotes.
+    let names = concat!(
+        r#""\u0000\u001f":0," /":1,"\"\\":2,""#,
+        "\u{7f}\u{80}\u{e9}",
+        r#"":18446744073709551615"#
+    );
+    let written = [
+        r#"{"form":2,"kind":"k\"\\/\u0008","seed":18446744073709551615,"workload_sha256":"\u0009\u000a\u000c","run":"\u000d\u001a","members":{"#,
+        names,
+        r#"},"zero_unix_us":18446744073709551615,"patches":null,"caller":"polling","debug_assertions":true}
+{"phase":"load","begin_us":18446744073709551615,"counters":[18446744073709551615,null,0,null,null,1],"handle_counters":{"#,
+        names,
+        r#"},"poll_turns":0}
+{"phase":"read_back","end_us":0,"counters":[18446744073709551615,null,0,null,null,1],"handle_counters":{"#,
+        names,
+        "}}\n",
+    ];
+    assert_eq!(String::from_utf8(out).expect("UTF-8"), written.concat());
+}
+
+/// A line of the client's names far past the bound is refused as a line one byte past it
+/// is, and the writer keeps no more of it than of a line at the bound. One name of 100,002
+/// bytes stands in each line, a quote, a backslash and 100,000 times U+0001: the line states
+/// the quote and the backslash as two bytes each and each U+0001 as the six of `\u0001`,
+/// 600,004 bytes between the name's quotes, so the header of 233 bytes with an empty name
+/// holds 600,237 with this one, the opening line of 116 holds 600,120 and the closing line
+/// of 102 holds 600,106. The refusal states that whole length, no byte of the line is
+/// written, and the call asks the allocator for the 65,536 bytes of a line at the bound and
+/// for under 1,024 bytes more, which hold its refusal.
+///
+/// The case rejects a writer that builds the line, a name's escaped text or the list of the
+/// names whole ahead of its length check, each of which asks the allocator for the name's
+/// 600,004 bytes at the least, one that turns one of the three lines alone to a bounded
+/// room, one whose count of a line ends at the bound or at the first piece past it, and one
+/// that counts a name's own bytes or its characters.
+#[test]
+fn a_line_far_past_the_bound_is_refused_by_its_whole_length_from_the_room_of_one_line() {
+    let digest = "0".repeat(64);
+    let header = format!(
+        r#"{{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"{digest}","run":"fixture","members":{{"":7}},"zero_unix_us":0,"patches":null,"caller":"polling","debug_assertions":false}}"#
+    );
+    let opening = r#"{"phase":"steady","begin_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7},"poll_turns":3}"#;
+    let closing = r#"{"phase":"read_back","end_us":100,"counters":[null,null,null,null,null,null],"handle_counters":{"":7}}"#;
+    // Each line with an empty name in the client's place, its length with the long name
+    // there, and the name its refusal gives it.
+    let frames = [
+        (header.as_str(), 600_237, "the header"),
+        (opening, 600_120, "the opening line of steady"),
+        (closing, 600_106, "the closing line of read_back"),
+    ];
+    let named = BTreeMap::from([(format!("\"\\{}", "\u{1}".repeat(100_000)), 7)]);
+    for (frame, bytes, what) in frames {
+        assert_eq!(frame.len() + 2 + 2 + 6 * 100_000, bytes, "{what}");
+        // The opening line's count of 3 is a runtime's, and the closing line states none.
+        let poll = match what {
+            "the opening line of steady" => Poll::Runtime(Some(3)),
+            _ => Poll::Unstated,
+        };
+        let counters = Counters {
+            port: Port::default(),
+            handle: named.clone(),
+            poll,
+        };
+        let mut out = Vec::new();
+        let mut samples = Samples::new(&mut out, false, None);
+        let (written, asked) = heap::asked(|| match what {
+            "the header" => samples.header("io2-served", 1, &digest, "fixture", &named, 0),
+            "the opening line of steady" => samples.begin(Phase::Steady, 100, &counters, Some(3)),
+            _ => samples.end(Phase::ReadBack, 100, &counters, None),
+        });
+        let refused = written.expect_err("a line past the bound is refused");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{what}");
+        let reason = format!(
+            "{what} holds {bytes} bytes, and a line that holds the client's names holds at \
+             most 65536"
+        );
+        assert_eq!(refused.to_string(), reason);
+        assert!(out.is_empty(), "{what}: {} bytes are written", out.len());
+        assert!(
+            asked < 65_536 + 1_024,
+            "{what}: the call asks the allocator for {asked} bytes"
+        );
     }
 }

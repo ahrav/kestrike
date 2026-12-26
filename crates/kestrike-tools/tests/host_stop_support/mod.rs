@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use kestrike_tools::gameday::{FILE_LIMIT, FleetBounds, decode};
+use kestrike_tools::host_stop::{Disk, Files, in_memory};
 use kestrike_tools::json::{Object, Text, Value, text};
 
 use crate::paths::tests::Scratch;
@@ -175,7 +176,7 @@ pub(crate) fn string(codes: &str, surrogate: Option<u32>) -> Value {
 #[derive(Debug)]
 pub(crate) enum NoScratch {
     /// The search skipped every directory. The message names them all and gives each with its
-    /// cause: it takes no file, or its file system refuses the flag.
+    /// cause.
     Exhausted(String),
     /// The change of flags on an unnamed file of this directory failed with an error other than
     /// `EINVAL`. `EINVAL` alone is a file system's refusal of the flag, so the search ends at
@@ -199,9 +200,7 @@ impl fmt::Display for NoScratch {
 /// `direct_scratch` returns the first of `tried` in which an unnamed file opens and `flag` passes
 /// on it. The search takes each candidate from `tried` when it reaches it. Before opening the
 /// file, the search requests mode 0700 when creating missing directories. `flag` gets the
-/// directory by the name given and the open file. The search skips a directory for one of two
-/// causes: directory creation or the unnamed-file open fails, or `flag` fails with `EINVAL`, the
-/// error by which a file system refuses `O_DIRECT`.
+/// directory by the name given and the open file.
 ///
 /// # Errors
 ///
@@ -230,17 +229,81 @@ pub(crate) fn direct_scratch(
             Ok(Err(error)) if error.raw_os_error() == Some(libc::EINVAL) => {
                 skipped.push(format!("{shown}'s file system refuses the flag ({error})"));
             }
-            Ok(Err(error)) => return Err(NoScratch::Flag(directory, error)),
+            Ok(Err(error)) => match cause(&error) {
+                Some(cause) => skipped.push(format!("{shown} {cause}")),
+                None => return Err(NoScratch::Flag(directory, error)),
+            },
         }
         named.push(shown);
     }
     Err(NoScratch::Exhausted(format!(
         "none of {} takes a file with O_DIRECT set, which seal needs to read each file past the \
-         page cache: {}. Run these cases with one of them writable and on a disk file system, or \
-         on tmpfs from Linux 6.6 on",
+         page cache: {}. Run these cases with one of them writable and on a disk file system",
         named.join(", "),
         skipped.join("; ")
     )))
+}
+
+#[derive(Debug)]
+struct Unserved(String);
+
+impl fmt::Display for Unserved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unserved {}
+
+pub(crate) fn unserved(cause: String) -> io::Error {
+    io::Error::other(Unserved(cause))
+}
+
+fn cause(error: &io::Error) -> Option<&str> {
+    let payload = error.get_ref()?.downcast_ref::<Unserved>()?;
+    Some(&payload.0)
+}
+
+pub(crate) fn holds_marks(file: &File) -> io::Result<()> {
+    match Disk.file_system(file).map(in_memory) {
+        Ok(None) => Ok(()),
+        Ok(Some(name)) => Err(unserved(format!(
+            "is on {name}, where run refuses an evidence directory"
+        ))),
+        Err(error) => Err(unserved(format!(
+            "has a file system whose type cannot be read ({error}), where run refuses an evidence \
+             directory"
+        ))),
+    }
+}
+
+pub(crate) fn tmpfs_mount() -> Option<PathBuf> {
+    let table = fs::read("/proc/self/mountinfo").expect("the mount table reads");
+    let table = String::from_utf8_lossy(&table);
+    let kind = table
+        .lines()
+        .filter_map(|line| {
+            let (mount, source) = line.split_once(" - ")?;
+            (mount.split(' ').nth(4)? == "/dev/shm").then(|| source.split(' ').next())?
+        })
+        .next_back();
+    match kind {
+        Some("tmpfs") => Some(PathBuf::from("/dev/shm")),
+        other => {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "{NO_TMPFS}{other:?}"
+            );
+            println!("{NO_TMPFS}{other:?}");
+            None
+        }
+    }
+}
+
+const NO_TMPFS: &str = "the mount table holds no tmpfs at /dev/shm: ";
+
+fn serves(_: &Path, file: &File) -> io::Result<()> {
+    holds_marks(file).and_then(|()| takes_o_direct(file))
 }
 
 /// `takes_o_direct` calls `F_GETFL` on `file` and, on success, passes the returned flags plus
@@ -284,7 +347,7 @@ fn ending(named: &str, skipped: &str) -> String {
     format!(
         "none of {named} takes a file with O_DIRECT set, which seal needs to read each file past \
          the page cache: {skipped}. Run these cases with one of them writable and on a disk file \
-         system, or on tmpfs from Linux 6.6 on"
+         system"
     )
 }
 
@@ -501,6 +564,45 @@ fn a_change_of_flags_that_fails_with_another_error_than_einval_ends_the_search_a
     }
 }
 
+#[test]
+fn a_directory_on_a_file_system_run_refuses_is_skipped_for_a_later_one_that_serves() {
+    let scratch = scratch("unserved");
+    let (first, last) = (scratch.0.join("first"), scratch.0.join("last"));
+    let on_tmpfs = "is on tmpfs, where run refuses an evidence directory";
+    let refusing = |refused: Vec<PathBuf>| {
+        move |directory: &Path, _: &File| match refused.iter().any(|path| path == directory) {
+            true => Err(unserved(on_tmpfs.to_owned())),
+            false => Ok(()),
+        }
+    };
+    let tried = [first.clone(), last.clone()];
+    let found = direct_scratch(tried.clone(), refusing(vec![first.clone()]));
+    assert_eq!(shown(found), Ok(last.clone()));
+    let ended = direct_scratch(tried, refusing(vec![first.clone(), last.clone()]));
+    let (one, other) = (first.display(), last.display());
+    let named = ending(
+        &format!("{one}, {other}"),
+        &format!("{one} {on_tmpfs}; {other} {on_tmpfs}"),
+    );
+    assert_eq!(shown(ended), Err(named));
+}
+
+#[test]
+fn the_real_read_of_a_files_file_system_passes_procfs_and_names_tmpfs() {
+    let status = File::open("/proc/self/status").expect("the status file opens");
+    holds_marks(&status).expect("procfs keeps no file of a run in memory");
+    let Some(mount) = tmpfs_mount() else {
+        return;
+    };
+    let directory = File::open(&mount).expect("the mount point opens");
+    let refused = holds_marks(&directory).expect_err("tmpfs is refused");
+    assert_eq!(
+        cause(&refused),
+        Some("is on tmpfs, where run refuses an evidence directory"),
+        "{refused}"
+    );
+}
+
 /// The test requires a readable `/proc/self/status` on procfs, where setting `O_DIRECT` returns
 /// `EINVAL`.
 #[test]
@@ -541,7 +643,7 @@ pub(crate) fn scratch(label: &str) -> Scratch {
     let parent = PARENT.get_or_init(|| {
         let own = || crate::scratch_support::scratch_root().to_path_buf();
         let tried = iter::once(std::env::temp_dir()).chain(iter::once_with(own));
-        direct_scratch(tried, |_, file| takes_o_direct(file)).map_err(|ended| ended.to_string())
+        direct_scratch(tried, serves).map_err(|ended| ended.to_string())
     });
     let parent = parent
         .as_deref()
@@ -587,7 +689,12 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
     if let Some(place) = started_again(CANDIDATE) {
         let first = std::env::temp_dir();
         let serving = place.ends_with("serving");
-        assert_eq!(first.is_dir(), serving, "TMPDIR {first:?} in {place:?}");
+        let on_tmpfs = place.ends_with(ON_TMPFS);
+        assert_eq!(
+            first.is_dir(),
+            serving || on_tmpfs,
+            "TMPDIR {first:?} in {place:?}"
+        );
         let made = std::panic::catch_unwind(|| scratch("candidate").0.parent().map(PathBuf::from));
         if serving {
             let resolved = first.canonicalize().expect("the directory resolves");
@@ -601,6 +708,12 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
                 prepared(),
                 "the search reached Cargo's directory behind {first:?}"
             );
+            if on_tmpfs {
+                let own = crate::scratch_support::scratch_root();
+                let own = own.canonicalize().expect("the directory resolves");
+                assert!(!own.starts_with(&first), "{own:?} under {first:?}");
+                assert_eq!(made.ok().flatten(), Some(own));
+            }
         }
         return;
     }
@@ -622,6 +735,33 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
         );
     }
     println!("{BOTH}");
+}
+
+const ON_TMPFS: &str = "tmpfs";
+
+#[test]
+fn a_temporary_directory_on_tmpfs_is_skipped_for_cargo_s_directory() {
+    let Some(mount) = tmpfs_mount() else {
+        return;
+    };
+    let alone = shown(direct_scratch([mount.clone()], serves));
+    let skipped = format!(
+        "{} is on tmpfs, where run refuses an evidence directory",
+        mount.display()
+    );
+    assert_eq!(alone, Err(ending(&mount.display().to_string(), &skipped)));
+    let executable = std::env::current_exe().expect("the test executable");
+    let mut command = Command::new(&executable);
+    let id = crate::case_id(module_path!(), CANDIDATES);
+    command
+        .args(["--exact", &id, "--nocapture", "--test-threads", "1"])
+        .env("TMPDIR", &mount);
+    let start = Start::named(&mut command, CANDIDATE, ON_TMPFS);
+    let output = crate::restart::bounded(command, Duration::from_secs(300));
+    assert!(
+        output.status.success() && start.taken(),
+        "TMPDIR {mount:?}: {output:?}"
+    );
 }
 
 /// The directory [`CANDIDATE`] names holds no token here, so the started process runs the parent

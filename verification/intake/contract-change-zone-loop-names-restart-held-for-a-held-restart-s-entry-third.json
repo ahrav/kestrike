@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-restart-held-for-a-held-restart-s-entry-third",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-names-restart-held-for-a-held-restart-s-entry, in three clauses, and the closing clause of its reference. The clause on held_status said it builds no final status for another bump error; it now excepts a bump that was not sent (Refusal::Unsent) and states that status: the same phase, target and exit label, with an entry whose recovery reads {restart, refused, bump, hold, refused}, the shape VolumeEntry::held_unsent names. The clause on own_entry said it seals a tenured entry beside a Held status with no tenure only in the held restart's shape; it now names the unsent hold's shape and a held load's as well. No code changes: host::recover::held_status has built that status since the change that made a restart held on an unsent bump hand over its final status, and Agent::own_entry admits the three shapes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-restart-held-for-a-held-restart-s-entry",
+    "reason": "Its invariant states the rule its listed test already asserts: host::agent::tests::held_status_builds_only_the_held_restart_s_final_status builds a final status for a bump refused as Refusal::Unsent, reads its entry as held_unsent and not held_restart, and reads None for a denied bump. The report contract's unavailable.held_restart and the game-day catalog's GD-6 name the same two store classes in this change."
+  }
+}

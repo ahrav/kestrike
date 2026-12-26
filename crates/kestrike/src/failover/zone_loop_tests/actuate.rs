@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -8,10 +8,13 @@ use crate::failover::evidence::Pair;
 use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
+use crate::failover::reconcile::{
+    ReconcileError, Reconciler, StandbyGate, StandbyRefusal, enroll_standby,
+};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
-    CoveragePage, EventKind, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    CoveragePage, EventKind, Host, Layout, Namespace, Record, RecordedPair, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::{Gauge, Headroom, VolumeEntry};
 use crate::failover::retire::Target;
@@ -26,7 +29,8 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink,
+    Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -244,10 +248,12 @@ impl Store for HostStore {
 pub(super) struct Calls<'a> {
     world: &'a mut World,
     faults: &'a Faults,
+    taken: Taken,
 }
 
 impl ControlPlane for Calls<'_> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(Unlisted);
         }
@@ -257,6 +263,7 @@ impl ControlPlane for Calls<'_> {
 
 impl Provider for Calls<'_> {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(CreateError::Unknown);
         }
@@ -279,6 +286,7 @@ impl Provider for Calls<'_> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(SettleError::Unread);
         }
@@ -298,12 +306,20 @@ impl Provider for Calls<'_> {
 
 impl RequestSink for Calls<'_> {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        self.taken.call();
         RequestSink::deliver(self.world, host, request)
+    }
+}
+
+impl LoopClock for Calls<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.world.read_us()
     }
 }
 
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return AttachReply::Unknown;
         }
@@ -322,6 +338,7 @@ impl Attacher for Calls<'_> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return DetachReply::Unknown;
         }
@@ -341,6 +358,53 @@ impl Attacher for Calls<'_> {
 }
 
 pub(super) type Loop = ZoneLoop<Probe, MemLog>;
+
+#[derive(Clone, Default)]
+pub(super) struct Taken {
+    call_us: u64,
+    spent: Rc<std::cell::Cell<u64>>,
+}
+
+impl Taken {
+    fn call(&self) {
+        self.spent
+            .set(self.spent.get().saturating_add(self.call_us));
+    }
+}
+
+/// The actuation clock reads `entry` first, then consumes `script` in order and uses `later` once the script
+/// runs out. Each reading after `entry` adds the call time `taken` holds.
+pub(super) struct Stalled {
+    entry: Option<u64>,
+    script: VecDeque<Option<u64>>,
+    later: Option<u64>,
+    taken: Taken,
+}
+
+impl Stalled {
+    /// The clock reads `entry` once and `later` from then on.
+    pub(super) fn new(entry: u64, later: Option<u64>) -> Self {
+        Self {
+            entry: Some(entry),
+            script: VecDeque::new(),
+            later,
+            taken: Taken::default(),
+        }
+    }
+}
+
+impl Elapsed for Stalled {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        if let Some(entry) = self.entry.take() {
+            return Some(entry);
+        }
+        let read = match self.script.pop_front() {
+            Some(read) => read,
+            None => self.later,
+        };
+        read.map(|read| read.saturating_add(self.taken.spent.get()))
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
@@ -369,6 +433,13 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
+    /// `Some(stall_us)` sets the base reading after `script` to the entry reading plus `stall_us`; the clock adds
+    /// accumulated call time. `None` makes each fallback read fail.
+    pub(super) stall_us: Option<u64>,
+    pub(super) lag_us: u64,
+    /// After `entry`, the clock consumes one `script` element per read. A `None` element yields a failed read.
+    pub(super) script: Vec<Option<u64>>,
+    pub(super) call_us: u64,
 }
 
 impl Cell {
@@ -392,6 +463,7 @@ impl Cell {
             }
         }
         fixture.world.store = Some(fixture.store.clone());
+        fixture.owners_serve = true;
         let faults = Faults::default();
         let hook = Hook::default();
         let after = After::default();
@@ -413,6 +485,10 @@ impl Cell {
             ends: true,
             withholds: true,
             slot_host: true,
+            stall_us: Some(0),
+            lag_us: 0,
+            script: Vec::new(),
+            call_us: 0,
         }
     }
 
@@ -447,6 +523,7 @@ impl Cell {
         Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: Taken::default(),
         }
     }
 
@@ -513,11 +590,25 @@ impl Cell {
         }
         let survey = &stripped;
         super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
+        let taken = Taken {
+            call_us: self.call_us,
+            spent: Rc::default(),
+        };
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: taken.clone(),
         };
-        let outcomes = self.zone.actuate(&gate, survey, self.now_us, &mut calls);
+        let entry = self.now_us.saturating_add(self.lag_us);
+        let script = std::mem::take(&mut self.script);
+        let at = |past_us: u64| entry.saturating_add(past_us);
+        let clock = Stalled {
+            entry: Some(entry),
+            script: script.into_iter().map(|read| read.map(at)).collect(),
+            later: self.stall_us.map(at),
+            taken,
+        };
+        let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
@@ -546,13 +637,23 @@ impl Cell {
     }
 
     pub(super) fn enroll_listed(&mut self) {
-        let gate = StandbyGate::qualified();
-        let bounds: Bounds = *self.bounds.bounds();
         let store = HostStore {
             store: self.store().clone(),
             faults: self.faults.clone(),
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
+        drop(self.enroll_through(&mut client));
+    }
+
+    /// Runs `enroll_standby` through `client` for each listed live attach that holds no pair, and returns each
+    /// call's result in call order.
+    pub(super) fn enroll_through<T: Store>(
+        &mut self,
+        client: &mut Client<T, MemLog>,
+    ) -> Vec<Result<Pair, StandbyRefusal>> {
+        let gate = StandbyGate::qualified();
+        let bounds: Bounds = *self.bounds.bounds();
+        let mut enrolled = Vec::new();
         for number in 1..=self.fixture.shards {
             let active = self.shard(number).active;
             let held: VolumeRecord = stored(self.store(), Key::Volume(active));
@@ -578,25 +679,29 @@ impl Cell {
                     let tag = standby.get() as u8;
                     Ok(LocalRecord::fresh(binding, key, || Some([tag; 16])).unwrap())
                 };
-                let held =
-                    enroll_standby(&gate, shard(number), &holder, &bounds, &mut client, persist);
-                drop(held);
+                let held = enroll_standby(&gate, shard(number), &holder, &bounds, client, persist);
+                enrolled.push(held);
             }
         }
+        enrolled
     }
 
     pub(super) fn drop_ended_pairs(&mut self) {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
-            let active = self.shard(number).active;
-            let read = client.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+            let record = self.shard(number);
+            let read = client
+                .read::<VolumeRecord>(Key::Volume(record.active))
+                .unwrap();
             let held = read.value();
-            let ended = |attach: u32| {
-                (held.event(attach)).is_some_and(|event| event.kind == EventKind::Ended)
+            let ended = |pair: &RecordedPair| {
+                let ended = held.event(pair.attach);
+                pair.host != record.owner
+                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
             };
-            if held.pairs.iter().any(|pair| ended(pair.attach)) {
+            if held.pairs.iter().any(ended) {
                 let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair.attach));
+                next.pairs.retain(|pair| !ended(pair));
                 client.replace(&read, next).unwrap();
             }
         }
@@ -654,7 +759,7 @@ impl Cell {
         panic!("no survey within 60 ticks plans the step");
     }
 
-    fn move_slot(&self, from: Host) -> Host {
+    pub(super) fn move_slot(&self, from: Host) -> Host {
         let gate = StandbyGate::qualified();
         let mut other = Reconciler::new(reconciler_client(self.store()));
         let next = if from == host(1) { host(3) } else { host(1) };
@@ -694,21 +799,41 @@ impl Cell {
 
     /// Marks `host` draining in the directory the next survey reads.
     pub(super) fn drain(&mut self, host: Host) {
+        self.list(host, DirectoryState::Draining);
+    }
+
+    pub(super) fn list(&mut self, host: Host, state: DirectoryState) {
         let mut listing = self.fixture.listing.clone().unwrap();
         listing.version += 1;
         let at = listing.hosts.iter().position(|entry| entry.host == host);
-        listing.hosts[at.unwrap()].state = DirectoryState::Draining;
+        listing.hosts[at.unwrap()].state = state;
         self.fixture.listing = Some(listing);
     }
 
     /// The number of store writes the loop's client made since `from`, an index into the world's event log.
     pub(super) fn writes_since(&self, from: usize) -> usize {
-        let events = self.fixture.world.events();
-        let writes = events[from..].iter();
-        writes
-            .filter(|seen| matches!(seen, Event::Write(_)))
-            .count()
+        charged(&self.fixture.world.events()[from..])
     }
+}
+
+pub(super) fn changed_commits(store: &Shared, key: Key) -> usize {
+    let held = store.0.borrow();
+    let versions = held.versions(&key);
+    let changed = versions
+        .windows(2)
+        .filter(|pair| pair[0].value != pair[1].value);
+    usize::from(!versions.is_empty()) + changed.count()
+}
+
+pub(super) fn charged(seen: &[Event]) -> usize {
+    let written_back = |pair: &[Event]| {
+        matches!(
+            pair,
+            [Event::Write(Key::Volume(_)), Event::Write(Key::Shard(_))]
+        )
+    };
+    let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+    writes - seen.windows(2).filter(|pair| written_back(pair)).count()
 }
 
 pub(super) fn fence(store: &Shared, number: u32) {
@@ -730,7 +855,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {
@@ -739,7 +864,17 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
             let found = view.shards.iter().find(|held| held.shard == shard);
             let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
             let record = records.map(|records| records.record);
-            if record.is_some_and(|record| record.owner == host || record.standby == Some(host)) {
+            let fenced = records.is_some_and(|records| {
+                let (record, volume) = (&records.record, &records.active);
+                let enrolled = |standby| {
+                    volume
+                        .live(standby)
+                        .and_then(|seq| volume.pinned(standby, seq))
+                };
+                host == record.owner && record.standby.and_then(enrolled).is_some()
+            });
+            let named = |record: ShardRecord| record.owner == host || record.standby == Some(host);
+            if !fenced && record.is_some_and(named) {
                 breaks.push(format!("{shard:?}: {step:?} names role host {host:?}"));
             }
         }
@@ -983,6 +1118,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     let release = crate::failover::reconcile::OperatorRelease::diagnosed();
     let record = cell.shard(2);
     let request = crate::failover::retire::Retirement::new(
+        shard(2),
         record.active,
         crate::failover::retire::Role::Active,
         Target::of(&record),
@@ -1161,7 +1297,9 @@ fn a_refused_attach_retries_the_same_host_with_backoff_until_the_stuck_bound_mov
 
 /// One round of [`Cell::tick`] through [`ZoneLoop::tick`] in place of the bare survey: the round's status part, which
 /// counts the events of the rounds before it, and its outcomes.
-fn status_round(cell: &mut Cell) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
+pub(super) fn status_round(
+    cell: &mut Cell,
+) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
     let tick = super::slot_host::part_tick(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();
@@ -1285,7 +1423,7 @@ fn converged(cell: &Cell, shard_commits: &BTreeMap<u32, usize>) -> Result<(), St
             return Err(format!("shard {number} listing {listed:?}"));
         }
         let key = Key::Shard(shard(number));
-        let commits = cell.store().0.borrow().commit_count(&key);
+        let commits = changed_commits(cell.store(), key);
         if commits != shard_commits[&number] + 1 {
             return Err(format!("shard {number}: {commits} shard record commits"));
         }
@@ -1303,7 +1441,7 @@ fn a_crash_at_every_enrollment_effect_converges_on_one_designation_and_attachmen
     let commits: BTreeMap<u32, usize> = (1..=2)
         .map(|n| {
             let key = Key::Shard(shard(n));
-            (n, baseline.store().0.borrow().commit_count(&key))
+            (n, changed_commits(baseline.store(), key))
         })
         .collect();
     baseline.run_until(80, Cell::designated);
@@ -1571,13 +1709,14 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     cell.lose(standby.standby.unwrap().get());
+    cell.ends = false;
     let reserving = |step: &Step, number: u32| matches!(*step, Step::Reserve { shard: at, .. } if at == shard(number));
     let survey = cell.planned(|step| reserving(step, 1));
-    assert!(
-        reserving(&survey.plan().steps[0], 3),
-        "{:?}",
-        survey.plan().steps
-    );
+    let steps = &survey.plan().steps;
+    let first = steps
+        .iter()
+        .find(|step| matches!(step, Step::Reserve { .. }));
+    assert!(first.is_some_and(|step| reserving(step, 3)), "{steps:?}");
     let outcomes = cell.actuate(&survey);
     let verdict = |number| {
         let found = outcomes
@@ -1739,6 +1878,7 @@ fn entries(cell: &Cell) -> usize {
 #[test]
 fn a_host_loss_storm_designates_every_shard_within_the_in_flight_and_start_rate_bounds() {
     let mut cell = Cell::with(12, 9, true, config_of(9).validate().unwrap());
+    cell.fixture.waiting = true;
     let config = cell.bounds.config().clone();
     let mut starts = Vec::new();
     let mut check = |cell: &mut Cell, ticks: usize, done: fn(&Cell) -> bool| {
@@ -2030,6 +2170,28 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
+    let nomination = super::takeover_fence::nominating(&designated, Some(S));
+    for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        if held.deposed(a).is_some() {
+            break;
+        }
+        for (writer, h) in writers.iter_mut().zip(&live) {
+            let entries = match *h == d {
+                true => std::slice::from_ref(&nomination),
+                false => &[],
+            };
+            let sealed = writer.seal(&state, entries, now_us, now_us).unwrap();
+            world.reports.insert(*h, sealed);
+        }
+        let survey = zone.survey(Ok(directory()), &mut world, now_us);
+        let outcomes = zone.actuate(&gate, &survey, now_us, &mut world).unwrap();
+        let alarmed = |outcome: &Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
+        assert!(!outcomes.iter().any(alarmed), "{outcomes:?}");
+        now_us += 10 * S;
+    }
+    let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+    assert!(held.deposed(a).is_some(), "the loop fenced the lost owner");
     assert_eq!(
         (designated.generation, designated.active),
         (takeover::shard_record().generation, volume_id())
@@ -2101,7 +2263,7 @@ fn one_tick_makes_at_most_its_write_and_call_budgets_of_effects() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..)))
@@ -2136,7 +2298,7 @@ fn each_tick_stops_its_effects_at_the_write_and_call_caps_and_the_next_tick_cont
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         let calls = seen
             .iter()
             .filter(|e| matches!(e, Event::Attach(..) | Event::Detach(..)))
@@ -2683,7 +2845,7 @@ fn an_unfenced_record_step_leaves_the_write_to_a_later_shard() {
         let events = cell.fixture.world.events().len();
         let (_, outcomes) = cell.tick();
         let seen = &cell.fixture.world.events()[events..];
-        let writes = seen.iter().filter(|e| matches!(e, Event::Write(_))).count();
+        let writes = charged(seen);
         assert!(writes <= 1, "{writes} writes");
         waited |= outcomes.iter().any(|o| {
             matches!(o.step, Step::RecordAttach { shard: at, .. } if at == shard(1))
@@ -3195,7 +3357,11 @@ fn a_full_record_sheds_its_oldest_unlisted_gone_entry_for_the_candidates_attach(
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let candidate = candidate_of(&cell.planned(recording));
     let gone = 40..40 + MAX_EVENTS as u64 - 1;
+    let owner = cell.shard(1).owner;
     plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(owner.get()));
         for n in gone.clone() {
             let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
             let event = held.events.iter_mut().find(|event| event.seq == seq);

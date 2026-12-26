@@ -536,6 +536,7 @@ pub(super) fn judgment(score: &Value, facts: &Facts<'_>) -> Result<Judgment, Tex
 /// the checkout and the store, a score that cannot be read as UTF-8 JSON with no repeated member, or
 /// an error of [`judgment`].
 fn judged(
+    launcher: &Path,
     options: &Options,
     env: Environ,
     here: io::Result<PathBuf>,
@@ -543,7 +544,7 @@ fn judged(
     let stopped = |stop: Stop| match stop {
         Stop::Rejected(reason) | Stop::Failed(reason) => reason,
     };
-    let (env, here, top, head) = checkout(env, here).map_err(stopped)?;
+    let (env, _, here, top, head) = checkout(launcher, env, here).map_err(stopped)?;
     let plants = load_plants(&env, &top, &head, &options.plants).map_err(stopped)?;
     let expected: Vec<Expected> = plants
         .iter()
@@ -580,6 +581,7 @@ fn judged(
 /// [`shown`] gives them. The help goes to `out` with exit 0, or 120 if the write
 /// fails, and a refused command line to `err` with the reader's code.
 pub fn judge_lane(
+    launcher: &Path,
     args: &[OsString],
     env: Environ,
     here: io::Result<PathBuf>,
@@ -603,7 +605,7 @@ pub fn judge_lane(
         let _ = writeln!(err, "plant-runner judge: {reason}").and_then(|()| err.flush());
         2
     };
-    let (judgment, here) = match judged(&options, env, here) {
+    let (judgment, here) = match judged(launcher, &options, env, here) {
         Ok(done) => done,
         Err(reason) => return unjudged(err, reason),
     };

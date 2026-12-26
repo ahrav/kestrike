@@ -1153,3 +1153,15 @@ fn a_refused_reservation_gives_no_table_of_loans_and_none_of_kept_completions() 
     };
     assert_eq!(kept.keep(0, 9, 7).ok(), Some(&7));
 }
+
+/// The places the tables hold for one entry are, on aarch64 Linux, the bytes that the tables' invariant BOUNDED BY THE ENTRIES and the C interface's guide state for a caller who sizes a process's memory: 68 for a loan's place, its record and its place in the free list, and 128 for a kept completion's, 196 an entry. The sizes are read over the handle's own loan and completion, the types the tables store. They are the tables' elements alone and bound no heap beside them.
+///
+/// The case rejects a loan or a completion that grows, or a table that keeps more beside each, while the two texts still state the old figures: the texts and the figures here change together.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[test]
+fn the_places_of_an_entry_hold_the_bytes_the_guide_states() {
+    use super::super::{Completion, Lent};
+    let loan = crate::records::Records::<Option<Lent>>::entry_bytes();
+    let kept = size_of::<Option<(u64, Completion)>>();
+    assert_eq!((loan, kept, loan + kept), (68, 128, 196));
+}

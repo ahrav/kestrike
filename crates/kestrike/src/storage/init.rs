@@ -618,10 +618,12 @@ pub(crate) fn initialize<P: Platform>(
         suffix_tail: std::sync::atomic::AtomicU64::new(0),
         suffix_due: std::sync::atomic::AtomicU64::new(u64::MAX),
         capture_epoch: std::sync::atomic::AtomicU64::new(0),
+        capture_lost: AtomicUsize::new(0),
         control: Mapping::empty(Region::Control),
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
+        failed_writes: super::failed_writes::FailedWrites::new(),
     };
     let index = index.zip(index_image).map(|(geometry, image)| IndexOwner {
         mapping: Mapping::empty(Region::Index),

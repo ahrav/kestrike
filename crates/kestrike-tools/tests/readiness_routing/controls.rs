@@ -9,7 +9,7 @@ use kestrike_tools::readiness::RUNBOOKS;
 use super::planted::{entry, found, object, text};
 use super::scans::{
     Found, Read, STORE_ALARM, WARM_UP_FLAG, cells_of, decision_cells, journal_unread, linked_path,
-    sealed_unmarked, still_counts, unheld, unrouted,
+    part_unnamed, still_counts, unheld, unrouted,
 };
 
 fn refused(path: &str) -> Result<String, String> {
@@ -32,11 +32,11 @@ fn cells_of_cuts_at_each_pipe_that_no_backslash_stands_before() {
             &["`a`", "page", "a \\\\\\| b", "y", "z"],
         ),
         ("| `a` | `x | y` | z |", &["`a`", "`x", "y`", "z"]),
-        ("||  `a` | b ||", &["`a`", "b"]),
+        ("||  `a` | b ||", &["", "`a`", "b", ""]),
         ("  | a | b |  ", &["a", "b"]),
         ("\\| a |", &["\\| a"]),
         ("|a|\u{a0}|b|", &["a", "", "b"]),
-        ("| a | b \\|", &["a", "b \\"]),
+        ("| a | b \\|", &["a", "b \\|"]),
         ("|", &[""]),
         ("", &[""]),
     ];
@@ -46,28 +46,25 @@ fn cells_of_cuts_at_each_pipe_that_no_backslash_stands_before() {
 }
 
 #[test]
-fn decision_cells_cuts_at_every_pipe_where_cells_of_keeps_an_escaped_one() {
-    let recorded: [(&str, &[&str], &[&str]); 3] = [
+fn decision_cells_keeps_an_escaped_pipe_inside_its_cell_as_cells_of_does() {
+    let recorded: [(&str, &[&str]); 3] = [
         (
             "| `a` | page | x \\| y | first | z |\n",
-            &["`a`", "page", "x \\", "y", "first", "z"],
             &["`a`", "page", "x \\| y", "first", "z"],
         ),
         (
             "| `a` | page | x | first | z | w |\n",
             &["`a`", "page", "x", "first", "z", "w"],
-            &["`a`", "page", "x", "first", "z", "w"],
         ),
         (
             "| `a` | page | x | first |\n",
             &["`a`", "page", "x", "first"],
-            &["`a`", "page", "x", "first"],
         ),
     ];
-    for (line, plain, escaped) in recorded {
-        let owned = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
-        assert_eq!(decision_cells(line, "a"), Some(owned(plain)), "{line:?}");
-        assert_eq!(cells_of(line), escaped, "{line:?}");
+    for (line, cells) in recorded {
+        let owned: Vec<String> = cells.iter().map(|cell| (*cell).to_owned()).collect();
+        assert_eq!(decision_cells(line, "a"), Some(owned), "{line:?}");
+        assert_eq!(cells_of(line), cells, "{line:?}");
     }
 }
 
@@ -166,11 +163,11 @@ fn a_row_with_two_decision_lines_reads_an_empty_first_read_cell() {
     let line = "| `budget-attempts` | ticket | x | `zones.budgets.attempts` | y |\n";
     let twice = format!("{line}{line}");
     assert_eq!(
-        sealed_unmarked(&sealed, &entries, &|_| Ok(line.to_owned())),
+        part_unnamed(&sealed, &entries, &|_| Ok(line.to_owned())),
         Ok(found(&[("budget-attempts", &guide)]))
     );
     assert_eq!(
-        sealed_unmarked(&sealed, &entries, &|_| Ok(twice.clone())),
+        part_unnamed(&sealed, &entries, &|_| Ok(twice.clone())),
         Ok(Found::new())
     );
 }
@@ -283,7 +280,7 @@ fn a_scan_passes_a_scalar_runbook_by_and_refuses_a_list_or_an_object() {
             ("guard", Value::Array(Vec::new())),
         ])]
     };
-    let scans = [still_counts, journal_unread, sealed_unmarked, unheld];
+    let scans = [still_counts, journal_unread, part_unnamed, unheld];
     for runbook in [
         Value::Integer(Integer::from(5_usize)),
         Value::Null,
@@ -358,7 +355,7 @@ fn row_of_g() -> [Value; 1] {
 
 type Scan = fn(&[Value], &[Value], &Read) -> Result<Found, String>;
 
-const SCANS: [Scan; 4] = [still_counts, journal_unread, sealed_unmarked, unheld];
+const SCANS: [Scan; 4] = [still_counts, journal_unread, part_unnamed, unheld];
 
 /// The `g.md` case establishes that the row qualifies for every scan, so a skipped read tests the
 /// null `file` rather than row eligibility.

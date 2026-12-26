@@ -5,8 +5,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +33,13 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// acceptance, runs the host's network tools, solicits neighbors, opens
 /// and queries VFIO group files, and opens a namespace's block device,
 /// reads and sets its soft block size and syncs it.
+///
+/// The route read and the route commands of a replay of an ENI's network
+/// state, in a release and in a failed bind's rollback, run under the
+/// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
+/// holds to its return. An implementation starts and waits for no other
+/// replay of that host from the runs it is asked for: that replay would
+/// wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///
@@ -74,6 +82,30 @@ pub trait Kernel {
         stdout: usize,
     ) -> io::Result<String> {
         let _ = stdout;
+        self.run(program, args, input)
+    }
+
+    /// Runs `program` as [`run`](Self::run) does, with the open file `held`
+    /// kept open in the program for as long as the program lives, where the
+    /// implementation starts a process: a lock taken on that file then
+    /// stands until the program has exited, also where the caller's own
+    /// descriptor closes first. The route commands of a replay run through
+    /// this method with the file of the host's route-step lock, so no other
+    /// replay of the host makes its route read while one of them still
+    /// writes. An implementation that starts no process runs the program as
+    /// `run` does.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let _ = held;
         self.run(program, args, input)
     }
 
@@ -425,6 +457,51 @@ impl SysfsKernel {
     /// `NotFound` for a program no directory of the path holds as an
     /// executable file, or the spawn error.
     fn spawn(program: &str, args: &[&str]) -> io::Result<Running> {
+        Ok(Running::new(Self::command(program, args)?.spawn()?))
+    }
+
+    /// Starts `program` as [`spawn`](Self::spawn) does, with the open file
+    /// `held` kept open in the program: the program's process holds a
+    /// descriptor of that file from its start to its exit, at the number
+    /// the caller's descriptor has. No other process the caller starts
+    /// takes one: the caller's own descriptor keeps its close-on-exec
+    /// flag, which the forked child clears in its own table alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn`](Self::spawn); the spawn error carries the error of the
+    /// child's `fcntl` where that call fails.
+    pub(super) fn spawn_holding(
+        program: &str,
+        args: &[&str],
+        held: BorrowedFd<'_>,
+    ) -> io::Result<Running> {
+        let mut command = Self::command(program, args)?;
+        let held = held.as_raw_fd();
+        // SAFETY: the closure runs in the forked child, between its fork and its exec, and makes one
+        // `fcntl` call, which is async-signal-safe, allocates nothing and takes no lock. `held` is a
+        // descriptor the caller's borrow keeps open for this whole call, so the fork copied it and
+        // the child's table holds it at that number; `F_SETFD` with 0 clears its close-on-exec flag
+        // in the child's table and touches no memory. `last_os_error` reads `errno` and builds its
+        // value on the stack.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(held, libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        Ok(Running::new(command.spawn()?))
+    }
+
+    /// The command that starts `program`, found on [`TOOL_PATH`], with
+    /// `args`, that path as its whole environment and a pipe at each of its
+    /// three standard streams.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a program no directory of the path holds as an
+    /// executable file.
+    fn command(program: &str, args: &[&str]) -> io::Result<Command> {
         let path = TOOL_PATH
             .split(':')
             .map(|directory| Path::new(directory).join(program))
@@ -432,15 +509,15 @@ impl SysfsKernel {
                 fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
             })
             .ok_or(io::ErrorKind::NotFound)?;
-        let child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .args(args)
             .env_clear()
             .env("PATH", TOOL_PATH)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        Ok(Running::new(child))
+            .stderr(Stdio::piped());
+        Ok(command)
     }
 }
 
@@ -463,6 +540,20 @@ impl Kernel for SysfsKernel {
         stdout: usize,
     ) -> io::Result<String> {
         let mut running = Self::spawn(program, args)?.within(stdout);
+        running.feed(input);
+        running.run()
+    }
+
+    /// The program is started by [`spawn_holding`](Self::spawn_holding), so
+    /// it keeps `held` open until it exits.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn_holding(program, args, held)?;
         running.feed(input);
         running.run()
     }
@@ -648,8 +739,15 @@ impl Host {
     /// piece of at most [`CHUNK`] bytes in file order and retrying a read the
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
-    pub(crate) fn stream(path: &Path, mut sink: impl FnMut(&[u8])) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+    pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(File::open(path).ok()?, sink)
+    }
+
+    pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(Self::regular(path).ok()?, sink)
+    }
+
+    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
@@ -1170,8 +1268,10 @@ pub(super) fn device_number(text: &str) -> Option<(u32, u32)> {
 }
 
 /// The serial EBS reports for `volume`: `vol-0123` and `vol0123` both name
-/// the controller whose serial reads `vol0123`.
-pub(crate) fn serial_of(volume: &str) -> Option<String> {
+/// the controller whose serial reads `vol0123`. `serial_of` returns `Some`
+/// for `vol-` or `vol` followed by one or more ASCII hexadecimal digits, and
+/// `None` for all other inputs.
+pub fn serial_of(volume: &str) -> Option<String> {
     let digits = volume
         .strip_prefix("vol-")
         .or_else(|| volume.strip_prefix("vol"))?;

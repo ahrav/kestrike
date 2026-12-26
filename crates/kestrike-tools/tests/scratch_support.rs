@@ -16,6 +16,10 @@
 //! that call [`judged`] pass it a root of their own, or the default root where they work under the
 //! resolved path it returns; a fixture that returns its refusal as a value calls [`judgment`]. The
 //! checked helper `crate::paths::tests::Scratch` checks its parent's lineage by a rule of its own.
+//!
+//! [`Held`] is a handle that a fixture keeps open on the directory it made. The fixture's drop
+//! calls [`Held::removed`], which removes the tree only where the named entry is the held
+//! directory.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
@@ -326,6 +330,44 @@ impl Drop for Own {
 fn mode(path: &Path) -> u32 {
     let status = fs::symlink_metadata(path).expect("the entry's status reads");
     status.mode() & 0o7777
+}
+
+/// The fixture's open handle keeps the directory's device-and-inode pair unique even after
+/// removal.
+pub(crate) struct Held(File);
+
+impl Held {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(DIRECTORY | libc::O_NONBLOCK)
+            .open(path)
+            .map(Self)
+    }
+
+    /// `numbers` reads the device and inode numbers of the held directory through the handle.
+    pub(crate) fn numbers(&self) -> io::Result<(u64, u64)> {
+        let held = self.0.metadata()?;
+        Ok((held.dev(), held.ino()))
+    }
+
+    /// `removed` checks that `at` names a directory matching [`Held::numbers`] before removing
+    /// the tree. If another directory takes the name after the check, the removal deletes that
+    /// directory.
+    ///
+    /// # Errors
+    ///
+    /// `removed` returns the error of a status read or of the removal. Any other entry at `at`
+    /// stays, and the error is `another entry stands at the directory's name`.
+    pub(crate) fn removed(&self, at: &Path) -> io::Result<()> {
+        let named = fs::symlink_metadata(at)?;
+        if !(named.is_dir() && (named.dev(), named.ino()) == self.numbers()?) {
+            return Err(io::Error::other(
+                "another entry stands at the directory's name",
+            ));
+        }
+        fs::remove_dir_all(at)
+    }
 }
 
 /// `refused_with_nothing_made` gives the empty directory `root` a modification time in the past

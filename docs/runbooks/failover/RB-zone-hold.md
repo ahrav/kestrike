@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 11 |
 | Status | DRAFT |
-| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
+| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
-| Verification | `holds.operator` in `status.json` reads the value set. |
+| Verification | `holds.operator` in `status.json` reads the value set or, for a run stopped at step 1 on a failed read-back of its claim, true at the `directory_version` the run found. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
 
 ## What the code does
 
@@ -28,7 +28,8 @@ release) with one exception, the census release and the retirement of a displace
 attaches, `MAX_ATTACHED`) for a candidate's new attach: the plan withholds it under the operator hold and under
 the zone host hold (`Zone::crowded` in `failover/zone_loop/plan.rs`), since it serves an attach the hold
 withholds. The end of an attach whose host, outside the owner and standby roles, reads lost, is draining or
-retired, or holds a stuck entry (`Zone::ends`), and the detach and release of an ended entry (`Zone::unwinds`),
+retired, or holds a stuck entry (`Zone::ends`; an attach whose enrolled pair the record holds once the record's owner
+serves, `end_deferred`), and the detach and release of an ended entry (`Zone::unwinds`),
 run under the hold.
 
 A shard with a fresh need waits where the candidate the plan chooses needs a new attach, and where a reserved host
@@ -42,10 +43,27 @@ while the hold is set: the count holds every shard the tick read whose need is f
 what stops that shard (step 2). On a failed or refused directory read the loop keeps the last admitted directory's
 hold.
 
+The deploy gate reads the hold of the directory its tick admitted. While it is set the gate admits no restart,
+handoff or host move and sends no copy of a request it admitted, and `gate` in `status.json` reads `Held` with
+`OperatorHold`, the label `operator-hold` of [RB-wave](RB-wave.md) step 4, unless a halt, the rebuild wait or an
+earlier hold (warm-up, store, listings) stands in front. The hold changes no decision of a `Rollback`: one
+that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
+wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
+stays set. A hold set
+while the gate holds an unreleased action withholds each copy that the gate has yet to send, and past the gate's
+progress bound from that action's admission the gate halts, with no way out by a procedure while the action's
+owner runs ([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. A clear
+ends no latched halt and lets an installed wave or rollback go on with no further command. The hold
+takes back
+no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
+standby as step 2 reads the rows that the hold stops, and an enrollment that the hold stops in phase `Recorded`
+stays `Enrolling` in that phase until the hold clears.
+
 ### Step 1: Set or clear the flag
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** `{approver}` agrees.
+- **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
+  clear, for what each does to the gate (What the code does).
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
@@ -54,9 +72,20 @@ hold.
   `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
   file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
-  the runbook that sets or clears the hold through this step. For a hold read under the lock, name a run as setter
-  only if the runs' Evidence links its admitted set from `false` to this file without a later admitted clear
-  and records no flag change above this `version`; otherwise record the reason as unknown. A run changes the flag only
+  the runbook that sets or clears the hold through this step. For a hold read under the lock, look for the
+  latest admitted set from `false` that meets the following rule for naming the setter. If the runs' Evidence
+  links that admitted set to the run that made it and to this file
+  without a later admitted clear and records no flag change above this `version`, name that run as setter,
+  with its reason; otherwise name no setter and record the reason as unknown. Where a restore kept the hold
+  set over an attempted set whose admission the runs' Evidence still leaves unknown, name a run as setter,
+  with its reason, if the Evidence
+  shows that it read `false` under the lock before the attempt and made both the attempt and the admitted
+  restore, excludes any flag change between them, and links its admitted set to this file by the preceding
+  rule. Its clear still waits for the two persons' read of relying runs from the attempted set's `version`
+  (inclusive), or the lower start below. Without that proof name no setter, record the reason as unknown and
+  leave the hold set under step 2's reviews; this runbook gives no clear for it. For any hold with no setter
+  named, the question goes to this runbook's escalation owner, who decides nothing new. A run changes the
+  flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
@@ -64,8 +93,22 @@ hold.
   inherited hold, whatever this run recorded earlier.
   A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
-  the `version` it read and that it relies on the hold from that read on. The same run records its end there
-  only at its completion or its rollback, not when step 1 ends and the run continues.
+  it gives its execution a name unique among the runs that relied on any hold of this zone and records the
+  `zone` and
+  `version` it read, the time of that read under the lock, and that it relies on the hold from that
+  read on. Use the runbook being run, the names of this step's two persons at the execution's first read
+  under the lock and the time recorded for that read as the execution's name on every claim; if they do not
+  distinguish it (as when another relying run of that runbook for this zone records the same two names and the
+  same time at its first read under the lock), leave the hold set, release the lock and stop.
+  Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
+  `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
+  `version`; only the one among the returned claims at that `zone` and `version` that names this execution
+  and whose time shows it was recorded at this read under the lock
+  counts as its read-back. If it cannot complete that search or read back that claim through it, it leaves
+  the hold set,
+  releases the lock and stops. The same run records its
+  end there only at its completion or its rollback, not when step 1 ends and the run continues; the
+  completion or rollback names the same execution as the claim.
   A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
   and the two persons of this step agree to clear it. The reason is accounted for where the evidence of the run
@@ -73,10 +116,24 @@ hold.
   this run names in its Evidence. A reason that no evidence names is not accounted for, and its hold stays set
   under step 2's reviews.
   Ahead of any clear, of a run's own hold or of an inherited one, and under the same lock, the two persons of
-  this step read the Evidence of every other run that recorded this hold as relied on since the change that set
-  it. A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
+  this step search `{evidence_store}` by `zone` starting at the directory `version` of the change that set
+  the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on; if
+  the Evidence does not rule out a directory file since that change at a `version` below the start, the
+  hold stays set unless the search and read cover all lower versions as well.
+  For the read-back and for any clear, this Action's search must return each claim recorded under the lock
+  to every later holder of the lock searching the
+  claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
+  does not state that property, the search cannot be completed and the hold stays set.
+  For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear,
+  `{evidence_store}` must be used for records of this directory's fleet alone; where it is not or the
+  operator file does not state that property, the search cannot be completed and the hold stays set.
+  A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
   rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
-  hold and replaces none of it. Three recorded dispositions end a relying run's claim: its completion, its
+  hold and replaces none of it. Where a restore kept the hold set and the reads from the attempt through the
+  restore left admission of the attempted set unknown, every later read of relying runs starts at the
+  attempted set's `version` (inclusive), not the restore's. Later Evidence does not raise that start; where
+  restores follow one another for this hold, keep the lowest such attempted `version` (inclusive).
+  Three recorded dispositions end a relying run's claim: its completion, its
   rollback, and its abandonment, a record of its own in that run's Evidence,
   made by the persons who hold the roles that that run's runbook names for its decisions.
   The abandonment record precedes the clearing run's read; no note in the clearing run stands in its place.
@@ -93,32 +150,61 @@ hold.
   which reads the hold under the lock by this Action.
   A recorded pause or stop that names a point of resumption is none of the three, and the claim stands
   under it. A recorded stop that names no point of resumption is none of the three either: only the three
-  records end a claim. Where Evidence since the change that set the hold cannot be read, or a record leaves it
-  unknown whether a run relies on the hold or has recorded one of the three, the hold stays set. A review's
+  records end a claim. If a record shows that after a recorded end the same execution made a claim or went on,
+  the two persons about to clear the hold leave it set until a record shows that, after both its last claim
+  and its last work, that execution ended with one of the three recorded dispositions this Action states: its
+  completion, its rollback or its abandonment.
+  Where the write records for the set or attempted set leave the starting `version`
+  unknown, that search in
+  `{evidence_store}` cannot be
+  completed, any Evidence for this zone from that `version` (inclusive) onward cannot be read, or a record
+  leaves it unknown whether a run relies on the hold or has recorded one of the three, the hold stays set;
+  where the starting `version` is unknown or that Evidence cannot be read, the question goes to this
+  runbook's escalation owner, who decides nothing new.
+  A review's
   timeout alone shows neither an end nor a pause: where the review interval of step 2 passes with no further
   record of the relying run, the hold stays set and the question goes to the escalation owner that this runbook
   names, who decides nothing new by this text.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
-  [editing the directory file](README.md#editing-the-directory-file) states.
+  [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
+  `check` on the new file ahead of the rename, and the run goes on to the rename only where `check` exits 0 and
+  its line names the `version` raised by one and `zone_hold` alone.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
 - **Timeout:** one tick.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
-  the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
-- **Retry or reconcile:** none.
+- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; leave
+  the unit running, since a restart admits the file on disk with no comparison, and
+  follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
+  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
+  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
+- **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
-  the flag read under the lock is still that run's own change; a change that the loop refused and that was
-  restored leaves nothing to return. A run
+  the flag read under the lock is still that run's own change; a restore that returns the flag to its value
+  before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
+  whose admission the reads from the attempt through the restore left unknown, the run that made the restore
+  leaves the hold set and writes nothing more in the
+  rollback that wrote the restore. A restore of a refused edit after which the run goes on is not the run's
+  end and ends no claim; record that run's end only where the execution goes no further.
+  For a later clear by that run, follow the Action's rule for the run it
+  names as setter, with the two persons' read of relying runs under the lock first. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
   clear comes first: the hold stays set while that read finds a run that has recorded neither completion nor
   rollback, nor its abandonment.
   A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
-  clear as well, and the same read comes first: while it finds such a run, or cannot show that there is none,
+  clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
+  lower start the Action keeps: while it finds such a run, or cannot show that there is none,
   instead write the previous content with `zone_hold` `true` at a version above both and stop.
-  A run that relies on an inherited hold records its rollback as its end, in its Evidence under this step.
+  A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
+  naming the same execution as the claim.
+  Where a run stops while it still needs the hold, as a run of [RB-zone-return](RB-zone-return.md) that has
+  started a host in step 3 of that runbook needs it before step 5's Action there clears the hold or completes
+  the return, the opposite value `false` and the record of a rollback as the run's end do not apply, on a repeat
+  of this step that wrote no flag or at any other point: leave any claim standing, and record a stop, not a
+  rollback.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
@@ -129,8 +215,15 @@ hold.
   attempted edit. A run that sets the hold records its
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
-  A run that relies on an inherited hold records here that it relies on the hold from its read on, with the
-  `version` it read, and later its end: its completion or its rollback. An abandonment of that run is recorded
+  A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
+  execution, the time of that read under the lock,
+  and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
+  restore of a refused edit after which the run goes on), naming
+  the same execution. Before it
+  releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
+  that `zone` and directory `version` that names this execution and whose time shows it was recorded at
+  this read under the lock; without that read-back it leaves the hold
+  set, releases the lock and stops. An abandonment of that run is recorded
   here as well, as the Action states it.
 
 ### Step 2: Watch what waits
@@ -139,12 +232,37 @@ hold.
 - **Precondition:** the hold is set.
 - **Target proof:** the zone's document.
 - **Action:** read every shard row of `status.json` that waits, and read `holds.operator` in the same document
-  at each review, whoever set the hold (step 1): the run that set an inherited hold can clear it, and a hold
+  at each review, whoever set the hold (step 1): the run that set an inherited hold can clear it only if
+  step 1's read of other runs' Evidence under the lock shows none of their claims still stands. A hold
   that another run changed since is inherited, whatever this run recorded. Where it
   reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
-  `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
-  it writes nothing, and the hold is inherited unless step 1 still finds
-  this run as the run that set it. A row prints `need` only in state `Enrolling`, and
+  `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`, it
+  writes no flag, and the hold is inherited unless step 1 still finds
+  this run as the run that set it.
+  Where the document that read false reads `directory_version` null, do not take this branch: follow the rule on
+  a null version below.
+  At each review a run that still needs the hold, whoever set it, compares the status document's
+  `directory_version`, if not null,
+  with the `version` it read with the hold under the directory lock on its latest pass through step 1, before
+  any write on that pass; where the reader of either may have rounded it, use the digits in that document and
+  the digits read from the file on that pass. Where either version is not known digit for digit, count it as not
+  read, record that and do not rely on the hold.
+  With no such read, watch without comparing versions; take step 1 before relying on the hold.
+  Where the versions differ, go back to step 1 under the lock to read the hold and look for its setter again,
+  whatever `holds.operator` reads.
+  After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
+  writes no flag.
+  If a fresh document cannot be read, record that, do not rely on the hold an older document displays, and, if
+  its step 1 precondition holds, open [RB-control-plane](RB-control-plane.md), whose step 1 tells an outage from
+  a stopped service. `status.json` stays after the service stops, so judge liveness by whether new documents
+  keep arriving ([reading the reconciler status](README.md#reading-the-reconciler-status)); take this review
+  again on a fresh document before relying on the hold.
+  If `directory_version` is null, record the displayed hold but do not rely on it or edit the hold by it: that
+  tick admitted no directory, so open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
+  where the refused file is this run's own edit of the hold through step 1, take no repair of the directory file
+  from that runbook: its restore is step 1's, by that step's Deviation and Rollback. After the repair, take this
+  review again on a fresh document whose `directory_version` is not null before relying on the hold.
+  A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose
@@ -181,7 +299,14 @@ hold.
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. A row the hold does not stop gains nothing from a cleared hold.
+  the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
+  reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it, so learn from the
+  wave's owner whether one waits ([RB-wave](RB-wave.md) step 4) and weigh the clear.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
+  That is a clear and no undo of this review, which writes no flag and has nothing to return: take it only as
+  step 1's own decision, on every condition that step sets for a clear.
+  Where a review stops while this run still needs the hold, leave the hold set: that stop is none of the three
+  records that end a run's claim, its completion, its rollback and its abandonment, and any claim of this run
+  stands under it.
 - **Evidence:** the documents.

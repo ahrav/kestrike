@@ -137,6 +137,7 @@ fn a_shared_restart_and_takeover_issue_the_store_requests_of_the_base_and_return
     assert!(read.value().checkpoint.is_some() && read.value().attempts == 5);
 
     let store = warm_store(takeover_tests::with_c());
+    takeover_tests::fence_owner(&store);
     let taken = traced(&store, |client| {
         let reservation = takeover_tests::a_holds_c_registered();
         let mut card = takeover_tests::Card::new(takeover_tests::c_pair(), &reservation);

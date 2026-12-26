@@ -22,7 +22,7 @@ use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
-    ArenaRegistration, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -108,7 +108,9 @@ pub fn ready<N: Native>(
 /// the unmapped registration the driver leases. The caller reads `record` through the `lock` the restart's
 /// `LocalSource` reads, and it must be the record the restart checks at its step 2: the same binding and pair. The
 /// fencer's host-ID step compares the host ID alone, and the attach checks the record's instance and volume against
-/// the mappings file, which must be current for the host's instance and boot.
+/// the mappings file, which must be current for the host's instance and boot. The attach then refuses a device entry
+/// whose recorded identity, recorded namespace ID or recorded geometry the driver's rules refuse, each ahead of the
+/// device lock and the native connect.
 ///
 /// Between the attach and [`ready`], [`SpdkDisk::ready`] must report the controller enabled and ready.
 ///
@@ -183,7 +185,10 @@ impl FreshAdmission {
 /// In this order: `SpdkAttachError::Config` for an invalid `config`;
 /// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
 /// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
-/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of 0 or
+/// 0xFFFFFFFF; `SpdkAttachError::Identity` with the part of the recorded identity that `recorded_identity` refuses;
+/// `SpdkAttachError::AlreadyAttached` when a driver of this process holds the mapped address;
+/// `SpdkAttachError::KernelBinding` when the mapped address is not bound to `vfio-pci`.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
@@ -273,8 +278,13 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
+            let kept = match registration.kept() {
+                Some(Kept::Unproven) => " with its stop unproven",
+                Some(Kept::Undetached) => " behind a refused detach",
+                None => "",
+            };
             hold(&format!(
-                "attach: {error}\nkestrike: the refused attach kept the controller attached"
+                "attach: {error}\nkestrike: the refused attach kept the controller attached{kept}"
             ));
         }
     })
@@ -442,6 +452,7 @@ pub(crate) fn unregistered<'a>(
     unregistered_within(registration, arm, || {})
 }
 
+/// Before each native teardown call, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks the caller, the caller retains `registration` while parked.
 fn unregistered_within<'a>(
     registration: ArenaRegistration<'a>,
     arm: impl FnOnce() -> Result<Watchdog, String>,

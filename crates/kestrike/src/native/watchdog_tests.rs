@@ -2,6 +2,7 @@
 //! and whose waits they wake, a bounded real-clock check through the
 //! production binding, and a supervised child that stalls inside containment.
 
+use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -820,7 +821,10 @@ struct Stall {
 }
 
 fn stall(scenario: &[(&str, &str)]) -> Stall {
-    let mut child = ExactChild::spawn(STALL_CHILD, scenario).unwrap();
+    let scenario: Vec<_> = (scenario.iter())
+        .map(|&(key, value)| (key, OsStr::new(value)))
+        .collect();
+    let mut child = ExactChild::spawn(STALL_CHILD, &scenario).unwrap();
     let until = Instant::now() + BOUND;
     let mut reports = Vec::new();
     for _ in 0..WITNESSES {

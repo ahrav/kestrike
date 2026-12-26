@@ -52,13 +52,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     tested target of the package bears, or more than one, is exit 2.\n\
     A module keys the records and the receipts of the jobs loom, genmc, kani and tlc, and the\n\
     judge of a row of one names it: a keyed job with no module or an empty one, another job\n\
-    with a module, and --module given twice are exit 2 ahead of the ledger's read and of any\n\
-    lane's judgment, and a module other than the row's own names another judge than the\n\
-    row's. Each of these is refused behind the placement of the receipt, so it clears an\n\
-    earlier receipt at the path --receipt names. row hands the module to the read-only path\n\
-    of credit, which decides whether the job and the module cover the record. No arm of row\n\
-    serves a keyed job, so a row of one ends at exit 2, and admit reads no link of a row to a\n\
-    record of one. The word amends the verification contract's specification, whose clause\n\
+    with a module, and --module given twice are exit 2 ahead of the receipt's placement, of the\n\
+    ledger's read and of any lane's judgment, so an earlier receipt at the path --receipt names\n\
+    stays. A module other than the row's own\n\
+    names another judge than the row's: the ledger's read refuses it behind the placement of\n\
+    the receipt, so it clears an earlier receipt there, where the module is a word the command\n\
+    takes; one that names an absolute path or is no such word is exit 2 ahead of the\n\
+    placement, so the receipt stays. row hands the module to the read-only\n\
+    path of credit, which decides whether the job and the module cover the record. An arm of\n\
+    row serves each of the jobs loom and tlc and none serves genmc or kani, so a row of one of\n\
+    those two ends at exit 2, and admit reads no link of a row's judge to a record of one; it\n\
+    does resolve such a record where the row's assumptions name it. The word amends the\n\
+    verification contract's specification, whose clause\n\
     has a judge string keep its form: the judge of a keyed job names its module in that one\n\
     word, and the judge of any other job names none.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
@@ -94,7 +99,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     judgment, also where the lane run is incomplete. A run that row refuses behind its reading of\n\
     the receipt's place leaves no file there, and a place that row refuses is left as it stood.\n\
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
-    option, an ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run\n\
+    option, an ambiguous prefix, --module or another option with no operand) and words that row\n\
+    refuses itself, ahead of its reading of the place, touch no file, so a receipt of an earlier\n\
+    run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
     TMPDIR. Every run records a signal that reaches the command behind the admission and its\n\
     reading of the project file: a run that a signal interrupts there is exit 3, but for a signal\n\
@@ -120,7 +127,35 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
     outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
-    another expected text it is exit 2.\n";
+    another expected text it is exit 2.\n\
+    For the loom lane row judges a record of the judge's module, or exact tests of the\n\
+    library that holds the module, named as --package and --target lib. A credited or a\n\
+    mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\
+    assumes: the version of Loom from the lane's pins, and that loom-env.txt of the evidence\n\
+    records no LOOM_ variable in the lane's environment. A run from a clean tree reads the\n\
+    env table of the Cargo configuration in effect for its copy ahead of the lane and behind\n\
+    its steps; a LOOM_ entry at either reading is exit 2, and its detail states both readings.\n\
+    A stored run's detail says that Cargo's env table is unread, and neither detail claims\n\
+    the bounds a model ran under. Evidence with no loom-env.txt or with a variable recorded\n\
+    there, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
+    each test of the selection through reproduce-test --release under --cfg loom and no\n\
+    LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
+    For the tlc lane row judges a record of the judge's own profile; exact tests, a record of\n\
+    another profile and a record of another job are exit 2. EVIDENCE names the lane's evidence\n\
+    directory or an intact copy of it, with the receipt the lane's judge saved there. A run\n\
+    that the lane's judge refused as a whole attributes no case, so it is exit 2 with the\n\
+    lane's reason. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
+    under the caller's home directory, where the lane keeps the pinned JDK and TLA+ tools jar\n\
+    and checks both against the digests of verification/tlc/expected.json; a cold cache needs\n\
+    GH_TOKEN, and the run takes the lane's whole time. A case's entry in a detail is its name\n\
+    with ok for a check that completes, and otherwise with the outcome line its case declares.\n\
+    There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
+    declares the mutant's old and new text as its mutation of the model at the mutant's path,\n\
+    read less one final line feed where both texts end in one; no such control, or two, is\n\
+    exit 2, and so is a control whose declared outcome is no violation of an invariant or of\n\
+    an action property. Exit 1 names that control with its declared outcome, where the row's\n\
+    expected text ends that line and holds the outcome whole; with another expected text it\n\
+    is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

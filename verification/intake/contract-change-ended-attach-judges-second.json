@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-ended-attach-judges-second",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of ended-attach-judges: beside a late Register under an ended key, the restart takes the lineage arm and preempts a recorded holder of another host only where that host's attach is live or its ended entry stands behind the takeover fence's mark (VolumeRecord::deposed), and holds RecordedHolder with no flip beside any other recorded holder of another host, where it preempted every recorded holder of another host. The lineage arm's preempt of an ended holder with no mark is the preempt a takeover withholds at an Unfenced reread, so the restart that follows the takeover refusal holds until the fence marks that holder (I3 on the restart path).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "ended-attach-judges",
+    "reason": "The restart's case an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart now asserts the hold for the recorded ended holder, and the takeover's case a_predecessor_detached_after_step_1_holds_the_successor_s_restart_at_report_1 asserts it after an Unfenced reread; each fails with the hold taken out."
+  }
+}

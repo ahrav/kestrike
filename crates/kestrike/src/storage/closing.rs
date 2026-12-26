@@ -329,7 +329,8 @@ pub struct ClosingReport {
     /// Obligations service returned to the volume.
     pub serviced: usize,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// the service calls returned to the allocator.
+    /// the service calls returned to the allocator's free set. An extent
+    /// the hold set takes after a failed write adds no byte.
     pub reclaimed_bytes: usize,
     /// Anchors released after grace.
     pub anchors_released: usize,

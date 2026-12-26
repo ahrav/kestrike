@@ -2015,3 +2015,41 @@ fn a_reserved_bit_poisons_the_walk_even_during_unwinding() {
         );
     }
 }
+
+/// `WRITE_FAILED` marks an invalid resident word. Reading it during selection triggers a panic that poisons the pool gate.
+#[test]
+fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading() {
+    use super::word::{RANGE_DROPPED, REF, WRITE_FAILED, WRITE_MARKS};
+    for (reading, hits, held, marked) in [
+        ("the hand's candidate", &[][..], false, 0),
+        ("the member behind a visited hand", &[1][..], false, 1),
+        ("a run of held members", &[][..], true, 1),
+        ("a run of visited members", &[1, 2, 3][..], false, 1),
+    ] {
+        for planted in [0, WRITE_FAILED, RANGE_DROPPED, WRITE_MARKS] {
+            let storage = hand_layout(hits);
+            let live = storage.live_pool().unwrap();
+            if held {
+                for slot in 0..3 {
+                    live.edit_word(slot, |word| word + REF);
+                }
+            }
+            if planted != 0 {
+                live.edit_word(marked, |word| word | planted);
+            }
+            let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                storage.evict_step(&mut generous(), |_, _| true).map(|_| ())
+            }));
+            assert_eq!(
+                stepped.is_err(),
+                planted != 0,
+                "{reading}, {planted:x}: the selection panics on the marked word alone"
+            );
+            assert_eq!(
+                matches!(live.try_lock_quiet(), Err(GateError::Poisoned)),
+                planted != 0,
+                "{reading}, {planted:x}: the panic poisons the gate"
+            );
+        }
+    }
+}

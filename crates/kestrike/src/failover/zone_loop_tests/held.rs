@@ -60,8 +60,9 @@ struct Run {
 /// Six hosts; shard 1 has owner H2 and named standby H3.
 fn fixture() -> Fixture {
     let mut fixture = Fixture::new(6, 1);
+    fixture.waiting = true;
     warm(&mut fixture, 12);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let record = record(&fixture);
     assert_eq!(
         (record.owner, record.standby),
@@ -120,7 +121,16 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
         assert_eq!(run.tick.part.blockers[at], 1, "bumps {bumps}");
         assert_eq!(run.tick.part.stale_serving, 0, "bumps {bumps}");
         let steps = &run.tick.survey.plan().steps;
-        assert!(steps.is_empty(), "bumps {bumps}: {steps:?}");
+        let fence = crate::failover::zone_loop::plan::Step::End {
+            shard: read.shard,
+            host: read.owner,
+            fenced: true,
+        };
+        let fenced = steps.iter().all(|step| *step == fence);
+        assert!(
+            fenced,
+            "bumps {bumps}: only the held owner's fence: {steps:?}"
+        );
         assert!(!run.wrote, "bumps {bumps}: the blocker writes no store key");
     }
 }
@@ -298,4 +308,66 @@ fn an_owner_that_reads_other_than_live_sets_the_unsent_flag_from_its_last_report
         (false, false),
         "the held restart's match needs a live owner"
     );
+}
+
+fn unheld_parked(read: &ShardRecord) -> VolumeEntry {
+    use crate::failover::report::{
+        Ended, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
+    };
+    VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Refused),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Unheld),
+            next: Some(RecoveryNext::Hold),
+            attempts: Some(1),
+            age_us: None,
+            ..Recovery::UNAVAILABLE
+        },
+        ..VolumeEntry::unobserved(read.active, read.shard)
+    }
+}
+
+#[test]
+fn a_parked_owner_s_unheld_entry_leaves_the_survey_as_with_no_owner_entry() {
+    let read = record(&fixture());
+    let entry = unheld_parked(&read);
+    assert!(!device_hold(&entry), "no device hold");
+    assert!(!entry.held_restart() && !entry.held_unsent() && !entry.waiting_takeover());
+    for silent in [&[][..], &[2][..]] {
+        let (absent, reported) = (run(0, 2, &[], silent), run(0, 2, &[entry], silent));
+        assert_eq!(row(&reported), row(&absent), "silent {silent:?}");
+        assert_eq!(reported.tick.part.classes, absent.tick.part.classes);
+        assert_eq!(reported.tick.part.blockers, absent.tick.part.blockers);
+        let steps = |run: &Run| run.tick.survey.plan().steps.clone();
+        assert_eq!(steps(&reported), steps(&absent), "silent {silent:?}");
+        assert!(!reported.wrote && !absent.wrote, "silent {silent:?}");
+        if silent.is_empty() {
+            assert_eq!(row(&reported), (ShardState::Protected, None));
+            assert_eq!(class(&reported.tick, Class::Silent), 1);
+            assert_eq!(class(&reported.tick, Class::Blocked), 0);
+        }
+    }
+    let mut fixture = fixture();
+    for number in 1..=fixture.hosts {
+        let published = if number == 2 { vec![entry] } else { vec![] };
+        fixture.publish(number, &published);
+    }
+    let observation = fixture.observe(START + 200 * S);
+    let view = observation.zone.as_ref().expect("a zone view");
+    let records = match &view.shards[0].records {
+        Ok(Some(records)) => records,
+        other => panic!("{other:?}"),
+    };
+    assert!(records.entries.is_empty(), "{:?}", records.entries);
+    assert_eq!((records.held, records.unsent), (false, false));
+    let owner = (view.hosts.iter())
+        .find(|view| view.entry.host == host(2))
+        .unwrap();
+    let report = owner.report.as_ref().unwrap();
+    assert_eq!(report.entries.len(), 1, "the loop holds the entry");
+    assert!(!lists_standby(report, 1, volume(1)), "no standby credit");
 }

@@ -9,10 +9,10 @@
 //! `--record`, which it creates new once the input is taken, ahead of its return, so a second
 //! call with the same words meets the entry and is refused.
 
-use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::ffi::{CStr, CString, OsString};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,8 @@ use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
+use crate::tools::measure_raw_pair::behind::Behind;
+use crate::verify_receipts::{DESCRIPTORS, open_followed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -122,12 +124,19 @@ and 42 of Ethernet, IPv4 and UDP headers; an object crosses as its metadata and 
 datagrams of at most 8,192 bytes of payload behind a header of 192; a hit of the mix costs one
 object of each class by its weight toward the client, and a fill one datagram of a header more
 for each object; the cap is the mix's body bytes over those wire bytes, times the rate over 8,
-rounded down. The rows hit-throughput and fill-throughput, under the workload file's kind,
-print the lesser of the phase's figure
+rounded down. The cap is the raw wire's limit, one figure for the raw path and for a candidate
+alike. The START and the COMPLETE of a served GET, and the BEGIN and the PREPARE of a served
+fill where they are more than the one request the rule counts for a fill, are the cache's own
+framing and are left out of the cap on purpose: that framing costs bytes on the wire that the
+rule does not count; the cost belongs to the served path and is no cap. The rows
+hit-throughput and fill-throughput, under
+the workload file's kind, print the lesser of the phase's figure
 and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
-classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills. A rate
-whose product with the body bytes of the workload's mix does not stand in 128 bits gives no
-cap: beside it a driver's file is refused at exit 1 and prints no line.
+classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills.
+Beside a driver's file a workload file is refused at exit 1, beside --plan and without it,
+where one of its object_bytes or of its metadata_bytes stands above 4,294,967,296, the most
+bytes a driver's plan holds for a size: no driver ran such a workload, and the command derives
+no cap for it.
 Beside each latency line it prints from a driver's file the command writes one note on standard
 error that names the row and the phase steady and states how far the client's counter
 fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
@@ -142,11 +151,14 @@ build, standard error also holds an observation of the steady phase, each line o
 words measure-pair: observed: and none of them a note. For each body size among the steady hits one
 line gives the count of hits that arrived beside a request in flight, behind a gap shorter than
 250 microseconds with none in flight, idle behind 250 microseconds or more with none in flight,
-and first or with an unknown predecessor; the idle share of the arrivals whose form is known,
-rounded down to a thousandth; the median of end less start for each form; and the median, the
+and first or with an unknown predecessor; the idle share of the successful reads whose form is
+known, a successful read being a GET that hit and no miss, as a decimal of three places rounded
+down, ahead of the count of those reads, or the words that no form is known; the median of end
+less start for each form; and the median, the
 99th percentile and the greatest of a start less its intended send. The rows are read in the
 order of their starts, and a request in flight is a GET that hit or a fill that was acknowledged
-or failed, from its start to its end: beside is read from requests and not from commands, so a
+or failed, from its start to its end, so a row that starts at the microsecond of that end
+starts behind a gap of 0: beside is read from requests and not from commands, so a
 large hit counts as holding between two of its commands, and one line says so. For each body
 size among the steady fills one line gives their count and the median, the 99th percentile and
 the greatest of a fill's first attempt less its miss's end, an interval that includes the work
@@ -156,6 +168,9 @@ The command writes it behind the lines of standard output, so that its bytes tak
 theirs where the two streams are one file. Where the two are one regular file under an offset
 each, as a shell's > log 2> log opens them, each write on standard error is first moved up to
 standard output's offset, so the observation overwrites no line; the notes may be overwritten.
+Where an offset of such a file is not read or not moved, that write on standard error is not
+made. Where the command cannot tell whether the two streams are one file, since the status of
+one is not read, it writes its notes and no observation.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of the
@@ -186,18 +201,24 @@ two ends of earlier steady rows that differ and stand at or behind its intended 
 refused, since a turn of that loop gives one end to every request it decides and stands behind
 the offer of every call whose time has come. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
-gate's file is refused where its header differs
-from the workload file, where its header plans more than 4,194,304 requests, the most one run of
+gate's file is refused where its header names another workload than request-weighted or
+large-object, the two the cell runs, where its header differs
+from the workload file, whose weights it states under either name: the command ties no name to
+weights, so the file of a run of the large-object workload, whose header states the weights 0, 0,
+1 and 0, is taken beside a workload file of those weights alone, where
+its header plans more than 4,194,304 requests, the most one run of
 the cell plans, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, where the first line is admitted behind its first attempt, since the cell's client
 starts a run with no request in flight, where a line is first tried or admitted ahead of the
-line before it, where a line is first tried behind an earlier line's first attempt or admission
+line before it, where a line is admitted behind its first attempt and ahead of every earlier
+line's end, since the cell's client refuses a GET for pressure alone, which clears where a GET
+retires, behind its end, where a line is first tried behind an earlier line's first attempt or admission
 that stands at or behind its own intended send, a pass of the cell's loop at which its GET was
 due, where a line is first tried behind two ends of earlier
 lines that differ and stand at or behind its own intended send, since a pass of that loop runs
-one turn, which gives one end to every GET it decides, the two ends held behind an earlier
-line that ended in an error ahead of the line's first attempt only where the earlier of them
+one turn, which gives one end to every GET it decides, each two such ends held behind an earlier
+line that ended in an error ahead of the later of the two only where the earlier of them
 stands at or behind the second pass behind the greatest such end, since the pass that retires
 such a GET can run further turns, each at or behind that GET's end, and where
 more of its GETs stand
@@ -236,8 +257,8 @@ refused for its plan prints no line and creates no record. The flag is optional,
 hit gate's file, whose cell runs no plan, it is refused. What the command holds is that FILE is
 the plan the workload file yields for the header's run, and plan_sha256 names the file the
 command was given. No samples file states which plan file its driver read: a plan that differs
-from FILE in a value the rows do not show, a class the tape never names among them, gives the
-same samples file.
+from FILE in a value that neither the header nor the rows show, the body size of a class the
+tape never names among them, gives the same samples file.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, with the mode
@@ -255,8 +276,8 @@ the sustained rate as given, for each of the three phases the cap that applies t
 phase's figure ahead of the cap,
 the sentence that the owner's port is not read and, where the
 header states one, its caller as the header states it, so a record without that member states
-nothing of the caller's form; an entry at
-FILE is refused. The
+nothing of the caller's form; an entry that stands at FILE's last name in the directory the
+command opened is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
 header's run and members and, where --plan was given and the plan held, the SHA-256 of the plan
@@ -265,14 +286,23 @@ was given no plan, and states that none was held. The command opens FILE's direc
 holds it, writes the record whole into a file that has no name in that directory, syncs it and
 then links it there at FILE's last name by a call that replaces nothing, so the record stands
 in the directory that was opened, also where its name is given to another directory meanwhile.
+Behind the link it syncs the record once more, under its name; where that sync fails the entry
+stands, and the command says that the record is linked and its sync behind the link failed: exit 1.
 Where the
-write or its sync fails no entry is made, and where an entry stands at FILE when the link is
+write or its sync fails no entry is made, and where an entry stands at that name in the held
+directory when the link is
 made, that entry stays as it is and the command exits 1: the command removes no entry by its
-path at any point. A link can make its entry and still return an error: where the link returns
-one, the command reads FILE's last name once in the held directory, with no link followed. The
-record's own file there is a record written; another file or no entry is a record not written;
+path at any point. Behind the link, whatever it returned, the command reads FILE's last name
+once in the held directory, with no link followed. The record's own file there, with a name
+of its own, is a record written. Behind a link that returned no error, another file or no
+entry there, or a name that does not read, is a record whose writing is unknown: exit 1. A
+link can also make its entry and still return an error: behind a link that returned one,
+another file or no entry is a record not written;
 and where the name does not read, the command says that whether the record is written is
-unknown and exits 1. A FILE that names a directory, by a slash, a . or a .. at its end, is
+unknown and exits 1; so it says where the name is not the record's own and the file it wrote
+holds a link all the same, where the name was the record's own and the file it wrote
+holds no link behind the look, and where the link count of the file it wrote is not read. A FILE that names a directory, one that ends in a slash or whose
+last name is . or .., is
 refused, and so is a FILE of 4,096 bytes or more, which with its ending NUL passes the system's
 bound for a path, with the system's words for a name too long, also where its directory and its
 last name each fit.
@@ -280,18 +310,30 @@ FILE's directory must stand on a file system that takes a file with no name
 (an open with O_TMPFILE), and the host must mount /proc, under whose thread-self/fd the command
 names the held directory and the open file by the calling thread's descriptors; where either
 is missing the record is not written, with the system's text, and the
-command takes no other road to FILE. The sync covers the record's bytes and not the directory
+command takes no other road to FILE. The command does not hold /proc to the system's process
+file system: a stand-in for it, another tree at that path, is not detected as one, and the
+command then opens and links what the names under that tree give. The look behind the link
+holds FILE's name to the file the command wrote, so a link that such a tree turns to another
+file is exit 1 with the record's writing unknown; what else the tree's names give is not held.
+The sync covers the record's bytes and not the directory
 entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
-written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
+written, for one whose writing is unknown and for one that is linked and whose sync behind the
+link failed, with standard output empty. Exit 2 for a usage
 fault, a target other than 64-bit
-Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
+Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where the lines are not
+written whole: standard output's descriptor is not duplicated, so that no write of the lines is
+tried, a write of the lines
 returns an error, or, where standard output is a regular file, the sync of that file's data
-behind the write or the close behind that; standard output may then hold part or all of the
+behind the write or the close behind that fails; standard output may then hold none, part or
+all of the
 lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
-record at the limit is exit 1 and lines at it are exit 3.
+record at the limit is exit 1 and lines at it are exit 3. Where the signal cannot be caught the
+command blocks it in the calling thread ahead of that exit 2's one line, and it stays blocked
+where the block succeeds; with the block refused as well, that line is written under the action
+the signal had at the tool's start.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
 tool's. The reservations of an input file's buffer, of the rows of the hit gate's file, one
 for each line its header plans, and of the hit gate judge's JSON reader for that file's header
@@ -312,7 +354,8 @@ struct Asked {
     members: Vec<(String, u64)>,
 }
 
-/// A run's exit status, the text for standard output and the lines for standard error.
+/// A run's ending: the exit status of the run where its text for standard output is written
+/// whole, that text, and the lines for standard error.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Ended {
     pub(super) code: u8,
@@ -325,7 +368,12 @@ pub(super) struct Ended {
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
 /// are exit 3. The handler stays installed for the process behind the return, a usage fault
 /// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
-/// thread: a caller that keeps a signal policy of its own starts the tool in a child.
+/// thread where the block succeeds; with the block refused as well, the one line on standard
+/// error is written under the action the signal had at the tool's start: a caller that keeps a
+/// signal policy of its own starts the tool in a child.
+/// Descriptors 1 and 2 keep naming the same open files from the call to its return, since the
+/// command compares its two standard streams once: a caller that gives a stream another file
+/// meanwhile starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }
@@ -346,39 +394,10 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let (ended, observed) = observed(args);
     // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    let mut err = Behind(err, one());
+    let mut err = Behind::new(err);
+    // Streams that were not compared may be one file, where an observation could stand over a line.
+    let observed = if err.compared() { observed } else { Vec::new() };
     written(&ended, &observed, &mut err, out, File::sync_data, close)
-}
-
-/// Standard error for [`written`], behind what standard output holds where the two are one
-/// regular file under an offset each, as a caller that opens one file for each stream gives
-/// them: ahead of each write, an offset of standard error that is short of standard output's
-/// is moved up to it, so no byte of standard error overwrites a line. Streams of one open
-/// file description share one offset, and nothing moves.
-struct Behind(io::Stderr, Option<(File, File)>);
-
-/// The descriptors of standard error and standard output, where the two are one regular file.
-fn one() -> Option<(File, File)> {
-    let held = |stream: &dyn AsFd| stream.as_fd().try_clone_to_owned().map(File::from).ok();
-    let (err, out) = (held(&io::stderr())?, held(&io::stdout())?);
-    let (on, of) = (err.metadata().ok()?, out.metadata().ok()?);
-    (on.is_file() && (on.dev(), on.ino()) == (of.dev(), of.ino())).then_some((err, out))
-}
-
-impl Write for Behind {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Some((err, out)) = &mut self.1
-            && let (Ok(at), Ok(end)) = (err.stream_position(), out.stream_position())
-            && at < end
-        {
-            let _ = err.seek(SeekFrom::Start(end));
-        }
-        self.0.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
 }
 
 /// Writes an ending and the observation beside it, and returns the run's exit status: the
@@ -561,12 +580,25 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
                  and the words give none"
             ))
         })?;
-        let caps = cap::caps(&workload, bits).ok_or_else(|| {
+        // A driver's plan holds each size of a class to its bound, so a workload file with a
+        // size past that bound is the workload of no driven run, beside a plan and without
+        // one, and no cap is computed for it.
+        Plan::classes(
+            usize::BITS,
+            workload.object_bytes(),
+            workload.metadata_bytes(),
+        )
+        .map_err(|reason| {
             refused(format!(
-                "the product of {bits} bits a second and the body bytes of the workload's mix \
-                 does not stand in 128 bits"
+                "the workload file holds a class that no plan of a driver holds: {reason}"
             ))
         })?;
+        // The plan's bound holds each body size to 2^32 bytes and the workload reader holds
+        // the weights' sum to 2^32, so the mix holds at most 2^64 body bytes, and its product
+        // with a rate under 2^64 stands in 128 bits. The reader also holds each body to 1 byte
+        // or more and the weights' sum to 1 or more, so the wire bytes the rule divides by are
+        // above 0: the rule gives a cap.
+        let caps = cap::caps(&workload, bits).expect("a mix inside the plan's sizes has a cap");
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
@@ -613,8 +645,8 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
-        let write = |file: &mut File| file.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked)?;
+        let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
+        created(path, write, File::sync_all, linked, File::metadata)?;
     }
     Ok((ended, observed))
 }
@@ -675,17 +707,17 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
         workload.sha256(),
     );
     let yielded = yielded.map_err(|reason| named(unplanned(reason)))?.text();
-    let bare = |line: &[u8]| line.strip_suffix(b"\n").unwrap_or(line).len();
-    let shown = |line: &[u8]| {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        String::from_utf8_lossy(line).into_owned()
-    };
+    /// `line` without its line feed, where it ends with one.
+    fn bare(line: &[u8]) -> &[u8] {
+        line.strip_suffix(b"\n").unwrap_or(line)
+    }
+    let shown = |line: &[u8]| String::from_utf8_lossy(bare(line)).into_owned();
     let mut lines = handed.split_inclusive(|&byte| byte == b'\n');
     for line in yielded.split_inclusive('\n') {
         let (name, line) = (line.split(' ').next().unwrap_or_default(), line.as_bytes());
         let differs = match lines.next() {
             Some(found) if found == line => continue,
-            Some(found) if bare(found) > PLAN_LINE_MAX_BYTES => {
+            Some(found) if bare(found).len() > PLAN_LINE_MAX_BYTES => {
                 format!("is longer than {PLAN_LINE_MAX_BYTES} bytes")
             }
             Some(found) if shown(found) == shown(line) => "ends with no line feed".to_owned(),
@@ -707,35 +739,51 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 }
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once
-/// and held, `write` is handed a file that has no name in it, `synced` then syncs that file,
+/// and held, `write` is handed a file that has no name in it, as a writer alone, so the file
+/// that is synced and linked is the one that was opened, `synced` then syncs that file,
 /// and once both have returned `link`, which is [`linked`] in the command, links the file in
 /// the held directory at the last name of `path` by a call that replaces nothing. The
 /// directory is so read from `path` once, and the
 /// record stands in the directory that was opened, also where its name was given to another
-/// directory meanwhile. The open asks for the mode 0644, less what the umask takes: no write
-/// bit of the group or of others. A record that is not written and synced whole so leaves no
+/// directory meanwhile. The open asks for the mode 0644, and the record's mode holds no bit
+/// outside it: the umask, or the default access list of the directory where it holds one,
+/// takes bits away and adds none, so the group and others hold no write
+/// bit. A record that is not written and synced whole so leaves no
 /// entry, no entry is ever removed by its path, and an entry that stands at `path` when the
 /// link is made stays as it is.
+/// Behind a link that is made `synced` runs once more, on the file under its name, since a file
+/// system may log no sync of a file with no name; where that sync fails the entry stands.
 ///
-/// A link can make its entry and still report an error. Where `link` returns one, the last
-/// name of `path` is read once in the held directory, with no link followed, and its device
-/// and inode numbers are held to those of the file, which stays open through the look: the
-/// file itself there is a record written, and another file or no entry is a record not
-/// written, with the link's error. A name that the system takes as no name, one too long,
-/// reads as no entry.
+/// Behind the link, whatever it returned, the last name of `path` is read once in the held
+/// directory, with no link followed, and its device and inode numbers are held to those of
+/// the file, which `status` reads behind the look, `File::metadata` in the command; the file
+/// stays open through both. The file itself there, with a name of its
+/// own, is the record written. Behind a link that returned no error, another file, no entry
+/// or a name that does not read leaves the outcome unknown: a link through a stand-in for
+/// the descriptors' directory can set another file at the name. A link can also make its
+/// entry and still report an error: behind a link that returned one, another file or no entry
+/// is a record not written, with the link's error. A name that the system takes as no name,
+/// one too long,
+/// reads as no entry. Where the file holds a link all the same, the outcome is unknown; so it
+/// is where the name was the file's at the look and the file holds no link behind it, and
+/// where the file's link count is not read.
 ///
-/// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
-/// interrupts it, so the open asks no permission of the directory itself. The standard
-/// library's open clears the bits of the access mode from the flags it is handed, and under
-/// musl those hold the bit of `O_PATH`: its open would there ask for read permission.
+/// The directory is opened with `O_PATH` by [`open_followed`], the tools crate's direct call
+/// of `openat` that is repeated where a signal interrupts it and hands the flag to the kernel
+/// under every C library, so the open asks no permission of the directory itself.
 /// The file is opened with `O_TMPFILE` through the held directory's name under
-/// `/proc/thread-self/fd`, the descriptors of the calling thread, and linked through its own
+/// [`DESCRIPTORS`], the descriptors of the calling thread, and linked through its own
 /// name there with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
 /// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
-/// flag, so it would link the link of `/proc` and not the open file, and a link by the
+/// flag, so its call names the link under `/proc` itself and not the open file, a link across
+/// two file systems, which the system refuses, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
-/// mounts `/proc`. The constants and the two calls are `libc`'s, named by their paths here
+/// mounts `/proc`, which nothing here holds to a process file system: a stand-in at that
+/// path is not detected as one. The look behind the link holds the name to the file that was
+/// written, so a link that such a tree turns to another file is not taken for the record;
+/// what else the tree's names give, the open of the file with no name among it, is not held.
+/// The constants and the two calls are `libc`'s, named by their paths here
 /// and in [`linked`] and nowhere else in the tool: they place the record's bytes and compute
 /// none of them.
 ///
@@ -744,21 +792,29 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// The path with the cause: an empty path, a path that names a directory, a path of
 /// `PATH_MAX` bytes or more, with the system's words for a name too long, a directory that
 /// does not open or takes no file with no name, a failed `write` or `synced`, or a link that
-/// is refused, an entry that stands at `path` among its causes. Where `link` returns an error
-/// and the look at the name fails for another cause than a missing entry or a name too long,
-/// the error says that whether the record is written is unknown, with both causes.
+/// is refused, an entry that stands at `path` among its causes. The error says that whether
+/// the record is written is unknown, with the link's return and what the look found: behind
+/// a link that returned no error, where the name holds another file or no entry or does not
+/// read; behind a link that returned an error, where the look at the name fails for another
+/// cause than a missing entry or a name too long, and where the name is not the file's and
+/// the file holds a link all the same; and behind either, where the name was the file's and
+/// the file holds no link behind the look, and where the file's link count is not read. A
+/// record that is linked and whose sync behind the link failed is an error that says so,
+/// with the sync's cause.
 fn created(
     path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-    synced: impl FnOnce(&File) -> io::Result<()>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    mut synced: impl FnMut(&File) -> io::Result<()>,
     link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+    status: impl FnOnce(&File) -> io::Result<Metadata>,
 ) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     // A path of one name lies in the working directory.
     let directory = path.parent().filter(|above| !above.as_os_str().is_empty());
     let directory = directory.unwrap_or(Path::new("."));
     // The record's name is the path's last name only where the path's bytes end with it: a
-    // path that ends in a slash, in `.` or in `..` names a directory and no file of one, and
+    // path that ends in a slash or whose last name is `.` or `..` names a directory and no
+    // file of one, and
     // an empty path names nothing, which the system's words for it say.
     let whole = path.as_os_str().as_bytes();
     let name = path.file_name().map(OsStrExt::as_bytes);
@@ -778,20 +834,8 @@ fn created(
     }
     let above = CString::new(directory.as_os_str().as_bytes());
     let above = above.map_err(|nul| unwritten(nul.into()))?;
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    let held = loop {
-        // SAFETY: `open` reads its path, a NUL-terminated string that lives through the call,
-        // and no mode, since none of the flags creates a file.
-        let opened = unsafe { libc::open(above.as_ptr(), flags) };
-        if opened >= 0 {
-            // SAFETY: `opened` is a descriptor that the call above opened and nothing else owns.
-            break unsafe { File::from_raw_fd(opened) };
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(unwritten(error));
-        }
-    };
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let held = open_followed(None, &above, flags).map_err(unwritten)?;
     let mut unnamed = OpenOptions::new();
     unnamed
         .write(true)
@@ -801,34 +845,64 @@ fn created(
     write(&mut file).map_err(unwritten)?;
     synced(&file).map_err(unwritten)?;
     let to = CString::new(name).map_err(|nul| unwritten(nul.into()))?;
-    let Err(error) = link(&file, &held, &to) else {
-        return Ok(());
+    let unsynced = |error: io::Error| {
+        format!("{path:?}: the record is linked, and its sync behind the link failed: {error}")
     };
-    let numbers = |status: fs::Metadata| (status.dev(), status.ino());
-    let entry = Path::new(&through(&held)).join(OsStr::from_bytes(name));
-    let stands = fs::symlink_metadata(entry).map(numbers);
+    let mut resynced = || synced(&file).map_err(unsynced);
+    let linked = link(&file, &held, &to);
+    // The look at the record's name stands behind every link, whatever it returned.
+    // SAFETY: zeroed bytes are a `stat`.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstatat` reads `to`, a NUL-terminated string that lives through the call, and
+    // writes one `stat` into `found`; `held`, whose descriptor it takes, stays open through it.
+    let looked = unsafe {
+        libc::fstatat(
+            held.as_raw_fd(),
+            to.as_ptr(),
+            &mut found,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    let look = (looked != 0).then(io::Error::last_os_error);
     // A missing entry and a name that the system takes as no name both read as no entry:
     // a directory holds nothing under a name longer than the system takes.
     let none =
         |look: &io::Error| matches!(look.raw_os_error(), Some(libc::ENOENT | libc::ENAMETOOLONG));
-    match (stands, file.metadata().map(numbers)) {
-        (Ok(stands), Ok(wrote)) if stands == wrote => Ok(()),
-        (Ok(_), Ok(_)) => Err(unwritten(error)),
-        (Err(look), _) if none(&look) => Err(unwritten(error)),
-        (Err(look), _) | (_, Err(look)) => Err(format!(
-            "{path:?}: whether the record is written is unknown: its link returned an error \
-             ({error}), and its name is not held to the file that was written ({look})"
-        )),
+    let returned = match &linked {
+        Ok(()) => "no error".to_owned(),
+        Err(error) => format!("an error ({error})"),
+    };
+    let unknown = |look: io::Error| {
+        format!(
+            "{path:?}: whether the record is written is unknown: its link returned {returned}, \
+             and its name is not held to the file that was written ({look})"
+        )
+    };
+    let wrote = status(&file).map_err(unknown)?;
+    let links = io::Error::other(format!("its link count is {}", wrote.nlink()));
+    // The two files' numbers are compared at one width: the system's type of an inode number
+    // is narrower than the standard library's on a target of 32 bits.
+    let named = (u128::from(found.st_dev), u128::from(found.st_ino));
+    let own = (u128::from(wrote.dev()), u128::from(wrote.ino()));
+    match (linked, look) {
+        (_, None) if named == own && wrote.nlink() > 0 => resynced(),
+        // The name was the file's at the look, and the file holds no name behind it.
+        (_, None) if named == own => Err(unknown(links)),
+        (Ok(()), None) => Err(unknown(io::Error::other("another file stands at its name"))),
+        (Ok(()), Some(look)) => Err(unknown(look)),
+        (Err(_), Some(look)) if !none(&look) => Err(unknown(look)),
+        (Err(error), _) if wrote.nlink() == 0 => Err(unwritten(error)),
+        (Err(_), _) => Err(unknown(links)),
     }
 }
 
 /// The name of the open `file` among the descriptors of the calling thread.
 fn through(file: &File) -> String {
-    format!("/proc/thread-self/fd/{}", file.as_raw_fd())
+    format!("{DESCRIPTORS}/{}", file.as_raw_fd())
 }
 
 /// Links the open `file` at `name` in the open directory `held`, through the file's name
-/// under `/proc/thread-self/fd`, by a call that replaces nothing: it answers `EEXIST` where
+/// under [`DESCRIPTORS`], by a call that replaces nothing: it answers `EEXIST` where
 /// an entry stands at `name`.
 ///
 /// # Errors
@@ -838,7 +912,8 @@ fn linked(file: &File, held: &File, name: &CStr) -> io::Result<()> {
     let from = CString::new(through(file))?;
     let (cwd, at, follow) = (libc::AT_FDCWD, held.as_raw_fd(), libc::AT_SYMLINK_FOLLOW);
     // SAFETY: `linkat` reads its two paths, each a NUL-terminated string that lives through
-    // the call, and no other memory of this process; `held` stays open through the call.
+    // the call, and no other memory of this process; `file`, whose descriptor `from` names,
+    // and `held` stay open through the call.
     let linked = unsafe { libc::linkat(cwd, from.as_ptr(), at, name.as_ptr(), follow) };
     match linked {
         0 => Ok(()),

@@ -35,9 +35,7 @@ enum Kind {
 }
 
 fn device(kind: Kind, cost: u64, journal_bytes: usize) -> (SimDisk, SimControl) {
-    let (disk, control) = device_over(kind, cost, journal_bytes, media(CAPACITY));
-    control.write_device(0, &seeded());
-    (disk, control)
+    device_over(kind, cost, journal_bytes, seeded_media(CAPACITY))
 }
 
 const MODELED: Mode = Mode::Modeled {
@@ -94,6 +92,12 @@ fn shaped(
 
 fn seeded() -> Vec<u8> {
     (0..CAPACITY as usize).map(|at| (at % 251) as u8).collect()
+}
+
+fn seeded_media(capacity: u64) -> Media {
+    let store = media(capacity);
+    store.borrow_mut()[..CAPACITY as usize].copy_from_slice(&seeded());
+    store
 }
 
 /// A control byte in the model text makes the Identify decode refuse the page.
@@ -257,7 +261,7 @@ impl<'a> Run<'a> {
         cost: u64,
         journal_bytes: usize,
     ) -> Self {
-        Self::over(arena, kind, cost, journal_bytes, media(CAPACITY))
+        Self::over(arena, kind, cost, journal_bytes, seeded_media(CAPACITY))
     }
 
     fn over(
@@ -280,13 +284,13 @@ impl<'a> Run<'a> {
         form: StatusForm,
         mode: Mode,
     ) -> Self {
+        let base = store.borrow()[..CAPACITY as usize].to_vec();
         let (disk, control) = shaped(kind, cost, journal_bytes, store, form, mode);
-        control.write_device(0, &seeded());
         Self {
             arena,
             kind,
             mode,
-            base: seeded(),
+            base,
             disk,
             control,
             buffers: Vec::new(),
@@ -1025,7 +1029,7 @@ fn a_cut_after_a_substitute_keeps_the_substitute_s_bytes_over_an_uncovered_write
             (false, [false, true]),
         ] {
             let arena = arena();
-            let store = media(CAPACITY);
+            let store = seeded_media(CAPACITY);
             let mut runs = [0, 1].map(|_| {
                 Run::over(
                     &arena,
@@ -1702,7 +1706,7 @@ fn a_cut_loses_part_of_an_executed_unposted_write_alone() {
 fn a_cut_through_a_reset_handle_keeps_the_bytes_a_successor_flushed() {
     let arena = arena();
     for seed in 0..SEEDS {
-        let shared = media(CAPACITY);
+        let shared = seeded_media(CAPACITY);
         let mut run = Run::over(
             &arena,
             Kind::Reporting,
@@ -1734,7 +1738,7 @@ fn a_cut_through_an_unreset_handle_lands_its_journaled_write_over_the_bytes_a_su
     let (seeded, flushed) = (seeded(), pattern(2));
     let mut lost = 0;
     for seed in 0..SEEDS {
-        let shared = media(CAPACITY);
+        let shared = seeded_media(CAPACITY);
         let mut run = Run::over(
             &arena,
             Kind::Reporting,
@@ -1885,7 +1889,7 @@ fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
     use super::sim::{Attempt, ScriptKind, ScriptReason, ScriptRefusal};
     let arena = arena();
     let sector = SECTOR as u64;
-    let store = media(CAPACITY + sector);
+    let store = seeded_media(CAPACITY + sector);
     let run = Run::over(
         &arena,
         Kind::Hiding,
@@ -1926,7 +1930,7 @@ fn an_attempt_at_the_capacity_s_edge_lands_and_one_that_passes_it_is_refused() {
     let last = DeviceRange::new(CAPACITY - u64::from(LEN), LEN).unwrap();
     let mut exposed = 0;
     for seed in 0..SEEDS {
-        let store = super::sim::media(CAPACITY + sector);
+        let store = seeded_media(CAPACITY + sector);
         let mut run = Run::over(
             &arena,
             Kind::Hiding,
@@ -2531,7 +2535,7 @@ fn a_direct_execute_runs_a_turn() {
 
 fn kernel<'a>(arena: &'a BufferArena<TestPlatform>, kind: Kind) -> Run<'a> {
     let (cost, journal_bytes) = (REPORTED.cost, REPORTED.journal_bytes);
-    let (form, store) = (StatusForm::Kernel, media(CAPACITY));
+    let (form, store) = (StatusForm::Kernel, seeded_media(CAPACITY));
     Run::shaped(arena, kind, cost, journal_bytes, store, form, MODELED)
 }
 
@@ -2595,7 +2599,7 @@ fn a_cut_lands_a_waiting_write_from_its_memory_in_direct_mode() {
     let arena = arena();
     let mut waiting = [0; 3];
     for seed in 0..SEEDS {
-        let (form, store) = (StatusForm::Nvme, media(CAPACITY));
+        let (form, store) = (StatusForm::Nvme, seeded_media(CAPACITY));
         let mut run = Run::shaped(&arena, Kind::Bare, 0, 0, store, form, Mode::Direct);
         run.write(1, block(1));
         sum(&mut waiting, run.cut(seed).waiting);

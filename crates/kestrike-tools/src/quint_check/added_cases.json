@@ -1,6 +1,24 @@
 {
-"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, the recorded case that the runner lists directly ahead of it, the outcome the registry states for it and its shard.",
+"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, the case of its family that the runner lists directly ahead of it (a recorded case or the case of an earlier row), the outcome the registry states for it and its shard.",
 "cases": [
-{"family": "mint", "name": "mint-mutant-write-skips-a-version-at-the-write", "after": "mint-mutant-write-skips-a-version", "outcome": "violation InDomain", "shard": 1}
+{"family": "mint", "name": "mint-mutant-write-skips-a-version-at-the-write", "after": "mint-mutant-write-skips-a-version", "outcome": "violation InDomain", "shard": 1},
+{"family": "watermark", "name": "watermark-run-refused-drop-keeps-the-adopted-floor", "after": "watermark-run-clear-of-an-unactivated-capture-refused-reached", "outcome": "ok runSafety", "shard": 1},
+{"family": "watermark", "name": "watermark-run-refused-drop-keeps-the-adopted-floor-reached", "after": "watermark-run-refused-drop-keeps-the-adopted-floor", "outcome": "violation runWitness", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-refused-drop-loses-the-floor", "after": "watermark-mutant-floor-ignores-activation", "outcome": "violation runSafety", "shard": 0},
+{"family": "watermark", "name": "watermark-run-clear-of-a-capture-at-the-flips-zero-refused", "after": "watermark-run-refused-drop-keeps-the-adopted-floor-reached", "outcome": "ok runSafety", "shard": 0},
+{"family": "watermark", "name": "watermark-run-clear-of-a-capture-at-the-flips-zero-refused-reached", "after": "watermark-run-clear-of-a-capture-at-the-flips-zero-refused", "outcome": "violation runWitness", "shard": 0},
+{"family": "watermark", "name": "watermark-run-drop-timeout-behind-another-writers-fifth-version", "after": "watermark-run-clear-of-a-capture-at-the-flips-zero-refused-reached", "outcome": "ok runSafety", "shard": 0},
+{"family": "watermark", "name": "watermark-run-drop-timeout-behind-another-writers-fifth-version-reached", "after": "watermark-run-drop-timeout-behind-another-writers-fifth-version", "outcome": "violation runWitness", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-presence-ignores-activation", "after": "watermark-mutant-clears-ignores-the-generation", "outcome": "violation ClearFollowsPresence", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-presence-ignores-activation-behind-a-flip", "after": "watermark-mutant-presence-ignores-activation", "outcome": "violation ClearFollowsPresence", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-presence-ignores-the-capturing-value", "after": "watermark-mutant-presence-ignores-activation-behind-a-flip", "outcome": "violation ClearFollowsPresence", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-floor-refuses-the-clear-behind-a-restart", "after": "watermark-mutant-presence-ignores-the-capturing-value", "outcome": "violation ClearIsAdmitted", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation", "after": "watermark-mutant-floor-refuses-the-clear-behind-a-restart", "outcome": "violation ClearIsAdmitted", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-drop-clears-an-unactivated-capture", "after": "watermark-mutant-floor-binds-every-generation", "outcome": "violation DropClearsActivated", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "after": "watermark-mutant-drop-clears-an-unactivated-capture", "outcome": "violation DropClearsActivated", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "outcome": "violation DropClearsActivated", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor", "outcome": "violation runSafety", "shard": 0},
+{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value", "outcome": "violation ClearIsAdmitted", "shard": 1}
 ]
 }

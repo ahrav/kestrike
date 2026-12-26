@@ -16,6 +16,7 @@
 //! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -25,9 +26,10 @@ use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Files, LockError, Number, ProbeError, Run, SKEW_SECONDS, Seam, USER_SHUTDOWN,
-    USER_STOP, build_roles, check_run, encoded, gd2_of, lock, posix_seconds, probe, read_bytes,
-    read_json, read_operator, read_snapshot, steps_tail, sync_directory,
+    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
+    STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
+    kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
+    read_snapshot, stands, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -177,10 +179,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         self.injection = Some(injection.clone());
         let mut held = None;
         let ended = caught(|| {
-            held = Some(
-                lock(self.cx.files, &injection)
-                    .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?,
-            );
+            let lock = lock(self.cx.files, &injection)
+                .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?;
+            let kind = lock.file_system(self.cx.files);
+            held = Some(lock);
+            if let Some(sentence) = memory_refusal(&injection, kind) {
+                return Err(Halt::Fault(Fault::Refusal(sentence)));
+            }
             self.inject(&root, &run, &roles)
         });
         self.cx.record.disarm();
@@ -302,13 +307,36 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )));
         }
         let injection = beside(&root, "injection");
-        if self.cx.files.lstat(&injection).is_ok() {
-            return Err(Halt::refused(text!(
-                Text::from_os(injection.as_os_str()),
-                " exists: a run's marks are written once",
-            )));
+        match stands(self.cx.files, &injection) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " exists: a run's marks are written once",
+                )));
+            }
+            Err(error) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " cannot be looked up, so whether a run's marks stand there is unknown: ",
+                    &strerror(&error),
+                )));
+            }
         }
+        let inputs = [
+            (self.operator.path(), "the operator file"),
+            (self.operator.snapshot(), "the snapshot"),
+        ];
+        kept_outside(&root, &inputs)?;
+        package_placed(&root, package)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
+        let files = self.cx.files;
+        let kind = files
+            .open_directory(&root, Links::Refuse)
+            .and_then(|directory| files.file_system(&directory));
+        if let Some(sentence) = memory_refusal(&root, kind) {
+            return Err(Halt::refused(sentence));
+        }
         let copy = beside(&root, "package.json");
         if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {
             return Err(Halt::refused(text!(
@@ -397,13 +425,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let error = exact(member(run.package(), "clock_error_seconds"))
             .expect("the package check admitted the clock error");
         let margin = exact(&Number::from(2 * SKEW_SECONDS + 1).value()).expect("an integer");
-        let late = shown(&(&(&end + &margin) + &error));
+        let bound = &(&end + &margin) + &error;
+        let ahead = start_words(bound.nearest() - self.wall(), &shown(&bound));
         let mut line = Text::from(TOOL);
         line.push_text(run.instance());
         line.push_str(&format!(
             " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: start the instance, then run restore. A start before {late} may end \
-             the judge's observation before the run window's end",
+             longer watched: {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -424,9 +452,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let request_at = self.monotonic();
         self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
+        let requested = self.ready()?;
+        self.requested = Some(requested);
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
-        request.insert("time", Value::Float(self.ready()?));
+        request.insert("time", Value::Float(requested));
         request.insert("identity", Value::String(self.operator.identity().clone()));
         let request = Value::Object(request);
         self.mark("stop", &request)?;
@@ -628,11 +658,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     ) -> u8 {
         self.deadline = None;
         let mut text = if !self.sent {
-            Text::from("no stop request was sent")
+            Text::from(Departure::Unsent.opening())
         } else if self.answered {
-            Text::from("the stop request was sent and answered")
+            Text::from(Departure::Answered.opening())
         } else {
-            let mut text = Text::from("a stop request may have left and its outcome is unknown");
+            let mut text = Text::from(Departure::Unknown.opening());
             if let Some(failure) = &self.stop_failure {
                 text.push_str(": ");
                 text.push_text(failure);
@@ -645,7 +675,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let steps = self.gd2.steps();
         let tail = steps_tail(steps);
-        let time = self.wall();
+        let time = self.abort_time();
         let kept = DETAIL_MAX.saturating_sub(tail.chars().count());
         // Each code point is written as one character or more, so the first `kept` characters of
         // the escaped text come from its first `kept` code points.
@@ -709,15 +739,39 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 self.cx.say(Stream::Out, &line);
             }
         }
-        self.cx.say(
-            Stream::Out,
-            &Text::from(format!("GD-2's restoration steps: {steps}")),
-        );
+        self.cx
+            .say(Stream::Out, &Text::from(format!("{STEPS_LINE}{steps}")));
+        let next = if !self.written.contains(&"stop") {
+            "this run counts no stop.json as written, and restore refuses evidence without one, \
+             so no restore follows these steps unless stop.json stands"
+        } else if self.written.contains(&"abort") {
+            "once these steps are done, run restore --reviewed with the operator's record of \
+             them; restore without --reviewed prints that record's form, or the reason it admits \
+             no record"
+        } else {
+            "once these steps are done, run restore, which reads the marks that stand: it asks \
+             for --reviewed where the abort mark stands, and records nothing where neither that \
+             mark nor the stopped mark stands"
+        };
+        self.cx.say(Stream::Out, &text!(TOOL, next));
         1
     }
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
+    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
+    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
+    /// seconds since `request_at`.
+    fn abort_time(&self) -> f64 {
+        let wall = self.wall();
+        match (self.sent, self.requested, self.request_at) {
+            (true, Some(requested), Some(request_at)) => {
+                wall.max(requested + (self.monotonic() - request_at))
+            }
+            _ => wall,
+        }
+    }
+
     /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
     /// stands with its durability unknown, may stand or is unwritten when the write fails or
     /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or
@@ -779,6 +833,41 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
             Text::from_os(root.as_os_str()),
             " can be linked to a mark's name",
         )),
+    }
+}
+
+fn memory_refusal(directory: &Path, kind: io::Result<u32>) -> Option<Text> {
+    match kind.map(in_memory) {
+        Ok(None) => None,
+        Ok(Some(name)) => Some(text!(
+            Text::from_os(directory.as_os_str()),
+            " is on ",
+            name,
+            ", which keeps its files in memory, so a restart of the host would lose the run's \
+             marks; keep the evidence directory on a disk file system",
+        )),
+        Err(error) => Some(text!(
+            Text::from_os(directory.as_os_str()),
+            "'s file system cannot be read, so whether the run's marks would hold across a \
+             restart of the host is unknown: ",
+            &strerror(&error),
+        )),
+    }
+}
+
+fn start_words(left: f64, late: &str) -> String {
+    let bound = format!(
+        "A start before {late} may end the judge's observation before the run window's end"
+    );
+    let wait = left.ceil();
+    if wait.is_finite() && wait >= 1.0 {
+        format!(
+            "wait {wait:.0} s, then start the instance and run restore. {bound}. The wait counts \
+             from this line on this host's wall clock, and the bound is a POSIX second on that \
+             clock"
+        )
+    } else {
+        format!("start the instance, then run restore. {bound}")
     }
 }
 

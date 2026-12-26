@@ -2432,6 +2432,67 @@ fn ib_cidr_admission_malformed_text_refuses() {
     }
 }
 
+/// The metadata's one address for the ENI is an address the ENI can hold in its subnet: one inside the subnet
+/// that is none of the unspecified address, a loopback address, a multicast address and the limited broadcast
+/// address. `0.0.0.0` lies in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `127.0.0.1`, a loopback
+/// address, in `127.0.0.0/8` and `255.255.255.255`, the limited broadcast address, in `255.255.255.0/24`, so a
+/// resolution that holds the address to its subnet alone admits all four; `198.51.100.5` is of none of the
+/// four classes and lies outside `192.0.2.0/24`, so a resolution that holds the address to the four classes
+/// alone admits it. Each refuses the resolution at the
+/// address field. `192.0.2.5` in `192.0.2.0/24` resolves with that address and subnet, and so do that subnet's
+/// network address `192.0.2.0` and its broadcast address `192.0.2.255`: the rule does not refuse an address for
+/// being one of the two.
+#[test]
+fn a_metadata_address_that_is_unspecified_multicast_or_outside_its_subnet_refuses_the_resolution() {
+    let fixture = Fixture::new(512);
+    let field = |name: &str| format!("network/interfaces/macs/{}/{name}", super::fixture::ENI_MAC);
+    let subnet = (Ipv4Addr::new(192, 0, 2, 0), 24);
+    let rows = [
+        ("0.0.0.0", "0.0.0.0/24", None),
+        ("233.252.0.1", "233.252.0.0/24", None),
+        ("198.51.100.5", "192.0.2.0/24", None),
+        ("127.0.0.1", "127.0.0.0/8", None),
+        ("255.255.255.255", "255.255.255.0/24", None),
+        (
+            "192.0.2.5",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 5)),
+        ),
+        (
+            "192.0.2.0",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 0)),
+        ),
+        (
+            "192.0.2.255",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 255)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (address, cidr, admitted) in rows {
+        let metadata = FakeMetadata::new();
+        metadata.0.lock().unwrap().extend([
+            (field("local-ipv4s"), address.to_owned()),
+            (field("subnet-ipv4-cidr-block"), cidr.to_owned()),
+        ]);
+        let resolved = fixture
+            .host
+            .resolve_eni(&metadata, ENI)
+            .map(|eni| (eni.ipv4, eni.cidr));
+        let expected = admitted
+            .map(|address| (address, subnet))
+            .ok_or(EniError::Attribute("local-ipv4s"));
+        if resolved != expected {
+            wrong.push(format!("{address} in {cidr}: {resolved:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the address in its CIDR: the resolution's answer) {wrong:#?}"
+    );
+}
+
 /// CIDR strings both entry points refuse.
 pub(super) const MALFORMED_CIDRS: [&str; 13] = [
     "10.0.1.0",

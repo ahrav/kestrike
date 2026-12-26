@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume adds the unconfirmed wait's barrier: the model's Wait lists the displaced volume, drops the first listing on any instance it shows and writes the barrier where it shows an instance the witness binds, as ZoneLoop::barred does on each return ahead of the fence, and the property holds with the loss evidence turning (loss-fence-turning). The model's Wait had listed nothing, so the code's barrier on that return had no step; with the listing and no barrier the turning evidence violates FlipUnreachable (the control wait-without-barrier).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The invariant states the change in the clauses \"the same write-back in the unconfirmed wait over a listing of a bound instance\" and \"an unconfirmed wait without its barrier under the turning evidence\". loss-fence-turning passes with Safety and wait-without-barrier violates FlipUnreachable with its last step Land."
+  }
+}

@@ -86,7 +86,7 @@ pub(crate) fn isolated(id: &str, body: fn()) {
         "the test on this thread declares another ID"
     );
     let scratch = Scratch::new();
-    let root = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let root = scratch.0.as_os_str();
     let outcome = ExactChild::spawn(id, &[("HOME", root), ("TMPDIR", root)])
         .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
         .finish(Instant::now() + DEADLINE);

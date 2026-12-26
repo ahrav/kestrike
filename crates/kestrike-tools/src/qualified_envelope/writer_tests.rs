@@ -22,8 +22,8 @@ use crate::qualified_envelope::records::{
     LINEAGE_LINE, Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
-    ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
-    deadline_gaps, envelope, envelope_text, measurement_gaps,
+    ACCELERATORS, Accel, ArchiveRows, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run,
+    WriterFault, deadline_gaps, envelope, envelope_text, measurement_gaps,
 };
 use crate::text::Text;
 
@@ -541,6 +541,7 @@ fn arguments(row: &Row, scratch: &Bench) -> Args {
             compilers: word("compilers"),
             configure: word("configure"),
             archives: word("archives"),
+            archive_rows: None,
             lineage: word("lineage"),
             runtime: word("runtime"),
             rustc: word("rustc"),
@@ -550,6 +551,7 @@ fn arguments(row: &Row, scratch: &Bench) -> Args {
         }),
         Domain::Qemu => Args::Qemu(QemuArgs {
             artifact: word("artifact"),
+            archive_rows: None,
             compilers: word("compilers"),
             configure: word("configure"),
             lineage: word("lineage"),
@@ -576,7 +578,12 @@ fn found(row: &Row) -> Option<Found> {
     (!(locks(row) && superuser())).then(|| found_in(row, Bench::new()))
 }
 
-fn found_in(row: &Row, mut scratch: Bench) -> Found {
+fn found_in(row: &Row, scratch: Bench) -> Found {
+    found_with(row, scratch, |_, _| {})
+}
+
+/// The `edit` hook lets tests modify planted files or prepared arguments before the writer runs.
+fn found_with(row: &Row, mut scratch: Bench, edit: impl FnOnce(&Bench, &mut Args)) -> Found {
     let layout = document()
         .get("layout")
         .expect("the document holds its layout");
@@ -586,12 +593,9 @@ fn found_in(row: &Row, mut scratch: Bench) -> Found {
         attempt: variable("GITHUB_RUN_ATTEMPT"),
         id: variable("GITHUB_RUN_ID"),
     };
-    let outcome = envelope(
-        &arguments(row, &scratch),
-        &scratch.top,
-        &run,
-        &scratch.place(row.measurement),
-    );
+    let mut args = arguments(row, &scratch);
+    edit(&scratch, &mut args);
+    let outcome = envelope(&args, &scratch.top, &run, &scratch.place(row.measurement));
     match outcome {
         Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written).unwrap())),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
@@ -1916,6 +1920,229 @@ fn an_artifact_reference_off_the_committed_records_or_short_a_field_is_refused()
         refused(
             &format!("a measured host {host}"),
             "the guest lane needs a record of its machine, its runner registrations and its accelerator",
+        );
+    }
+}
+
+/// `sha256sum` gives [`ROWS_SHA256`] for the bytes of `ROWS`.
+const ROWS: &str = concat!(
+    "Archive: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  libisal.a\n",
+    "Archive: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  librte_eal.a\n",
+    "Archive: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  libspdk_nvme.a\n",
+);
+const ROWS_SHA256: &str = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+/// `sha256sum` gives [`REBUILT_SHA256`] for the bytes of `REBUILT`. Only the `libisal.a` digest
+/// differs between `REBUILT` and [`ROWS`].
+const REBUILT: &str = concat!(
+    "Archive: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  libisal.a\n",
+    "Archive: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  librte_eal.a\n",
+    "Archive: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  libspdk_nvme.a\n",
+);
+const REBUILT_SHA256: &str = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+/// `sha256sum` gives [`ESCAPED_SHA256`] for the bytes of `ESCAPED`, the row of an archive whose
+/// name holds a backslash.
+const ESCAPED: &str =
+    "Archive: \\eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  lib\\\\n.a\n";
+const ESCAPED_SHA256: &str = "b4540d6e6ae7097c6d9eb8190802ddb3730050427cba059a3d03a95315a0e25d";
+
+fn with_rows(name: &str, listed: Option<&[u8]>, reference: Option<&str>) -> Found {
+    let measured = listed.map(hexdigest);
+    with_measured(name, listed.zip(measured.as_deref()), reference)
+}
+
+fn with_measured(name: &str, listed: Option<(&[u8], &str)>, reference: Option<&str>) -> Found {
+    let recorded = rows();
+    found_with(row_named(&recorded, name), Bench::new(), |scratch, args| {
+        if let Some(reference) = reference {
+            fs::write(scratch.case.join("artifact.json"), reference).expect("the reference");
+        }
+        let Some((listed, measured)) = listed else {
+            return;
+        };
+        fs::write(scratch.case.join("rows.txt"), listed).expect("the rows are written");
+        let rows = Some(ArchiveRows {
+            path: scratch.place(&Text::from("<case>/rows.txt")),
+            measured: Text::from(measured),
+        });
+        match args {
+            Args::Asan(args) => args.archive_rows = rows,
+            Args::Qemu(args) => args.archive_rows = rows,
+        }
+    })
+}
+
+fn reference_with(member: &str) -> String {
+    let reference = planted("<case>/artifact.json");
+    let reference = std::str::from_utf8(&reference).expect("the planted reference is UTF-8");
+    let (head, members) = reference
+        .split_once('{')
+        .expect("the reference is an object");
+    format!("{head}{{\"archives_sha256\": {member}, {members}")
+}
+
+/// The asan envelope records the SHA-256 of its archive rows as `native.archives_sha256` and keeps
+/// `native.archives`. A rebuilt `libisal.a` row changes the recorded digest.
+#[test]
+fn the_asan_envelope_records_the_digest_of_its_archive_rows_and_keeps_its_archives() {
+    let native = |rows: &str| {
+        let found = with_rows("the asan envelope", Some(rows.as_bytes()), None);
+        member(&written(&found), &["native"]).clone()
+    };
+    let expected = |digest: &str| {
+        let native = format!(
+            r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "archives_sha256": "{digest}", "lineage": "unrecorded"}}"#,
+            "c".repeat(64),
+            "a".repeat(64)
+        );
+        sorted(&parsed(&native))
+    };
+    assert_eq!(sorted(&native(ROWS)), expected(ROWS_SHA256));
+    assert_eq!(sorted(&native(REBUILT)), expected(REBUILT_SHA256));
+    assert_eq!(sorted(&native(ESCAPED)), expected(ESCAPED_SHA256));
+}
+
+#[test]
+fn an_archive_rows_file_off_the_form_of_its_rows_is_refused() {
+    let row = |digest: &str, name: &str| format!("Archive: {digest}  {name}\n");
+    let (sum, upper) = ("a".repeat(64), "A".repeat(64));
+    let listed = format!("{sum}  libspdk_nvme.a\n");
+    let cases: [(String, &str); 9] = [
+        (String::new(), "<case>/rows.txt holds no Archive row"),
+        (
+            ROWS.trim_end().to_owned(),
+            "<case>/rows.txt ends in a line without its line feed",
+        ),
+        (listed, "line 1 of <case>/rows.txt is no Archive row"),
+        (
+            format!("{ROWS}\n"),
+            "line 4 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            row(&upper, "libisal.a"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            row(&sum[1..], "libisal.a"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (row(&sum, ""), "line 1 of <case>/rows.txt is no Archive row"),
+        (
+            ROWS.replace('\n', "\r\n"),
+            "line 1 of <case>/rows.txt is no Archive row",
+        ),
+        (
+            format!("{ROWS}{}", row(&sum, "librte_eal.a")),
+            "line 4 of <case>/rows.txt names an archive that an earlier row names",
+        ),
+    ];
+    for (listed, refusal) in cases {
+        for name in ["the asan envelope", "the qemu envelope"] {
+            let reference = reference_with(&format!("\"{ROWS_SHA256}\""));
+            let found = with_rows(name, Some(listed.as_bytes()), Some(&reference));
+            assert_eq!(sentence(&found), refusal, "{name}: {listed:?}");
+        }
+    }
+    let recorded = rows();
+    let absent = found_with(
+        row_named(&recorded, "the asan envelope"),
+        Bench::new(),
+        |scratch, args| {
+            let Args::Asan(args) = args else {
+                panic!("the row is an asan run");
+            };
+            args.archive_rows = Some(ArchiveRows {
+                path: scratch.place(&Text::from("<case>/rows.txt")),
+                measured: Text::from(ROWS_SHA256),
+            });
+        },
+    );
+    assert_eq!(
+        sentence(&absent),
+        format!(
+            "unreadable archive rows <case>/rows.txt: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        )
+    );
+}
+
+#[test]
+fn archive_rows_off_the_measured_digest_are_refused_ahead_of_every_other_read() {
+    let replaced = Some((ROWS.as_bytes(), REBUILT_SHA256));
+    let refusal = format!(
+        "the archive rows in <case>/rows.txt have the SHA-256 {ROWS_SHA256}, and the run measured \
+         {REBUILT_SHA256}"
+    );
+    let published = reference_with(&format!("\"{ROWS_SHA256}\""));
+    for (name, reference) in [
+        ("the asan envelope", None),
+        ("an absent measurement", None),
+        ("the qemu envelope", None),
+        ("the qemu envelope", Some(published.as_str())),
+        ("the qemu envelope", Some("no JSON")),
+    ] {
+        let found = with_measured(name, replaced, reference);
+        assert_eq!(sentence(&found), refusal, "{name}: {reference:?}");
+    }
+    let upper = ROWS_SHA256.to_uppercase();
+    for measured in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        for name in ["the asan envelope", "the qemu envelope"] {
+            let found = with_measured(name, Some((ROWS.as_bytes(), measured)), None);
+            assert_eq!(
+                sentence(&found),
+                format!(
+                    "the run measured the archive rows as {measured}, which is no SHA-256 digest"
+                ),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_qemu_envelope_reads_the_reference_s_archives_sha256_against_the_archive_rows() {
+    let quoted = |digest: &str| format!("\"{digest}\"");
+    let published = reference_with(&quoted(ROWS_SHA256));
+    let run = |rows: Option<&str>, reference: Option<&str>| {
+        with_rows("the qemu envelope", rows.map(str::as_bytes), reference)
+    };
+    let bound = written(&run(Some(ROWS), Some(&published)));
+    let native = format!(
+        r#"{{"compilers": "GCC: (GNU) 11.5.0", "configure": "{}", "archives": "{}", "archives_sha256": "{ROWS_SHA256}", "lineage": "unrecorded"}}"#,
+        "c".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(
+        sorted(member(&bound, &["native"])),
+        sorted(&parsed(&native))
+    );
+    let recorded = written(&run(None, None));
+    assert_eq!(
+        sorted(member(&bound, &["artifact"])),
+        sorted(member(&recorded, &["artifact"]))
+    );
+    assert_eq!(
+        sorted(&written(&run(Some(REBUILT), None))),
+        sorted(&recorded)
+    );
+    assert_eq!(
+        sentence(&run(Some(REBUILT), Some(&published))),
+        format!(
+            "the artifact's archives_sha256 {ROWS_SHA256} differs from {REBUILT_SHA256}, the \
+             SHA-256 of the archive rows in <case>/rows.txt"
+        )
+    );
+    assert_eq!(
+        sentence(&run(None, Some(&published))),
+        "the artifact reference <case>/artifact.json holds archives_sha256, and the run names no \
+         archive rows to read it against"
+    );
+    let upper = quoted(&ROWS_SHA256.to_uppercase());
+    for member in ["null", "7", "\"\"", &quoted(&ROWS_SHA256[1..]), &upper] {
+        assert_eq!(
+            sentence(&run(Some(ROWS), Some(&reference_with(member)))),
+            "the artifact reference <case>/artifact.json holds an archives_sha256 that is no \
+             SHA-256 digest",
+            "{member}"
         );
     }
 }

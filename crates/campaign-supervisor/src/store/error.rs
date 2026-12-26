@@ -172,7 +172,7 @@ impl fmt::Display for Error {
             Self::Replaced => {
                 f.write_str("the state directory was replaced; the last write is unacknowledged")
             }
-            Self::Refused(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
+            Self::Refused(refusal) => write!(f, "the state directory is refused: {refusal}"),
             Self::ScanBound => f.write_str("a listing exceeds its scan bound"),
             Self::DepthBound => f.write_str("a census found a directory nested 64 levels deep"),
             Self::Oversize => f.write_str("a record is larger than its reader's bound"),
@@ -187,6 +187,62 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+pub(crate) struct Plain<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Plain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+        for character in self.0.chars() {
+            if character.is_control() {
+                write!(f, "{}", character.escape_default())?;
+            } else {
+                f.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Filesystem(kind) => write!(
+                f,
+                "it lies on a {} filesystem, and the store takes ext4 or xfs",
+                Plain(kind)
+            ),
+            Self::Mount(why) => {
+                write!(f, "its mount fails the store's contract: {}", Plain(why))
+            }
+            Self::Ancestor(path) if path.starts_with('/') => write!(
+                f,
+                "{} is a symlink, is owned by another user than root and the running one, or \
+                 is writable by group or others without the sticky bit",
+                Plain(path)
+            ),
+            Self::Ancestor(sentence) => Plain(sentence).fmt(f),
+            Self::DefaultAcl(path) => {
+                write!(f, "the parent of {} carries a default ACL", Plain(path))
+            }
+            Self::Owner(uid) => write!(
+                f,
+                "it is owned by user {uid}, and the store takes the running user's"
+            ),
+            Self::Mode(mode) => write!(
+                f,
+                "its permission bits are {mode:04o}, and the store takes 0700"
+            ),
+            Self::Umask(Some(mask)) => write!(
+                f,
+                "the process umask {mask:04o} clears an owner permission bit"
+            ),
+            Self::Umask(None) => f.write_str("the process status reports no umask"),
+            Self::Unmarked => f.write_str("it holds no state marker"),
+            Self::Marker => f.write_str("its state marker holds other bytes than the store writes"),
+        }
+    }
+}
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,5 +282,81 @@ pub(crate) fn bound_text(
             f,
             "{root} holds more than {bound} entries at bound {bound}; collect or shard"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Refusal};
+
+    #[test]
+    fn each_refusal_prints_a_sentence_that_names_its_failed_condition() {
+        for (refusal, sentence) in [
+            (
+                Refusal::Filesystem("tmpfs".into()),
+                "it lies on a tmpfs filesystem, and the store takes ext4 or xfs",
+            ),
+            (
+                Refusal::Mount("nobarrier".into()),
+                "its mount fails the store's contract: nobarrier",
+            ),
+            (
+                Refusal::Ancestor("/srv/shared".into()),
+                "/srv/shared is a symlink, is owned by another user than root and the running \
+                 one, or is writable by group or others without the sticky bit",
+            ),
+            (
+                Refusal::Ancestor("/srv/a\nb\u{1b}[2J".into()),
+                "/srv/a\\nb\\u{1b}[2J is a symlink, is owned by another user than root and the \
+                 running one, or is writable by group or others without the sticky bit",
+            ),
+            (
+                Refusal::Ancestor("custody parent /s\rv requires a directory".into()),
+                "custody parent /s\\rv requires a directory",
+            ),
+            (
+                Refusal::Filesystem("tm\tpfs".into()),
+                "it lies on a tm\\tpfs filesystem, and the store takes ext4 or xfs",
+            ),
+            (
+                Refusal::Mount("no\nbarrier".into()),
+                "its mount fails the store's contract: no\\nbarrier",
+            ),
+            (
+                Refusal::DefaultAcl("/srv/o\nut".into()),
+                "the parent of /srv/o\\nut carries a default ACL",
+            ),
+            (
+                Refusal::Ancestor("custody parent /srv requires a directory".into()),
+                "custody parent /srv requires a directory",
+            ),
+            (
+                Refusal::DefaultAcl("/srv/out".into()),
+                "the parent of /srv/out carries a default ACL",
+            ),
+            (
+                Refusal::Owner(1001),
+                "it is owned by user 1001, and the store takes the running user's",
+            ),
+            (
+                Refusal::Mode(0o755),
+                "its permission bits are 0755, and the store takes 0700",
+            ),
+            (
+                Refusal::Umask(Some(0o277)),
+                "the process umask 0277 clears an owner permission bit",
+            ),
+            (Refusal::Umask(None), "the process status reports no umask"),
+            (Refusal::Unmarked, "it holds no state marker"),
+            (
+                Refusal::Marker,
+                "its state marker holds other bytes than the store writes",
+            ),
+        ] {
+            assert_eq!(
+                Error::Refused(refusal).to_string(),
+                format!("the state directory is refused: {sentence}")
+            );
+        }
     }
 }

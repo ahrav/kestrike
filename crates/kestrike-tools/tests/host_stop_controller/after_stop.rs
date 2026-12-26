@@ -45,7 +45,7 @@ fn check(
     let faulted = fault.time.unwrap_or(fault.start) + step;
     let read = log.last().expect("the abort's status read").start + step;
     assert!(
-        faulted <= abort && abort <= read,
+        faulted <= abort && abort <= read + 1e-6,
         "{faulted} {abort} {read}"
     );
     if let Some(stopped) = found.get("stopped") {
@@ -603,6 +603,19 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .fold(f64::MIN, f64::max);
     let observe = operator_seconds(&case, "observe_seconds");
     assert!(log.last().and_then(|l| l.time).expect("dated") >= shown + observe);
+    let wall = case.plane.borrow().wall();
+    assert!(
+        wall > 411.0,
+        "premise: the wall reads past the bound, {wall}"
+    );
+    assert!(
+        case.stdout().ends_with(
+            "the alarms are no longer watched: start the instance, then run restore. A start \
+             before 411 may end the judge's observation before the run window's end\n"
+        ),
+        "a wall reading past the bound names no wait: {}",
+        case.stdout()
+    );
 
     let mut case = Case::new("step-back");
     case.faulted(
@@ -618,9 +631,15 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     let names: Vec<&String> = marks.keys().collect();
     assert_eq!(names, ["abort", "roles", "stop"]);
     assert_eq!(text_of(&marks["abort"], "cause"), "stop-not-shown");
+    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(
-        time(&marks["abort"]) < time(&marks["stop"]),
-        "the abort mark takes the stepped wall reading"
+        case.plane.borrow().wall() < time(&marks["stop"]),
+        "premise: the wall reads before the stop mark's time at the abort"
+    );
+    assert!(
+        time(&marks["abort"]) >= time(&marks["stop"]) + effect,
+        "the abort mark is dated the effect timeout behind the stop mark's time: {:?}",
+        marks["abort"]
     );
     let sent = case.stops()[0].start;
     let log = case.log();
@@ -628,8 +647,78 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .iter()
         .filter_map(|l| l.time)
         .fold(f64::MIN, f64::max);
-    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(last <= sent + effect + 1.0, "{last} {sent}");
+}
+
+#[test]
+fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it() {
+    let mut clean = Case::new("wait-clean");
+    assert_eq!(clean.run(), 0, "{}", clean.output());
+    let end = clean.plane.borrow().wall();
+    assert!(end < 400.0, "premise: a clean run ends ahead of the bound");
+    let rows = [
+        (409.8, Some("2")),
+        (410.5, Some("1")),
+        (411.0, None),
+        (f64::NAN, None),
+        (f64::NEG_INFINITY, None),
+    ];
+    for (reading, wait) in rows {
+        let mut case = Case::new("wait-row");
+        case.faulted(
+            Action::Hook(Box::new(move |state| {
+                state.step = reading - end;
+                Action::Answer
+            })),
+            false,
+        );
+        assert_eq!(case.run(), 0, "{reading}: {}", case.output());
+        let wall = case.plane.borrow().wall();
+        assert!(
+            wall == reading || (wall.is_nan() && reading.is_nan()),
+            "premise: the run ends at the wall reading {reading}, not {wall}"
+        );
+        let bound =
+            "A start before 411 may end the judge's observation before the run window's end";
+        let ended = match wait {
+            Some(wait) => format!(
+                "no longer watched: wait {wait} s, then start the instance and run restore. \
+                 {bound}. The wait counts from this line on this host's wall clock, and the \
+                 bound is a POSIX second on that clock\n"
+            ),
+            None => format!("no longer watched: start the instance, then run restore. {bound}\n"),
+        };
+        assert!(
+            case.stdout().ends_with(&ended),
+            "{reading}: {}",
+            case.stdout()
+        );
+    }
+}
+
+#[test]
+fn a_wall_step_inside_the_last_marks_write_moves_the_wait_the_run_prints() {
+    let mut case = Case::new("wait-step-in-write");
+    case.plant(Box::new(|state, step| {
+        if links(step, "stopped.json") {
+            state.step = 409.8 - state.t;
+        }
+        None
+    }));
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let marks = case.marks();
+    assert!(time(&marks["stopped"]) < 400.0, "{:?}", marks["stopped"]);
+    assert_eq!(case.plane.borrow().wall(), 409.8);
+    assert!(
+        case.stdout().ends_with(
+            "no longer watched: wait 2 s, then start the instance and run restore. A start before \
+             411 may end the judge's observation before the run window's end. The wait counts \
+             from this line on this host's wall clock, and the bound is a POSIX second on that \
+             clock\n"
+        ),
+        "{}",
+        case.stdout()
+    );
 }
 
 /// An abort mark whose directory sync fails after its link is removed, and the removal's own sync

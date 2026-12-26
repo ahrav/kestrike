@@ -55,12 +55,13 @@ written with a SHA-256 checksum, and a whole-object download checks it.
 | `builds/<build>/campaign` | publisher, once | the `campaign` binary built from the same commit |
 | `commits/<sha>.json` | publisher, once | `{"format": 1, "commit", "build", "campaign"}`: the build commit `<sha>` produced and the SHA-256 of its `campaign` binary |
 | `current.json` | publisher | a copy of the commit record to sweep |
+| `publisher.json` | publisher | `{"format": 1, "written", "interval", "head", "outcome", "reason"}`: [the publisher's record](#prepare-the-publisher) of its running pass or of how its last pass ended |
 | `assignment.json` | operator | [the assignment](#the-assignment) |
 | `roots/<campaign>/suspects.jsonl` | the runner that created the root | the root's suspect list up to its last complete line |
 | `roots/<campaign>/findings.json` | the same runner | `campaign findings` for the root's `confirm/state` |
 | `roots/<campaign>/status.json` | the same runner | the envelope of the root's `sweep-status` output, written after the two lists it summarizes |
 | `hosts/<instance-id>/health.json` | that instance's runner | the runner's [health record](#health-and-status), byte for byte |
-| `reports/latest.json` | watch | `{"document", "previous_seconds", "seconds", "written"}`: the last cycle's report document, the whole seconds of the cycle the watch completed before it (`null` until one completed since the watch started), the cycle's seconds from its start to just before this put, and the Unix second it was written |
+| `reports/latest.json` | watch | `{"document", "interval", "previous_seconds", "seconds", "written"}`: the last cycle's report document, the watch's `--interval`, the whole seconds of the cycle the watch completed before it (`null` until one completed since the watch started), the cycle's seconds from its start to just before this put, and the Unix second it was written |
 | `events/failure-<id>.json` | watch, once | [a failure record](#failure-records) |
 | `events/hosts-<unix seconds>.json` | watch, once | [a host event](#host-events) |
 | `events/digest-<yyyy-mm-dd>.json` | watch, once | [the day's summary](#the-daily-summary) |
@@ -69,7 +70,14 @@ The `status.json` envelope holds `format`, `build`, `host` (the instance
 id), `campaign`, `stint`, `stint_seconds` (the assigned stint length,
 `null` when the runner holds no assignment), `written` (Unix seconds),
 `cpu_usec` and `capacity_usec` (the root's summed sweep CPU and CPU
-capacity), and `sweep_status`, the output of `campaign sweep-status`. A
+capacity), `confirmed` (the count in the root's `confirm/confirmed` as
+the snapshot read it, 0 for a root no `confirm` has counted), `commit`
+(the commit id of the build's commit record), and `sweep_status`, the
+output of `campaign sweep-status`. A runner of an earlier binary stored
+an envelope without `confirmed` and `commit`; `report` prints `unknown`
+for both and raises no flag for it. The snapshot's digest covers
+`confirmed` and `commit`, so a runner that stores them uploads each of
+its roots' three objects once more at its first pass. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
 `sweep-status` or `findings` fails, or a root's count, list or binary
@@ -81,16 +89,27 @@ stay as the last successful upload left them.
 
 | Host kind | Read | Write |
 | --- | --- | --- |
-| publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json` |
+| publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json`, `publisher.json` |
 | sweeping host | `builds/`, `commits/`, `current.json`, `assignment.json`, and its own `roots/<name>.<instance-id>.*` | its own `roots/<name>.<instance-id>.*` and its own `hosts/<instance-id>/` |
 | watch | lists the bucket; `roots/`, `hosts/`, and `events/` to read back a host event it finds present | `reports/`, `events/` |
-| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host |
+| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host, `publisher.json` to retire a publisher and `reports/latest.json` to retire a watch |
+
+A role that runs `report` lists the bucket and reads `roots/`, `hosts/`,
+`publisher.json` and `reports/latest.json`. Grant the publisher's role
+`s3:PutObject` on `publisher.json`, and each role that runs `report`
+`s3:GetObject` on `publisher.json` and `reports/latest.json`, before the
+binary that stores or reads the records starts. A denied read of either
+record ends `report` with exit 3 and no document. A denied put of the
+publisher's record is printed by the publisher and leaves the bucket
+without a record, which `report` prints as `unknown`.
 
 Reads need `s3:GetObject`; the runner's check of its stored objects is a
 `head-object` with checksum mode, which needs `s3:GetObject` on its own
 roots. Writes need `s3:PutObject`; nothing in `sim-host` deletes an
 object. The operator's retirement of a host needs `s3:DeleteObject` on
-`hosts/<instance-id>/health.json`, granted to the operator alone. Grant
+`hosts/<instance-id>/health.json`, of a publisher on
+`publisher.json` and of a watch on `reports/latest.json`, granted to
+the operator alone. Grant
 `s3:ListBucket` on the bucket ARN with no `s3:prefix` condition, so a
 missing object answers `NoSuchKey` instead of `AccessDenied`: the
 publisher depends on that answer for `commits/<sha>.json` and
@@ -98,6 +117,11 @@ publisher depends on that answer for `commits/<sha>.json` and
 and `report` for root objects a listing shows absent or empty. A bucket
 encrypted with SSE-KMS also needs `kms:Decrypt` for every read and
 `kms:GenerateDataKey` for every write on its key.
+
+A second `sim-host run` of an instance exits before its first store
+call, as [a stint](#a-stint) describes, so one runner process at a time
+writes `hosts/<instance-id>/`. The [profile probe](#the-profile-probe)
+reads the host's own `builds/` and makes no store call.
 
 ## Prepare a host
 
@@ -191,6 +215,62 @@ stored binary's SHA-256 from its header. A stored commit record whose
 `commit` is not the head is reported and promotes nothing. `git` waits at
 most 600 seconds and each build step at most four hours.
 
+The publisher keeps its record at `publisher.json`: `format` (1),
+`written` (Unix seconds), `interval` (its `--interval`), `head` (the
+head of `main` the pass resolved, `null` until it has), `outcome` and
+`reason`. A pass ends with one put of the record, whose `outcome` is
+`published` for a head it built and stored, `current` for a head whose
+commit record was stored already, `refused` for a head that publishes
+nothing, with the cause as its `reason`, `skipped` for a pass that leaves
+such a head alone, with the reason of its refusal, and `failed` for a
+pass that a failed step ended, with the error. The other outcomes hold a
+`reason` of `null`. While a pass runs, a helper thread puts the record
+with the `outcome` `running` and the pass's step as its `reason`,
+`fetch`, `build`, `archive` or `upload`. Its first put holds the step
+`fetch` and a `head` of `null`, the pass as it starts. Each later put
+follows `--interval` seconds after the put before it returned and holds
+the step and the head of that moment. The pass ends the helper and joins
+it before its own put. Each put is one `aws` call, which can retry
+inside the store's 120-second wait for a put: a put that fails is
+printed and the loop goes on, so the bucket keeps the record of the last
+put that succeeded, and a pass whose own put failed reads `running` until
+a later put succeeds. A pass whose helper thread cannot start stores no
+`running` record. The publisher checks for a stop request before each
+put and starts none once it has seen one, so a stopped publisher's last
+record ages.
+
+`report` reads the record the bucket holds. It flags one that is older
+than twice its `interval` plus 120 seconds, the store's wait for one put.
+The age runs from the second a record was built to the return of the next
+put that succeeds: the local write of each of the two records, their two
+puts and one `--interval` between them. A running publisher whose puts
+succeed passes the bound where those writes and puts together take more
+than its `--interval` plus 120 seconds. The publisher's waits count on
+its monotonic clock, `written` is its wall clock's second, and the age is
+taken against the wall clock of the host that runs `report`. A publisher
+whose clock trails the reporter's reads older by that much and can be
+flagged while it runs, and one whose clock leads reads younger, up to the
+300 seconds past which its record reads `missing`. The publisher's unit
+starts after `time-sync.target`, as the watch's does, which orders the
+start alone. A put that the store's wait or a stop request ends is killed
+on the publisher's host and can still reach the bucket behind the record
+of a later put, so the order of a pass's records holds for the puts whose
+result the publisher saw.
+
+The record is one key of the bucket: two publishers on one bucket replace
+each other's record. A copy of the last record the publisher wrote stands
+at `publisher.json` in its state directory. A bucket that holds no record,
+as under a publisher of an earlier binary, prints the publisher as
+`unknown` with no flag. A record stays in the bucket when its publisher
+stops, is retired or is replaced by an earlier binary, and `report` keeps
+flagging it: a `refused`, `skipped` or `failed` one at once, any other
+once it passes its bound. To retire a publisher, stop and disable its
+unit; to return it to an earlier binary, stop it. In both cases then
+delete `publisher.json` from the bucket. A put
+the publisher sent before it stopped can store the record again, so read
+the key once more after the store's 120-second wait for a put, and
+delete a record that returned.
+
 The publisher removes `target/release/campaign` as one file before it
 builds; a directory at that path stays and fails the interval. A dirty
 checkout, a `cargo build` that exits with a code or that exits 0 and
@@ -273,6 +353,34 @@ systemctl start sim-host.service
 
 Replace the publisher's binary the same way with
 `sim-host-publish.service`, and the watch's with `sim-host-watch.service`.
+Then read back that a record was stored since the publisher started. Its
+first pass starts with the unit and puts the record as it starts. On the
+publisher, print the second the unit started:
+
+```sh
+date -d "$(systemctl show -p ActiveEnterTimestamp --value sim-host-publish.service)" +%s
+```
+
+With the operator's credentials, or those of a role that runs `report`,
+download the record to a new file and read it only where the download
+succeeded:
+
+```sh
+RECORD=$(mktemp) && aws s3api get-object --bucket "$BUCKET" --key publisher.json "$RECORD" > /dev/null && jq .written "$RECORD"
+```
+
+A `written` later than the start second shows a record built since the
+start, under a clock that did not step. It is a freshness read and names
+no process: a put the earlier publisher sent can still land behind it.
+An equal or an earlier `written` settles nothing: read the unit's log,
+and read the key again after `--interval` plus 120 seconds. A denied
+read says nothing of the bucket, and a missing object says that no
+record stood at the read.
+Before you start a publisher's binary that stores `publisher.json`, or
+run a `report` that reads it and `reports/latest.json`, make the grants
+[Access](#access) names for them: `s3:PutObject` on `publisher.json`
+for the publisher's role, and `s3:GetObject` on both keys for each role
+that runs `report`.
 The watch keeps its state directory across the replacement. A cache entry
 written under other read rules carries another format and reads as a
 miss, so the new watch reads each such root from the bucket once. On a
@@ -362,10 +470,13 @@ gate or capture mutex, and a credit reservation whose exchanges are counted
 as lost. The hosts sweep it once the operator stores the changed
 `assignment.json` in the
 hosts' bucket with the operator's credentials; each host reads it at the
-start of its next stint, and a change of `profiles` alone keeps each
-host's root. The build that `current.json` names lists `contended`, as
-every build of `main` since the profile was added does; a sweep whose
-build lacks a profile of the assignment exits 2 before any worker starts.
+start of its next stint and sweeps it from the stint after its
+[profile probe](#the-profile-probe), and a change of `profiles` alone
+keeps each host's root. The build that `current.json` names lists
+`contended`, as every build of `main` since the profile was added does;
+the probe of a build whose launcher takes `--profile` refuses a copy
+whose build lacks a profile of the assignment, and each host keeps
+sweeping its previous copy.
 
 With `wall` equal to `stint`, a run that starts just before the `--for`
 time can keep the sweep open for about one more stint length, as step 7
@@ -438,25 +549,35 @@ describes.
 `assignment.json` in the bucket is one JSON object, at most 1 MiB. When
 it starts and at the start of every stint the runner reads it and
 `current.json`, waiting at most 15 seconds, and builds the copy the stint
-runs from: the document with the commit record of the build to sweep. It
+runs from: the document with the commit record of the build to sweep.
+That build is the one [the profile probe](#the-profile-probe) names:
+while the build `current.json` names is not usable, the latest document
+pairs with the last fetched build or with the build of the copy in
+force, so a copy can hold a new document beside an older build. It
 stores the copy at `assignments/<sha256>.json` in its state directory and
 records that SHA-256 in `state.json` after the copy is synced, then
 removes every other copy. A copy whose encoding would pass 1,052,672
 bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
-previous copy stays in force. A read that fails
-or does not parse leaves the copy that `state.json` names in force, and
+previous copy stays in force. A copy also waits for the
+[profile probe](#the-profile-probe) of its build and profiles, and a copy
+the probe refuses leaves the previous copy in force. A read that fails
+or does not parse changes neither the copy in force nor the last
+documents that parsed, which still take force once their build is
+fetched and their pair admitted, and
 the health record names the error under `assignment_error` until a read
 parses. A read still running after the 15 seconds goes on beside the
 stint, and when it then fails, its error reaches the health file with the
 next write of the record, up to 60 seconds later while the runner's poll
 runs. A copy that
 is missing or differs from its digest is written again from the next
-read. A refusal, and a stored copy that did not load at start, stay named
+read whose pair has a verdict that admits it. A refusal, and a stored copy that did not load at start, stay named
 under `assignment_error` until the runner accepts a copy, in the
 `stopped` record too, whatever the reads in between return; beside a
 read's error the record names the two joined by `; `, the copy's first.
-The read at start gives the stint length of the waits the runner
-sets on its roots after a restart.
+The waits the runner sets on its roots after a restart take the stint
+length of the copy in force once the read at start is composed. With no
+copy in force they take the stint of that read's document, and 60
+seconds when no document was read either.
 
 | Field | Meaning |
 | --- | --- |
@@ -471,10 +592,103 @@ sets on its roots after a restart.
 | `stint` | seconds per stint (`--for`), and the wait after a failure, 1 to 4294967295 |
 
 Any other field makes the document unreadable. The build comes from
-`current.json`. A change to the build, `name` or `counts` opens a new root
-at the next stint that has the build on disk, because a root binds one
-build, one campaign and one set of counts. A change to any other field
-applies to the next stint of the same root.
+`current.json`. The whole copy takes force together, once the pair of
+its build and its profiles has a verdict that admits it. With the build
+and the set of `profiles` of the copy in force, that verdict stands, so
+a change to any other field applies to the next stint. A change to the
+set of `profiles`, or a new build, applies to the first stint that
+starts after its probe admits the pair; while the pair is refused or
+has no verdict, the previous copy stays in force with every field. Of
+an accepted copy, a change to the build, `name` or `counts` opens a new
+root, because a root binds one build, one campaign and one set of
+counts; any other change stays with the same root.
+
+### The profile probe
+
+A sweep freezes a profile only when the archive's worker lists it with
+its held bounds, implemented and unqualified; a family member's name has
+no profile line of its own and is refused. The runner asks the build that
+question before a copy comes into force. A build whose launcher takes
+`--profile` refuses, once and by name, a document that names a profile
+the build cannot sweep, and the host opens no root for that copy. A build
+whose launcher predates the flag answers the same probe with its usage
+text and exit 2: its copy comes into
+force unprobed, and a sweep that meets such a profile exits 2 before any worker
+starts, which counts as a failed stint.
+
+A verdict belongs to a pair: the build and the document's profiles,
+sorted and distinct. The build is the one the runner would sweep the
+latest documents with: the build `current.json` names when it is on disk
+and no fetch of it runs, else the last fetched build under the same
+condition, else the build of the copy in force under the same condition.
+With no such build the copy in force stays as it is, and a probe that
+returns is dropped. When that pair has no
+verdict, the runner
+probes it on its own thread, one probe at a time: it checks the build
+against `builds/<build>/record.json` and runs
+
+```sh
+builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
+  --artifacts <state>/probe --profile <names>
+```
+
+with the names joined by commas, waits at most 600 seconds on the
+monotonic clock for the command, and tries to remove `probe/` when the
+command ends. A new pair waits for a running probe to end. The probe
+judges the profiles alone. The sweep's other refusals still end the
+sweep itself: another manifest version or other recorder constraints, a
+cluster line without its generator or minima, a count outside its listed
+range, a control that declares no failure, or, under a listing below
+version 4, a history that expects no pass: such a listing declares no
+failure for it. A listing of version 4 or later holds a `fails` line
+for each history that expects no pass. One that lacks the line does not
+parse: the launcher names `the capability listing is refused` and exits
+with a code other than 0 and 2, and the probe gives no verdict.
+
+| Probe | What follows |
+| --- | --- |
+| exit 0 | the pair is admitted |
+| exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
+| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses; a launcher that refuses the archive itself also exits 2, with that reason |
+| any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
+
+A verdict takes effect when the runner next builds the copy, which it
+does at its start and at the start of each stint. A document that names a
+new set of profiles therefore waits for its probe and for the next stint
+after it, and a fetched build is probed when its fetch returns. While a
+probe runs, the previous copy stays in force and `assignment_error` reads
+as before. With no copy in force, as at a first start, the runner stays
+in phase `blocked` and starts its stint when the verdict arrives. A
+refused pair is not probed again while the runner keeps its verdict.
+When a stint composes, whether or not it finds a usable build, the
+runner keeps the verdict of the pair it would
+put in force and of the pair in force and drops every other, and a copy
+that takes force drops the verdict of the pair that left force. A pair
+whose verdict was dropped is probed again when the documents name it
+again. A pair that the documents leave and name again between two
+stints keeps its verdict, since it is the pair the next stint would put
+in force. A
+fetch that returns for a build, with or without an error, drops that
+build's verdicts and its retry wait, since it
+may have replaced the tree they judged, and it marks a probe of that
+build that still runs, whose result is then dropped. This holds also
+for a fetch that wrote `record.json` alone and left the tree as it was:
+the pair in force is then probed once more, and a change of another
+field of the document waits for that verdict. A restart forgets
+every verdict. After a restart the pair of the copy
+that `state.json` names counts as admitted without a probe while its
+build is on disk as that copy's commit records it. A probe that
+returns after the runner's pair changed, to another build or another
+set of profiles, is dropped, whatever it says, with one exception: a
+refusal of the fetched build under the latest document's profiles is
+kept where that build stopped being the runner's choice because it
+fails its check, so that the next stint
+[forgets the build](#fetching-a-build).
+
+The unprobed note and a probe's refusal or failure are assignment
+errors. Each adds a warning, so [`status`](#health-and-status) exits 1
+while the record names one, unless the record also holds a condition of
+exit 2, which takes precedence.
 
 ### Fetching a build
 
@@ -520,10 +734,91 @@ the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
 `builds/<build>/`; either way the next fetch publishes it again; the
 host keeps sweeping the build it has, and the fetch is tried again after
-one stint length. A fetched build is adopted at the next stint, also when
-`current.json` has moved again since. A new commit on `main` reaches a
-host within two stints when the download finishes within the stint that
-read it.
+one stint length of the latest document read. The wait holds for the commit whose fetch failed: a
+commit that `current.json` names in its place by then is fetched with no
+wait. A fetched build is [probed](#the-profile-probe) when
+its fetch returns and adopted at the next stint that starts after the
+probe admits it. It stays the runner's choice while `current.json` names
+a build that is not on disk; a newer build that is on disk, or whose
+fetch returns first, takes its place. The runner forgets the fetched
+build at the stint in which `current.json` names another build id and
+either that build is usable, so the stint selects it, or the fetched
+build's pair is refused, whichever build the stint selects and whether
+or not the fetched build's `record.json` still reads. A refusal counts
+also where it returned after that record stopped reading, ahead of the
+stint that forgets the build; one that returns behind that stint finds
+the build forgotten and is dropped. A fetched
+build that fails its check while no fetch of its id runs is forgotten in
+that stint as well, since no probe can ask a build that fails its check.
+Where the runner still holds a refusal of it under an earlier set of
+profiles, that refusal is its last verdict, and the stint names it.
+With no refusal held, the stint goes on as if the build had not been
+fetched. The check also fails on a read error that would pass later;
+the fetch of the build `current.json` names goes on either way. A
+fetched build that reads is asked under the new
+set and stays, and so does one whose id a running fetch names: the
+runner judges no tree that a fetch may be replacing. A stint that
+forgets a refused build names the refusal under `assignment_error` and
+builds no new copy, unless it selects the build `current.json` names;
+the stint after it judges the pair of the build it selects. The next store
+pass removes a forgotten build's directory under the rule of
+[Snapshots and root deletion](#snapshots-and-root-deletion). A
+`current.json` that names the fetched build's id under another binary
+digest names no other build: the installed binary stays the runner's
+choice, and its refused pair stays named, while no fetch of that build
+id runs. While the fetch of the named binary runs, the build is not
+usable, so a stint then selects the build in force and judges its pair,
+unless the build in force has that id too; then the stint is `blocked`.
+That wait ends when the fetch returns, when a probe returns a verdict,
+or after one stint length. The stint that follows reads the documents
+again, and where they then name another build that is on disk, it
+selects that build and sweeps it once its pair is admitted, while the
+fetch of the first id still runs.
+A fetch that finds a tree at `builds/<build>/` replaces it, so it starts
+only while nothing the runner started runs from that tree: the sweep of
+the copy in force, a `confirm` of a root of that build, the build's
+profile probe, and a store pass that was given a root of that build
+when it started. While one of them runs, the fetch waits, and from then
+on the runner starts no further `confirm` or probe on that build, and a
+store pass that starts leaves out the roots of that build alone, so the
+ones that run only end; the sweeps of the copy in force go on, and so do
+the snapshots and the deletion of the roots of every other build. A
+root that a pass left out keeps the error that `upload_error` named for
+it. The wait
+counts the readers that this runner process started. The unit's
+`KillMode=mixed` ends every process of the unit before the runner
+starts again, so none outlives it there; behind a runner that was
+killed outside the unit, wait for its children to end before you start
+the next one.
+While it waits, `fetch_error` of the health record reads
+`the fetch of builds/<build> waits for ` and the readers that run, of
+`the sweep`, `a confirm`, `the profile probe` and `the store pass`,
+joined by commas, then ` to end: ` and why the fetch is due: the
+build's failed check, or
+`builds/<build>/record.json names another campaign binary`. It stands
+beside the error of an earlier failed fetch, the two joined by `; `,
+and is a warning of [`status`](#health-and-status). The fetch starts at
+the first poll at which none of them runs, which is a stint boundary
+where the copy in force names that build. A read of the documents that
+names a build on disk ends the wait, and so does a stop of the runner:
+the `stopped` record names no wait, and the tree stays as it was. While
+the fetch runs, a store pass leaves out the roots of that build in the
+same way.
+`sim-host retire` is another process and takes no part in the wait;
+[Clear a failing build's roots](#clear-a-failing-builds-roots-from-a-host)
+says what a replacement costs it.
+A fetched build whose probe gives no verdict stays the
+runner's choice and is asked again each stint, since a probe without a
+verdict says nothing of the build. It leaves when the named build's
+fetch returns or the named build becomes usable. Where that fetch is
+refused for lack of room, `fetch_error` names the bytes and inodes the
+build needs and the free ones, and the fetched build keeps its tree
+while it passes its check and the runner runs. A restart of the runner forgets the fetched
+build: the next store pass removes its tree, unless a root, the stored
+copy or `current.json` names that build, and the room it held is free
+for the named build's fetch. A new
+commit on `main` reaches a host within two stints when the download and
+the probe finish within the stint that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
@@ -534,19 +829,86 @@ or `confirm` uses stays in place; any other build without a valid record
 is fetched again. The sweep's archive verification checks the other members before
 each use. Before each sweep, each `confirm` and each snapshot the runner
 checks the binary against `builds/<build>/record.json`; a binary whose
-length, inode and change times are unchanged is not read again.
+length, inode and change times are unchanged is not read again. A file
+whose length or times change between its open and the end of its read
+gives no digest: the check fails with
+`<path> changed while it was read`, and the next check of a file that
+stands still passes. The read ends at the length the file had at its
+open. A change that keeps the length inside one tick of the
+filesystem's clock can go unseen.
+
+The same check holds `builds/<build>/` and `builds/<build>/archive/`
+to the private-directory check of the state directory, each where it
+stands and ahead of every read of a file under it: a directory that
+another user can write, or a link in its place, is refused by its path,
+and a fetch of the build `current.json` names then replaces the entry
+itself and never writes through it. The refusal reads the path, the
+cause and
+`; chmod go-w cures a directory of this user; a link or another user's directory gives way to one`,
+and a runner whose build in force fails this check names it as the
+reason of phase `blocked`. `status` and
+[`report`](#report) quote 256 bytes of a reason, which hold this line
+whole for the unit's state directory. For a build that `current.json` does
+not name, a person does what the line says: `chmod go-w` on a directory
+of the runner's user, and in place of a link or of another user's
+directory a directory that the runner's user made, with the build's
+files in it. A directory takes a `chmod` in place, unlike a file: an
+entry is made in it only by a call that its mode admits at that time,
+and the three files keep their own check. For the build that a stint
+sweeps or a fetch would reuse, `builds/<build>/archive/` also has mode
+0700, the mode a fetch leaves and the one `campaign` takes an archive
+directory with. Any other mode reads as a build that is not on disk,
+with
+`<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone; chmod 700 cures a directory of this user`:
+the fetch of the build `current.json` names replaces the tree, and a
+fetch gives such a tree no `record.json` alone. `retire`, a `confirm`
+and the snapshots of a root hold the archive directory to the
+private-directory check alone and to no exact mode: `campaign confirm`
+names an archive directory it does not take as its own failure.
+The same check refuses a
+`record.json`, an `archive/build` or a
+`campaign` that another user can change, for the runner and for
+[`retire`](#clear-a-failing-builds-roots-from-a-host) alike: a file that
+belongs to another user, or that its group or other users can write. It
+opens each file once, checks the opened file and reads it through that
+descriptor, and names the path, as in
+`<state>/builds/<build>/campaign is writable by its group or other users`.
+A fetch gives the three files modes that pass. `tar` gives each member
+its archived mode less the process umask, 0664 for a member archived
+with 0664 under umask 002, so the fetch takes the group and other write
+bits from every directory and file it unpacked; it sets the binary to
+0755 before it checks the staged tree and writes `record.json` with
+0600. A runner whose build fails the check names the path as the reason
+of phase `blocked`. Where `current.json` names that build, the fetch
+above replaces the tree, or `record.json` alone when the other two
+files pass, and the stint starts again when it returns. The runner
+corrects no mode itself: a process that opened the file for writing
+keeps that descriptor through a mode change, and a fetched file is a
+new one. A build that `current.json` does not name is not fetched: its
+roots' `confirm` fails and their snapshots are named under
+`upload_error`, with the path, until a person puts a fresh copy in
+place: a new file whose content that person has checked, made with a
+safe mode from its creation and renamed over the path, as `install -m`
+does. A `chmod` in place is not enough, for the reason above.
 
 ## A stint
 
 Each stint the runner:
 
-1. Reads the assignment as above, and starts the store pass and a fetch
-   on their own threads. With no assignment in force, it records phase
-   `blocked` and tries again after 60 seconds or when a fetch adopts a
-   build.
+1. Reads the assignment as above, and starts a fetch, the store pass and
+   a [profile probe](#the-profile-probe) on their own threads. With no
+   assignment in force, it records phase `blocked` and tries again after
+   60 seconds. Every `blocked` wait, with or without a copy in force,
+   ends early when a fetch returns a build or a probe returns a verdict
+   during it, and the next stint builds its copy with them. A fetch
+   that fails ends no wait: `fetch_error` names the failure when the
+   fetch returns, and the wait runs its length.
 2. Checks that `builds/<build>/` holds the assigned build and binary; when
    it does not, it records phase `blocked` and tries again after one
-   stint length. The current root stays current.
+   stint length. The current root stays current. A runner that restarts
+   with a stored copy whose build has left the disk waits this way, and
+   the fetch and the probe of the build `current.json` names end the
+   wait.
 3. Resumes the current root when its recorded instance id equals this
    host's, its build, name and counts equal the assignment's, its confirm
    slot count equals `--confirm-slots`, and fewer than three stints in a
@@ -613,10 +975,39 @@ stored record is the last one stored while the runner ran, and the report
 judges its age from its `written`. An error
 inside a stint, such as a failed write of `state.json`, halts the store
 calls and stops both children first, and the runner exits 1. A runner that
-cannot start exits 2: another runner holds the state directory, or the
-instance id, `state.json`, the cgroup layout or the signal handlers fail.
-After taking the lock, a runner that cannot start writes a health record
-with phase `blocked` and the reason.
+cannot start exits 2: another runner holds the state directory or serves
+the instance, or the instance id, `state.json`, the cgroup layout or the
+signal handlers fail. After taking the lock, a runner that cannot start
+writes a health record with phase `blocked` and the reason.
+
+One runner process at a time serves an instance. `run` takes an
+absolute `--state`, the form the unit passes; a relative one is a usage
+error, exit 64. It locks `runner.lock` in the
+state directory first, so a second runner of the same `--state` exits 2
+with `another runner holds <state>`. It then reads the instance id and
+binds the abstract Unix socket `sim-host-run.<instance-id>`, which it
+holds until it exits. A second runner of the instance under another
+`--state` finds the name taken: it prints
+`another runner serves instance <instance-id>`, writes that reason to
+the `blocked` record of its own state directory and exits 2 before it
+loads `state.json` or makes a store call. A metadata
+read that fails refuses the start under the state directory's lock
+alone. The unit names no network namespace, so every runner of a host
+shares the socket's name; a runner in another network namespace does
+not. The socket is close-on-exec, and the kernel frees the name when the
+runner exits, a kill included, so the lock has no file to clean up and no
+clock. Where `SIM_HOST_METADATA` is set, the name is
+`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
+address gave; a host leaves the variable unset, and two runners given
+different addresses do not exclude each other.
+
+The lock orders runner processes and nothing else. A put that a killed
+runner had already sent can still reach the bucket after its successor
+stored a record. An abstract name has no owner or mode: any process in
+the host's network namespace that binds the name refuses the runner the
+same way. A `sim-host`
+built before the lock binds no name, so it and a newer runner do not
+exclude each other under two state directories.
 
 ## Confirmation
 
@@ -693,7 +1084,24 @@ procedure for that has been checked on a host yet.
 The store pass walks the roots this instance created. For each root with
 a `sweep.json` it takes a snapshot: it reads `confirm/confirmed` before
 it runs `campaign findings`, so a count that covers every line was
-written before the listing was read. It reads the root's files as plain
+written before the listing was read. It runs `campaign findings` on the
+root's `confirm/state` only where that is a directory private to `sim`
+and reached through no link, by the check the runner makes on its state
+directory; any other is named under `upload_error` and keeps the root.
+It reads `confirm/confirmed` under the rule of a build's files: only
+where `confirm/` is such a directory and the file belongs to `sim` with
+no write access for its group or others, as `campaign confirm` makes
+both. Any other cursor is refused by its path, under `upload_error`
+and as the root's `error` in a listing of
+[`retire`](#clear-a-failing-builds-roots-from-a-host), and the root
+stays. The runner starts no `confirm` on a root whose cursor it
+refuses, since the build's `campaign confirm` reads the cursor without
+that check and writes it again: a new suspect line starts none, and a
+root whose queued jobs or failed `confirm` call for one records
+`confirmation` `failed` with the refusal, or stays `held` with the
+refusal as its reason, and tries again after one
+stint.
+It reads the root's files as plain
 files: a symlink there is an error, and so is a `confirm/confirmed` of
 more than 64 bytes. A count above the list's complete
 lines, or a list that no longer starts with the last stored copy, keeps
@@ -746,8 +1154,12 @@ disk.
 After it has read `current.json` once, the runner deletes every
 `builds/<build>/` directory that no remaining root names and that is
 neither the assigned build, the build of the stored copy, the last
-fetched build nor the build being fetched, and every `.fetch-*` directory
-no fetch is using. It leaves an entry under `builds/` whose name is no
+fetched build, the build being fetched nor the build a running profile
+probe asks, and every `.fetch-*` directory
+no fetch is using. A poll that ends a store pass first takes a read of
+the documents that has returned, so the pass keeps the build that read
+names; a read that returns in a later poll can name a build the pass
+removed, which is then fetched again. It leaves an entry under `builds/` whose name is no
 SHA-256. A removal that fails, or a listing of `assignments/` or `builds/`
 that fails, is named under `cleanup_error` and tried again at the next
 pass; a failed listing removes nothing from that directory in that pass.
@@ -756,6 +1168,225 @@ The sweep continues. The bucket keeps every object.
 Leave the `builds/<build>/` directory of every root in `state.json` on
 disk: a root is swept and confirmed with its own build, and the runner
 removes the directory, as above, once no root names it.
+
+### Clear a failing build's roots from a host
+
+A build whose runs fail leaves each host with roots whose findings stay
+unresolved, so the fifth condition above keeps those roots and their
+`builds/<build>/` on disk after the assignment has moved on. Resolving a
+finding because its build was replaced is a retention decision, and it
+releases evidence: once every finding of a root is resolved and the
+other five conditions hold, the runner deletes the root with every
+bundle under it. The bucket keeps the root's three stored objects,
+`suspects.jsonl`, `findings.json` and `status.json`, and holds no
+bundle. Before you resolve a finding, copy off the host each bundle a
+person still needs. Leave unresolved each finding that still waits for
+triage or that should block a release; its root then stays. Only a
+`resolved` disposition meets the fifth condition.
+
+`sim-host retire` does the step. Run it as `sim` on the host, one root
+and one finding at a time, while the runner keeps running: it takes no
+lock of the state directory. `STATE` is the runner's `--state` and
+`BUILD` the failing build's SHA-256. The runner replaces a
+`builds/<build>/` only for the build `current.json` names, under another
+binary digest or behind a failed check. Where that build is `BUILD`, a
+replacement between a check of `retire` and the command it starts makes
+that root's listing fail, exit 1, or leaves `dispose` unstarted, exit
+10, or starts the binary now in place. A call that checks the build
+while its tree is being replaced exits 2 with
+`build <BUILD> is not on disk`. A second run starts the binary now in
+place.
+
+1. List the roots the step may clear, with their findings. The command
+   writes nothing:
+
+   ```sh
+   sim-host retire --state "$STATE" --build "$BUILD"
+   ```
+
+   It reads the instance id as `run` does, ahead of every other check.
+   It requires a state directory that is private to the user who runs
+   it, by the check `run` makes on its own `--state`, and creates
+   nothing there. It holds `builds/`, `builds/<build>/`,
+   `builds/<build>/archive/`, `assignments/`
+   and `roots/` under it to the same check, each where it stands, ahead
+   of every read of a file under them. It
+   checks `builds/<build>/` against the build's own `record.json`, as
+   the runner does before it starts a build's binary, and refuses a
+   `record.json`, an `archive/build` or a `campaign` that another user
+   can change, by its path, as
+   [Fetching a build](#fetching-a-build) states; the check compares
+   the files with the host's own record and does not authenticate the
+   record. It then reads `state.json`, which it refuses by the same
+   rule for a file that another user can change, and the copy in force
+   that `state.json` names, which it holds to its digest. It prints one
+   JSON document:
+
+   | Member | Meaning |
+   | --- | --- |
+   | `build` | the build given |
+   | `assigned` | the build the copy in force names |
+   | `instance` | this host's instance id |
+   | `roots` | one row for each root of the build that this instance created, other than the current root and a root marked `deleting`: its `campaign`, its `confirmation` and `pending` from `state.json`, and under `listing` the document the build's own `campaign findings` printed for the root's `confirm/state` |
+
+   A root of another instance is left as it is, and while it names the
+   build, the build stays on disk. A root with no `confirm/state`
+   directory and no confirmed line has the listing of no finding. A
+   root's `confirm/state` is listed only where it is a directory
+   private to this user, reached through no link, by the same check: a
+   linked `roots/<campaign>/confirm` would list another root's
+   findings. The directories `campaign` makes for a root under the
+   unit's umask of 022 pass. A root
+   whose listing fails carries `error` in place of `listing`, the other
+   roots are still listed, and the exit is 1: leave that root. The
+   health record names the same error under `upload_error` for a root
+   that holds a `sweep.json`, since the store pass lists that root the
+   same way. Three errors are `retire`'s alone: a listing that lacks
+   its `findings` or its `release_blockers` array, or holds one as
+   another type, which the store pass reads as unresolved; the error of
+   a root without `sweep.json`, of which the store pass takes no
+   snapshot; a root past the document's total; and
+   `a stop was requested, so no command of the build was started`, for
+   each root whose listing `retire` reached after it had seen a SIGTERM
+   or SIGINT. A signal that comes behind that look meets a started
+   command, which `retire` then ends: a cut listing is an error of its
+   row, and a cut `dispose` is exit 10. The listings of one document
+   hold at most 268,435,456 bytes together, the bound of one listing.
+   The root whose listing takes the total past that figure, and each
+   root behind it, carries an `error` that names the bytes held and the
+   figure, no command starts for a root behind it, and the exit is 1:
+   resolve the roots listed ahead of it, and list again once the runner
+   has deleted them. Each row
+   under `findings` of a listing holds the finding's `id`, `resolved`,
+   true or false, `blocker`, true while the finding counts against a
+   release, which an unresolved violation, panic or abort does by
+   default, and `dispositions`, the finding's numbered decisions with
+   the latest last. `resolved` shows the latest decision alone. Keep
+   this listing: after each call of step 2, whatever its exit, the next
+   listing is compared with it. A finding
+   whose row holds no `resolved` member names a record the listing could
+   not verify; `dispose` does not resolve it, and its root stays until a
+   person has read it.
+
+2. Dispose one finding you reviewed, with `CAMPAIGN` the root's name in
+   the listing, `ID` the finding's id and `COUNT` the number of entries
+   under `dispositions` of that finding's row in the listing you
+   reviewed, 0 for an empty array:
+
+   ```sh
+   sim-host retire --state "$STATE" --build "$BUILD" --root "$CAMPAIGN" --finding "$ID" --dispositions "$COUNT"
+   ```
+
+   The command makes the checks of step 1 again, refuses a root that
+   step 1 does not list, and refuses a root whose `confirm/state` is no
+   private directory reached through no link, a missing one included.
+   It then runs the build's `campaign findings` on that root's
+   `confirm/state` once more, directly ahead of the write, and compares
+   the number of the finding's `dispositions` in that listing with
+   `COUNT`. Where they differ, it starts no `dispose` and exits 15: an
+   entry was added since your listing, a `harness` or a
+   `release-blocker` that another person recorded, which a `resolved`
+   would clear, or the `resolved` of an earlier call of yours that
+   landed. A repeat behind an exit 10, 12, 13 or 14 names the same
+   `COUNT` as the first call, so a call that landed is not written
+   twice. The comparison narrows the time in which another person's
+   decision goes unseen and does not close it. What is left is the time
+   between that read of `retire` and the write of `dispose`, two
+   commands of one call: `dispose` appends its entry whatever the last
+   one is, and it takes no expected count to compare under its lock,
+   since `retire` starts the retired build's own `campaign`, which
+   knows no such option. The listing behind exit 0 shows whether that
+   time was used: the finding's `dispositions` then hold more entries
+   than `COUNT` and one, with another entry between the first `COUNT`
+   and the `resolved` of this call, as the row of exit 0 says.
+
+   Where the counts agree, the command starts the
+   build's own
+   `campaign dispose` once, on that root's `confirm/state`, whose path
+   it builds from the root's name in `state.json`, with the disposition
+   `resolved` and the evidence `the assignment moved to build` followed
+   by the build the copy in force names. The evidence marks the finding
+   as retired with its build and not as fixed. The command prints what
+   `dispose` printed, each line on the stream `dispose` wrote it to.
+   Where one of its own two streams cannot be written, it keeps the
+   exit below and, where standard error still takes it, prints
+   `sim-host retire: the output of campaign dispose was not passed on: `
+   and the cause: the exit then tells how `dispose` ended, and the
+   disposition it printed is read from the next listing. The
+   read and the write are two acts: while the runner runs, another copy
+   can take force between them, and the evidence names the build the
+   copy held at the read.
+
+   | Exit | What to do |
+   | --- | --- |
+   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold `COUNT` and one entries, the last a `resolved` with the call's evidence. Where they hold more, an entry was written between the read of `retire` and the write of `dispose`. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where the `resolved` of this call stands behind such an entry, it has cleared that decision: append the decision again at once with the build's own `campaign dispose`, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says |
+   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `builds/<build>/archive/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, the listing ahead of the write failed or holds no one row of the finding with its `dispositions`, `retire` had seen a SIGTERM or SIGINT at its last look ahead of a command of the build, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
+   | 15 | the listing that `retire` read ahead of the write holds another number of `dispositions` for the finding than `COUNT`; no `dispose` started and no disposition was written. The line on standard error reads `sim-host retire: finding <ID> of root <CAMPAIGN> holds <N> dispositions and the call names <COUNT>; no disposition was written`. Run step 1 again and read every entry of the finding's `dispositions` behind the first `COUNT`: a `resolved` with this procedure's evidence is an earlier call that landed, and the finding needs no further call; a `harness` or a `release-blocker` is a decision a person reads first. Call again with the new number only behind that reading |
+   | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
+   | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
+   | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
+   | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
+   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2, and behind that look exit 10 |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
+
+   The first form exits 0 with every root listed, 1 where a root's
+   listing failed, and 2 and 64 as above.
+
+3. After each `confirm` of the root has ended, read
+   `roots/<campaign>/confirm/confirmed` and the count of complete lines
+   of the root's `suspects.jsonl`, and only then list the roots again,
+   as step 1 does. The count is read first, as the store pass reads it,
+   so a count that covers every line was written before the listing
+   was read. A root whose `confirmation` is `backlog`, or whose
+   `pending` is true, can still run queued jobs, and a later `confirm`
+   of it can record more findings. The root is clear when its
+   `confirmation` is `idle`, its `pending` is false, the count read
+   first, where an absent count is 0, equals the number of complete
+   lines of its `suspects.jsonl`, and every row of the listing read
+   behind it is resolved. A root whose count is short still waits for
+   a `confirm`, which can record a finding. A count above the lines is
+   an inconsistency and clears nothing: the store pass keeps such a
+   root and names it under `upload_error`. Once the runner has deleted every root that
+   names the build and then `builds/<build>/`, the command exits 2 with
+   `build <BUILD> is not on disk`. That line marks the finished step
+   only for the `STATE` and the `BUILD` that a listing of step 1
+   proved, the state directory that listing read and its `build`
+   member, kept unchanged since, and only beside a second fact: no root
+   under `.roots` of that `STATE`'s `state.json` names `BUILD`, a root
+   of another instance and a root marked `deleting` included. A
+   mistyped `BUILD` prints the same line, and so does a `STATE` that
+   holds no such build, so neither line nor fact says anything for a
+   value that no listing of step 1 printed.
+
+A `resolved` recorded in error stands until a later disposition of that
+finding, `harness` or `release-blocker`, which the build's own
+`campaign dispose` appends;
+[the supervisor's guide](../../crates/campaign-supervisor/README.md)
+states what each decision does. A later disposition helps only while the
+root stands: once every finding of a root is resolved, the next store
+pass can mark the root `deleting`. The mark is final, and the runner
+then removes the root without reading its findings again, also where a
+disposition was appended behind the mark. So read whether the
+correction landed in time: list the roots again, as step 1 does, behind
+the correcting `dispose`. It landed in time where the root is still
+listed, with the correction as the last entry of the finding's
+`dispositions`, and `.roots` of `state.json` holds the root with
+`deleting` false. It came too late only where a read of the same
+`STATE`'s `state.json` that succeeded, behind the correcting `dispose`,
+shows the root marked `deleting` or shows no entry under the root's
+name from step 1's listing: the root and its bundles go, and the
+bucket's `findings.json` of the root holds the listing of the last
+store pass, which may show the finding resolved. A refused listing, a
+listing without the root's row or a row with `error` settles nothing
+while that entry stands unmarked: list again, and write no second
+correction before the finding's `dispositions` have been read.
+
+The step writes dispositions under each root's own `confirm/state` and
+nothing else. A later store pass stores the root's new findings, and the
+runner then deletes the root and, once no root names it, the build, when
+all six conditions above hold, the assigned build among them. A root
+that has left the listing and `.roots` of `state.json` is gone. The
+bucket keeps every object.
 
 ## Run a stored suspect line again
 
@@ -766,20 +1397,31 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    anything runs:
 
    ```sh
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign
-   tar -xf archive.tar                                  # makes ./archive
-   test "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD"
-   REVISION=$(jq -r .record.provenance.revision archive/build)
-   aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json
-   test "$(jq -r .build commit.json)" = "$BUILD"
-   test "$(sha256sum campaign | cut -d' ' -f1)" = "$(jq -r .campaign commit.json)"
-   chmod 0755 campaign
+   [ -n "${BUILD:-}" ] &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign &&
+     tar -xf archive.tar &&                             # makes ./archive
+     [ "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD" ] &&
+     REVISION=$(jq -er .record.provenance.revision archive/build) &&
+     aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json &&
+     [ "$(jq -er .build commit.json)" = "$BUILD" ] &&
+     SUM=$(jq -er .campaign commit.json) &&
+     [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
+     chmod 0755 campaign &&
+     echo "build $BUILD checked: the build record and campaign match; campaign verifies the archive's other files at each use" ||
+     { echo "build ${BUILD:-} is NOT checked" >&2; false; }
    ```
 
-   Stop at the first `test` that fails. The checks find a binary or an
-   archive that differs from the records in the bucket; they do not
-   authenticate the records.
+   The block ends at the first download or check that fails, an empty
+   `BUILD` first. It then writes `build <BUILD> is NOT checked` to standard
+   error and returns 1, which ends a script that runs under `set -e`. It
+   prints the line `build <BUILD> checked` only when every download and
+   check passed. Run `campaign` only after that line. Without it the binary
+   is unchecked, also where an earlier run left its execute bit set. The
+   block hashes the build record `archive/build` and `campaign`; `campaign`
+   verifies the archive's other files at each use. The checks find a binary
+   or a build record that differs from the records in the bucket; they do
+   not authenticate the records.
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
@@ -801,13 +1443,17 @@ of that README section states.
 ## `report`
 
 `sim-host report --bucket NAME [--build ID]` reads its clock once to judge
-ages, then every `roots/<campaign>/` prefix and every host record under
-`hosts/`, in key order, through the `aws` CLI, and prints one JSON
+the ages of host records and root snapshots, then every `roots/<campaign>/` prefix and every host record under
+`hosts/`, in key order, and then the publisher's record and the watch's
+stored report, through the `aws` CLI, and prints one JSON
 document. Reading the roots first means a host whose first record and
 snapshot land between the two listings has its record read. It reads the
 clock again after each root's `status.json` download and after each host
 record's download, and checks a `written` ahead of the clock against that
-later reading. It reads at most one `status.json` per root, so it
+later reading. It reads the clock once more after the download of the
+publisher's record and after that of the watch's stored report, and
+judges each one's age and a `written` ahead at its own reading. It reads
+at most one `status.json` per root, so it
 prints the same totals however often it runs, and a host that stopped
 contributes its last snapshot. For fixed bucket contents and fixed clock
 readings its output is byte-equal under any listing order. It feeds no
@@ -816,8 +1462,9 @@ admission, credit or state directory.
 `--build ID` takes a build's SHA-256 in 64 lowercase hex digits, the
 `build` of `current.json` or of a commit record; any other value exits 64.
 The totals, root rows and per-root flags then cover that build's roots
-alone. Three kinds of flag stay global and can set the exit code under any
-`--build`: every host flag, from the host section below; a `missing` flag
+alone. Four kinds of flag stay global and can set the exit code under any
+`--build`: every host flag, from the host section below; the `publisher`
+and `watch` flags and a `missing` flag for either of their records; a `missing` flag
 for a root whose `status.json` is absent, not read, unparseable or
 contradicts its root; and a `missing` flag for a root of another build
 whose `host`, `written` or `stint_seconds` is unusable. A build that no
@@ -832,7 +1479,7 @@ shows `silent`. The updated reporter flags `unreached` and `no_window` on
 the root independently of the host state.
 
 The document holds `format` (1), `builds`, `roots`, `hosts`,
-`host_counts`, `flags` and `exit`, the exit code below.
+`host_counts`, `publisher`, `watch`, `flags` and `exit`, the exit code below.
 
 - `builds` holds one entry per build, and no field adds across builds:
   `roots`, `hosts` (distinct instance ids, `unknown` when a root names
@@ -841,8 +1488,14 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `sweep-status`), `missed_histories` (`histories.missed`), `elapsed_s`,
   `cpu_usec` and `capacity_usec`; `pass`, the passes of unalarmed roots,
   and `unproven`, the passes of alarmed roots; `runs_per_s`, summed runs
-  over summed `elapsed_s`; and `cpu_share`, summed `cpu_usec` over summed
-  `capacity_usec`. Each root contributes its own sweep time, so
+  over summed `elapsed_s`; `cpu_share`, summed `cpu_usec` over summed
+  `capacity_usec`; `unconfirmed`, the sum of its roots' `unconfirmed`,
+  which prints `unknown` unless every root of the build supplies one,
+  where each other sum adds the roots that supply a value;
+  and `commit`, the commit id its roots' envelopes name. `commit` prints
+  `unknown` with no flag when no root names one, and `unknown` with
+  `missing` when its roots name different commits or one names a value
+  that is no commit id of 40 or 64 lowercase hex digits. Each root contributes its own sweep time, so
   `runs_per_s` is the rate of one root-second of sweeping, weighted by
   each root's `elapsed_s`. Aggregate host-set throughput needs a shared
   wall-clock interval, which this figure does not measure.
@@ -873,7 +1526,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   and, from its record, `phase`, `reasons`, `reason`, `build`, `root`,
   `share` (the stint's CPU share), `written` and `stint_seconds`, plus
   `error`, `null` for a classified record. `reasons` holds the reasons
-  `status` gives the record at its age, and the report's own reason when
+  `status` gives the record at its age, each with the record's text for
+  it as [Health and `status`](#health-and-status) states, and the report's
+  own reason when
   the record's stint length is absent or out of range. A value the
   record lacks prints `unknown`. A text in a row longer than 4096 bytes,
   such as a record field, a reason or an error that quotes one, prints
@@ -926,8 +1581,97 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   lengths. To have that host read `missing` instead, delete its
   `hosts/<instance-id>/health.json` after `systemctl stop` and before the
   older binary starts.
+- `publisher` holds the publisher's record as the report read it, after
+  the hosts: `head`, `interval`, `outcome`, `reason` and `written` from
+  the record, `stale`, and `error`. The record takes the first rule that
+  matches:
+  1. A bucket with no `publisher.json` prints `error` as `null` and every
+     other member as `unknown`, and raises no flag: a publisher of an
+     earlier binary stores none.
+  2. A record past 1 MiB, one that is no JSON object, does not parse or
+     holds bytes that are no UTF-8, one whose `format` is not 1, whose
+     `written` is absent or more than 300 seconds ahead of the report's
+     clock as read right after its download, whose `outcome` is none of
+     `running`, `published`, `current`, `skipped`, `refused` and `failed`,
+     or whose `interval` is absent, `null` or no whole number raises
+     `missing`, exit 1, with a `root` of `null`. Its row names the cause
+     under `error` and prints every other member as `unknown`.
+  3. Every other record prints its members, with `error` as `null`.
+     `stale` is true once the report's clock, as read right after the
+     record's download, passes `written` by more than twice the `interval`
+     plus 120 seconds; a `written` up to 300 seconds ahead is age 0, and
+     an `interval` outside 1 to 4294967295 prints `stale` as `unknown`.
+     The record raises `publisher`, exit 2, when its `outcome` is
+     `refused`, `skipped` or `failed`, at any age and any interval, or
+     when `stale` is true. The flag follows the record the bucket holds:
+     a refused, skipped or failed pass raises it from the put of that
+     outcome until a later put succeeds, which the next pass's first
+     `running` record is, about one `--interval` later. A pass that fails
+     behind a long wait, such as a fetch that waits its 600 seconds, reads
+     `running` for that wait once its first record is stored.
+
+  A watch cycle reads no publisher's record: the document it stores
+  holds no `publisher` member and no `publisher` flag.
+- `watch` holds the watch's stored report, `reports/latest.json`, as the
+  report read it after the publisher's record: `interval`, `seconds` and
+  `written` from beside its document, `stale`, and `error`. The report
+  downloads the object whole, up to 1 GiB, and takes the first rule that
+  matches:
+  1. A bucket with no `reports/latest.json`, one no watch has reported
+     to, prints `error` as `null` and every other member as `unknown`,
+     and raises no flag.
+  2. An object past 1 GiB, one that is no JSON object, does not parse or
+     holds bytes that are no UTF-8, one whose `written` is absent or more
+     than 300 seconds ahead of the report's clock as read right after its
+     download, whose `seconds` is no number from 0 to 4294967295, or whose
+     `interval` is `null` or of another type than a whole number raises
+     `missing`, exit 1, with a `root` of `null`. Its row names the cause
+     under `error` and prints every other member as `unknown`.
+  3. A stored report that holds no `interval` member, which a watch of an
+     earlier binary stores, prints `interval` and `stale` as `unknown`,
+     and one whose `interval` is outside 1 to 4294967295 prints that
+     number and `stale` as `unknown`. Neither raises a flag.
+  4. Every other stored report prints `stale`, true once the report's
+     clock, as read right after the object's download, passes `written` by
+     more than twice the `interval` plus the whole seconds of `seconds`,
+     the stored cycle's length; a `written` up to 300 seconds ahead is
+     age 0. A stale one raises `watch`, exit 2.
+
+  The flag says that the watch's last stored report is late. The watch
+  stores one report a cycle, before its event writes, so a stored report
+  shows that a cycle reached its report put and says nothing of the steps
+  behind it. A running watch passes the bound where a cycle fails ahead
+  of its report put, or where the time from one report put to the next,
+  the stored cycle's later steps, one `--interval` and the next cycle up
+  to its put, takes more than two intervals and the stored cycle's
+  length. The age compares the watch's wall clock with the reporter's, as
+  the publisher's does. The document a watch cycle stores holds no
+  `watch` member and no `watch` flag: the watch stores `interval`,
+  `seconds` and `written` beside that document. A stored report stays
+  in the bucket when its watch stops or is retired, and `report` keeps
+  flagging it under any `--build` once it passes its bound. To retire a
+  watch, stop and disable its unit and then delete `reports/latest.json`
+  from the bucket. A put the watch sent before it stopped can store the
+  report again, so read the key once more after the store's wait for a
+  put, and delete a report that returned. A report that returned and
+  stays raises `watch` once it passes its bound, as the report of a
+  stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
-  `written`, `stint_seconds`, each summed value, `pass` and `alarmed`. A
+  `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
+  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
+  `unconfirmed` is the number of complete lines of the stored suspect
+  list past that count, lines the report cannot parse included. The
+  runner stores the list before the status, so the list a report reads
+  can be newer than the count: `unconfirmed` can overstate by the lines
+  of an upload that followed the status. It does not understate the list
+  as the report read it; an empty list that the report takes from the
+  listing alone, for a root whose status counts no suspect key, can
+  trail the status by the lines stored after the listing, which the next
+  report counts. It prints `unknown` for an
+  envelope without `confirmed`, for a list that cannot be read, and for
+  a count above the lines read, which a listing older than the status
+  gives. `unconfirmed` is a count: it raises no flag and sets no exit
+  code. A
   root whose `status.json` cannot be read has no row and appears only
   under `flags`.
 - `flags` lists each distinct flag once with its `root`, `flag` and a
@@ -936,8 +1680,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     host of that state, with a `root` of `null` and a `detail` that names
     the `host` and its `reasons`; a key whose instance part is no instance
     id raises `missing` with the `key` instead. The report's clock, read
-    once before the `roots/` listing, judges every record and snapshot
-    age.
+    once before the `roots/` listing, judges the age of every host
+    record and of every root snapshot.
   - `alarm` for a root whose `sweep-status` carries an `alarm` other than
     `null`. An `alarm` that is not text raises the flag with the detail
     `a value that is not text`.
@@ -969,6 +1713,24 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     lines it lists, at most eight.
   - `held` for a row of `findings.json` that carries a `held` other than
     `null`. A `held` that is not text prints `unknown`.
+  - `blocker` for a root whose `findings.json` lists at least one id
+    under `release_blockers`, with those ids as its `detail`.
+    `campaign findings` lists there each finding that blocks a release
+    and each held row, so a held row raises `held` and `blocker`. An
+    entry that is no text prints `unknown` and raises `missing` beside
+    the flag. The flag names the first 65,536 ids, and a longer array
+    raises `missing` beside it.
+  - `unresolved` for a root whose `findings.json` holds at least one row
+    with `resolved` false, with those rows' ids as its `detail`. A root
+    that no `confirm` has read stores no finding and no release blocker
+    and raises neither flag.
+  - `publisher`, with a `root` of `null`, for a publisher's record whose
+    `outcome` is `refused`, `skipped` or `failed`, and for one that is
+    stale; its `detail` holds the record's `head`, `outcome`, `reason`
+    and `written` and the row's `stale`.
+  - `watch`, with a `root` of `null`, for a stored report of the watch
+    that is stale; its `detail` holds the report's `interval`, `seconds`
+    and `written`.
   - `missing` for an absent or mistyped value, which adds to no sum and
     prints `unknown` in the field the document shows for it, where a
     `stint_seconds` outside the assignment's 1 to 4294967295, an array
@@ -997,13 +1759,20 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a whole number, one flag each with the number of keys under `keys` and
     the lowest under `first`; for a `findings.json` without an array of at
     most 65,536 findings, which lists none of its rows; for a
+    `findings.json` without an array of release blockers,
+    a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
-    decision; and, with a `root` of `null`, for a build sum past 2^64 - 1.
+    decision; for a `confirmed` that is no whole number and a `commit`
+    that is no commit id; and, with a `root` of `null`, for a build sum
+    past 2^64 - 1 and for a build whose roots name different commits.
 
 A sum with values from some of its roots prints their sum, a sum with no
 value from any root prints `unknown`, and `pass` or `unproven` of a build
-with no root in that class prints 0. A ratio prints `unknown` unless
+with no root in that class prints 0. A build's `unconfirmed` prints no
+partial sum: one root of the earlier envelope, which holds no
+`confirmed`, leaves it `unknown` until that root's runner stores an
+envelope with the count or the root leaves the bucket. A ratio prints `unknown` unless
 every root of the build supplies both of its values.
 
 The report's judgment differs from `status` in these rules: a snapshot
@@ -1046,7 +1815,10 @@ A report makes one listing call per 1,000 objects under `hosts/` and under
 `status.json` download for each printably named root of every build, and
 up to two more downloads for each root of a reported build; a root without
 suspects costs two downloads. An object the listing shows absent or empty
-adds at most one length read. `--build` leaves the `status.json` downloads
+adds at most one length read. The publisher's record costs one length
+read and, when it holds 1 byte up to its bound of 1 MiB, one download, and
+the watch's stored report one length read and one download of the whole
+object, which holds the watch's last document. `--build` leaves the `status.json` downloads
 in place, because rule 6 judges each host without a record by its newest
 snapshot of any build. The calls run one after another, so a report's run
 time grows with the number of roots the bucket holds, and `report` refuses
@@ -1056,8 +1828,9 @@ root stays under `roots/` until an operator deletes its
 objects. Deleting the prefix with credentials that allow it shortens later
 reports and takes that root out of its build's totals.
 
-`report` exits 2 when any host is `silent` or `unhealthy` or any root is
-flagged `alarm`, `no_pass`, `unreached` or `no_window`, 1 when any other
+`report` exits 2 when any host is `silent` or `unhealthy`, any root is
+flagged `alarm`, `no_pass`, `unreached`, `no_window` or `blocker`, or the
+`publisher` or the `watch` flag is raised, 1 when any other
 flag is set, 3
 when a bucket listing fails or passes its bound, or a download, a length
 read, the creation of the scratch directory or the signal handlers fail,
@@ -1209,10 +1982,22 @@ at the same readings.
 
 ### Failure records
 
-A failure identity is a profile and a suspect key, across builds. Its
-record is `events/failure-<id>.json`, where `<id>` is the SHA-256 of the
-profile, a zero byte and the key; this derivation is part of the stored
-contract, and a change to it announces every known identity again. The
+A failure identity is a profile and a suspect key, across builds, where
+the key carries the identity its run reported. A key that ends in `: `
+carries a class alone, as `out of memory: ` and `wall limit: ` do for a
+run that a limit ended, and its identity also takes the build: each build
+that lists such a key under a profile gets one record. A key that
+`campaign` cut at its 256-byte bound and that ends in `: ` takes the
+build the same way. A record is
+`events/failure-<id>.json`, where `<id>` is the SHA-256 of the
+profile, a zero byte and the key, followed for a key that ends in `: ` by
+a zero byte, the build's id and `: `, so that the hashed bytes of such a
+key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
+contract, and a change to it announces every known identity again. A
+watch of an earlier binary derived the id of a key that ends in `: `
+from the profile and the key alone. The records it stored stay in the
+bucket under those ids, and a watch of this derivation stores one record
+for each build whose roots list such a key, at most 16 records a cycle. The
 record holds `format` (1), `id`, and the `build`, `profile`, `key`,
 `count`, `roots` and `rerun` of the report group of the lowest build id
 that lists the identity in the cycle that creates it. It names the build
@@ -1225,7 +2010,9 @@ An alert is a host state of `unhealthy`, `silent` or `missing` and an
 instance. It opens in the first cycle whose document shows it and closes
 in the first that omits it. `events/hosts-<unix seconds>.json` holds
 `format`, `written` and `alerts`, each alert that opened in the cycle with
-its `flag`, `instance` and the host row's `reasons`. The watch holds the
+its `flag`, `instance` and the host row's `reasons`, so an event names
+the record's reason or error for a paused phase, a confirmation outcome
+and each recorded error. The watch holds the
 open alerts in memory and saves them in `alerts.json` once the event is
 stored, or when none is due; it reads `alerts.json` at its first
 decision after a start. A missing, unreadable or symlinked `alerts.json`
@@ -1251,10 +2038,11 @@ name the alarm.
 ### The daily summary
 
 `events/digest-<yyyy-mm-dd>.json` holds `format`, `day`, `written`,
-`host_counts`, `builds` (each build's totals from the document, without
+`host_counts`, `builds` (each build's totals from the document,
+`unconfirmed` and `commit` among them, without
 its `failures`, `findings` and `unkeyed` lists), `failure_identities` (the
 count of known identities) and `flags` (the document's flag count by
-kind). Every UTC day with a successful cycle has one summary; a restart
+kind, `blocker` and `unresolved` among the kinds). Every UTC day with a successful cycle has one summary; a restart
 on that day finds it present and creates no second one. One watch runs,
 so a stopped watch stops the summaries, and a missing summary shows it.
 
@@ -1280,6 +2068,7 @@ so a stopped watch stops the summaries, and a missing summary shows it.
 | `builds/.fetch-<build>/` | runner | a fetch in progress |
 | `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, and `receipt`, the digest of the snapshot whose upload of all three completed |
 | `store/` | runner | downloads of `assignment.json` and `current.json` in progress, and the staged copy of the health record an upload reads |
+| `probe/` | runner, `campaign` | the artifact directory of a running [profile probe](#the-profile-probe), removed when the probe ends and before the next one starts |
 | `roots/<campaign>/` | `campaign` | a sweep root and its `confirm/state` |
 
 The runner replaces `state.json`, each assignment copy, `health.json`
@@ -1287,8 +2076,12 @@ and the local copies by a staged write, sync, rename and parent sync, and
 refuses a `state.json` that would pass its 16 MiB read bound. A loaded
 `state.json` must name each root by its campaign name, with a valid name,
 instance id, nonce and build, and its current root among them, or the
-runner does not start. A root recorded without `deleting` loads as not
-marked. It writes inside a root only through `campaign`.
+runner does not start. A `state.json` that belongs to another user, or
+that its group or other users can write, is refused by its path, by the
+runner at its start and by `retire`; the runner's own staged write
+gives the file mode 0600. A link at `state.json`, or at a build's
+`record.json`, is refused as well, whether or not its target stands. A root recorded without `deleting` loads as
+not marked. It writes inside a root only through `campaign`.
 The state directory and its `roots`, `logs`, `builds`, `assignments` and
 `uploads` directories must belong to `sim` and be writable by no group or
 other user, and every existing directory above the state directory must
@@ -1344,9 +2137,13 @@ that succeeds after a failure is followed by another at the next poll,
 which stores a record that no longer names the failure. At a stop the
 record with phase `stopped` is the last one stored, after the final
 snapshot upload. A stop whose local write of the `stopped` record fails
-makes no final put, so the last stored record stays. A `stopped` record
-can carry the `reason` of an earlier pause, because the runner clears
-`reason` only when a sweep starts.
+makes no final put, so the last stored record stays. The `stopped`
+record of a planned stop holds a `reason` of `null`, and that of a
+runner that ends on an error holds the error. A record written between
+the stop's start and the `stopped` record, as the one a stopped
+`confirm` writes when it ends, keeps the phase and the reason the
+runner had when the stop began, in a planned stop and in an error stop
+alike.
 
 `sweep_overdue` is true while the running sweep has lasted longer than
 the assignment's `stint` plus its `wall` plus 300 seconds on the runner's
@@ -1383,7 +2180,15 @@ partition below that, and `status` then exits 1 for each measured stint
 below 0.9 while the host sweeps at its partition's limit.
 
 `sim-host status --state DIR` prints the record with `share`,
-`root_share`, `stale`, `verdict` and `reasons` added. A missing field
+`root_share`, `stale`, `verdict` and `reasons` added. A reason whose
+cause the record holds as a text ends with `: ` and that text: `phase`
+and a critical phase's name with the record's `reason`, `confirmation`
+and an outcome other than `idle` or `running` with its
+`confirmation_reason`, and `assignment error`, `upload error`,
+`fetch error` and `cleanup error` each with that error. A text longer than
+256 bytes is quoted up to 256 bytes, followed by `(cut from N bytes)` with
+its whole length. `report` and the watch's host events copy these
+reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
 `verdict: unknown`.
 
@@ -1418,6 +2223,15 @@ The unit keeps the `--system-memory` default; the
 [measured partition](#measured-partition) records no system memory
 figure. `check` exits 2 as well when the assignment, the cgroup, the
 affinity mask or `MemTotal` cannot be read.
+
+`check` bounds the assignment's `memory` from 1 byte upward, the bound
+every read of the document holds it to, and from above by the sum it
+compares with `MemTotal`. It checks no floor a worker needs: `check`
+passes a `memory` below a worker's measured peak, and a worker that then
+needs more than its limit can be killed on the host, which the sweep
+lists as a suspect of class `out of memory`. The
+[measured partition](#measured-partition) says how its `memory` was
+chosen from a worker's measured peak.
 
 ## Fuzz host
 
@@ -1550,6 +2364,18 @@ Prepare the host once, as root unless a step says otherwise:
    archive build binds the host's own triple,
    `aarch64-unknown-linux-gnu`. `sim archive` exits 0 once the archive
    is written and verified.
+
+   As root, install the pinned LLVM's `llvm-symbolizer`, the `LLVM`
+   version of `.github/workflows/agent-checks.yml` at the checked-out
+   revision, in a directory of the unit's `PATH`, such as
+   `/usr/local/bin`. The worker's sanitizer names the frames of a report
+   through it, and `campaign fuzz` keys a crash, a timeout or a leak that
+   left no claim by its report's first named function outside the runtimes, as
+   [the key table](../../crates/campaign-supervisor/README.md#findings)
+   states. With no `llvm-symbolizer` on that path every frame is
+   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`,
+   `libfuzzer: timeout` or `libfuzzer: leak`. `llvm-symbolizer --version` prints the
+   installed version.
 4. Install the unit and read back what systemd loaded:
 
    ```sh
@@ -1709,12 +2535,26 @@ df -h /data/fuzz
 `keys`, a `failed_merges` above 0, a `run.json` written since the last
 read whose `ending` is other than `deadline` or whose `merge.adopted` is
 other than true, and a unit that is not running each need a look. The
-newest `runs/N/` of a running unit holds no `run.json` yet. For a merge
+newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
+`fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
+keys its workers failed under, so one read shows each run that ended
+since the last read and is among the 16 a root keeps: a key whose
+`rerun` is set there is new in that run, and a run that reads
+`"record": "absent"` below the newest was killed or ended ahead of its
+record. A run in flight at a read is numbered one below that read's
+`next`. Where the oldest entry's `run` is at or above the last read's
+`next`, the run that was in flight at that read is no longer kept and
+its ending went unread. Where the oldest entry's `run` is above that
+`next`, the runs numbered from that `next` up to that entry went unread
+as well. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
 show them. Triage a new key as
-[the simulation guide](simulation.md#triage-a-fuzz-finding) says. When
+[the simulation guide](simulation.md#triage-a-fuzz-finding) says. A root
+that an earlier `campaign` wrote keeps its `libfuzzer: crash` key with
+its count and directory, and a later crash whose report names a place is
+a new key beside it. When
 the unit has stopped, the command's last message in
 `journalctl -u campaign-fuzz.service` names the cause: a root that holds
 a failure past its keys, or whose planted control was missed, takes the

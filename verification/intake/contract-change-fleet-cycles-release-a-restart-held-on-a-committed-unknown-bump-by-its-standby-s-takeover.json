@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-cycles-release-a-restart-held-on-a-committed-unknown-bump-by-its-standby-s-takeover",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of fleet-cycles-release-a-restart-held-on-a-committed-unknown-bump-by-its-standby-s-takeover in verification/obligations.json is reworded. It read: the ledger charges the same takeovers to a drawn stall, whose restart ends in a hold as well, and to no other kind, which rests on a count the case of the two kinds holds. It now reads: by the ledger's code (cycles::Ledger), which no case of this record asserts, the same takeovers are charged to a drawn stall, whose restart ends in a hold as well, and to no other kind; a case holds the count that choice rests on, the case of the two kinds. No other word of the invariant changes, and no test, control, transition or reference of the record changes with it. The case of root 124 gains two assertions of words the invariant already holds: the script arms H1003's bump, and no other, with an unknown reply to a write that does not commit; and the run's one held entry is H1003's of s6, of a restart whose bump refused as a hold under the store class of an unknown reply.",
+  "property_action": {
+    "action": "none",
+    "reason": "No record, rule or model is added and no property is widened: the sentence read as if a case held the kinds the ledger charges, and no case reads the ledger, which is private to the draw (cycles::Ledger). The case of the two kinds holds the count of held entries that choice rests on, as the sentence went on to say, and the new sentence claims that and no more."
+  }
+}

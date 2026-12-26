@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-eighth",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json counts 78 rows where it counted 77, and gains the clause on status-late behind the clause on a status after a gap past the absence window. The catalog gains the row status-late: source status, signal zones.tick, condition absent, a window of 20 s under an assumed basis, missing breach, ticket severity, route telemetry and runbook RB-control-plane, with its control and its clean twin. The record's tests list gains the four cases of failover::report::alarm_tests::late, and its reference states which tick period the window assumes and what a pass does not show of the row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the new contract in the clause that begins \"status-late reads zones.tick under absent\". The sealed status carries neither a tick's length nor the tick period, and its flag byte is full, so the row reads what a tick that ran over causes, a status that stands late behind the one before, on the evaluator's receive clock. Its window is LISTING_GAP_TICKS default tick periods: the listed case the_window_is_two_default_tick_periods_and_ends_ahead_of_the_absence_window ties it to the constants, and a_zone_at_a_tick_period_of_30_s_reads_late_on_each_status_until_the_window_is_twice_its_period shows what the shipped window reads for a zone under a longer tick period. The row takes no guard: the validator refuses a filter on an absent row, and a slow store that answers every read sets no store flag, so a guard on that flag would silence the one signal of it. Every earlier row and every earlier clause stand as they were, and neither contract changes."
+  }
+}

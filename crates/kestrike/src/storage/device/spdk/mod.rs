@@ -7,7 +7,8 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, forms the
+//!   information, a sector size that does not divide 4 KiB or an optimal
+//!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
@@ -28,7 +29,8 @@
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. A pick polls only the I/O qpair. A service call on a running
+//!   observed. A pick polls only the I/O qpair. Every
+//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
@@ -61,7 +63,7 @@
 //!   again behind a reset where the connect's options held none, so the
 //!   identifier that Get Features confirmed, at the attach or at the install
 //!   on a withheld attachment, holds for every reservation command of the
-//!   driver only because the driver resets at its stop alone.
+//!   driver.
 //! - Detach runs only on a stopped driver after the registration was undone,
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
@@ -94,6 +96,8 @@ mod connect_tests;
 mod ctratt_attach_tests;
 #[cfg(test)]
 mod deposition_tests;
+#[cfg(test)]
+mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
@@ -119,6 +123,8 @@ mod record_tests;
 mod report_share_tests;
 #[cfg(test)]
 mod reservation_tests;
+#[cfg(test)]
+mod rollback_tests;
 mod staging;
 #[cfg(test)]
 mod staging_tests;
@@ -137,7 +143,10 @@ pub(crate) mod withheld;
 mod withheld_tests;
 
 #[cfg(test)]
-pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
+pub(crate) use attach_tests::{
+    Live, bind_driver, grant_transfer, granted_transfer, on_detach, recorded_attach,
+    recorded_serving_attach,
+};
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
@@ -157,13 +166,13 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[doc(hidden)]
 pub use hardware_tests::measure;
 pub use limits::LimitsError;
-#[cfg(test)]
-pub(super) use limits::MAX_COMMAND;
+pub(crate) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_registers,
-    scripted_silent, scripted_silent_over, scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
+    scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

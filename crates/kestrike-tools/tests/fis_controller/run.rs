@@ -11,7 +11,9 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Failure, Judged, Judgment, Launch, Real, Seam, Stopped};
+use kestrike_tools::fis_controller::{
+    Failure, Judged, Judgment, Launch, MAPPINGS_BYTES, Real, Seam, Stopped,
+};
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
 
@@ -627,38 +629,252 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
     );
 }
 
-/// During the pre-launch check, the mappings file loses the volume entry, disappears, or lists a
-/// local NVMe device for the same volume; the check after readiness rejects the target as INVALID
-/// before fault injection.
+/// While the first target check describes the volumes, the mappings file changes to list a local
+/// NVMe device under the contract's volume. The launch reads the file anew and holds the record to
+/// the target check's rule ahead of the facts: the run is INVALID with the record rule's sentence
+/// and its status at NOT_STARTED, no start is asked of the plane, and the episode holds no case, no
+/// launch identity and no case log.
 #[test]
-fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_receipt() {
-    for (post, reason) in [
-        (Post::Replace(Vec::new()), "the mappings record no volume"),
-        (Post::Remove, "the mappings file cannot be read"),
+fn a_record_that_turns_local_ahead_of_the_launch_is_invalid_and_starts_no_case() {
+    let mut scene = Scene::new("local-ahead-of-launch", "fis-read-latency");
+    let eligible = volume(&[]);
+    scene.replies(vec![describe(
+        Some(crate::fis_support::episode::described(&[eligible])),
+        1.0,
+    )]);
+    scene.plane.clock.post_at(
+        T0 + 0.5,
+        scene.path("mappings"),
+        Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+    );
+    scene.ready_at(T0 + 1.5, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        ran.verdict(),
         (
-            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
-            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
-        ),
-    ] {
-        let mut scene = Scene::new("mapping-gone", "fis-read-latency");
-        let eligible = volume(&[]);
-        scene.replies(vec![describe(
-            Some(crate::fis_support::episode::described(&[eligible])),
+            "INVALID".to_owned(),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume".to_owned()
+        )
+    );
+    assert_eq!(
+        (ran.started, scene.plane.starts.log.len()),
+        (false, 0),
+        "the episode holds no case and the plane was asked for no start"
+    );
+    assert_eq!(
+        scene.calls(),
+        [DESCRIBE],
+        "the first check's describe is the only call"
+    );
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert_eq!(ran.launch_identity, None);
+    assert_eq!(ran.case_log, None);
+}
+
+/// While the first target check describes the volumes, the mappings file changes to the same record
+/// under another volume, to an empty file, or to no file. The launch reads the file anew and takes
+/// the target check's verdict and the launch identity's facts from that one read: each run is
+/// INVALID with its status at NOT_STARTED, no start is asked of the plane, and the episode holds no
+/// case, no launch identity and no case log. Each scene ends with the check's own sentence:
+/// `unexpected targets` for the other volume, the record rule's for the empty file, and the read's
+/// for the absent file, where `<mappings>` stands for the file's path. The observer log of
+/// the last refused scene holds a line that is no event, which a read of the frontier would return
+/// as the run's error. In the control the file's own bytes are written again at that moment, and
+/// the case starts.
+#[test]
+fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
+    let slow = || {
+        describe(
+            Some(crate::fis_support::episode::described(&[volume(&[])])),
             1.0,
-        )]);
+        )
+    };
+    type Change = fn(String) -> Post;
+    let changes: [(&str, Change, Option<&[u8]>, &str); 3] = [
+        (
+            "another volume",
+            |own| {
+                Post::Replace(
+                    own.replace(crate::fis_support::VOLUME, "vol-0fedcba9876543210")
+                        .into_bytes(),
+                )
+            },
+            None,
+            "unexpected targets ['vol-0123456789abcdef0']",
+        ),
+        (
+            "an empty file",
+            |_| Post::Replace(Vec::new()),
+            None,
+            "the mappings record no volume",
+        ),
+        (
+            "no file",
+            |_| Post::Remove,
+            Some(b"[1]\n"),
+            "the mappings file cannot be read: [Errno 2] No such file or directory: '<mappings>'",
+        ),
+    ];
+    for (change, post, observed, sentence) in changes {
+        let mut scene = Scene::new("mapping-changed-ahead-of-launch", "fis-read-latency");
+        let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+        let sentence = sentence.replace(
+            "<mappings>",
+            scene
+                .path("mappings")
+                .to_str()
+                .expect("the scratch path is UTF-8"),
+        );
+        if let Some(line) = observed {
+            crate::fis_support::clock::append(&scene.log(), line)
+                .expect("the observer log takes a line that is no event");
+        }
+        scene.replies(vec![slow()]);
         scene
             .plane
             .clock
-            .post_at(T0 + 0.5, scene.path("mappings"), post);
+            .post_at(T0 + 0.5, scene.path("mappings"), post(own));
         scene.ready_at(T0 + 1.5, 1);
         let ran = scene.run();
-        assert_eq!(ran.stopped, None);
-        let (verdict, first) = ran.verdict();
-        assert_eq!(verdict, "INVALID");
-        assert!(first.contains(reason), "{first}");
-        assert_eq!(scene.calls(), [DESCRIBE], "nothing was injected");
-        assert!(ran.started, "the case had started");
+        assert_eq!(
+            ran.stopped, None,
+            "{change}: no error, which a read of a seeded observer log would return"
+        );
+        assert_eq!(
+            ran.verdict(),
+            ("INVALID".to_owned(), sentence),
+            "{change}: the check's own sentence"
+        );
+        assert_eq!(
+            (ran.started, scene.plane.starts.log.len()),
+            (false, 0),
+            "{change}: the episode holds no case and the plane was asked for no start"
+        );
+        assert_eq!(
+            scene.calls(),
+            [DESCRIBE],
+            "{change}: the first check's describe is the only call"
+        );
+        assert_eq!(ran.status(), "NOT_STARTED", "{change}");
+        assert_eq!(ran.launch_identity, None, "{change}");
+        assert_eq!(ran.case_log, None, "{change}");
     }
+    let mut control = Scene::new("mapping-rewritten-ahead-of-launch", "fis-read-latency");
+    let own = fs::read(control.path("mappings")).expect("the mappings file reads");
+    control.replies(vec![slow(), describe(None, 0.0)]);
+    control
+        .plane
+        .clock
+        .post_at(T0 + 0.5, control.path("mappings"), Post::Replace(own));
+    control.ready_at(T0 + 1.5, 1);
+    let ran = control.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        (ran.started, control.plane.starts.log.len()),
+        (true, 1),
+        "the unchanged file starts the case, by one start"
+    );
+    assert_eq!(
+        control.calls(),
+        [DESCRIBE, DESCRIBE],
+        "the run passed readiness and its next check got no reply"
+    );
+}
+
+/// While the first target check describes the volumes, the mappings file grows to one byte past
+/// the format's byte bound: the scene's own record with `#` bytes behind it. The launch's read
+/// refuses the file with the target check's sentence for a file past the bound: the run is INVALID
+/// with its status at NOT_STARTED, no start is asked of the plane, and the episode holds no case,
+/// no launch identity and no case log. The case fails on a soft file size limit below that length
+/// before it posts the file.
+#[test]
+fn a_mappings_file_that_grows_past_the_bound_ahead_of_the_launch_is_invalid_and_starts_no_case() {
+    let past = MAPPINGS_BYTES + 1;
+    crate::pre_push_checks::file_size::soft_file_size_at_least(
+        u64::try_from(past).expect("the length fits 64 bits"),
+    );
+    let mut scene = Scene::new("mapping-grown-ahead-of-launch", "fis-read-latency");
+    let mut grown = fs::read(scene.path("mappings")).expect("the mappings file reads");
+    grown.resize(past, b'#');
+    scene.replies(vec![describe(
+        Some(crate::fis_support::episode::described(&[volume(&[])])),
+        1.0,
+    )]);
+    scene
+        .plane
+        .clock
+        .post_at(T0 + 0.5, scene.path("mappings"), Post::Replace(grown));
+    scene.ready_at(T0 + 1.5, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INVALID".to_owned(),
+            "the mappings file is larger than 3276766 bytes".to_owned()
+        )
+    );
+    assert_eq!(
+        (ran.started, scene.plane.starts.log.len()),
+        (false, 0),
+        "the episode holds no case and the plane was asked for no start"
+    );
+    assert_eq!(
+        scene.calls(),
+        [DESCRIBE],
+        "the first check's describe is the only call"
+    );
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert_eq!(ran.launch_identity, None);
+    assert_eq!(ran.case_log, None);
+}
+
+/// The mappings file holds a `patch` label that ends in a form feed and the text `nvme.volume`, on
+/// a line ahead of the line that gives the contract's volume, and nothing changes the file. The
+/// form feed is ordinary text of the label, as the binder reads it, so the target check and the
+/// launch both take the contract's volume from the line behind it: the case starts, by one start,
+/// under a launch identity whose facts name that volume. The case then ends ahead of its readiness,
+/// which ends the run.
+#[test]
+fn a_bare_volume_key_behind_a_form_feed_in_a_patch_label_starts_the_case() {
+    let mut scene = Scene::new("bare-key-in-label", "fis-read-latency");
+    fs::write(
+        scene.path("mappings"),
+        "format=4\nwc.patch=x\u{c}nvme.volume\nnvme.volume=vol-0123456789abcdef0\n\
+         nvme.bdf=0000:00:1f.0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n",
+    )
+    .expect("the record is written");
+    scene.replies(vec![describes(&volume(&[]))]);
+    let handle = scene.case();
+    handle.end_at(T0 + 0.2, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        (ran.started, scene.plane.starts.log.len()),
+        (true, 1),
+        "the case started, by one start"
+    );
+    let Some(Value::Object(identity)) = &ran.launch_identity else {
+        panic!("the launch identity is recorded: {:?}", ran.launch_identity);
+    };
+    let Some(Value::Object(facts)) = identity.get("mappings") else {
+        panic!("the identity holds the file's facts: {identity:?}");
+    };
+    assert_eq!(
+        facts.get("volume"),
+        Some(&Value::String(Text::from("vol-0123456789abcdef0"))),
+        "the facts name the volume of the line behind the label"
+    );
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INCONCLUSIVE".to_owned(),
+            "the case ended or stalled before its readiness".to_owned()
+        )
+    );
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
 }
 
 /// Between case start and readiness, the mappings file loses the volume entry, disappears, or lists

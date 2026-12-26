@@ -122,6 +122,23 @@ impl Table {
             .map(ReservationCommand::PreemptLineage)
             .map_err(|refusal| format!("the preempt of the holder's key refused: {refusal:?}"))
     }
+
+    /// The preempt of `own`'s key by `own`, resolved from this Report, which shows `own` as the one holder with
+    /// its host identifier on one row: the Preempt-and-Abort that names the own key as both of its keys, the
+    /// command the host's fencer sends at a same-host restart. The own key's form sends it as its fence.
+    ///
+    /// # Errors
+    ///
+    /// In words, where the Report shows another table.
+    pub(super) fn own_fence(
+        &self,
+        own: Pair,
+        bounds: &Bounds,
+    ) -> Result<ReservationCommand, String> {
+        crate::storage::SelfPreempt::from_report(&self.report(), bounds, own)
+            .map(ReservationCommand::PreemptAndAbort)
+            .ok_or_else(|| "the Report does not admit the preempt of the own key".to_owned())
+    }
 }
 
 /// What a side runs its reservation commands with: its pair, the limits and bounds its Reports are read under,
@@ -247,5 +264,25 @@ impl<'p> Steps<'p> {
             Classification::Success => Ok(()),
             _ => Err(format!("{command:?} ended {status:?}")),
         }
+    }
+
+    /// Submits `command` under the side's next ordinal and polls nothing: the table may hold the side's writes,
+    /// and the caller's polls take the command's terminal beside theirs. The own key's form sends its fence
+    /// through this, since [`ended`](Self::ended) runs a command only on a table that holds no other and reads
+    /// another command's terminal as the step's failure.
+    ///
+    /// # Errors
+    ///
+    /// In words, the table's refusal, with nothing submitted.
+    pub(super) fn send<D: Disk>(
+        &mut self,
+        table: &mut CommandTable<'_, D>,
+        command: ReservationCommand,
+    ) -> Result<CommandToken, String> {
+        let ordinal = self.ordinal;
+        self.ordinal += 1;
+        table
+            .submit_reservation(command, ordinal)
+            .map_err(|refusal| format!("{command:?} was refused: {refusal:?}"))
     }
 }

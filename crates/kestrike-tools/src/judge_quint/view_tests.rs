@@ -7,6 +7,7 @@ use super::result::RunnerView;
 use super::view::NativeView;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 
 fn top() -> PathBuf {
@@ -54,8 +55,8 @@ fn the_native_view_matches_recorded_commands_inputs_constants_and_verdicts() {
     );
     assert_eq!(string(constants.get("SAMPLES").unwrap()), view.samples());
     for (name, returned) in [
-        ("REPLAY_ACTIONS", view.replay_actions()),
-        ("WITNESSES", view.witnesses()),
+        ("REPLAY_ACTIONS", view.replay_actions().unwrap()),
+        ("WITNESSES", view.witnesses().unwrap()),
     ] {
         let expected: Vec<_> = array(constants.get(name).unwrap())
             .iter()
@@ -154,4 +155,51 @@ fn the_native_properties_match_all_recorded_models() {
             "{model}"
         );
     }
+}
+
+fn made_view(words: &str, witnesses: usize) -> (Scratch, PathBuf, NativeView) {
+    let scratch = Scratch::new("judge-quint-view");
+    let quint = scratch.0.join("quint");
+    std::fs::create_dir(&quint).unwrap();
+    let path = quint.join("session.qnt");
+    let declared = "  val witnessA =\n".repeat(witnesses);
+    let model = format!("  action step = any {{\n{words}  }}\n{declared}");
+    std::fs::write(&path, model).unwrap();
+    let view = NativeView::load(&scratch.0).unwrap();
+    (scratch, path, view)
+}
+
+fn sentence(copied: Result<Vec<String>, Error>) -> Result<usize, String> {
+    match copied {
+        Ok(names) => Ok(names.len()),
+        Err(Error::Os(error)) => {
+            let class = (error.kind(), error.raw_os_error());
+            assert_eq!(class, (std::io::ErrorKind::OutOfMemory, None));
+            Err(error.to_string())
+        }
+        Err(other) => panic!("another class: {other:?}"),
+    }
+}
+
+#[test]
+fn the_view_reports_a_refused_reservation_for_its_copy_of_a_list_or_of_a_name() {
+    let names = 4000;
+    let (_scratch, path, view) = made_view(&"a\n".repeat(names - 1), names);
+    assert_eq!(sentence(view.replay_actions()), Ok(names));
+    assert_eq!(sentence(view.witnesses()), Ok(names));
+    let refused = |path: &Path, what: &str| {
+        let path = path.display();
+        Err(format!("{path}: out of memory for the model's {what}"))
+    };
+    let list = names * size_of::<String>();
+    let copied = crate::heap::limited(list / 2, || (view.replay_actions(), view.witnesses()));
+    assert_eq!(sentence(copied.0), refused(&path, "actions"));
+    assert_eq!(sentence(copied.1), refused(&path, "witnesses"));
+    let long = 1 << 16;
+    let (_scratch, path, view) = made_view(&format!("{}\n", "a".repeat(long)), 0);
+    assert_eq!(sentence(view.replay_actions()), Ok(2));
+    let copied = crate::heap::limited(long / 2, || view.replay_actions());
+    assert_eq!(sentence(copied), refused(&path, "actions"));
+    let unworded = crate::heap::limited(0, || view.replay_actions());
+    assert_eq!(sentence(unworded), Err("out of memory".to_owned()));
 }

@@ -91,6 +91,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             captures: Captures {
                 refused: Some(2),
                 abandoned: Some(1),
+                side_list: false,
             },
             quarantine: Gauge::known(1, 3),
             publication_due: Some(true),
@@ -137,6 +138,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
         let unavailable = Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         };
         assert_eq!(
             parts(&empty),

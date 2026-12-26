@@ -5,9 +5,11 @@
 //! pure form, which drops empty and `.` components and keeps `..`, and writes the path into its
 //! sentence as its caller gave it.
 
-use std::fs::File;
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -16,6 +18,7 @@ use regex::Regex;
 use crate::classes::{NONSPACE, compiled};
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
+use crate::measure::sha256::is_hex;
 use crate::ownership;
 use crate::paths;
 use crate::python::{hexdigest, repr, type_name};
@@ -67,6 +70,9 @@ static MEASUREMENT_LINE: LazyLock<Regex> =
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
 
+/// The member of an artifact reference that holds the SHA-256 of its install's archive rows.
+const ARCHIVE_ROWS_DIGEST: &str = "archives_sha256";
+
 /// The target and header digest an install record records, and the generator digest and generator
 /// line its output's bindings file records.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,12 +86,14 @@ pub(super) struct Recorded {
 /// An artifact reference whose members are each a nonempty text, with the committed install record it
 /// names under the top's installs directory and the bindings file of the output that record's
 /// `Output` line names, both as pure paths. The output's name joins the outputs directory as written,
-/// so an absolute name or a `..` step can place the bindings file outside the top.
+/// so an absolute name or a `..` step can place the bindings file outside the top. `rows` holds the
+/// reference's optional `archives_sha256` digest.
 #[derive(Clone, Debug)]
 pub(super) struct Artifact {
     reference: Object,
     record: Text,
     bindings: Text,
+    rows: Option<Text>,
 }
 
 impl Artifact {
@@ -100,6 +108,10 @@ impl Artifact {
 
     pub(super) fn bindings(&self) -> &Text {
         &self.bindings
+    }
+
+    pub(super) fn archive_rows_digest(&self) -> Option<&Text> {
+        self.rows.as_ref()
     }
 
     /// # Panics
@@ -499,6 +511,8 @@ fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
 /// 3. `the artifact reference names install record <name>, which <installs> lacks`.
 /// 4. The refusals of [`output_bindings`] and then of [`recorded`].
 /// 5. `the artifact's <member> <value> differs from the committed <digest> in <file>`.
+/// 6. `the artifact reference <path> holds an archives_sha256 that is no SHA-256 digest` when
+///    `archives_sha256` is present and its value fails the 64-digit lowercase hexadecimal check.
 ///
 /// `artifact_reference` faults if the JSON root is an array, a string, a number, a boolean or null,
 /// and propagates the faults of the readers it calls.
@@ -565,6 +579,7 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
             )));
         }
     }
+    let rows = rows_digest(&document, path)?;
     let mut reference = Object::new();
     for name in ARTIFACT_FIELDS {
         let member = document
@@ -576,7 +591,165 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
         reference,
         record,
         bindings,
+        rows,
     })
+}
+
+/// `document` supplies the artifact reference; `path` identifies it in diagnostics.
+///
+/// # Errors
+///
+/// `rows_digest` refuses with
+/// `the artifact reference <path> holds an archives_sha256 that is no SHA-256 digest` when
+/// `archives_sha256` is present and its value fails the 64-digit lowercase hexadecimal check.
+fn rows_digest(document: &Object, path: &Text) -> Result<Option<Text>, Refusal> {
+    match document.get(ARCHIVE_ROWS_DIGEST) {
+        None => Ok(None),
+        Some(Value::String(digest)) if digest.to_str().is_some_and(is_hex) => {
+            Ok(Some(digest.clone()))
+        }
+        Some(_) => Err(Refusal::Sentence(text!(
+            "the artifact reference ",
+            path,
+            " holds an archives_sha256 that is no SHA-256 digest"
+        ))),
+    }
+}
+
+/// Archive-rows files and artifact references share a 1 GiB size limit.
+const REGULAR_BYTES_MAX: u64 = 1 << 30;
+
+/// `O_NONBLOCK` lets `read_regular` open a FIFO without waiting for a writer. The descriptor
+/// check applies to the file actually opened.
+pub(super) fn read_regular(path: &Text, limit: u64) -> Result<Vec<u8>, Unread> {
+    let named = os_path(&pure(path)).ok_or(Unread::Unencodable)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&named)
+        .map_err(Unread::of)?;
+    let other = |words: String| Unread::Os(io::Error::other(words));
+    if !file.metadata().map_err(Unread::of)?.is_file() {
+        return Err(other("it is no regular file".to_owned()));
+    }
+    let mut read = Vec::new();
+    let taken = (&file).take(limit.saturating_add(1)).read_to_end(&mut read);
+    close(file).map_err(Unread::of)?;
+    taken.map_err(Unread::of)?;
+    if u64::try_from(read.len()).is_ok_and(|held| held <= limit) {
+        Ok(read)
+    } else {
+        Err(other(format!("it holds more than {limit} bytes")))
+    }
+}
+
+pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal> {
+    let what = Some("artifact reference");
+    let unreadable = |reason: &str| unreadable(what, path, reason);
+    let bytes = read_regular(path, REGULAR_BYTES_MAX).map_err(|unread| match unread {
+        Unread::Unencodable => {
+            unreadable("the path holds a code point the file system cannot encode")
+        }
+        other => other.refusal(path, what),
+    })?;
+    let Ok(read) = String::from_utf8(bytes).map(newlines) else {
+        return Err(unreadable("the bytes are no UTF-8"));
+    };
+    let exhausted = || WriterFault::Exhausted { path: path.clone() };
+    match json::try_parse(&read).map_err(|_| exhausted())? {
+        Ok(Value::Object(document)) => rows_digest(&document, path),
+        Ok(other) => Err(WriterFault::Reference {
+            path: path.clone(),
+            found: type_name(&other),
+        }
+        .into()),
+        Err(error) => Err(unreadable(&error.to_string())),
+    }
+}
+
+/// `row_name` returns the archive name of a row: `Archive: `, an optional backslash, a SHA-256
+/// digest, two spaces and a nonempty name that holds no carriage return.
+fn row_name(line: &[u8]) -> Option<&[u8]> {
+    let sum = line.strip_prefix(b"Archive: ")?;
+    let sum = sum.strip_prefix(b"\\").unwrap_or(sum);
+    let (digest, rest) = sum.split_at_checked(64)?;
+    let name = rest.strip_prefix(b"  ")?;
+    let digest = std::str::from_utf8(digest).is_ok_and(is_hex);
+    (digest && !name.is_empty() && !name.contains(&b'\r')).then_some(name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowsGap {
+    Empty,
+    Unended,
+    NoRow(usize),
+    Repeated(usize),
+}
+
+impl RowsGap {
+    pub fn sentence(self, what: &Text) -> Text {
+        match self {
+            Self::Empty => text!(what, " holds no Archive row"),
+            Self::Unended => text!(what, " ends in a line without its line feed"),
+            Self::NoRow(at) => text!("line ", at, " of ", what, " is no Archive row"),
+            Self::Repeated(at) => text!(
+                "line ",
+                at,
+                " of ",
+                what,
+                " names an archive that an earlier row names"
+            ),
+        }
+    }
+}
+
+/// An archive-rows file holds one or more rows of [`row_name`]'s form, each ended by one line
+/// feed and each naming a distinct archive. A line number of a [`RowsGap`] counts from 1.
+pub fn archive_rows_gap(bytes: &[u8]) -> Option<RowsGap> {
+    if bytes.is_empty() {
+        return Some(RowsGap::Empty);
+    }
+    let Some(rows) = bytes.strip_suffix(b"\n") else {
+        return Some(RowsGap::Unended);
+    };
+    let mut names = HashSet::new();
+    for (index, line) in rows.split(|byte| *byte == b'\n').enumerate() {
+        let at = index.saturating_add(1);
+        let Some(name) = row_name(line) else {
+            return Some(RowsGap::NoRow(at));
+        };
+        if !names.insert(name) {
+            return Some(RowsGap::Repeated(at));
+        }
+    }
+    None
+}
+
+pub(super) fn archive_rows(path: &Text, measured: &Text) -> Result<Text, Refusal> {
+    if !measured.to_str().is_some_and(is_hex) {
+        return Err(Refusal::Sentence(text!(
+            "the run measured the archive rows as ",
+            measured,
+            ", which is no SHA-256 digest"
+        )));
+    }
+    let bytes = read_regular(path, REGULAR_BYTES_MAX)
+        .map_err(|unread| unread.refusal(path, Some("archive rows")))?;
+    let digest = Text::from(hexdigest(&bytes));
+    if digest != *measured {
+        return Err(Refusal::Sentence(text!(
+            "the archive rows in ",
+            path,
+            " have the SHA-256 ",
+            digest,
+            ", and the run measured ",
+            measured
+        )));
+    }
+    match archive_rows_gap(&bytes) {
+        Some(gap) => Err(Refusal::Sentence(gap.sentence(path))),
+        None => Ok(digest),
+    }
 }
 
 fn field<'a>(document: &'a Object, name: &str) -> Option<&'a Text> {

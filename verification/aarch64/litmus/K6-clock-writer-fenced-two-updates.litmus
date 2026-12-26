@@ -1,0 +1,37 @@
+AArch64 K6-clock-writer-fenced-two-updates
+(* Two updates in a row by a writer that holds a fence behind each odd
+   store, against one attempt of the reader, so the reader's two header
+   loads can stand on either side of a whole update.
+   Events: P0 is the writer, twice a store-release of an odd generation,
+   the full barrier DMB ISH, the body store and a store-release of the
+   even generation: 3 and 4 over the body 1, then 5 and 6 over the body
+   2; P1 is the reader, its opening header load, DMB ISHLD, the body
+   load, DMB ISHLD and its closing header load. The generation starts at
+   2 over a body of 0.
+   Accepted body of another generation: both header loads read one even
+   generation (1:X5 and 1:X8 both 2, both 4 or both 6) and the body load
+   1:X6 is not that generation's word.
+   The body stands as one word here, where the tests with one update
+   hold it as two. The test leaves out whether the daemon's executable
+   holds this instruction sequence, how the kernel's copy inside a
+   positioned read loads the bytes, a move of the reader to another
+   processor between two reads, the wrap of the 16-bit generation, a
+   restart of the daemon, and freshness. The module documentation of
+   crates/kestrike/src/storage/portable/segment_v2.rs states the reader's
+   premises on the system call and on the move. *)
+{
+uint16_t g=2; x=0;
+0:X0=g; 0:X1=x; 0:X3=3; 0:X4=1; 0:X5=4; 0:X6=5; 0:X7=2; 0:X8=6;
+1:X0=g; 1:X1=x;
+}
+ P0              | P1              ;
+ STLRH W3,[X0]   | LDRH W5,[X0]    ;
+ DMB ISH         | DMB ISHLD       ;
+ STR W4,[X1]     | LDR W6,[X1]     ;
+ STLRH W5,[X0]   | DMB ISHLD       ;
+ STLRH W6,[X0]   | LDRH W8,[X0]    ;
+ DMB ISH         |                 ;
+ STR W7,[X1]     |                 ;
+ STLRH W8,[X0]   |                 ;
+
+exists (1:X5=2 /\ 1:X8=2 /\ not (1:X6=0) \/ 1:X5=4 /\ 1:X8=4 /\ not (1:X6=1) \/ 1:X5=6 /\ 1:X8=6 /\ not (1:X6=2))

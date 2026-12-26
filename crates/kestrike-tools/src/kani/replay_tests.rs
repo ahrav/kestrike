@@ -136,56 +136,41 @@ fn cut(reference: &str, cuts: &[Value]) -> Checked<String> {
 /// `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
 const LIBRARY: u8 = 16;
 
-thread_local! {
-    static LIBRARY_READ: Cell<bool> = const { Cell::new(false) };
-}
-
-const ARGUMENT_HEAD: &str = "cargo\nkani\n-p\n";
-const LISTED_HEAD: &str = "['cargo', 'kani', '-p', ";
+const ARGUMENT_HEAD: &str = "cargo\nkani\n-p\nkestrike\n";
+const SPOKEN: &str = "kani -p kestrike --exact";
+const LISTED_HEAD: &str = "['cargo', 'kani', '-p', 'kestrike', ";
 
 fn library_form(recorded: &str) -> Option<String> {
     let mut text = recorded.to_owned();
-    if let Some(rest) = text.strip_prefix(ARGUMENT_HEAD)
-        && let Some(end) = rest.find('\n')
-    {
-        text.insert_str(ARGUMENT_HEAD.len() + end + 1, "--lib\n");
+    if text.starts_with(ARGUMENT_HEAD) {
+        text.insert_str(ARGUMENT_HEAD.len(), "--lib\n");
     }
-    let mut from = 0;
-    while let Some(found) = text[from..].find("kani -p ") {
-        let word = from + found + "kani -p ".len();
-        let Some(length) = text[word..].find(' ') else {
-            break;
-        };
-        let end = word + length;
-        if text[end..].starts_with(" --exact") {
-            text.insert_str(end, " --lib");
-        }
-        from = end;
-    }
-    let mut from = 0;
-    while let Some(found) = text[from..].find(LISTED_HEAD) {
-        let item = from + found + LISTED_HEAD.len();
-        let Some(quote) = text[item..]
-            .chars()
-            .next()
-            .filter(|c| *c == '\'' || *c == '"')
-        else {
-            from = item;
-            continue;
-        };
-        let Some(length) = text[item + 1..].find(quote) else {
-            break;
-        };
-        let end = item + 1 + length + 1;
-        if text[end..].starts_with(", ") {
-            text.insert_str(end + 2, "'--lib', ");
-        }
-        from = end;
-    }
+    let text = text
+        .replace(SPOKEN, "kani -p kestrike --lib --exact")
+        .replace(LISTED_HEAD, "['cargo', 'kani', '-p', 'kestrike', '--lib', ");
     (text != recorded).then_some(text)
 }
 
-static BLOBS: LazyLock<HashMap<String, (Content, bool)>> = LazyLock::new(|| {
+const KEYED: u8 = 17;
+
+const ROOT_KEY: &str = "{\"standard-harnesses\": {\"crates/kestrike/src/lib.rs\": [";
+const PROVED: [&str; 2] = [
+    "crates/kestrike/src/net/geometry.rs",
+    "crates/kestrike/src/net/ownership.rs",
+];
+
+fn keyed_form(recorded: &str) -> Option<String> {
+    let names = recorded.strip_prefix(ROOT_KEY)?;
+    let (first, others) = names.split_once(", ")?;
+    let [one, other] = PROVED;
+    Some(format!(
+        "{{\"standard-harnesses\": {{\"{one}\": [{first}], \"{other}\": [{others}"
+    ))
+}
+
+const CAUSES: [(u8, u8); 2] = [(1, LIBRARY), (2, KEYED)];
+
+static BLOBS: LazyLock<HashMap<String, (Content, u8)>> = LazyLock::new(|| {
     let recorded = object(member(head(), "blobs").expect("the head holds the blobs"))
         .expect("the blobs are an object");
     let mut blobs = HashMap::new();
@@ -212,7 +197,12 @@ static BLOBS: LazyLock<HashMap<String, (Content, bool)>> = LazyLock::new(|| {
             other => panic!("a blob is a text or an object, not {other:?}"),
         };
         let formed = match &content {
-            Content::Text(recorded) => library_form(recorded),
+            Content::Text(recorded) => match (library_form(recorded), keyed_form(recorded)) {
+                (Some(formed), None) => Some((formed, 1)),
+                (None, Some(formed)) => Some((formed, 2)),
+                (None, None) => None,
+                (Some(_), Some(_)) => panic!("{name} takes both forms"),
+            },
             _ => None,
         };
         blobs.insert(name, (content, formed));
@@ -220,61 +210,52 @@ static BLOBS: LazyLock<HashMap<String, (Content, bool)>> = LazyLock::new(|| {
     redigested(&mut blobs);
     blobs
         .into_iter()
-        .map(|(name, (content, formed))| {
-            let changed = formed.is_some();
-            (name, (formed.map_or(content, Content::Text), changed))
+        .map(|(name, (content, formed))| match formed {
+            Some((formed, causes)) => (name, (Content::Text(formed), causes)),
+            None => (name, (content, 0)),
         })
         .collect()
 });
 
 const MARKS: [&str; 5] = ["{base}", "{top}", "{kit}", "{revision}", "{sha256 "];
 
-/// `redigested` updates SHA-256 references in text blobs to reflect changes to blobs whose
-/// recorded text is free of `MARKS`.
-fn redigested(blobs: &mut HashMap<String, (Content, Option<String>)>) {
-    let library: HashMap<String, Option<String>> = blobs
-        .iter()
-        .map(|(name, (_, formed))| (name.clone(), formed.clone()))
-        .collect();
-    let mut mapped: BTreeMap<String, String> = BTreeMap::new();
-    for _ in 0..16 {
-        let wanted: BTreeMap<String, String> = blobs
-            .values()
-            .filter_map(|(content, formed)| match (content, formed) {
-                (Content::Text(recorded), Some(formed))
-                    if !MARKS.iter().any(|mark| recorded.contains(mark)) =>
-                {
-                    Some((hexdigest(recorded.as_bytes()), hexdigest(formed.as_bytes())))
-                }
-                _ => None,
-            })
-            .collect();
-        if wanted == mapped {
-            return;
-        }
-        mapped = wanted;
-        for (name, (content, formed)) in blobs.iter_mut() {
-            let Content::Text(recorded) = content else {
-                continue;
-            };
-            let mut text = library[name].clone().unwrap_or_else(|| recorded.clone());
-            for (from, to) in &mapped {
-                text = text.replace(from, to);
+type Formed = Option<(String, u8)>;
+
+fn changed_digests(blobs: &HashMap<String, (Content, Formed)>) -> BTreeMap<String, (String, u8)> {
+    blobs
+        .values()
+        .filter_map(|(content, formed)| match (content, formed) {
+            (Content::Text(recorded), Some((formed, causes)))
+                if !MARKS.iter().any(|mark| recorded.contains(mark)) =>
+            {
+                let digests = (hexdigest(formed.as_bytes()), *causes);
+                Some((hexdigest(recorded.as_bytes()), digests))
             }
-            *formed = (text != *recorded).then_some(text);
-        }
-    }
-    panic!("the digests of the changed blobs settle in 16 rounds");
+            _ => None,
+        })
+        .collect()
 }
 
-fn blob(name: &str) -> Checked<&'static Content> {
-    let (content, changed) = BLOBS
-        .get(name)
-        .ok_or_else(|| format!("the document holds no blob {name}"))?;
-    if *changed {
-        LIBRARY_READ.set(true);
+fn redigested(blobs: &mut HashMap<String, (Content, Formed)>) {
+    let mapped = changed_digests(blobs);
+    for (content, formed) in blobs.values_mut() {
+        let Content::Text(recorded) = content else {
+            continue;
+        };
+        let (mut text, mut causes) = formed.clone().unwrap_or_else(|| (recorded.clone(), 0));
+        for (from, (to, cause)) in &mapped {
+            if text.contains(from.as_str()) {
+                text = text.replace(from, to);
+                causes |= cause;
+            }
+        }
+        *formed = (text != *recorded).then_some((text, causes));
     }
-    Ok(content)
+    assert_eq!(
+        changed_digests(blobs),
+        mapped,
+        "one pass over the digests leaves the map of changed digests as the pass found it"
+    );
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
@@ -283,9 +264,27 @@ struct Places {
     base: String,
     top: String,
     revision: String,
+    causes: Cell<u8>,
 }
 
 impl Places {
+    fn at(base: String, top: String, revision: String) -> Self {
+        Self {
+            base,
+            top,
+            revision,
+            causes: Cell::new(0),
+        }
+    }
+
+    fn blob(&self, name: &str) -> Checked<&'static Content> {
+        let (content, causes) = BLOBS
+            .get(name)
+            .ok_or_else(|| format!("the document holds no blob {name}"))?;
+        self.causes.set(self.causes.get() | causes);
+        Ok(content)
+    }
+
     fn expanded(&self, marked: &str) -> Checked<String> {
         let mut out = String::with_capacity(marked.len());
         let mut rest = marked;
@@ -306,7 +305,7 @@ impl Places {
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{sha256 ") {
                 let end = after.find('}').ok_or("a digest mark has no end")?;
-                out.push_str(&hexdigest(&self.bytes(blob(&after[..end])?)?));
+                out.push_str(&hexdigest(&self.bytes(self.blob(&after[..end])?)?));
                 rest = &after[end + 1..];
             } else {
                 out.push('{');
@@ -402,7 +401,7 @@ fn scanned(places: &Places) -> State {
 
 fn entry_of(spec: &Value, places: &Places) -> Checked<Option<Entry>> {
     let file = |name: &Value, mode: u32| -> Checked<Option<Entry>> {
-        let bytes = places.bytes(blob(text(name)?)?)?;
+        let bytes = places.bytes(places.blob(text(name)?)?)?;
         Ok(Some(Entry::File { mode, bytes }))
     };
     match spec {
@@ -601,11 +600,7 @@ impl Case {
                 .expect("the parents are made");
             fs::copy(crate_root.join(&source), &path).expect("the judge's source is copied");
         }
-        let places = Places {
-            base: format!("{root}/base"),
-            top,
-            revision,
-        };
+        let places = Places::at(format!("{root}/base"), top, revision);
         Self {
             places,
             _scratch: scratch,
@@ -876,8 +871,8 @@ struct Expected {
 fn recorded(row: &Object, places: &Places) -> Checked<Expected> {
     Ok(Expected {
         exit: count(member(row, "exit")?)?,
-        stdout: places.bytes(blob(text(member(row, "stdout")?)?)?)?,
-        stderr: places.bytes(blob(text(member(row, "stderr")?)?)?)?,
+        stdout: places.bytes(places.blob(text(member(row, "stdout")?)?)?)?,
+        stderr: places.bytes(places.blob(text(member(row, "stderr")?)?)?)?,
         written: entries(member(row, "written")?, places)?,
     })
 }
@@ -1020,6 +1015,9 @@ const RECEIPT: &str = "base/evidence/receipt.json";
 /// 4: the tool's receipt binds each hashed source of the judge ahead of the compiled packages.
 /// 3: the tool names its own start in each text of [`STARTS`].
 /// 15: [`writer_words`] gives the tool's sentence for a file the writer cannot create.
+/// 16: `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
+/// 17: [`keyed_form`] splits the `crates/kestrike/src/lib.rs` listing between the two file keys
+/// in [`PROVED`]: the first harness under `PROVED[0]`, the rest under `PROVED[1]`.
 ///
 /// `stated` also sets three values of the run: the byte position in a recorded `pins.txt` UTF-8
 /// decoding error on byte `0xff` becomes the position of the first byte `0xff` in that file; each
@@ -1031,6 +1029,7 @@ fn stated(
     places: &Places,
     before: &State,
     recorded: Expected,
+    causes: u8,
 ) -> Checked<(Expected, Vec<u8>)> {
     let name = text(member(row, "name")?)?;
     let (case, number) = name
@@ -1183,6 +1182,11 @@ fn stated(
         *bytes = receipt.into_bytes();
         taken.push(4);
     }
+    for (bit, number) in CAUSES {
+        if causes & bit != 0 {
+            taken.push(number);
+        }
+    }
     taken.sort_unstable();
     taken.dedup();
     Ok((expected, taken))
@@ -1258,7 +1262,7 @@ fn compared(
 }
 
 fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
-    LIBRARY_READ.set(false);
+    places.causes.set(0);
     if text(member(row, "script")?)? != SCRIPT {
         return Err(format!(
             "the row was recorded from another blob than {SCRIPT}"
@@ -1281,11 +1285,9 @@ fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
         other => return Err(format!("no runner takes the seam {other}")),
     };
     let written = changed(&before, &scanned(places));
-    let (expected, mut taken) = stated(row, places, &before, recorded(row, places)?)?;
+    let recorded = recorded(row, places)?;
+    let (expected, taken) = stated(row, places, &before, recorded, places.causes.get())?;
     compared(&expected, &ended, &written)?;
-    if LIBRARY_READ.get() {
-        taken.push(LIBRARY);
-    }
     Ok(taken)
 }
 
@@ -1386,9 +1388,9 @@ const COMMAND_CASES: [Listed; 9] = [
     ("command_cases", 2, &[]),
     ("command_compare", 3, &[(16, 2)]),
     ("command_identity", 2, &[]),
-    ("command_inventory", 2, &[(16, 1)]),
-    ("command_judge", 5, &[(4, 4), (16, 4)]),
-    ("command_record", 10, &[(16, 3)]),
+    ("command_inventory", 2, &[(16, 1), (17, 1)]),
+    ("command_judge", 5, &[(4, 4), (16, 4), (17, 4)]),
+    ("command_record", 10, &[(16, 3), (17, 1)]),
 ];
 
 const COMMAND_CASE: &str = "the_tool_started_by_its_command_line_gives_each_recorded_result";
@@ -1457,37 +1459,37 @@ macro_rules! replays {
 
 replays! {
     rows_of_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form: "test_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form", 1, [];
-    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6), (16, 6)];
-    rows_of_a_judgment_on_the_host_hashes_only_the_provisioned_install: "test_a_judgment_on_the_host_hashes_only_the_provisioned_install", 2, [(14, 1), (16, 1)];
-    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2), (16, 2)];
+    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6), (16, 6), (17, 6)];
+    rows_of_a_judgment_on_the_host_hashes_only_the_provisioned_install: "test_a_judgment_on_the_host_hashes_only_the_provisioned_install", 2, [(14, 1), (16, 1), (17, 1)];
+    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2), (16, 2), (17, 2)];
     rows_of_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both: "test_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both", 1, [];
-    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4), (16, 4)];
-    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87), (16, 86)];
+    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4), (16, 4), (17, 4)];
+    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87), (16, 86), (17, 87)];
     rows_of_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt: "test_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt", 1, [];
-    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8), (16, 8)];
+    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8), (16, 8), (17, 8)];
     rows_of_cases_prints_each_profiles_harnesses_in_order: "test_cases_prints_each_profiles_harnesses_in_order", 2, [];
-    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1), (16, 1)];
+    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1), (16, 1), (17, 1)];
     rows_of_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses: "test_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses", 1, [];
-    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60), (16, 60)];
-    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22), (16, 22)];
-    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1), (16, 1)];
-    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6), (16, 6)];
-    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18), (16, 18)];
-    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1), (16, 1)];
+    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60), (16, 60), (17, 60)];
+    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22), (16, 22), (17, 15)];
+    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1), (16, 1), (17, 1)];
+    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6), (16, 6), (17, 6)];
+    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18), (16, 18), (17, 18)];
+    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1), (16, 1), (17, 1)];
     rows_of_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record: "test_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record", 73, [(1, 4)];
     rows_of_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion: "test_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion", 18, [(16, 4)];
     rows_of_the_comparison_reads_the_two_runs_the_lane_recorded: "test_the_comparison_reads_the_two_runs_the_lane_recorded", 17, [(2, 1), (16, 14)];
     rows_of_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused: "test_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused", 1, [];
-    rows_of_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness: "test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness", 24, [(1, 1), (14, 4), (16, 1)];
+    rows_of_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness: "test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness", 24, [(1, 1), (14, 4), (16, 1), (17, 10)];
     rows_of_the_judgment_refuses_a_kani_use_the_source_rule_refuses: "test_the_judgment_refuses_a_kani_use_the_source_rule_refuses", 1, [];
-    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4), (16, 4)];
-    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1)];
-    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2)];
-    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3)];
-    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2)];
+    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4), (16, 4), (17, 4)];
+    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1), (17, 1)];
+    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2), (17, 2)];
+    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3), (17, 3)];
+    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2), (17, 1)];
     rows_of_boundary_an_installation_identity_refuses: "boundary_an_installation_identity_refuses", 4, [];
-    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5)];
-    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16)];
+    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5), (17, 5)];
+    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16), (17, 4)];
     rows_of_boundary_an_evidence_directory_that_is_absent: "boundary_an_evidence_directory_that_is_absent", 5, [(2, 3), (15, 1)];
 }
 
@@ -1630,9 +1632,9 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
         (
             "test_complete_runs_credit_the_profile",
             2,
-            &[(4, 1), (16, 1)],
+            &[(4, 1), (16, 1), (17, 1)],
         ),
-        ("command_judge", 5, &[(4, 4), (16, 4)]),
+        ("command_judge", 5, &[(4, 4), (16, 4), (17, 4)]),
     ];
     for (case, count, taken) in cases {
         let found = masked(0o077, || replayed(case, &case_rows(case)));
@@ -1644,11 +1646,7 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
 fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
     let scratch = Scratch::new("kani-replay-writer");
     let root = scratch.0.to_str().expect("a UTF-8 scratch path");
-    let places = Places {
-        base: format!("{root}/base"),
-        top: format!("{root}/top"),
-        revision: String::new(),
-    };
+    let places = Places::at(format!("{root}/base"), format!("{root}/top"), String::new());
     let script = Entry::File {
         mode: 0o755,
         bytes: b"#!/bin/sh\nexit 7\n".to_vec(),
@@ -1698,4 +1696,69 @@ fn the_rows_replay_below_a_temporary_directory_whose_name_holds_a_space() {
     for name in ["rows_of_complete_runs_credit_the_profile", COMMAND_CASE] {
         passes_under(module_path!(), name, &[&setting]);
     }
+}
+
+#[test]
+fn stated_takes_differences_16_and_17_from_its_caller_and_a_place_notes_the_causes_of_each_blob_read()
+ {
+    let places = Places::at("/base".to_owned(), "/top".to_owned(), "0".repeat(40));
+    let named = |wanted: u8| {
+        let mut names = BLOBS.iter().filter(|(_, (_, causes))| *causes == wanted);
+        names.next().map(|(name, _)| name.as_str())
+    };
+    let kept = named(0).expect("a blob no form changes");
+    let (argued, listed) = (named(1).expect("a command"), named(2).expect("a listing"));
+    places.blob(kept).unwrap();
+    assert_eq!(places.causes.get(), 0, "{kept}");
+    places.blob(argued).unwrap();
+    assert_eq!(places.causes.get(), 1, "{argued}");
+    places.blob(kept).unwrap();
+    assert_eq!(places.causes.get(), 1, "{kept}");
+    places.blob(listed).unwrap();
+    assert_eq!(places.causes.get(), 3, "{listed}");
+    assert!(
+        named(3).is_some(),
+        "a receipt binds a command and a listing"
+    );
+    let rows = case_rows("command_arguments");
+    let row = rows.first().expect("a row");
+    for (causes, expected) in [
+        (0, &[][..]),
+        (1, &[LIBRARY][..]),
+        (2, &[KEYED][..]),
+        (3, &[LIBRARY, KEYED][..]),
+    ] {
+        let recorded = recorded(row, &places).unwrap();
+        let (_, taken) = stated(row, &places, &State::new(), recorded, causes).unwrap();
+        assert_eq!(taken, expected, "{causes}");
+    }
+}
+
+#[test]
+fn a_recorded_listing_under_the_library_s_root_takes_the_two_proved_sources_as_its_keys() {
+    let recorded = format!("{ROOT_KEY}\"a::one\", \"b::two\", \"c::three\"]}}}}");
+    let [one, other] = PROVED;
+    assert_eq!(
+        keyed_form(&recorded),
+        Some(format!(
+            "{{\"standard-harnesses\": {{\"{one}\": [\"a::one\"], \"{other}\": [\"b::two\", \
+             \"c::three\"]}}}}"
+        ))
+    );
+    for kept in [
+        "{\"standard-harnesses\": {\"f\": [\"extra::proof\"]}}",
+        "{\"standard-harnesses\": []}",
+    ] {
+        assert_eq!(keyed_form(kept), None, "{kept}");
+    }
+    let top = object(member(head(), "top").unwrap()).unwrap();
+    let mut proved: Vec<&str> = top
+        .iter()
+        .filter(|(_, content)| {
+            text(content).is_ok_and(|content| content.contains(concat!("kani", "::", "proof")))
+        })
+        .map(|(name, _)| name.to_str().expect("a UTF-8 path"))
+        .collect();
+    proved.sort_unstable();
+    assert_eq!(proved, PROVED);
 }

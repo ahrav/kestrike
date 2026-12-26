@@ -4,9 +4,9 @@
 //! alarm and outcomes.
 
 use super::part::{
-    ATTACHES, AttachOutcome, CREATES, Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events,
-    RECLAIMS, REFUSED, RESERVATIONS, Reclaim, Refused, Reservation, STEP_ERRORS, StepError,
-    StoreAlarm, StoreState,
+    ALARMS, ATTACHES, Alarmed, AttachOutcome, CREATES, Create, DECISIONS, Decided, ENROLLMENTS,
+    Enrollment, Events, RECLAIMS, REFUSED, RESERVATIONS, Reclaim, Refused, Reservation,
+    STEP_ERRORS, StepError, StoreAlarm, StoreState,
 };
 use crate::failover::loss::{CreateError, Decision};
 use crate::failover::reconcile::{ReconcileError, StandbyRefusal};
@@ -39,14 +39,16 @@ impl From<ReconcileError> for StepError {
     fn from(error: ReconcileError) -> Self {
         match error {
             ReconcileError::Store(_) => Self::Store,
-            ReconcileError::Conflict | ReconcileError::SingleReach => Self::Conflict,
+            ReconcileError::Conflict
+            | ReconcileError::SingleReach
+            | ReconcileError::RowUnlisted => Self::Conflict,
             ReconcileError::Stale => Self::Stale,
             ReconcileError::Retry => Self::Retry,
             ReconcileError::Named => Self::Named,
             ReconcileError::Unclean => Self::Unclean,
             ReconcileError::Layout(_) | ReconcileError::Unlisted => Self::Layout,
             ReconcileError::Population(_) => Self::Population,
-            ReconcileError::Held => Self::Held,
+            ReconcileError::Held | ReconcileError::HoldLost => Self::Held,
             ReconcileError::Exhausted => Self::Exhausted,
             ReconcileError::Create(_) | ReconcileError::Settle(_) => Self::Create,
             ReconcileError::ForeignVolume => Self::ForeignVolume,
@@ -162,5 +164,13 @@ impl Events {
     /// An attachment reclamation step's result.
     pub fn reclaimed(&mut self, outcome: Reclaim) {
         count_one(&mut self.reclaims[at(RECLAIMS, outcome)]);
+    }
+
+    pub(super) fn alarmed(&mut self, reason: Alarmed) {
+        count_one(&mut self.alarms[at(ALARMS, reason)]);
+    }
+
+    pub(super) fn began(&mut self, reason: Alarmed) {
+        count_one(&mut self.begun[at(ALARMS, reason)]);
     }
 }

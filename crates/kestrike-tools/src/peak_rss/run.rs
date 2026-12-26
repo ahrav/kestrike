@@ -3,20 +3,108 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::{
     ffi::OsStrExt,
+    fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     process::{CommandExt, ExitStatusExt},
 };
 use std::{
     env,
-    fs::OpenOptions,
-    io::{self, Write},
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
 };
 
-use crate::{paths, plants::files::strerror, process, text::Text};
+use crate::{paths, plants::files::strerror, process, temp_dir::make_temp_dir, text::Text};
 
 use super::hold::{self, Held};
 
-fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Child> {
+pub(super) const OWN: &str = "PEAK_RSS_OWN";
+pub(super) const RUNNER: &str = "PEAK_RSS_RUNNER";
+
+struct Place {
+    directory: PathBuf,
+    path: PathBuf,
+    file: File,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String> {
+    let named = named.filter(|directory| !directory.is_empty());
+    let named = named.unwrap_or_else(|| "/tmp".into());
+    fs::canonicalize(&named)
+        .map_err(|e| format!("{}: {}", Text::from_os(&named).repr(), strerror(&e)))
+}
+
+fn place() -> Result<Place, String> {
+    let base = scratch_parent(env::var_os("TMPDIR"))?;
+    let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
+    let path = directory.join("own");
+    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
+        .and_then(|()| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+        })
+        .and_then(|file| {
+            file.set_permissions(Permissions::from_mode(0o600))?;
+            Ok(file)
+        });
+    match made {
+        Ok(file) => Ok(Place {
+            directory,
+            path,
+            file,
+        }),
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_dir(&directory);
+            Err(strerror(&e).to_string())
+        }
+    }
+}
+
+pub(super) fn own_peak(text: &[u8]) -> Result<Option<u64>, ()> {
+    let Some((b'\n', digits)) = text.split_last() else {
+        return if text.is_empty() { Ok(None) } else { Err(()) };
+    };
+    let digits = str::from_utf8(digits).map_err(|_| ())?;
+    super::check::kib(digits).map(Some).ok_or(())
+}
+
+fn left(place: &Place, tree: libc::c_long) -> Option<u64> {
+    let mut text = Vec::new();
+    let read = (&place.file).take(21).read_to_end(&mut text);
+    let reason = match read.map(|_| own_peak(&text)) {
+        Ok(Ok(Some(peak))) if u64::try_from(tree).is_ok_and(|tree| peak > tree) => {
+            format!("holds {peak} KiB, above the wait's {tree} KiB")
+        }
+        Ok(Ok(peak)) => return peak,
+        Ok(Err(())) => format!("holds {}", Text::from_os(OsStr::from_bytes(&text)).repr()),
+        Err(e) => strerror(&e).to_string(),
+    };
+    let _ = writeln!(
+        io::stderr().lock(),
+        "peak-rss: no own peak read from {}: {reason}",
+        Text::from_os(place.path.as_os_str()).repr()
+    );
+    None
+}
+
+fn start(
+    binary: &OsStr,
+    args: &[OsString],
+    held: Option<Held>,
+    own: Option<&Path>,
+) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
@@ -24,6 +112,12 @@ fn start(binary: &OsStr, args: &[OsString], held: Option<Held>) -> io::Result<Ch
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD");
+    match own {
+        Some(path) => command
+            .env(OWN, path)
+            .env(RUNNER, std::process::id().to_string()),
+        None => command.env_remove(OWN).env_remove(RUNNER),
+    };
     // SAFETY: libc::syscall receives the number and six c_long arguments. CLOSE_RANGE_CLOEXEC
     // keeps the error pipe open until exec. signal takes constant operands and is async-signal-safe.
     // Held::restrict calls prctl, syscall and write without allocating, and the hold that made
@@ -101,8 +195,21 @@ pub(super) fn collected<T>(
     result.map_err(|e| format!("wait4: {}", strerror(&e)))
 }
 
+const NULL_DEVICE: u64 = libc::makedev(1, 3);
+
 pub(super) fn open_record(record: &OsStr) -> io::Result<std::fs::File> {
-    OpenOptions::new().create(true).append(true).open(record)
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(record)?;
+    let status = file.metadata()?;
+    let null = status.file_type().is_char_device() && status.rdev() == NULL_DEVICE;
+    if status.is_file() || null {
+        Ok(file)
+    } else {
+        Err(io::Error::other("not a regular file"))
+    }
 }
 
 /// A positive short write leaves the row prefix in the record without its final line feed.
@@ -112,9 +219,11 @@ pub(super) fn append<W: Write>(
     close: impl FnOnce(W) -> io::Result<()>,
     name: &[u8],
     (end, peak): (i32, libc::c_long),
+    own: Option<u64>,
 ) -> io::Result<()> {
     let label = if end < 0 { "signal" } else { "exit" };
-    let suffix = format!("\t{label} {}\t{peak}\n", end.abs());
+    let own = own.map_or_else(String::new, |own| format!("\t{own}"));
+    let suffix = format!("\t{label} {}\t{peak}{own}\n", end.abs());
     let row = [name, suffix.as_bytes()].concat();
     // Retrying a short write could put another process's row between the prefix and its suffix.
     let written = loop {
@@ -141,6 +250,7 @@ pub(super) fn recorded<W: Write>(
     close: impl FnOnce(W) -> io::Result<()>,
     name: &[u8],
     ended: (i32, libc::c_long),
+    own: Option<u64>,
 ) -> Result<io::Result<()>, String> {
     let file = match opened {
         Ok(file) => file,
@@ -152,7 +262,7 @@ pub(super) fn recorded<W: Write>(
             Err(e) => Ok(Err(e)),
         };
     }
-    Ok(append(file, close, name, ended))
+    Ok(append(file, close, name, ended, own))
 }
 
 fn finish(end: i32) -> io::Result<u8> {
@@ -197,7 +307,14 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         },
         None => None,
     };
-    let started = start(binary, args, hold.as_ref().map(hold::Hold::held));
+    let place = place().map_err(|e| {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "peak-rss: no file for the binary's own peak: {e}"
+        );
+    });
+    let own = place.as_ref().ok().map(|place| place.path.as_path());
+    let started = start(binary, args, hold.as_ref().map(hold::Hold::held), own);
     let refused = hold.is_some_and(hold::start_refused);
     let child = match started {
         Err(_) if refused => return Ok(1),
@@ -212,10 +329,14 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     if refused {
         return Ok(1);
     }
+    let own = place
+        .ok()
+        .and_then(|place| left(&place, ended.1))
+        .filter(|_| ended.0 >= 0);
     // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
     // recording error, and preserves the child's exit status.
     let opened = open_record(record.as_deref().unwrap_or_default());
-    let appended = recorded(opened, crate::fixtures::close, name, ended)?;
+    let appended = recorded(opened, crate::fixtures::close, name, ended, own)?;
     if let Err(e) = appended {
         let label = record
             .as_deref()

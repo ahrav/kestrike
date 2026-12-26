@@ -19,32 +19,34 @@
 //!   takeover or a restart ages out before it counts.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
-//! - ENROLLING-PAST: a shard counts in [`ZonePart::enrolling_past`] while it reads `enrolling` with its exposure
-//!   clock open and the builder has read it so, on every tick that read the shard, for strictly longer than the zone
-//!   loop's `attach_stuck_us`, which the tick's [`Clock`] carries. The time counts from the first tick of that
-//!   unbroken run, so an enrollment that starts late in a long exposure counts from its own start. A tick that reads
-//!   the shard under another standby state, or enrolling beside a named standby whose pair is enrolled (a closed
-//!   exposure clock), ends the run. The count holds shards the tick read: a tick that could not read the shard
-//!   keeps its run for the next tick that reads it.
+//! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost, with a flag.
+//!   A failed volume listing carries the lost count and sets the flag when the shard's records name the kept volume
+//!   as active and its health is unjudged. When the volume listing is complete, the flag is set and the listing shows
+//!   the kept active volume in state `error`, an impaired or unjudged health result for that volume counts as lost
+//!   and clears the shard's entry. A judgement
+//!   that reads the volume lost keeps the entry with its flag clear. A tick that could not read the shard keeps
+//!   the entry unchanged.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
 //!   served shard, served and past its target), per stale host and shard the loop time it was first observed
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
 //!   those of a shard the tick could not read. An exception row's age, the stale age and the age of an enrollment
 //!   count from those times. The builder of the next tick is their one reader.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
-    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
-    verdict_at,
+    ALARMS, Alarmed, Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX,
+    LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at,
+    health_at, need_at, verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
-use crate::failover::loss::Phase as ReceiptPhase;
-use crate::failover::records::{ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeRecord};
+use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::records::{
+    ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::report::{
     Hold, HostReport, MAX_LEN as MAX_REPORT, Members, Metadata, Phase, ReportError, VolumeEntry,
 };
@@ -83,9 +85,36 @@ pub struct Memory {
     /// The run list the last tick replaced. The next builder empties it and fills it with its own runs, so a tick
     /// whose runs fit the list's capacity allocates nothing for them.
     spare: Vec<(Shard, u64)>,
+    /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether a tick whose volume
+    /// listing failed has read the shard since.
+    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
+    /// alarm beginning.
+    standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
 }
 
 impl Memory {
+    /// A failed shard read leaves the shard's service status unknown, so the caller passes `judged` as false.
+    pub(crate) fn alarmed(
+        &mut self,
+        (reason, shard): (Alarmed, Shard),
+        (tick, now_us): (u64, u64),
+        judged: bool,
+    ) {
+        self.events.alarmed(reason);
+        let standing = &mut self.standing[at(ALARMS, reason)];
+        let stood = standing.get(&shard).filter(|stood| stood.stands(tick));
+        let due = |stood: &&Stood| judged && now_us.saturating_sub(stood.risen_us) >= STANDING_US;
+        let kept = stood
+            .filter(|stood| !due(stood))
+            .map(|stood| stood.risen_us);
+        if kept.is_none() {
+            self.events.began(reason);
+        }
+        let risen_us = kept.unwrap_or(now_us);
+        standing.insert(shard, Stood { tick, risen_us });
+    }
+
     /// Counts a report the loop refused from `host` with `error` once per run of equal refused reports: a refused
     /// report whose digest equals the one the memory holds for the host counts nothing, and [`Memory::forget`] ends
     /// the run. The digest covers the length and every
@@ -116,6 +145,23 @@ impl Memory {
     pub(crate) fn track(&mut self, zone: &[Host]) {
         self.refused
             .retain(|host, _| zone.binary_search(host).is_ok());
+    }
+}
+
+/// An alarm begins again only after 30 consecutive ticks without it.
+pub const CLEAR_TICKS: u64 = 30;
+/// A standing alarm qualifies for another counted beginning one hour after its last counted beginning.
+pub const STANDING_US: u64 = 3_600_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct Stood {
+    tick: u64,
+    risen_us: u64,
+}
+
+impl Stood {
+    fn stands(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.tick) <= CLEAR_TICKS
     }
 }
 
@@ -156,6 +202,9 @@ pub struct Builder<'a> {
     /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began: ascending by shard, one entry a
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
+    /// These entries replace [`Memory::lost`] at the end of the tick.
+    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    errored: BTreeSet<VolumeId>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
     highest: Option<Highest>,
@@ -195,6 +244,10 @@ fn entry_class(entry: &VolumeEntry) -> Class {
         | (None, Some(Phase::Withdrawn | Phase::Closing)) => Class::Withdrawn,
         _ => Class::Recovering,
     }
+}
+
+pub(crate) fn serves(entry: &VolumeEntry) -> bool {
+    !entry.withheld && entry_class(entry) == Class::Served
 }
 
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
@@ -282,7 +335,6 @@ impl<'a> Builder<'a> {
             flags,
             census,
             store: StoreState::of(store.0, store.1),
-            events: memory.events,
             ..ZonePart::blank(zone)
         };
         part.hosts.verdicts = counts;
@@ -303,6 +355,8 @@ impl<'a> Builder<'a> {
             stale: BTreeMap::new(),
             unread_stale: BTreeMap::new(),
             enrolling,
+            lost: BTreeMap::new(),
+            errored: BTreeSet::new(),
             rows: Vec::new(),
             highest: None,
             pairs_used: 0,
@@ -312,6 +366,12 @@ impl<'a> Builder<'a> {
             builder.host(view, silent);
         }
         builder
+    }
+
+    /// `errored` takes the volumes the tick's complete listing shows in state `error`. LOST-CARRIED counts a kept
+    /// volume as lost on a complete listing only when the volume is among them.
+    pub fn errored(&mut self, volumes: impl IntoIterator<Item = VolumeId>) {
+        self.errored = volumes.into_iter().collect();
     }
 
     /// One host of the zone: a host the directory does not retire counts in the silent gauge's population, and a
@@ -387,6 +447,10 @@ impl<'a> Builder<'a> {
         if let Some(blocker) = status.blocker {
             count_one(&mut self.part.blockers[blocker.position()]);
         }
+        if let Some(unserved) = status.unserved.filter(|unserved| unserved.past) {
+            let at = (self.part.tick, self.clock.now_us);
+            (self.memory).alarmed((Alarmed::Unserved, status.shard), at, unserved.judged);
+        }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
         self.enrollment(status.shard, exposed, unread);
@@ -404,6 +468,9 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
+            if let Some(&kept) = self.memory.lost.get(&status.shard) {
+                self.lost.insert(status.shard, kept);
+            }
             return class;
         };
         let record = &records.record;
@@ -424,7 +491,8 @@ impl<'a> Builder<'a> {
                 count_one(&mut self.part.receipts[at(RECEIPTS, ReceiptCount::Held)]);
             }
         }
-        count_one(&mut self.part.volumes[health_at(records.judgement.health)]);
+        let health = self.carried(status.shard, records);
+        count_one(&mut self.part.volumes[health_at(health)]);
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -446,6 +514,28 @@ impl<'a> Builder<'a> {
         }));
         self.stale(record);
         class
+    }
+
+    /// LOST-CARRIED for one read shard: the health its active volume counts under on this tick.
+    fn carried(&mut self, shard: Shard, records: &ShardRecords) -> Option<Health> {
+        let read = records.judgement.health;
+        let volume = records.record.active;
+        let kept = self.memory.lost.get(&shard).filter(|kept| kept.0 == volume);
+        let failed = kept.map(|kept| kept.1);
+        let listed = self.part.flags.volumes;
+        let errored = self.errored.contains(&volume);
+        let (health, keep) = match (read, failed) {
+            (Some(Health::Lost), _) => (read, Some(false)),
+            (None, Some(_)) if !listed => (Some(Health::Lost), Some(true)),
+            (None | Some(Health::Impaired), Some(true)) if listed && errored => {
+                (Some(Health::Lost), None)
+            }
+            _ => (read, None),
+        };
+        if let Some(failed) = keep {
+            self.lost.insert(shard, (volume, failed));
+        }
+        health
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
@@ -545,7 +635,7 @@ impl<'a> Builder<'a> {
         let pinned = volume.pairs.iter().filter(|held| ended(held.attach));
         a.ended_paired = a.ended_paired.saturating_add(pinned.count() as u32);
         for host in volume.hosts_with_attach_event() {
-            match volume.latest(host) {
+            match volume.latest_entry(host) {
                 Some((seq, event)) if event.kind == EventKind::Ended => {
                     if volume.pinned(host, seq).is_none() {
                         count_one(&mut a.ended_unpaired);
@@ -589,6 +679,10 @@ impl<'a> Builder<'a> {
     pub fn finish(mut self) -> ZonePart {
         let mut part = self.part;
         let now_us = self.clock.now_us;
+        for standing in &mut self.memory.standing {
+            standing.retain(|_, stood| stood.stands(part.tick));
+        }
+        part.events = self.memory.events;
         self.rows
             .sort_by_key(|row| (core::cmp::Reverse(row.age_us), row.shard));
         part.omitted = self.rows.len().saturating_sub(MAX_ROWS) as u32;
@@ -624,7 +718,7 @@ impl<'a> Builder<'a> {
                     limit: GENERATION_MAX,
                 },
                 lsn: Members::Known {
-                    used: lsn,
+                    used: lsn.min(LSN_END_MAX),
                     limit: LSN_END_MAX,
                 },
             };
@@ -633,6 +727,7 @@ impl<'a> Builder<'a> {
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;
+        self.memory.lost = self.lost;
         self.memory.spare = std::mem::replace(&mut self.memory.enrolling, self.enrolling);
         part
     }

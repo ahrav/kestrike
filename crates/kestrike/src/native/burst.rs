@@ -156,6 +156,15 @@ pub enum Health {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unproven;
 
+/// What one read of a port's counts gave, each count by itself: a number only where that read gave the number, and absent where the port has no such count, the count's name was not found or the port's driver reported its read as failed. An absent count hides none of its neighbours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PortCounts {
+    /// The host's five allowance-exceeded counts, in [`ALLOWANCES`](super::ALLOWANCES)' order.
+    pub allowances: [Option<u64>; 5],
+    /// The frames the device missed for want of a receive buffer, where the port reads such a count. The native port reads none and answers this member absent at every read, which is no sign of zero missed frames.
+    pub rx_missed: Option<u64>,
+}
+
 /// Whether the transport carries datagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -232,6 +241,10 @@ pub unsafe trait Port {
     /// The count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each read may use the device's admin queue.
     fn egress_exceeded(&self) -> Option<u64> {
         None
+    }
+    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's basic statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
+    fn counts(&self) -> PortCounts {
+        PortCounts::default()
     }
     /// `service` runs the device's timers and checks its reset causes. It returns [`Health::Reset`] when the device announces a reset, a checked reset-cause counter rises, or the counters cannot be read, and [`Health::Running`] otherwise. [`EnaPort`](super::EnaPort) runs the timers and checks on the first call after each start, on the first call after a receive burst its driver ended early, during which its receive bursts return nothing, and then every `CAUSE_TURNS` calls.
     fn service(&mut self) -> Health;

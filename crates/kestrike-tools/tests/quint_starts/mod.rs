@@ -155,7 +155,7 @@ const NAMED: [(&str, &str); 6] = [
 ];
 
 /// `Born` represents one `families` entry in `born_in_rust.json`, the list of the families outside the
-/// Python runner's recordings. `family` and `models` come from the JSON entry. [`DISPATCH`] supplies
+/// Python runner's recordings. `family` comes from the JSON entry. [`DISPATCH`] supplies
 /// `names`, the runner's case names of the family; `born_in_rust.json` supplies the `cases` count, which
 /// the library's names cases (`src/quint_check/names_tests.rs`) check against the runner.
 ///
@@ -167,7 +167,6 @@ const NAMED: [(&str, &str); 6] = [
 /// file's own cases determine which of the family's cases run.
 pub(crate) struct Born {
     pub(crate) family: String,
-    pub(crate) models: Vec<String>,
     pub(crate) names: Vec<String>,
 }
 
@@ -181,12 +180,8 @@ pub(crate) fn born_in_rust() -> Vec<Born> {
         let family = text(row, "family")?.to_owned();
         let own = cases.iter().map(|case| case.fields());
         let own = own.filter(|fields| fields.family == family);
-        let models = array(row, "models")?.iter().map(string);
         Ok(Born {
             names: own.map(|fields| fields.name.clone()).collect(),
-            models: models
-                .map(|model| model.map(str::to_owned))
-                .collect::<Result<_, _>>()?,
             family,
         })
     };

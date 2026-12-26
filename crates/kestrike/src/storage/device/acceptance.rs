@@ -18,7 +18,9 @@
 //! - A slot holds a reading and a verdict. The reading is what the snapshot
 //!   holds for the supply, on every kind; a snapshot that does not decode
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
-//!   S4 reads nothing at attach.
+//!   S4 reads [`LossReading::LabelAtOpen`] where its mechanism is
+//!   [`Mechanism::LabelAtOpen`] on a single-reach identity, and
+//!   [`LossReading::NothingAtAttach`] otherwise.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
 //!   the kind for the supply, subject to the sealed rule when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
@@ -36,12 +38,12 @@
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when [`assume_supplies`] or [`assume_label`] selects the kind in a
-//!   crate test. With no such selection S4 reads
+//!   only when `assume_supplies` or `assume_label` selects the kind in a
+//!   crate test, or when a `kinds-*` subcommand of the `measure` build
+//!   selects it through `assume_label`. By default, S4 reads
 //!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
 //!   single-reach kind ends unsupplied before Get Features and the I/O
-//!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
-//!   mechanisms judge.
+//!   queue.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -339,6 +341,7 @@ impl LossState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
+    #[cfg(test)]
     Supplies,
     Label,
 }
@@ -355,7 +358,7 @@ fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(test)]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
@@ -365,20 +368,21 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(any(test, feature = "measure")))]
+#[cfg(not(test))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
 #[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
-    !assumed(DeviceKind::Ebs)
-        && !assumed(DeviceKind::Nvme)
-        && !assumed(DeviceKind::Hdd)
-        && !unjudged(DeviceKind::Ebs)
-        && !unjudged(DeviceKind::Nvme)
-        && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests and the measure build select a kind whose supplies are assumed"
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests and a build with the feature `measure` select a kind whose label is assumed"
+);
+
+#[cfg(not(test))]
+const _: () = assert!(
+    !unjudged(DeviceKind::Ebs) && !unjudged(DeviceKind::Nvme) && !unjudged(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are accepted unjudged"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
@@ -750,6 +754,12 @@ impl DeviceAcceptance {
             provenance: Some(provenance),
         }
     }
+}
+
+pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
+    let model = crate::bind::ControllerIdentity::EBS.model;
+    facts.read_share == ReadShare::Kept
+        && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
 }
 
 /// `instance` and `boot` identify the mappings file the attach read.

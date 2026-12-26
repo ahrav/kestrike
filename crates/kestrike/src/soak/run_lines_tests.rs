@@ -1,0 +1,159 @@
+use std::num::NonZeroU8;
+use std::time::Duration;
+
+use super::super::{SoakConfig, SoakFailure};
+use super::{RecordedHost, concluded_line, json_string, run_line};
+use crate::bind::{DeviceKind, NvmeBinding};
+use crate::failover::records::Reach;
+
+const CONFIG: SoakConfig = SoakConfig {
+    seed: 7,
+    keys: NonZeroU8::new(32).unwrap(),
+    body_cap: 200_000,
+    capacity: 12,
+    pressure: 4,
+    cut_every: 64,
+    patience: Duration::from_secs(30),
+};
+const SERIAL: &str = "vol0123456789abcdef0";
+const SESSION: u64 = 4_294_967_298;
+
+fn binding(serial: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: "vol-0123456789abcdef0".to_owned(),
+        bdf: "0000:00:1f.0".to_owned(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".to_owned(),
+        original_override: None,
+        kind: DeviceKind::Ebs,
+        serial: serial.to_owned(),
+        pci: (0x1d0f, 0x8061),
+    }
+}
+
+fn host() -> RecordedHost {
+    RecordedHost {
+        instance: "i-0123456789abcdef0".to_owned(),
+        boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+    }
+}
+
+type Row = (SoakConfig, u64, RecordedHost, NvmeBinding, u64);
+
+fn written((config, seconds, host, nvme, session): &Row) -> String {
+    run_line(
+        config,
+        Duration::from_secs(*seconds),
+        host,
+        nvme,
+        Reach::Shared,
+        *session,
+    )
+}
+
+#[test]
+fn the_run_line_states_the_run_the_device_the_host_and_the_session() {
+    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    assert_eq!(
+        written(&base),
+        "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\"}, \"tenure_session\": 4294967298}}"
+    );
+}
+
+#[test]
+fn runs_that_differ_in_one_input_or_identity_write_two_run_lines() {
+    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    let other_seed = SoakConfig { seed: 8, ..CONFIG };
+    let other_volume = NvmeBinding {
+        volume: "vol-0fedcba9876543210".to_owned(),
+        ..binding(SERIAL)
+    };
+    let other_boot = RecordedHost {
+        boot: "8d3c1b2a-0000-4000-8000-000000000002".to_owned(),
+        ..host()
+    };
+    let varied: [Row; 5] = [
+        (other_seed, 90, host(), binding(SERIAL), SESSION),
+        (CONFIG, 91, host(), binding(SERIAL), SESSION),
+        (CONFIG, 90, host(), other_volume, SESSION),
+        (CONFIG, 90, other_boot, binding(SERIAL), SESSION),
+        (CONFIG, 90, host(), binding(SERIAL), SESSION + 1),
+    ];
+    for row in &varied {
+        assert_ne!(written(row), written(&base), "{row:?}");
+    }
+}
+
+#[test]
+fn a_text_member_stands_as_one_json_string() {
+    assert_eq!(json_string("plain-1"), "\"plain-1\"");
+    assert_eq!(json_string("a\"b"), "\"a\\\"b\"");
+    assert_eq!(json_string("a\\b"), "\"a\\\\b\"");
+    assert_eq!(
+        json_string("a\nb\u{7f}c\u{1}"),
+        "\"a\\u000ab\\u007fc\\u0001\""
+    );
+    assert_eq!(json_string("é"), "\"é\"");
+    let line = run_line(
+        &CONFIG,
+        Duration::from_secs(1),
+        &host(),
+        &binding("S\", \"volume\": \"vol-f"),
+        Reach::Instance,
+        1,
+    );
+    assert!(
+        line.contains("\"serial\": \"S\\\", \\\"volume\\\": \\\"vol-f\", \"pci_address\""),
+        "{line}"
+    );
+    assert_eq!(
+        line.matches("\"volume\": ").count(),
+        1,
+        "the serial's text adds no member: {line}"
+    );
+    assert!(line.contains("\"reach\": \"Instance\""), "{line}");
+}
+
+#[test]
+fn the_concluded_line_states_a_pass_a_failure_by_its_kind_and_an_error_by_its_text() {
+    const HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";
+    assert_eq!(
+        concluded_line(&Ok(None)),
+        format!("{HEAD}\"concluded\": \"passed\"}}}}")
+    );
+    assert_eq!(
+        concluded_line(&Ok(Some(SoakFailure::Bytes {
+            key: 2,
+            generation: 9
+        }))),
+        format!(
+            "{HEAD}\"concluded\": \"failed\", \"failure\": \"Bytes {{ key: 2, generation: 9 }}\"}}}}"
+        )
+    );
+    let error = "finalize: Blocked(\"a gate\")\nsecond line";
+    assert_eq!(
+        concluded_line(&Err(error.to_owned())),
+        format!(
+            "{HEAD}\"concluded\": \"error\", \"error\": \"finalize: Blocked(\\\"a gate\\\")\\u000asecond line\"}}}}"
+        )
+    );
+}
+
+#[test]
+fn an_error_of_any_length_ends_in_a_concluded_line_within_the_receipt_s_line_limit() {
+    for text in ["\u{1}".repeat(5000), "é".repeat(5000), "e".repeat(5000)] {
+        let line = concluded_line(&Err(text.clone()));
+        let kept: String = text.chars().take(512).collect();
+        assert!(
+            line.len() < super::super::receipt::LINE_LIMIT,
+            "{} bytes",
+            line.len()
+        );
+        assert!(
+            line.ends_with(&format!("\"error\": {}}}}}", json_string(&kept))),
+            "the line holds the error's first 512 characters: {line}"
+        );
+    }
+}

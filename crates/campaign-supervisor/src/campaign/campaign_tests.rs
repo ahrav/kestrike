@@ -134,30 +134,48 @@ fn duplicate_admission_keeps_the_original_archive_path_and_default_identity_fiel
 fn unavailable_profiles_and_non_count_overrides_refuse_before_job_publication() {
     let case = Case::new();
     let store = Store::open(&case.state).unwrap();
-    for fault in 0..4 {
+    for fault in 0..5 {
         let mut listing = listing();
         let mut request = request();
-        match fault {
-            0 => request.profile = text("unknown-profile").unwrap(),
-            1 => listing.profiles[0].support = "unsupported".into(),
-            2 => listing.profiles[0].campaign = "qualified".into(),
+        let reason = match fault {
+            0 => {
+                request.profile = text("unknown-profile").unwrap();
+                Some("profile unknown-profile has no listed held bounds")
+            }
+            1 => {
+                listing.profiles[0].support = "unsupported".into();
+                Some("profile upload must be implemented and unqualified")
+            }
+            2 => {
+                listing.profiles[0].campaign = "qualified".into();
+                Some("profile upload must be implemented and unqualified")
+            }
             3 => {
                 request.counts.insert(text("build").unwrap(), 1);
+                None
+            }
+            4 => {
+                assert!(listing.admits("settled-batched"), "a family member");
+                request.profile = text("settled-batched").unwrap();
+                Some("profile settled-batched has no listed held bounds")
             }
             _ => unreachable!(),
-        }
+        };
         let before = snapshot(&case.state);
-        assert!(matches!(
-            admission::admit(
-                &store,
-                &listing,
-                pins(),
-                text("/archive").unwrap(),
-                &request,
-                Purpose::Campaign
-            ),
-            Err(Error::Rejected(_))
-        ));
+        let refused = admission::admit(
+            &store,
+            &listing,
+            pins(),
+            text("/archive").unwrap(),
+            &request,
+            Purpose::Campaign,
+        );
+        let Err(Error::Rejected(refusal)) = &refused else {
+            panic!("fault {fault}: {:?}", refused.err());
+        };
+        if let Some(reason) = reason {
+            assert_eq!(refusal, reason, "fault {fault}");
+        }
         assert_eq!(snapshot(&case.state), before);
     }
 }
@@ -1324,7 +1342,7 @@ fn child_finding() -> crate::record::Finding {
     let mut artifact = crate::attempt::tests::artifact(parent.as_str(), job.manifest_sha256());
     artifact.archive = Digest::parse(job.experiment().pins.build.as_str());
     let bound = crate::record::BoundEvidence {
-        artifact: Digest::of(b"bound"),
+        artifact: crate::record::Record::encoded_digest(&artifact),
         attempt: parent.clone(),
         bundle: artifact.bundle,
     };
@@ -1445,6 +1463,27 @@ fn child_finding_identity_guards_refuse_each_invalid_lineage() {
 }
 
 #[test]
+fn a_finding_whose_artifact_copy_differs_from_the_digest_its_finish_binds_is_held() {
+    use crate::record::Digest;
+    let mut finding = child_finding();
+    (finding.child, finding.parent_attempt) = (None, None);
+    let id = finding.id();
+    assert!(super::findings::validate(&finding, id.as_str()).is_ok());
+    let mut moved = finding.clone();
+    moved.artifact.as_mut().unwrap().reason =
+        text("the run panicked at src/elsewhere.rs:7:9: another claim").unwrap();
+    let mut rebound = finding.clone();
+    rebound.finished.bound.as_mut().unwrap().artifact = Digest::of(b"another record");
+    for (changed, what) in [(moved, "the copy"), (rebound, "the bound digest")] {
+        let held = super::findings::validate(&changed, id.as_str());
+        assert!(
+            matches!(&held, Err(super::Error::Held(reason)) if reason == "finding artifact binding differs"),
+            "{what}: {held:?}"
+        );
+    }
+}
+
+#[test]
 fn calibration_replay_finding_verifies_with_its_replay_command() {
     use crate::record::{
         Artifact, Attempt, Binding, BoundEvidence, Class, Digest, Finding, FindingKind, Finished,
@@ -1467,11 +1506,27 @@ fn calibration_replay_finding_verifies_with_its_replay_command() {
     let job = admission.job();
     let id = format!("{}-calibration-replay-0001", job.id());
     let input = b"replay input";
+    let artifact = Artifact {
+        archive: Digest::parse(job.experiment().pins.build.as_str()),
+        archive_path: None,
+        bundle: Some(Digest::of(input)),
+        class: text("violation").unwrap(),
+        command: text("replay").unwrap(),
+        comparison: None,
+        manifest: Some(job.manifest_sha256()),
+        output: None,
+        reason: text("replayed violation").unwrap(),
+        run_id: text(&id).unwrap(),
+        session: None,
+        session_original: None,
+        summary: None,
+        workers: std::collections::BTreeMap::new(),
+    };
     let finished = Finished {
         attempt: text(&id).unwrap(),
         binding: Binding::Matching,
         bound: Some(BoundEvidence {
-            artifact: Digest::of(b"replay artifact"),
+            artifact: crate::record::Record::encoded_digest(&artifact),
             attempt: text(&id).unwrap(),
             bundle: Some(Digest::of(input)),
         }),
@@ -1483,26 +1538,11 @@ fn calibration_replay_finding_verifies_with_its_replay_command() {
         signal: None,
         watchdog: false,
     };
-    let mut finding = Finding {
+    let finding = Finding {
         child: None,
         parent_attempt: None,
         admission: admission.clone(),
-        artifact: Some(Artifact {
-            archive: Digest::parse(job.experiment().pins.build.as_str()),
-            archive_path: None,
-            bundle: Some(Digest::of(input)),
-            class: text("violation").unwrap(),
-            command: text("replay").unwrap(),
-            comparison: None,
-            manifest: Some(job.manifest_sha256()),
-            output: None,
-            reason: text("replayed violation").unwrap(),
-            run_id: text(&id).unwrap(),
-            session: None,
-            session_original: None,
-            summary: None,
-            workers: std::collections::BTreeMap::new(),
-        }),
+        artifact: Some(artifact),
         attempt: Attempt {
             attempt: text(&id).unwrap(),
             file_bytes: 1024,
@@ -1546,19 +1586,40 @@ fn calibration_replay_finding_verifies_with_its_replay_command() {
         shown["failure_groups"][0]["findings"],
         serde_json::json!([id])
     );
-    finding.artifact.as_mut().unwrap().command = text("run").unwrap();
-    store
-        .replace_record(&directory, &name("finding.json"), &finding)
-        .unwrap();
-    let listed = findings(&case.state).unwrap();
+    let bound = finding.finished.bound.clone().unwrap();
+    let stored = |change: fn(&mut Artifact), rebind: bool| {
+        let mut changed = finding.clone();
+        let artifact = changed.artifact.as_mut().unwrap();
+        change(artifact);
+        let artifact = crate::record::Record::encoded_digest(artifact);
+        if rebind {
+            changed.finished.bound = Some(BoundEvidence {
+                artifact,
+                ..bound.clone()
+            });
+        }
+        store
+            .replace_record(&directory, &name("finding.json"), &changed)
+            .unwrap();
+        findings(&case.state).unwrap()
+    };
+    let listed = stored(|artifact| artifact.command = text("run").unwrap(), true);
     assert_eq!(
         listed["findings"][0]["held"], "finding artifact binding differs",
         "{listed}"
     );
-    finding.artifact.as_mut().unwrap().command = text("replay").unwrap();
-    store
-        .replace_record(&directory, &name("finding.json"), &finding)
-        .unwrap();
+    let moved = |artifact: &mut Artifact| {
+        artifact.reason = text("the run panicked at src/elsewhere.rs:7:9: another claim").unwrap();
+    };
+    let listed = stored(moved, false);
+    assert_eq!(
+        listed["findings"][0]["held"], "finding artifact binding differs",
+        "{listed}"
+    );
+    let shown = super::status_tests::status(&case.state).unwrap();
+    assert_eq!(shown["failure_groups"], serde_json::json!([]));
+    let listed = stored(|_| {}, false);
+    assert!(listed["findings"][0].get("held").is_none(), "{listed}");
     drop((directory, root, store));
     dispose(
         &case.state,

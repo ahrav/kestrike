@@ -46,7 +46,7 @@
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{
-        Decision, Evidence, Health, Phase, Receipt, Request, decide, single_reach,
+        Decision, Evidence, FenceMark, Health, Phase, Receipt, Request, decide, single_reach,
     };
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
@@ -584,6 +584,11 @@ mod verification {
             phase,
             held: kani::any(),
             released: kani::any(),
+            fence: kani::any::<bool>().then(|| FenceMark {
+                volume: volume(),
+                streak: kani::any(),
+                origin_us: kani::any(),
+            }),
         }
     }
 
@@ -593,7 +598,12 @@ mod verification {
         if later.namespace != earlier.namespace || later.shard != earlier.shard {
             return Err(SuccessorRule::Identity);
         }
-        if later.generation.get() < earlier.generation.get() {
+        let mark_valid = match (next.fence, next.phase) {
+            (None, _) => true,
+            (Some(mark), Phase::Created(made)) => mark.volume != made,
+            (Some(_), Phase::Open | Phase::Issued) => false,
+        };
+        if later.generation.get() < earlier.generation.get() || !mark_valid {
             return Err(SuccessorRule::State);
         }
         if later.generation.get() > earlier.generation.get() {
@@ -607,8 +617,9 @@ mod verification {
             (Phase::Issued, Phase::Open) => false,
             (Phase::Issued | Phase::Open, _) => true,
         };
-        let attempt_kept =
-            next.attempt > prior.attempt || (next.attempt == prior.attempt && phase_kept);
+        let mark_kept = prior.fence.is_none() || next.fence == prior.fence;
+        let attempt_kept = next.attempt > prior.attempt
+            || (next.attempt == prior.attempt && phase_kept && mark_kept);
         let release_kept = next.released || !prior.released;
         let first_release = next.released && !prior.released;
         let unheld = prior.held && !next.held;
@@ -693,6 +704,9 @@ mod verification {
                 && next.attempt == prior.attempt
             {
                 assert_eq!(next.phase, Phase::Created(made));
+            }
+            if prior.fence.is_some() && next.attempt == prior.attempt {
+                assert_eq!(next.fence, prior.fence);
             }
         }
     }

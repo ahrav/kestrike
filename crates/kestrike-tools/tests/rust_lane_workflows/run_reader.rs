@@ -1,4 +1,4 @@
-use super::workflow::{self, job_lane_commands, lane_commands};
+use super::workflow::{self, job_lane_commands, lane_commands, own_lane_commands};
 use super::{FIRST, FOLDED, OPEN, SECOND, fis};
 
 const SECOND_START: &str = "two run values start the lane fis";
@@ -469,11 +469,8 @@ fn credit_job(command: &str) -> Result<&str, String> {
         .ok_or("the command does not start the verifier's credit")?
         .split_ascii_whitespace()
         .collect();
-    let options: Vec<&str> = words
-        .iter()
-        .copied()
-        .filter(|word| word.starts_with('-'))
-        .collect();
+    let option = |word: &&str| word.starts_with('-');
+    let options: Vec<&str> = words.iter().copied().filter(option).collect();
     if let Some(other) = options
         .iter()
         .find(|option| !CREDIT_OPTIONS.contains(option))
@@ -488,12 +485,38 @@ fn credit_job(command: &str) -> Result<&str, String> {
     {
         return Err(format!("the credit command holds {twice} twice"));
     }
+    let plain = |word: &str| {
+        let path = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+        !word.is_empty() && word.chars().all(path)
+    };
+    let value = |word: &&str| {
+        let variable = word
+            .strip_prefix("\"$")
+            .and_then(|behind| behind.strip_suffix('"'));
+        plain(word)
+            || variable.is_some_and(|name| plain(name) && !name.starts_with(['.', '/', '-']))
+    };
+    if let Some(other) = words.iter().find(|word| !(option(word) || value(word))) {
+        return Err(format!(
+            "the credit command holds {other}, which is no option and no value the reader reads"
+        ));
+    }
+    for pair in words.chunks(2) {
+        if !option(&pair[0]) {
+            return Err(format!(
+                "the credit command holds {} behind no option",
+                pair[0]
+            ));
+        }
+        if pair.get(1).is_none_or(option) {
+            return Err(format!("the credit command gives {} no value", pair[0]));
+        }
+    }
     words
         .iter()
         .position(|word| *word == "--job")
         .and_then(|at| words.get(at + 1))
         .copied()
-        .filter(|job| !job.starts_with('-'))
         .ok_or_else(|| "the credit command gives --job no value".to_owned())
 }
 
@@ -545,6 +568,34 @@ fn a_credit_command_names_one_job_in_options_written_whole_and_once() {
         (
             "--job --evidence evidence",
             "the credit command gives --job no value",
+        ),
+        (
+            "--job fuzz --evidence evidence '--help'",
+            "the credit command holds '--help', which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence \\--help",
+            "the credit command holds \\--help, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence $EXTRA",
+            "the credit command holds $EXTRA, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz --evidence evidence || true",
+            "the credit command holds ||, which is no option and no value the reader reads",
+        ),
+        (
+            "--job fuzz \"$EXTRA\" --evidence evidence",
+            "the credit command holds \"$EXTRA\" behind no option",
+        ),
+        (
+            "--job fuzz --evidence evidence extra",
+            "the credit command holds extra behind no option",
+        ),
+        (
+            "--job fuzz --evidence",
+            "the credit command gives --evidence no value",
         ),
     ] {
         let command = planted(arguments);
@@ -728,4 +779,230 @@ fn the_unknown_call_scan_refuses_a_value_whose_lane_it_cannot_read() {
         );
     }
     assert!(super::unknown_calls(super::CALLS).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_credit_step_is_counted_by_the_name_a_runner_reads_and_no_other_step_names_the_verifier() {
+    let refused = |text: &str| {
+        std::panic::catch_unwind(|| workflow::credit(text, "miri"))
+            .expect_err("the credit step is refused")
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let run = "        run: bash scripts/tool.sh verify-receipts credit --job miri\n";
+    let credit = format!(
+        "name: x\njobs:\n  miri:\n    steps:\n      - name: Obligation receipt and credit\n{run}"
+    );
+    assert_eq!(
+        workflow::credit(&credit, "miri"),
+        "bash scripts/tool.sh verify-receipts credit --job miri"
+    );
+    for name in [
+        "\"Obligation receipt and credit\"",
+        "'Obligation receipt and credit'",
+        "'Obligation receipt and credit' # again",
+    ] {
+        let message = refused(&format!("{credit}      - name: {name}\n{run}"));
+        assert!(
+            message.contains("miri has one credit step"),
+            "{name}: {message}"
+        );
+    }
+    assert_eq!(
+        refused(&format!("{credit}      - name: Tail\n{run}")),
+        "miri names the verifier in the step \"Tail\", which is no credit step"
+    );
+    for (name, line) in [
+        ("\"a\\x20b\"", "name: \"a\\x20b\""),
+        (">-\n          folded", "name: >-"),
+        ("&anchor a", "name: &anchor a"),
+        ("one\n          two", "name: one"),
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "{credit}      - name: {name}\n        run: true\n"
+            )),
+            format!(
+                "{}: Some(\"a step name of another form than a plain or a quoted value on one \
+                 line\"): {line}",
+                workflow::WORKFLOW
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_leaves_a_quote_or_a_flow_collection_open_is_refused() {
+    let fis = Ok(Some("bash scripts/rust-lane.sh fis".to_owned()));
+    let step = |planted: &str| {
+        format!(
+            "jobs:\n  fis:\n    steps:\n      - name: one\n{planted}        run: bash scripts/rust-lane.sh fis\n"
+        )
+    };
+    for (planted, line) in [
+        ("        env: {A: \"x\n", "env: {A: \"x"),
+        ("        env:\n          A: \"x\n", "A: \"x"),
+        ("        env:\n          A: 'x\n", "A: 'x"),
+        ("        with: [a,\n", "with: [a,"),
+        ("        if: \"always()\n", "if: \"always()"),
+        ("        with:\n          - \"x\\\"\n", "- \"x\\\""),
+        ("        env: {A: 1, # }\n", "env: {A: 1, # }"),
+        ("        with: [a,# ]\n", "with: [a,# ]"),
+        ("        with: {a: b', c: '}\n", "with: {a: b', c: '}"),
+        ("        env:\n          A.B: \"x\n", "A.B: \"x"),
+        ("        env:\n          \"a b\": [x\n", "\"a b\": [x"),
+        ("        env:\n          ? a\n          : 'x\n", ": 'x"),
+    ] {
+        assert_eq!(
+            command(&step(planted)),
+            Err(format!(
+                "a step the run reader cannot place, a value that leaves a quote or a flow \
+                 collection open at its line's end: {line}"
+            )),
+            "{planted:?}"
+        );
+    }
+    for planted in [
+        "        env: {A: \"x\", B: 'y''s', C: [1, {d: 2}]} # closed\n",
+        "        with:\n          script: |\n            echo \"open\n            [also open\n",
+        "        env:\n          A: it's\n          B: a[0\n",
+        "        env: {A: it's, B: a#b}\n",
+        "        with:\n          - \"a: [b\"\n          - x # : \"\n",
+        "        env:\n          A.B: |\n            \"open\n",
+    ] {
+        assert_eq!(command(&step(planted)), fis, "{planted:?}");
+    }
+}
+
+#[test]
+fn a_step_or_a_defaults_key_that_names_a_shell_is_refused() {
+    let steps = "    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    let step = "a step the run reader cannot place, a step that names its shell";
+    let defaults = "a step the run reader cannot place, a defaults key that names the run shell \
+                    or that the reader cannot read";
+    for (text, refusal) in [
+        (
+            format!("jobs:\n  fis:\n{steps}        shell: python\n"),
+            format!("{step}: shell: python"),
+        ),
+        (
+            "jobs:\n  fis:\n    steps:\n      - shell: sh\n        run: bash scripts/rust-lane.sh fis\n".to_owned(),
+            format!("{step}: shell: sh"),
+        ),
+        (
+            format!("defaults:\n  run:\n    shell: sh\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: shell: sh"),
+        ),
+        (
+            format!("jobs:\n  fis:\n    defaults:\n      run:\n        shell: pwsh\n{steps}"),
+            format!("{defaults}: shell: pwsh"),
+        ),
+        (
+            format!("defaults: {{run: {{shell: sh}}}}\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: {{run: {{shell: sh}}}}"),
+        ),
+        (
+            format!("defaults:\n  run: {{shell: sh}}\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: {{shell: sh}}"),
+        ),
+    ] {
+        assert_eq!(command(&text), Err(refusal), "{text}");
+    }
+    let placed = format!("defaults:\n  run:\n    working-directory: x\njobs:\n  fis:\n{steps}");
+    assert_eq!(
+        command(&placed),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+}
+
+#[test]
+fn a_run_value_that_names_the_lane_script_in_another_form_than_a_plain_call_is_refused() {
+    let two = |planted: &str| {
+        format!(
+            "jobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n      - run: {planted}\n"
+        )
+    };
+    for (planted, piece) in [
+        (
+            "bash \"scripts/rust-lane.sh\" fis",
+            "scripts/rust-lane.sh\" fis",
+        ),
+        (
+            "bash 'scripts/rust-lane.sh' fis",
+            "scripts/rust-lane.sh' fis",
+        ),
+        ("bash \"scripts\"/rust-lane.sh fis", "rust-lane.sh fis"),
+        (
+            "bash scripts/rust-lane.sh \"fis\"",
+            "scripts/rust-lane.sh \"fis\"",
+        ),
+        (
+            "bash scripts/rust-lane.sh 'fis'",
+            "scripts/rust-lane.sh 'fis'",
+        ),
+        (
+            "bash scripts/rust-lane.sh $LANE",
+            "scripts/rust-lane.sh $LANE",
+        ),
+        (
+            "bash scripts/rust-lane.sh fis\"\"",
+            "scripts/rust-lane.sh fis\"\"",
+        ),
+        (
+            "|\n          bash scripts/rust-lane.sh \\\n            fis",
+            "scripts/rust-lane.sh \\",
+        ),
+    ] {
+        assert_eq!(
+            command(&two(planted)),
+            Err(format!(
+                "a run value names the lane script in a form the reader cannot read: {piece}"
+            )),
+            "{planted:?}"
+        );
+    }
+    for sound in [
+        "wc -l scripts/rust-lane.sh",
+        "bash scripts/rust-lane.sh; echo done",
+        "bash scripts/rust-lane.sh toolchains && echo \"$MODULE\"",
+    ] {
+        assert_eq!(
+            command(&two(sound)),
+            Ok(Some("bash scripts/rust-lane.sh fis".to_owned())),
+            "{sound:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lane_that_starts_in_another_job_than_its_own_is_refused() {
+    let job =
+        |name: &str, command: &str| format!("  {name}:\n    steps:\n      - run: {command}\n");
+    let fis = "bash scripts/rust-lane.sh fis";
+    let quint = "bash scripts/rust-lane.sh quint";
+    let own = format!("jobs:\n{}{}", job("fis", fis), job("quint-shard", quint));
+    let read = own_lane_commands(&[&own]).expect("each lane starts in its own job");
+    assert_eq!(
+        read.iter().collect::<Vec<_>>(),
+        [("fis", fis), ("quint", quint)]
+    );
+    for (moved, refusal) in [
+        (
+            format!("jobs:\n{}{}", job("hardware", fis), job("fis", "true")),
+            "the lane fis starts in the job hardware, where the job fis runs it",
+        ),
+        (
+            format!("jobs:\n{}", job("quint", quint)),
+            "the lane quint starts in the job quint, where the job quint-shard runs it",
+        ),
+    ] {
+        assert_eq!(
+            own_lane_commands(&[&moved]).err().as_deref(),
+            Some(refusal),
+            "{moved}"
+        );
+    }
 }

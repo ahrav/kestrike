@@ -27,8 +27,8 @@
 //!   its extents. A publication is therefore refused while the membership it leaves holds rows past the cap, also when
 //!   a replay of the stored record alone would stay within it. A tenure whose record names a checkpoint or a suffix of
 //!   another tenure ([`inherits`](SuffixLog::inherits)) cannot count what a later load rebuilds from them: its warm load omits
-//!   entries the record keeps, and it takes a suffix block it misread for the unflushed tail, which a later load can
-//!   read with the removals and inserts it holds. Its bound is the slot count until a store step reads a record that
+//!   entries the record keeps and mistakes a suffix block for the unflushed tail. The tenure's bound is the slot count
+//!   until a store step reads a record that
 //!   names a checkpoint and suffixes of this tenure alone, and at least the membership's rows, so under an entry cap
 //!   below the slot count it records no insert until then. So the set a replay rebuilds after every recorded
 //!   publication stays within the entry cap of a checkpoint slot and of the warm load, and a layout whose entry cap
@@ -75,6 +75,10 @@ impl SuffixLimits {
     pub fn bounded(&self) -> bool {
         self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
     }
+}
+
+pub fn widest_span() -> u64 {
+    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
@@ -230,6 +234,15 @@ impl SuffixLog {
 
     pub(crate) fn tenure(&self) -> Option<(Shard, u64)> {
         self.identity.map(|(_, shard)| (shard, self.session))
+    }
+
+    /// Returns `true` if the log's pair differs from `pair`, or if the log opened and is pairless. An unopened log
+    /// returns `false` for every `pair`. A log takes a record only once it opened.
+    pub(crate) fn of_another(&self, pair: (Shard, u64)) -> bool {
+        match self.tenure() {
+            Some(own) => own != pair,
+            None => self.session != 0,
+        }
     }
 
     /// The layout the log opened over; `None` for a log that never opened, which maps no block to a unit.

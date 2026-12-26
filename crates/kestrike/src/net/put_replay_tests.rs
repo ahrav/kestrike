@@ -10,7 +10,6 @@
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. Each trace starts on a fresh scene, which stands for state 0: the
 //! result `reached` labels state 0 `init`, and the checks start at state 1.
-//! State 0 must record `published` 0, the model's initial value.
 //! After every step the replay requires the replies' projection (each reply's kind, a READY's grant, an ACK's base, an error's status) of what the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
 //! the key's visibility to match the model state. At the DATA where the
@@ -39,7 +38,6 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::adapters::boundary;
 use super::frame::{Header, Kind, Status};
@@ -47,6 +45,7 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene};
 use crate::oracle::BoundaryEvent;
+use crate::replay_trace::{self, Trace, fixtures};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
@@ -62,13 +61,7 @@ const STAGES: [&str; 5] = ["idle", "authority", "ready", "draining", "ended"];
 /// The values of the model's `succ`.
 const SUCCESSORS: [&str; 4] = ["none", "writing", "published", "failed"];
 
-macro_rules! fixtures {
-    ($($name:literal),* $(,)?) => {
-        [$(($name, include_str!(concat!("put_replay_fixtures/", $name, ".itf.json")))),*]
-    };
-}
-
-const FIXTURES: [(&str, &str); 17] = fixtures![
+const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
     "published",
     "out_of_order",
     "successor",
@@ -99,29 +92,6 @@ enum Driver {
     InvalidateDropped,
     /// Write commands stay unheld, so the disk ends them at its next tick.
     HoldDropped,
-}
-
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) -> Result<(), String> {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .filter(|_| map.len() == 1)
-                .and_then(|text| text.parse::<u64>().ok())
-                .ok_or("fixture number")?
-                .into();
-        }
-        Value::Number(number) if !number.is_u64() => return Err("fixture number".into()),
-        Value::Object(map) => map.values_mut().try_for_each(plain)?,
-        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
-        _ => {}
-    }
-    Ok(())
-}
-
-fn n(v: &Value, key: &str) -> u64 {
-    v[key].as_u64().unwrap()
 }
 
 /// The model's `ws`: the state of ranges 0 and 1.
@@ -179,6 +149,109 @@ fn published_of(model: &Value) -> Result<u64, String> {
         .as_u64()
         .filter(|published| *published <= 2)
         .ok_or_else(|| format!("published {published}"))
+}
+
+const TURN: &str = "putCase::put::turn";
+/// The ITF writer adds these state members alongside the model variables.
+const ENVELOPE: [&str; 3] = ["#meta", "mbt::actionTaken", "mbt::nondetPicks"];
+
+/// `first` checks `st` and `turn` of `state`, state 0 of a trace, against the assignments of `init`
+/// in `quint/put.qnt`, and requires the writer's `mbt::actionTaken` label to equal `"init"`. It
+/// compares a `#map` field by its rows in any order.
+///
+/// # Errors
+///
+/// `first` checks the fields of `st` in `init` array order and returns `<field> <value> at 0` for
+/// the first field whose value differs, with `null` for a missing field. It returns `<field> at 0,
+/// a field init does not assign` for any other field of `st`, `turn <value> at 0` for a `turn`
+/// other than 0, `<member> at 0, a variable init does not assign` for a member of the state other
+/// than `st`, `turn` and the writer's members, and `action <label> at 0` for a label other than
+/// `init`.
+fn first(state: &Value) -> Result<(), String> {
+    let zeros = || serde_json::json!({ "#map": [[0, 0], [1, 0]] });
+    let init = [
+        ("stage", "idle".into()),
+        ("credit", zeros()),
+        ("data", zeros()),
+        ("conflict", false.into()),
+        ("revoked", false.into()),
+        (
+            "ws",
+            serde_json::json!({ "#map": [[0, "none"], [1, "none"]] }),
+        ),
+        ("order", serde_json::json!([])),
+        ("published", 0.into()),
+        ("bytes", zeros()),
+        ("succ", "none".into()),
+        ("sterm", false.into()),
+        ("repeated", false.into()),
+        ("cancelled", "".into()),
+        (
+            "ev",
+            serde_json::json!({ "act": "init", "arg": 0, "ok": true, "reply": "", "base": 0 }),
+        ),
+    ];
+    let st = &state[STATE];
+    for (field, value) in &init {
+        if !same(&st[field], value) {
+            return Err(format!("{field} {} at 0", st[field]));
+        }
+    }
+    let assigned = |field: &&String| init.iter().any(|(name, _)| name == field);
+    let mut fields = st.as_object().into_iter().flat_map(|st| st.keys());
+    if let Some(field) = fields.find(|field| !assigned(field)) {
+        return Err(format!("{field} at 0, a field init does not assign"));
+    }
+    if state[TURN] != 0 {
+        return Err(format!("turn {} at 0", state[TURN]));
+    }
+    let variable = |member: &&String| ![STATE, TURN].contains(&member.as_str());
+    let mut members = state.as_object().into_iter().flat_map(|state| state.keys());
+    if let Some(member) =
+        members.find(|member| variable(member) && !ENVELOPE.contains(&member.as_str()))
+    {
+        return Err(format!("{member} at 0, a variable init does not assign"));
+    }
+    if state["mbt::actionTaken"] != "init" {
+        return Err(format!("action {} at 0", state["mbt::actionTaken"]));
+    }
+    Ok(())
+}
+
+/// When `wanted` is an object whose only member is a `#map` array, `same` requires `found` to have
+/// the same shape and row count and to contain every row in `wanted`. Otherwise, `same` uses
+/// `Value` equality.
+fn same(found: &Value, wanted: &Value) -> bool {
+    let rows = |map: &Value| {
+        map.as_object()
+            .filter(|map| map.len() == 1)
+            .and_then(|map| map.get("#map"))
+            .and_then(Value::as_array)
+            .cloned()
+    };
+    match (rows(found), rows(wanted)) {
+        (Some(found), Some(wanted)) => {
+            found.len() == wanted.len() && wanted.iter().all(|row| found.contains(row))
+        }
+        (_, Some(_)) => false,
+        _ => found == wanted,
+    }
+}
+
+/// `counted` requires the device's `held` outstanding commands to be the `idle` commands it held
+/// at the scene's start and the `expected` commands that state `i` records.
+///
+/// # Errors
+///
+/// `counted` returns `outstanding at <i>: <difference>` on a mismatch, where `<difference>` is the
+/// signed value of `held - idle`.
+fn counted(i: usize, held: usize, idle: usize, expected: usize) -> Result<(), String> {
+    let more = held.checked_sub(idle);
+    if more == Some(expected) {
+        return Ok(());
+    }
+    let difference = more.map_or_else(|| format!("-{}", idle - held), |more| more.to_string());
+    Err(format!("outstanding at {i}: {difference}"))
 }
 
 /// The DATA frame of fragment `index` of `object` from `peer`.
@@ -249,8 +322,8 @@ fn device_start(scene: &Scene<'_, '_>, token: CommandToken) -> u64 {
 
 /// The recipe entry of action `act` with the arguments the event `ev`
 /// records.
-fn recorded(act: &str, ev: &Value) -> String {
-    let (arg, ok) = (n(ev, "arg"), ev["ok"] == true);
+fn recorded(act: &str, ev: &Value, arg: u64) -> String {
+    let ok = ev["ok"] == true;
     match act {
         "data" | "differ" => format!("{act}({arg})"),
         "terminal" => format!("terminal({arg}, {ok})"),
@@ -329,10 +402,11 @@ impl Replay {
         &mut self,
         scene: &mut Scene<'_, '_>,
         model: &Value,
+        arg: u64,
         submits: bool,
     ) -> Result<[Vec<String>; 2], String> {
         let ev = &model["ev"];
-        let (arg, ok) = (n(ev, "arg"), ev["ok"].as_bool().ok_or("event flag")?);
+        let ok = ev["ok"].as_bool().ok_or("event flag")?;
         match ev["act"].as_str().ok_or("event action")? {
             "begin" => {
                 let header = scene.frame(1, Kind::PutBegin, self.at, NAME, |_| {});
@@ -457,19 +531,33 @@ impl Replay {
     }
 }
 
-/// The model event `ev` names the expected replies in peer order `[1, 0]`.
-fn replies(ev: &Value) -> [Vec<String>; 2] {
-    let reply = match (ev["act"].as_str().unwrap(), ev["reply"].as_str().unwrap()) {
-        (_, "") => return [vec![], vec![]],
-        ("prepare", "READY") => "READY 2".into(),
-        (_, "ACK") => format!("ACK {}", n(ev, "base")),
-        (_, reply) => reply.to_owned(),
+fn replies(act: &str, reply: &str, base: Option<u64>) -> [Vec<String>; 2] {
+    let reply = match (act, reply, base) {
+        (_, "", _) => return [vec![], vec![]],
+        ("prepare", "READY", _) => "READY 2".into(),
+        (_, "ACK", Some(base)) => format!("ACK {base}"),
+        (_, reply, _) => reply.to_owned(),
     };
-    if matches!(ev["act"].as_str(), Some("sbegin" | "sterminal")) {
+    if matches!(act, "sbegin" | "sterminal") {
         [vec![], vec![reply]]
     } else {
         [vec![reply], vec![]]
     }
+}
+
+/// `fields` requires `arg` to be a JSON integer representable as `u64` and `reply` to be a string.
+/// For the reply `ACK` it also requires `base` to be such an integer.
+fn fields(ev: &Value) -> Result<(u64, &str, Option<u64>), String> {
+    let number = |field: &str| {
+        let found = &ev[field];
+        found
+            .as_u64()
+            .ok_or_else(|| format!("event {field} {found}"))
+    };
+    let reply = &ev["reply"];
+    let reply = reply.as_str().ok_or(format!("event reply {reply}"))?;
+    let base = (reply == "ACK").then(|| number("base")).transpose()?;
+    Ok((number("arg")?, reply, base))
 }
 
 /// Replays one trace and returns the `(action, reply)` of every state,
@@ -490,42 +578,24 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 ///
 /// Once the trace parses and names the model's digest, `replay` requires each number of the trace to be a `#bigint` object of one member whose text parses as a `u64`, or a JSON integer in `u64`; `plain` returns `fixture number` for every other number, before any state replays.
 ///
+/// From state 1 on, `replay` applies the [`fields`] requirements to each event's `arg` and `reply`. It requires `base` only when `reply` is `ACK`.
+///
 /// From state 1 on, `replay` requires each event's `ok` to be a boolean, the fragment number of a DATA or a differing DATA and the range number of a terminal to be 0 or 1, and each terminal, of the upload or of its successor, to end a write command the device has yet to deliver; on failure the error names the state.
 ///
-/// `replay` requires state 0 to record `published` 0, the value the model's `init` gives; otherwise the error names the value and state 0.
+/// [`first`] checks state 0 in `init` array order and names the first mismatched field.
 ///
 /// Starting at state 1, `replay` requires `ws` to map ranges 0 and 1 exactly once each to members of [`RANGE_STATES`], `stage` to belong to [`STAGES`], `succ` to belong to [`SUCCESSORS`], and `published` to be an integer in `0..=2`. Validation errors identify the state index.
 ///
 /// # Panics
 ///
-/// `replay` panics if an event's `arg` does not yield a `u64`, its `reply` is not a string, or its `reply` is `ACK` and its `base` does not yield a `u64`.
-///
 /// `replay` propagates panics from scene helpers and production calls, including `Scene::fetch` when a read back fails to complete.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["put"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace)?;
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
-    if steps.is_none() || steps != trace["#meta"]["put"]["steps"].as_u64() {
-        return Err("fixture length".into());
-    }
-    let recipe = trace["#meta"]["put"]["recipe"]
-        .as_array()
-        .ok_or("fixture recipe")?;
+    let Trace { states, meta } = replay_trace::opened::<u64>(json, MODEL, "put")?;
+    let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
     if !recipe.is_empty() && recipe.len() + 1 != states.len() {
         return Err("fixture recipe length".into());
     }
-    let initial = &states[0][STATE]["published"];
-    if initial.as_u64() != Some(0) {
-        return Err(format!("published {initial} at 0"));
-    }
+    first(&states[0])?;
     let result = RefCell::new(None);
     scene(&PRINCIPALS, |mut scene| {
         let mut replay = Replay {
@@ -551,17 +621,18 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if state["mbt::actionTaken"] != act {
                     return Err(format!("action {i}: the event names another action"));
                 }
-                if !recipe.is_empty() && recipe[i - 1] != recorded(act, ev).as_str() {
+                let at = |error: String| format!("{error} at {i}");
+                let (arg, reply, base) = fields(ev).map_err(at)?;
+                if !recipe.is_empty() && recipe[i - 1] != recorded(act, ev, arg).as_str() {
                     return Err(format!("action {i}: recipe"));
                 }
-                let at = |error: String| format!("{error} at {i}");
                 let ws = ranges(model).map_err(at)?;
                 let submits = previous == ["none"; 2] && ws == ["submitted"; 2];
                 previous = ws;
                 let frames = replay
-                    .step(&mut scene, model, submits)
+                    .step(&mut scene, model, arg, submits)
                     .map_err(|error| format!("{act} at {i}: {error}"))?;
-                if frames != replies(ev) {
+                if frames != replies(act, reply, base) {
                     return Err(format!("{act} at {i}: frames {frames:?}"));
                 }
                 let stage = one_of(model, "stage", &STAGES).map_err(at)?;
@@ -573,12 +644,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 }
                 let outstanding =
                     ws.iter().filter(|state| **state == "submitted").count() + usize::from(writing);
-                if scene.control.outstanding() != idle + outstanding {
-                    return Err(format!(
-                        "outstanding at {i}: {}",
-                        scene.control.outstanding() - idle
-                    ));
-                }
+                counted(i, scene.control.outstanding(), idle, outstanding)?;
                 for (range, recorded) in ws.iter().enumerate() {
                     let found = match replay.writes[range].map(|token| ended(&scene, token)) {
                         None => "none",
@@ -596,7 +662,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if scene.visible(NAME) != (published != 0) {
                     return Err(format!("visible at {i}: {}", scene.visible(NAME)));
                 }
-                reached.push((act.to_owned(), ev["reply"].as_str().unwrap().to_owned()));
+                reached.push((act.to_owned(), reply.to_owned()));
             }
             if published != 0 {
                 if replay.raw_peer_0 {
@@ -790,6 +856,22 @@ fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_sta
             "failed",
             "range 0 at 2: none, recorded failed",
         ),
+        (
+            "revoked_at_completion",
+            6,
+            1,
+            "written",
+            "failed",
+            "range 1 at 6: written, recorded failed",
+        ),
+        (
+            "revoked_at_completion",
+            7,
+            1,
+            "written",
+            "none",
+            "range 1 at 7: written, recorded none",
+        ),
     ];
     let replayed = rows.map(|(name, at, range, recorded, altered, _)| {
         let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
@@ -811,9 +893,7 @@ fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_sta
 fn negative_control_an_altered_trace_fails_at_the_altered_state() {
     let json = fixture("successor");
     let edited = |edit: &dyn Fn(&mut Value)| {
-        let mut trace: Value = serde_json::from_str(json).unwrap();
-        edit(&mut trace);
-        replay(&trace.to_string(), Driver::Faithful).unwrap_err()
+        replay(&replay_trace::edited(json, edit), Driver::Faithful).unwrap_err()
     };
     // successor: begin, prepare, data(0), data(1), invalidate at 5, sbegin at
     // 6, sterminal(true) at 7, terminal(1, true) at 8, terminal(0, true) at 9.
@@ -892,9 +972,10 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
 fn negative_control_a_value_outside_the_models_fails_by_its_field() {
     // In `successor` state 9, `stage` is `ended`, `succ` is `published`, `published` is 2, and `ws` maps keys 0 and 1 to `written`.
     let edited = |edit: &dyn Fn(&mut Value)| {
-        let mut trace: Value = serde_json::from_str(fixture("successor")).unwrap();
-        edit(&mut trace["states"][9][STATE]);
-        replay(&trace.to_string(), Driver::Faithful)
+        let trace = replay_trace::edited(fixture("successor"), |trace| {
+            edit(&mut trace["states"][9][STATE])
+        });
+        replay(&trace, Driver::Faithful)
     };
     let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
     assert_eq!(
@@ -1045,11 +1126,152 @@ fn negative_control_a_first_state_with_another_publication_fails_at_state_0() {
 }
 
 #[test]
+fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
+    let first = |edit: &dyn Fn(&mut Value)| {
+        let trace =
+            replay_trace::edited(fixture("published"), |trace| edit(&mut trace["states"][0]));
+        replay(&trace, Driver::Faithful)
+    };
+    let fields = [
+        "stage",
+        "credit",
+        "data",
+        "conflict",
+        "revoked",
+        "ws",
+        "order",
+        "published",
+        "bytes",
+        "succ",
+        "sterm",
+        "repeated",
+        "cancelled",
+        "ev",
+    ];
+    for field in fields {
+        assert_eq!(
+            first(&|state| state[STATE][field] = "other".into()),
+            Err(format!("{field} \"other\" at 0")),
+            "{field}"
+        );
+    }
+    let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+    let one = number(1);
+    assert_eq!(
+        first(&|state| state[STATE]["credit"]["#map"][1][1] = one.clone()),
+        Err(r##"credit {"#map":[[0,0],[1,1]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["ws"]["#map"][0][1] = "submitted".into()),
+        Err(r##"ws {"#map":[[0,"submitted"],[1,"none"]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["order"] = serde_json::json!([one.clone(), number(0)])),
+        Err("order [1,0] at 0".into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["ev"]["arg"] = one.clone()),
+        Err(r#"ev {"act":"init","arg":1,"base":0,"ok":true,"reply":""} at 0"#.into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["extra"] = false.into()),
+        Err("extra at 0, a field init does not assign".into())
+    );
+    assert_eq!(
+        first(&|state| state[TURN] = one.clone()),
+        Err("turn 1 at 0".into())
+    );
+    assert_eq!(
+        first(&|state| state["putCase::put::other"] = false.into()),
+        Err("putCase::put::other at 0, a variable init does not assign".into())
+    );
+    assert_eq!(
+        first(&|state| state["mbt::actionTaken"] = "begin".into()),
+        Err(r#"action "begin" at 0"#.into())
+    );
+    assert_eq!(
+        first(&|state| {
+            state.as_object_mut().unwrap().remove("mbt::actionTaken");
+        }),
+        Err("action null at 0".into())
+    );
+    let reversed = first(&|state| {
+        for field in ["credit", "data", "ws", "bytes"] {
+            state[STATE][field]["#map"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+        }
+    });
+    assert!(reversed.is_ok(), "{reversed:?}");
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows[1] = rows[0].clone();
+        }),
+        Err(r##"credit {"#map":[[0,0],[0,0]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
+        }),
+        Err(r##"credit {"#map":[[0,0],[1,0],[0,0]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows.push(serde_json::json!([number(2), number(0)]));
+        }),
+        Err(r##"credit {"#map":[[0,0],[1,0],[2,0]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["credit"]["extra"] = false.into()),
+        Err(r##"credit {"#map":[[0,0],[1,0]],"extra":false} at 0"##.into())
+    );
+}
+
+#[test]
+fn negative_control_fewer_outstanding_commands_than_at_the_scene_s_start_fail_by_their_signed_count()
+ {
+    assert_eq!(counted(3, 0, 1, 0), Err("outstanding at 3: -1".into()));
+    assert_eq!(counted(3, 1, 3, 1), Err("outstanding at 3: -2".into()));
+    assert_eq!(counted(8, 3, 2, 0), Err("outstanding at 8: 1".into()));
+    assert_eq!(counted(8, 3, 2, 1), Ok(()));
+    assert_eq!(counted(8, 2, 2, 0), Ok(()));
+}
+
+#[test]
+fn negative_control_an_event_field_of_another_form_fails_at_its_state() {
+    let edited = |name: &str, edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let at = |trace: &mut Value, state: usize| {
+            edit(trace["states"][state][STATE]["ev"].as_object_mut().unwrap());
+        };
+        let first = replay_trace::edited(fixture(name), |trace| at(trace, 1));
+        let acked = replay_trace::edited(fixture(name), |trace| at(trace, 3));
+        [first, acked].map(|trace| replay(&trace, Driver::Faithful))
+    };
+    let refused = |field: &str, value: &str| {
+        [1, 3].map(|state| Err(format!("event {field} {value} at {state}")))
+    };
+    for name in ["published", "step_a"] {
+        let without = edited(name, &|ev| drop(ev.remove("arg")));
+        assert_eq!(without, refused("arg", "null"), "{name}");
+        let worded = edited(name, &|ev| drop(ev.insert("arg".into(), "0".into())));
+        assert_eq!(worded, refused("arg", "\"0\""), "{name}");
+        let numbered = edited(name, &|ev| drop(ev.insert("reply".into(), 7.into())));
+        assert_eq!(numbered, refused("reply", "7"), "{name}");
+        let committed = replay(fixture(name), Driver::Faithful);
+        let [unacked, acked] = edited(name, &|ev| drop(ev.remove("base")));
+        assert_eq!(unacked, committed, "{name}");
+        assert_eq!(acked, Err("event base null at 3".into()), "{name}");
+    }
+}
+
+#[test]
 fn negative_control_a_number_outside_the_model_fails_the_replay() {
     let edited = |name: &str, edit: &dyn Fn(&mut Value)| {
-        let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
-        edit(&mut trace);
-        replay(&trace.to_string(), Driver::Faithful)
+        replay(&replay_trace::edited(fixture(name), edit), Driver::Faithful)
     };
     for steps in [Some(u64::MAX.into()), Some(Value::Null), None] {
         let emptied = edited("step_a", &|trace| {
@@ -1067,6 +1289,37 @@ fn negative_control_a_number_outside_the_model_fails_the_replay() {
             trace["#meta"]["put"]["steps"] = serde_json::json!({ "#bigint": "-5" });
         }),
         Err("fixture number".into())
+    );
+    assert_eq!(
+        edited("step_a", &|trace| trace["states"] = Value::Null),
+        Err("fixture states".into())
+    );
+    assert_eq!(
+        edited("step_a", &|trace| trace["#meta"]["put"]["recipe"] =
+            Value::Null),
+        Err("fixture recipe".into())
+    );
+    let unparsed = r#"{"states":1e}"#;
+    assert_eq!(
+        replay(unparsed, Driver::Faithful),
+        Err(serde_json::from_str::<Value>(unparsed)
+            .unwrap_err()
+            .to_string())
+    );
+    let zero = r##"{"#bigint":"0"}"##;
+    let repeated = fixture("step_a").replacen(zero, r##"{"#bigint":"-5","#bigint":"0"}"##, 1);
+    assert_ne!(repeated, fixture("step_a"));
+    let refused = replay(&repeated, Driver::Faithful).unwrap_err();
+    assert!(
+        refused.starts_with("fixture member #bigint repeated"),
+        "{refused}"
+    );
+    let twice = fixture("step_a").replacen(r#""steps":"#, r#""steps":0,"steps":"#, 1);
+    assert_ne!(twice, fixture("step_a"));
+    let refused = replay(&twice, Driver::Faithful).unwrap_err();
+    assert!(
+        refused.starts_with("fixture member steps repeated"),
+        "{refused}"
     );
     // Truncating the first edited DATA argument to 32 bits would yield fragment number 1.
     for fragment in [(1_u64 << 32) + 1, 2, u64::from(u32::MAX), u64::MAX] {

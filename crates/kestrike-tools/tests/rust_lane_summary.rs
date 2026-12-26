@@ -161,7 +161,7 @@ fn committed_checkout_under(
         ][..],
     ] {
         let mut command = lane.command("git");
-        command
+        crate::git_support::unmaintained(&mut command)
             .args(words)
             .current_dir(&root)
             .envs(runner.iter().copied());
@@ -233,7 +233,9 @@ fn count(summary: &str, line: &str) -> usize {
 #[track_caller]
 fn git_in(lane: &Lane, cwd: &Path, words: &[&str], runner: &[(&str, &Path)]) -> String {
     let mut command = lane.command("git");
-    command.args(words).current_dir(cwd);
+    crate::git_support::unmaintained(&mut command)
+        .args(words)
+        .current_dir(cwd);
     scrubbed(&mut command);
     command
         .envs(runner.iter().copied())
@@ -1053,7 +1055,8 @@ fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
 fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_the_limit() {
     let lane = Lane::new();
     let root = lane.path("root");
-    for directory in [&root, &root.join("evidence")] {
+    let evidence = root.join("evidence");
+    for directory in [&root, &evidence] {
         DirBuilder::new()
             .mode(0o700)
             .create(directory)
@@ -1061,34 +1064,54 @@ fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_
     }
     let outside = lane.path("outside.txt");
     write(&outside, "a refusal the writer did not make\n");
-    let named = root.join("evidence/failure.txt");
-    let lead = "lane-summary: evidence/failure.txt: ";
+    let credited = lane.path("outside.json");
+    write(&credited, CREDITED);
+    let report_json = evidence.join("report.json");
+    write(&report_json, CREDITED);
+    let unpinned = report(&lane, &root, &["rc11", "evidence", ""]);
+    assert_eq!(unpinned.code, Some(0), "{unpinned:?}");
+    holds(&unpinned.stdout, ": credited\n");
+    unlink(&report_json, false);
     let mut ended = Vec::new();
     let mut expected = Vec::new();
-    for row in [
-        "a FIFO",
-        "a symbolic link to outside.txt",
-        "a symbolic link to the null device",
+    for (name, word, printed) in [
+        ("failure.txt", "miri", ""),
+        ("report.json", "rc11", ""),
+        ("pins.txt", "rc11", unpinned.stdout.as_str()),
     ] {
-        unlink(&named, true);
-        match row {
-            "a FIFO" => mknodat(CWD, &named, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
-                .map_err(io::Error::from),
-            "a symbolic link to outside.txt" => symlink(&outside, &named),
-            _ => symlink("/dev/null", &named),
+        let named = evidence.join(name);
+        let lead = format!("lane-summary: evidence/{name}: ");
+        if name == "pins.txt" {
+            write(&report_json, CREDITED);
         }
-        .unwrap_or_else(|error| panic!("{row}: {error}"));
-        let step = report(&lane, &root, &["miri", "evidence", ""]);
-        let refused = if row == "a FIFO" {
-            step.stderr == format!("{lead}it is no regular file\n")
-        } else {
-            step.stderr.starts_with(lead) && step.stderr.lines().count() == 1
-        };
-        ended.push((row, step.code, step.stdout, refused));
-        expected.push((row, Some(1), String::new(), true));
+        for row in [
+            "a FIFO",
+            "a symbolic link to a file outside the evidence",
+            "a symbolic link to the null device",
+        ] {
+            unlink(&named, true);
+            match row {
+                "a FIFO" => mknodat(CWD, &named, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
+                    .map_err(io::Error::from),
+                "a symbolic link to the null device" => symlink("/dev/null", &named),
+                _ if name == "report.json" => symlink(&credited, &named),
+                _ => symlink(&outside, &named),
+            }
+            .unwrap_or_else(|error| panic!("{name}, {row}: {error}"));
+            let step = report(&lane, &root, &[word, "evidence", ""]);
+            let refused = if row == "a FIFO" {
+                step.stderr == format!("{lead}it is no regular file\n")
+            } else {
+                step.stderr.starts_with(&lead) && step.stderr.lines().count() == 1
+            };
+            ended.push((name, row, step.code, step.stdout, refused));
+            expected.push((name, row, Some(1), printed.to_owned(), true));
+        }
+        unlink(&named, false);
     }
     assert_eq!(ended, expected);
-    unlink(&named, false);
+    unlink(&report_json, false);
+    let named = evidence.join("failure.txt");
     write(&named, "the lane's refusal\n");
     let step = report(&lane, &root, &["miri", "evidence", ""]);
     assert_eq!(step.stderr, "", "{step:?}");

@@ -16,6 +16,7 @@ use crate::json::{self, DEPTH_REASON, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::{Text, text};
+use crate::verify_receipts::{Link, READ_LIMIT, open_nowait};
 
 /// [`declared`] uses this message for site validation refusals.
 pub const DECLARATION_REFUSAL: &str = "the declaration needs sites with unique symbols, unique names and an order of release or acquire";
@@ -28,7 +29,10 @@ pub struct Site {
     site: Text,
     symbol: Text,
     order: Order,
+    least: usize,
 }
+
+const MOST: usize = 64;
 
 impl Site {
     /// `object` returns all members in declaration order.
@@ -47,6 +51,10 @@ impl Site {
     pub fn order(&self) -> Order {
         self.order
     }
+
+    pub fn least(&self) -> usize {
+        self.least
+    }
 }
 
 /// `load_declaration` reads the `sites` member from the JSON object at `path` with its empty and `.`
@@ -58,8 +66,29 @@ impl Site {
 /// reading the file fails, UTF-8 decoding fails, the JSON is malformed, or the root is not an object
 /// with a `sites` member. The function propagates errors from [`declared`]. JSON nesting beyond
 /// [`json::MAX_DEPTH`] causes `load_declaration` to return [`End::Fault`].
+/// When metadata identifies a FIFO or device and the close succeeds, `load_declaration` returns
+/// [`End::Refused`] with the statement `it is no regular file`.
 pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
     loaded(path, fixtures::close)
+}
+
+/// `read_declaration` returns the bytes of the declaration at `path` from one open, and refuses
+/// a file of more than [`READ_LIMIT`] bytes.
+///
+/// # Errors
+///
+/// `read_declaration` returns [`End::Refused`] with `unreadable declaration <path>: <statement>`.
+pub fn read_declaration(path: &Path) -> Result<Vec<u8>, End> {
+    read(path, fixtures::close)
+}
+
+fn unreadable(path: &Path, statement: &dyn std::fmt::Display) -> End {
+    End::from(Refusal::new(text!(
+        "unreadable declaration ",
+        Text::from_os(path.as_os_str()),
+        ": ",
+        statement.to_string()
+    )))
 }
 
 /// Like [`load_declaration`], `loaded` opens the file once and reads it to EOF through that
@@ -69,22 +98,42 @@ pub(super) fn loaded(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<Site>, End> {
-    let shown = Text::from_os(path.as_os_str());
-    let unreadable = |statement: &dyn std::fmt::Display| {
-        End::from(Refusal::new(text!(
-            "unreadable declaration ",
-            shown,
-            ": ",
-            statement.to_string()
-        )))
-    };
+    declared_in(path, &read(path, close)?)
+}
+
+fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<Vec<u8>, End> {
+    let unreadable = |statement: &dyn std::fmt::Display| unreadable(path, statement);
     let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())));
-    let mut file = File::open(pure).map_err(|error| unreadable(&error))?;
+    let file = open_nowait(&pure, Link::Followed).map_err(|error| unreadable(&error))?;
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = file.metadata().and_then(|status| {
+        if status.is_file() || status.is_dir() {
+            let mut within = (&file).take(READ_LIMIT + 1);
+            within.read_to_end(&mut bytes).map(drop)
+        } else {
+            Err(io::Error::other("it is no regular file"))
+        }
+    });
     close(file).map_err(|error| unreadable(&error))?;
     read.map_err(|error| unreadable(&error))?;
-    let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;
+    if bytes.len() as u64 > READ_LIMIT {
+        return Err(unreadable(&format_args!(
+            "it holds more than {READ_LIMIT} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// `declared_in` returns the sites [`load_declaration`] returns for a file of `bytes` at `path`.
+///
+/// # Errors
+///
+/// `declared_in` returns the same decoding, parsing, and validation errors as
+/// [`load_declaration`] for the same `path` and `bytes`.
+pub fn declared_in(path: &Path, bytes: &[u8]) -> Result<Vec<Site>, End> {
+    let shown = Text::from_os(path.as_os_str());
+    let unreadable = |statement: &dyn std::fmt::Display| unreadable(path, statement);
+    let content = std::str::from_utf8(bytes).map_err(|error| unreadable(&error))?;
     let declaration = json::parse(content).map_err(|error| {
         if error.reason() == DEPTH_REASON {
             End::from(Fault::new(
@@ -166,11 +215,22 @@ pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
         let Some(order) = order else {
             return Err(refused());
         };
+        let least = match object.get("least") {
+            None => Some(1),
+            Some(Value::Integer(asked)) => {
+                (1..=MOST).find(|count| json::Integer::from(*count) == *asked)
+            }
+            Some(_) => None,
+        };
+        let Some(least) = least else {
+            return Err(refused());
+        };
         found.push(Site {
             object: object.clone(),
             site: site.clone(),
             symbol: symbol.clone(),
             order,
+            least,
         });
     }
     let symbols: HashSet<&Text> = found.iter().map(|site| &site.symbol).collect();

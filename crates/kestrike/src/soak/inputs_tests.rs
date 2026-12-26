@@ -1,0 +1,340 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
+
+use super::{
+    Given, INPUT_NAMES, InForce, Misspelled, edits, environment_refusal, misspelled, no_iommu,
+};
+
+const OFF: Given<bool> = default(false);
+
+const fn default<T: Copy>(value: T) -> Given<T> {
+    Given {
+        value,
+        given: false,
+    }
+}
+
+const fn stated<T: Copy>(value: T) -> Given<T> {
+    Given { value, given: true }
+}
+
+fn changed(name: &str) -> [String; 6] {
+    let (head, last) = name.split_at(name.len() - 1);
+    let (body, before) = head.split_at(head.len() - 1);
+    [
+        head.to_owned(),
+        format!("{name}{last}"),
+        format!("{body}{last}{before}"),
+        name.to_ascii_lowercase(),
+        name.replacen("KESTRIKE_", "KESTRIK_", 1),
+        body.to_owned(),
+    ]
+}
+
+#[test]
+fn every_input_name_passes_and_so_does_a_name_far_from_all_of_them() {
+    assert_eq!(misspelled(INPUT_NAMES), None);
+    let far = [
+        "PATH",
+        "HOME",
+        "SOAK_SECONDS",
+        "KESTRIKE_SERVE_SECONDS",
+        "KESTRIKE_SOAK_STORE_HELD",
+        "KESTRIKE_CELL_SHAPE",
+        "KESTRIKE_SOAK_S",
+        "KESTRIKE_SOAK_XYZ",
+        "KESTRIKE_",
+        "",
+    ];
+    assert_eq!(misspelled(far), None);
+    assert_eq!(misspelled(INPUT_NAMES.iter().chain(&far)), None);
+}
+
+#[test]
+fn a_name_within_two_edits_of_an_input_is_reported_with_the_nearest_input() {
+    for input in INPUT_NAMES {
+        for given in changed(input) {
+            // `KESTRIKE_N_RES` stands one edit from `KESTRIKE_N_REG` and from `KESTRIKE_N_RESV`.
+            // `KESTRIKE_N_RE` and `KESTRIKE_N_RET` each stand one edit from `KESTRIKE_N_REG` and two
+            // from `KESTRIKE_N_RESV` and `KESTRIKE_N_RETRY`, respectively.
+            let nearest = match given.as_str() {
+                "KESTRIKE_N_RES" => vec!["KESTRIKE_N_REG", "KESTRIKE_N_RESV"],
+                "KESTRIKE_N_RE" | "KESTRIKE_N_RET" => vec!["KESTRIKE_N_REG"],
+                _ => vec![input],
+            };
+            assert_eq!(
+                misspelled([given.as_str()]),
+                Some(Misspelled {
+                    given: OsString::from(&given),
+                    inputs: nearest
+                }),
+                "{given}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_first_reported_name_in_the_given_order_is_returned() {
+    let names = [
+        "PATH",
+        "KESTRIKE_MAPPINGS",
+        "KESTRIKE_SOAK_SEEDS",
+        "KESTRIKE_T_AP",
+    ];
+    assert_eq!(
+        misspelled(names).map(|found| found.given),
+        Some(OsString::from("KESTRIKE_SOAK_SEEDS"))
+    );
+    let reversed = names.iter().rev();
+    assert_eq!(
+        misspelled(reversed).map(|found| found.given),
+        Some(OsString::from("KESTRIKE_T_AP"))
+    );
+}
+
+#[test]
+fn a_near_name_is_read_by_its_bytes_and_printed_on_one_line_with_each_byte_outside_print_escaped() {
+    let line = |name: &[u8]| misspelled([OsStr::from_bytes(name)]).map(|found| found.to_string());
+    let near = |given: &str, input: &str| {
+        Some(format!(
+            "{given} is set and is no input of this command; the nearest input by spelling is {input}"
+        ))
+    };
+    for (name, given, input) in [
+        (
+            &b"KESTRIKE_SOAK_SEC\xc3\x96NDS"[..],
+            r"KESTRIKE_SOAK_SEC\xc3\x96NDS",
+            "KESTRIKE_SOAK_SECONDS",
+        ),
+        (
+            b"KESTRIKE_SOAK_SECOND\xff",
+            r"KESTRIKE_SOAK_SECOND\xff, a name that is not UTF-8,",
+            "KESTRIKE_SOAK_SECONDS",
+        ),
+        (
+            b"KESTRIKE_DEVICE_ACCEPTANC\xc3\x89",
+            r"KESTRIKE_DEVICE_ACCEPTANC\xc3\x89",
+            "KESTRIKE_DEVICE_ACCEPTANCE",
+        ),
+        (
+            b"KESTRIKE_SOAK_SEED\n",
+            r"KESTRIKE_SOAK_SEED\n",
+            "KESTRIKE_SOAK_SEED",
+        ),
+        (
+            b"KESTRIKE_SOAK_SEED\x1b",
+            r"KESTRIKE_SOAK_SEED\x1b",
+            "KESTRIKE_SOAK_SEED",
+        ),
+    ] {
+        assert_eq!(line(name), near(given, input), "{given}");
+    }
+    for far in [
+        &b"LC_\xff"[..],
+        b"KESTRIKE_SOAK_SECO\xff\xfe\xfd",
+        "PÄTH".as_bytes(),
+    ] {
+        assert_eq!(line(far), None, "{}", far.escape_ascii());
+    }
+}
+
+#[test]
+fn the_line_holds_the_name_found_and_each_nearest_input_s_name() {
+    let line = misspelled(["KESTRIKE_N_RES"]).unwrap().to_string();
+    assert_eq!(
+        line,
+        "KESTRIKE_N_RES is set and is no input of this command; the nearest input by spelling is KESTRIKE_N_REG or KESTRIKE_N_RESV"
+    );
+}
+
+#[test]
+fn edits_counts_an_insertion_a_removal_a_replacement_and_an_exchange_as_one_each() {
+    for (given, input, count) in [
+        ("abc", "ABC", Some(0)),
+        ("ABC", "ABC", Some(0)),
+        ("abc", "ABXC", Some(1)),
+        ("abxc", "ABC", Some(1)),
+        ("abc", "AXC", Some(1)),
+        ("abc", "ACB", Some(1)),
+        ("abcd", "BADC", Some(2)),
+        ("CA", "ABC", Some(2)),
+        ("ABC", "CA", Some(2)),
+        ("KESTRIKE_SOAK_SEDXE", "KESTRIKE_SOAK_SEED", Some(2)),
+        ("KESTRIKE_ASK_SEED", "KESTRIKE_SOAK_SEED", Some(2)),
+        ("KESTRIKE_SOAK_SENCDS", "KESTRIKE_SOAK_SECONDS", Some(2)),
+        ("ABC", "XYZ", None),
+        ("abcd", "AB", Some(2)),
+        ("abcd", "WXYZ", None),
+        ("abcde", "AB", None),
+        ("", "ABC", None),
+        ("", "AB", Some(2)),
+    ] {
+        assert_eq!(
+            edits(given.as_bytes(), input.as_bytes()),
+            count,
+            "{given} {input}"
+        );
+    }
+}
+
+const HELP: &str = include_str!("../../help/kestrike-soak.txt");
+
+#[test]
+fn the_help_text_names_the_inputs_of_the_list_alone_and_the_binary_s_source_the_build_s_variable_beside_them()
+ {
+    for (text, source, build) in [
+        (
+            "the source",
+            include_str!("../bin/kestrike-soak.rs"),
+            Some(crate::version::VARIABLE),
+        ),
+        ("the help text", HELP, None),
+    ] {
+        let mut inputs = INPUT_NAMES.to_vec();
+        inputs.extend(build);
+        inputs.sort_unstable();
+        let mut named: Vec<&str> = source
+            .match_indices("KESTRIKE_")
+            .map(|(start, _)| {
+                let rest = &source[start..];
+                let end = rest
+                    .find(|byte: char| {
+                        !(byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == '_')
+                    })
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        assert_eq!(named, inputs, "{text}");
+    }
+}
+
+#[test]
+fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values() {
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for ebs> \\ KESTRIKE_N_RESV=2 \\",
+        "KESTRIKE_T_REPORT=<microseconds, 1 or more> \\ KESTRIKE_T_PA=<microseconds, 1 or more> \\",
+        "KESTRIKE_N_RETRY=<count, 1 to 4294967295> \\",
+        "[KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] \\ [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \\",
+        "KESTRIKE_N_REG a count of registrants from 1 to 32,766, so the Extended Report of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.",
+        "largest transfer, which is at most 262,144 bytes, the Report of 4,094 registrants.",
+        "KESTRIKE_N_RESV a count of reservation commands, exactly 2.",
+        "KESTRIKE_T_REPORT the Report's deadline, 1 or more microseconds.",
+        "KESTRIKE_T_PA the deadline of a Register or an Acquire, 1 or more microseconds,",
+        "KESTRIKE_N_RETRY the `N_retry` count of the serving bounds, from 1 to 4,294,967,295.",
+        "KESTRIKE_REPORT_PERIOD_US the period between Report submissions, 1 or more microseconds.",
+        "KESTRIKE_CLOCK_ERROR_US the serving clock's error bound, 0 or more microseconds.",
+        "KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission, in microseconds above the period plus `T_REPORT` plus the clock error.",
+        "under which no run on a device has measured a soak pass, from the gated owner case",
+        "`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.",
+    ] {
+        assert_eq!(whole.matches(phrase).count(), 1, "{phrase}");
+    }
+}
+
+#[test]
+fn the_selector_beside_an_input_of_the_soak_run_is_refused_and_beside_its_own_inputs_passes() {
+    let selector = "KESTRIKE_DEVICE_ACCEPTANCE";
+    let own = [
+        selector,
+        "KESTRIKE_MAPPINGS",
+        "KESTRIKE_ALLOW_NO_IOMMU",
+        "PATH",
+    ];
+    assert_eq!(environment_refusal(own), None);
+    let soak = INPUT_NAMES.iter().filter(|name| **name != selector);
+    assert_eq!(environment_refusal(soak), None);
+    let soak_only = [
+        "KESTRIKE_SOAK_RECEIPT",
+        "KESTRIKE_N_REG",
+        "KESTRIKE_N_RESV",
+        "KESTRIKE_T_REPORT",
+        "KESTRIKE_T_PA",
+        "KESTRIKE_N_RETRY",
+        "KESTRIKE_SERVING_WINDOW_US",
+        "KESTRIKE_REPORT_PERIOD_US",
+        "KESTRIKE_CLOCK_ERROR_US",
+        "KESTRIKE_SOAK_SECONDS",
+        "KESTRIKE_SOAK_SEED",
+    ];
+    for input in soak_only {
+        assert_eq!(
+            environment_refusal(own.iter().chain(&[input])),
+            Some(format!(
+                "KESTRIKE_DEVICE_ACCEPTANCE is set beside {input}, an input of the soak run; the device acceptance mode takes KESTRIKE_MAPPINGS and KESTRIKE_ALLOW_NO_IOMMU alone, so unset KESTRIKE_DEVICE_ACCEPTANCE for a soak run or the soak run's inputs for the device acceptance mode"
+            )),
+            "{input}"
+        );
+    }
+    assert_eq!(
+        environment_refusal([selector, "KESTRIKE_SOAK_SEDE", "KESTRIKE_SOAK_SEED"]),
+        misspelled(["KESTRIKE_SOAK_SEDE"]).map(|found| found.to_string()),
+        "a misspelled name is named first"
+    );
+}
+
+#[test]
+fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
+    let given = |name: &'static str| {
+        let value = match name {
+            "KESTRIKE_SOAK_SEED" => "9",
+            "KESTRIKE_N_REG" => "3",
+            "KESTRIKE_N_RESV" => "2",
+            "KESTRIKE_T_REPORT" => "10",
+            "KESTRIKE_T_PA" => "20",
+            "KESTRIKE_N_RETRY" => "1",
+            "KESTRIKE_SERVING_WINDOW_US" => "1000",
+            "KESTRIKE_REPORT_PERIOD_US" => "100",
+            "KESTRIKE_CLOCK_ERROR_US" => "0",
+            _ => return None,
+        };
+        Some(value.to_owned())
+    };
+    let taken = InForce::soak(default(60), stated(9), OFF, given);
+    assert_eq!(
+        taken.receipt_line(),
+        "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
+         \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
+         \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": false, \"given\": false}, \
+         \"KESTRIKE_N_REG\": {\"value\": 3, \"given\": true}, \
+         \"KESTRIKE_N_RESV\": {\"value\": 2, \"given\": true}, \
+         \"KESTRIKE_T_REPORT\": {\"value\": 10, \"given\": true}, \
+         \"KESTRIKE_T_PA\": {\"value\": 20, \"given\": true}, \
+         \"KESTRIKE_N_RETRY\": {\"value\": 1, \"given\": true}, \
+         \"KESTRIKE_SERVING_WINDOW_US\": {\"value\": 1000, \"given\": true}, \
+         \"KESTRIKE_REPORT_PERIOD_US\": {\"value\": 100, \"given\": true}, \
+         \"KESTRIKE_CLOCK_ERROR_US\": {\"value\": 0, \"given\": true}}}\n"
+    );
+    let taken = InForce::soak(stated(7), default(1), stated(true), |_| None);
+    assert_eq!(
+        taken.to_string(),
+        "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)"
+    );
+    for (value, shown) in [
+        (None, "off (default)"),
+        (Some("1"), "on (given)"),
+        (Some("0"), "off (given)"),
+        (Some(""), "off (given)"),
+        (Some("true"), "off (given)"),
+    ] {
+        let taken = InForce::acceptance(no_iommu(value.map(OsStr::new)));
+        assert_eq!(
+            taken.to_string(),
+            format!("inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU={shown}"),
+            "{value:?}"
+        );
+        let (on, given) = (shown.starts_with("on"), shown.ends_with("(given)"));
+        assert_eq!(
+            taken.receipt_line(),
+            format!(
+                "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"acceptance\", \"KESTRIKE_ALLOW_NO_IOMMU\": {{\"value\": {on}, \"given\": {given}}}}}}}\n"
+            ),
+            "{value:?}"
+        );
+    }
+}

@@ -393,7 +393,7 @@ fn journal(
 }
 
 /// The durable prefix of `serving`'s suffix: every block below it is written.
-fn durable(serving: &Serving<'_>) -> u64 {
+pub(super) fn durable(serving: &Serving<'_>) -> u64 {
     let durable = serving.storage.with_suffix(|log| log.durable());
     durable.expect("premise: the capture mutex is free")
 }
@@ -1227,3 +1227,5 @@ fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_li
     assert_eq!(picked, members, "the members of the inventory's row");
     assert_eq!(RUNS.get(), before, "the test starts no history");
 }
+
+mod late_landing;

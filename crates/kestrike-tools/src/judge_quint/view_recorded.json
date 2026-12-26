@@ -228,7 +228,7 @@
       "inputs": [
         [
           "standbys.qnt",
-          "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+          "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
         ],
         [
           "case.qnt",
@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+          "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
         ],
         [
           "case.qnt",
@@ -458,7 +458,7 @@
     },
     "endbind.qnt": {
       "properties": [],
-      "sha256": "7515270e226d60cb60c9794b583b58dbe4be08a257bac097bb747ce8b00af1d3"
+      "sha256": "105db07d140b1697fd2a3a1885f9829157e72cdc283e8a33ee2671eacfa0c8a0"
     },
     "episode.qnt": {
       "properties": [
@@ -814,7 +814,7 @@
     },
     "standbys.qnt": {
       "properties": [],
-      "sha256": "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+      "sha256": "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
     },
     "suffix.qnt": {
       "properties": [
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+      "sha256": "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
     },
     "visit.qnt": {
       "properties": [
@@ -892,6 +892,40 @@
     }
   },
   "recorded": {
+    "again": [
+      {
+        "blobs": {
+          "quint/tenure.qnt": "22364a6381e77180f0a5bac23c86220d9b411ae3"
+        },
+        "changed": [],
+        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it",
+        "commit": "1fb2a94f27125c41d79a75892418531df90b9741",
+        "paths": [
+          "crates/kestrike/src/failover/tenure_replay_fixtures",
+          "quint/tenure.qnt"
+        ],
+        "rows": [
+          "the inputs of the case tenure-replay",
+          "the properties of tenure.qnt"
+        ]
+      },
+      {
+        "blobs": {
+          "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
+        },
+        "changed": [],
+        "command": "the frozen runner and verifier of the head's commit over quint/standbys.qnt and the 97 traces of commit: the runner's input texts of standbys-replay and the verifier's properties of standbys.qnt",
+        "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
+        "paths": [
+          "crates/kestrike/src/failover/standbys_replay_fixtures",
+          "quint/standbys.qnt"
+        ],
+        "rows": [
+          "the inputs of the case standbys-replay",
+          "the properties of standbys.qnt"
+        ]
+      }
+    ],
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
     "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",

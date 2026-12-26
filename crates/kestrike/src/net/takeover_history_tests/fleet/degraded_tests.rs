@@ -130,6 +130,44 @@ fn relog(report: &mut Report) {
     report.recon.releases = advanced(report, Kind::Release);
 }
 
+#[test]
+fn an_overdue_line_that_moves_to_another_host_of_its_shard_fails_the_unplanned_rule() {
+    use crate::failover::zone_loop::plan::Step;
+    let mut report = passing(&Config::store_outage(1));
+    let at = tick_at(&report, |tick| tick.actuated);
+    let shard = report.shards[0].placement.shard;
+    let line = |host: Host| Step::ReleaseAttach { shard, host };
+    let owner = report.shards[0].owner;
+    let mut others = report.shards.iter().map(|of| of.owner);
+    let other = others.find(|&host| host != owner).expect("two owners");
+    let [own, other] = [line(owner), line(other)];
+    let (round, actor) = {
+        let tick = &mut report.degraded.ticks[at];
+        tick.overdue.push(own);
+        (tick.round, tick.actor)
+    };
+    let fence = actuate::Verdict::Alarm(Reason::Fence);
+    let row = |step: Step, verdict: actuate::Verdict| Stepped {
+        round,
+        actor,
+        step,
+        verdict,
+        sent: false,
+    };
+    let judged = |row: Stepped| {
+        let mut logged = report.clone();
+        logged.recon.outcomes.push(row);
+        match oracles::unplanned(&logged) {
+            None => true,
+            Some(Verdict::Fail(rule, _)) if rule == oracles::UNPLANNED => false,
+            other => panic!("{other:?}"),
+        }
+    };
+    let waits = actuate::Verdict::Wait(Reason::Settling);
+    let rows = [row(own, fence), row(other, fence), row(own, waits)];
+    assert_eq!(rows.map(judged), [true, false, false]);
+}
+
 /// What the unplanned rule names when the dependency-fault judgment of `report` fails by it.
 fn unplanned(report: &Report) -> Option<String> {
     match oracles::degraded(report) {
@@ -189,7 +227,11 @@ fn step(kind: Kind, shard: u32) -> Step {
             host,
             target,
         },
-        Kind::End => Step::End { shard, host },
+        Kind::End => Step::End {
+            shard,
+            host,
+            fenced: false,
+        },
         Kind::Detach => Step::Detach { shard, host },
         Kind::ReleaseAttach => Step::ReleaseAttach { shard, host },
         Kind::Replace => Step::Replace {
@@ -210,6 +252,7 @@ fn plan(report: &mut Report, at: usize, (kind, shard): (Kind, u32), verdict: act
         actor: tick.actor,
         step: step(kind, shard),
         verdict,
+        sent: false,
     });
 }
 
@@ -223,6 +266,7 @@ fn refuse(report: &mut Report, at: usize, shard: u32) {
         actor: tick.actor,
         step: step(Kind::End, shard),
         verdict: actuate::Verdict::Alarm(Reason::Binding),
+        sent: false,
     });
 }
 
@@ -266,6 +310,23 @@ fn exact(report: &Report) {
                     place.is_none_or(|place| held & (1 << place) == 0)
                 });
                 some
+            })
+            .collect();
+        let marks: Vec<usize> = (0..tick.fenced.len())
+            .filter(|at| tick.fenced[*at].0 == Kind::ReleaseAttach)
+            .collect();
+        let waiting: Vec<Tick> = (waiting.iter())
+            .flat_map(|some| {
+                (0..1u32 << marks.len()).map(|held| {
+                    let mut some = some.clone();
+                    let mut at = 0;
+                    some.fenced.retain(|_| {
+                        let place = marks.iter().position(|of| *of == at);
+                        at += 1;
+                        place.is_none_or(|place| held & (1 << place) == 0)
+                    });
+                    some
+                })
             })
             .collect();
         let sent = |key: &Key| {
@@ -333,9 +394,15 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
     assert!(healed - plane.fired >= FAULT_ROUNDS);
     let close = plane.at_close.as_ref().expect("the heal's reading");
     assert_eq!(plane.at_fire.taken, 0);
+    assert_eq!(
+        close.taken, 0,
+        "no takeover returned its session inside the outage: each takeover of H0's shards waits for the fence's \
+         mark of H0's entry, which the loop writes once the heal completes its listings"
+    );
+    let end = plane.at_end.as_ref().expect("the run's final reading");
     assert!(
-        close.taken >= 1,
-        "a takeover returned its session inside the outage"
+        end.taken > close.taken,
+        "a takeover returned its session after the heal"
     );
     assert!(
         taken(&report)
@@ -429,11 +496,17 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
         Kind::RecordAttach,
         Kind::Attach,
         Kind::Designate,
-        Kind::Release,
         Kind::End,
+        Kind::Detach,
+        Kind::ReleaseAttach,
     ] {
         assert!(stepped.contains(&kind), "{kind:?}");
     }
+    assert!(
+        !stepped.contains(&Kind::Release),
+        "each takeover of H0's shards waits for the fence's mark, which the loop writes after the heal, so no \
+         census slot's host owns its shard during the outage and the loop releases no census slot"
+    );
 }
 
 /// The reconciler's store requests fail while H5, standby of s2 and s4, crashes. During the outage the reconciler
@@ -1043,8 +1116,8 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
     assert_eq!(judged(&unticked), None);
     assert_eq!(unrun(&unticked), Some(oracles::PLANE_TICKED));
     let mut idle = plane.clone();
-    let close = idle.degraded.planes[0].at_close.as_mut();
-    close.expect("the heal's reading").taken = 0;
+    let end = idle.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken = 0;
     assert_eq!(unrun(&idle), Some(oracles::PLANE_TAKEOVER));
     let mut unnamed = plane.clone();
     unnamed.recon.runs.clear();
@@ -1471,7 +1544,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         recorded: vec![(volume, instance(2))],
         ..Effected::default()
     }));
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mutating = |double: &World| {
         let events = double.events().into_iter();
         let calls = events.filter(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
@@ -1534,6 +1607,126 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     assert_eq!((up.refused, up.sent), (0, [1, 0, 1]));
     let ids = vec![instance(2).as_str().to_owned()];
     assert_eq!(mutating(&double), (2, 1, ids));
+}
+
+/// `RaceCalls::attachments` reads the double's next listing reply from the acting incarnation's zone snapshot. The
+/// read preserves the event log, the scripted reply queue and the call counts. The snapshot reflects attachments made
+/// through the acting incarnation's effects. A dead racing incarnation reads `Unlisted`, and the race's create,
+/// delivery, attach and detach each panic.
+#[test]
+fn the_race_lists_attachments_from_the_zone_snapshot_and_panics_at_every_other_call() {
+    use super::reconcile::{Effected, Effects, Listings, RaceCalls};
+    use crate::failover::attachments::{ControlPlane, Unlisted};
+    use crate::failover::loss::Provider;
+    use crate::failover::planned::REQUEST_LEN;
+    use crate::failover::reconcile::Detachable;
+    use crate::failover::sim::{host, instance};
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+    use crate::failover::zone_loop::sources::{AttachReply, Attacher, RequestSink, Witness};
+    use crate::failover::zone_loop::tests::world::World;
+    let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
+    let other = crate::failover::records::VolumeId::new("vol-0b2").expect("a volume id");
+    let condition = VolumeCondition {
+        state: ListedVolumeState::InUse,
+        status: VolumeStatus::Ok,
+    };
+    let mut double = World::new(Zone(1));
+    double.volume(volume, condition);
+    double.attach(volume, instance(1));
+    let ids = |of: &[u64]| -> Vec<String> {
+        (of.iter())
+            .map(|n| instance(*n).as_str().to_owned())
+            .collect()
+    };
+    let zone = Rc::new(RefCell::new(Effected {
+        listings: Some(Listings::of(&double)),
+        ..Effected::default()
+    }));
+    let own = Rc::new(RefCell::new(Effected::default()));
+    let mut race = RaceCalls {
+        zone: zone.clone(),
+        own: own.clone(),
+    };
+    let logged = double.events().len();
+    assert_eq!(race.attachments(&volume), Ok(ids(&[1])));
+    assert_eq!(race.attachments(&other), Err(Unlisted));
+    assert_eq!(
+        double.events().len(),
+        logged,
+        "the race's listing logs no event"
+    );
+    let mut calls = Effects {
+        zone: &mut double,
+        effects: zone.clone(),
+        requests: None,
+        down: false,
+        refused: 0,
+        sent: [0; 3],
+    };
+    assert_eq!(calls.attach(volume, instance(2)), AttachReply::Accepted);
+    assert_eq!(race.attachments(&volume), Ok(ids(&[1, 2])));
+    double.faults.listings.insert(volume, [ids(&[3])].into());
+    let mut calls = Effects {
+        zone: &mut double,
+        effects: zone.clone(),
+        requests: None,
+        down: false,
+        refused: 0,
+        sent: [0; 3],
+    };
+    calls.relist();
+    let logged = double.events().len();
+    assert_eq!(race.attachments(&volume), Ok(ids(&[3])));
+    assert_eq!(race.attachments(&volume), Ok(ids(&[3])));
+    assert_eq!(
+        double.events().len(),
+        logged,
+        "the race's listing logs no event"
+    );
+    assert_eq!((zone.borrow().calls, own.borrow().calls), (1, 0));
+    let scripted = ControlPlane::attachments(&mut double, &volume);
+    assert_eq!(scripted, Ok(ids(&[3])), "the scripted reply stays queued");
+    assert_eq!(
+        ControlPlane::attachments(&mut double, &volume),
+        Ok(ids(&[1, 2]))
+    );
+    own.borrow_mut().dead = true;
+    assert_eq!(race.attachments(&volume), Err(Unlisted));
+    let layout = crate::failover::records::Layout {
+        units: 8,
+        slots: 4,
+        slot_units: 2,
+        entries: 4,
+    };
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
+    let mut panicked = |call: &mut dyn FnMut(&mut RaceCalls)| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut race)));
+        let payload = caught.expect_err("the race's call panics");
+        payload
+            .downcast_ref::<&str>()
+            .map(|message| message.to_string())
+    };
+    let messages = [
+        panicked(&mut |race| {
+            let _ = race.create("token", layout);
+        }),
+        panicked(&mut |race| {
+            let _ = race.deliver(host(1), &[0; REQUEST_LEN]);
+        }),
+        panicked(&mut |race| {
+            let _ = race.attach(volume, instance(3));
+        }),
+        panicked(&mut |race| {
+            let _ = race.detach(Witness::Ended(&ended));
+        }),
+    ];
+    let expected = [
+        "an unreached provider's create was called",
+        "an unreached request sink's delivery was called",
+        "an unreached attacher's attach was called",
+        "an unreached attacher's detach was called",
+    ];
+    assert_eq!(messages, expected.map(|message| Some(message.to_owned())));
 }
 
 /// An actor's passed count holds the requests its `Faulted` reach handed on, and a wrapper below the reach can
@@ -1889,13 +2082,14 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     };
     assert!(took(&plane));
     let mut more = plane.clone();
-    let close = more.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").taken += 1;
+    let end = more.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken += 1;
     assert!(!took(&more));
     let mut unmoved = plane.clone();
-    let owners = unmoved.degraded.planes[0].at_fire.owners.clone();
-    let close = unmoved.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").owners = owners;
+    let close = unmoved.degraded.planes[0].at_close.as_ref();
+    let owners = close.expect("the heal's reading").owners.clone();
+    let end = unmoved.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").owners = owners;
     assert!(!took(&unmoved));
 
     // The stuck enrollment's window is its script's outage over the stuck host, and its release is planned on a
@@ -2066,6 +2260,7 @@ fn refusing() -> (Report, Step, Key) {
     let end = Step::End {
         shard,
         host: retained,
+        fenced: false,
     };
     (report, end, key)
 }
@@ -2178,7 +2373,7 @@ fn a_store_window_s_heal_bound_grants_a_refused_end_no_request() {
 /// none prints the text a derived `Debug` prints for a tick of its eight other fields, so the line of a run whose
 /// plans refuse no `End` reads as it does with no such field. The same tick with a refused `End` of s2 prints that
 /// text with `refused` and its entry between `steps` and `sent`, so two ticks that differ in the field alone print
-/// two forms.
+/// two forms. The report's closing line hashes the `fenced` entries as part of the tick's `Debug` text.
 #[test]
 fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
@@ -2195,6 +2390,8 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         actuated: true,
         steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
         refused: Vec::new(),
+        overdue: Vec::new(),
+        fenced: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
     let head = format!(
@@ -2205,10 +2402,23 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     assert_eq!(format!("{plain:?}"), format!("{head}, {tail}"));
     let refusing = Tick {
         refused: vec![(Kind::End, 2)],
-        ..plain
+        ..plain.clone()
     };
     let named = format!("{head}, refused: [(End, 2)], {tail}");
     assert_eq!(format!("{refusing:?}"), named);
+    let late = step(Kind::Detach, 2);
+    let waiting = Tick {
+        overdue: vec![late],
+        ..plain.clone()
+    };
+    let named = format!("{head}, overdue: [{late:?}], {tail}");
+    assert_eq!(format!("{waiting:?}"), named);
+    let fencing = Tick {
+        fenced: vec![(Kind::End, 2)],
+        ..plain
+    };
+    let named = format!("{head}, fenced: [(End, 2)], {tail}");
+    assert_eq!(format!("{fencing:?}"), named);
 }
 
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the
@@ -2553,7 +2763,7 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
         (Config::store_outage(1), Kind::Reserve, |r| {
             &mut r.recon.reservations
         }),
-        (Config::plane_outage(1), Kind::Release, |r| {
+        (restart_outage_cycles(1), Kind::Release, |r| {
             &mut r.recon.releases
         }),
     ];
@@ -2564,7 +2774,11 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
         let rows = report.recon.outcomes.iter();
         let of_kind = |row: &Stepped| row.advanced() && row.planned().0 == kind;
         assert_eq!(rows.clone().filter(|row| of_kind(row)).count(), logged);
-        assert!(logged > 0, "{kind:?}");
+        assert!(
+            logged > 0,
+            "{kind:?}: the drawn restart-outage cycles release a census entry; in the control-plane run each \
+             takeover waits for the fence's mark past the heal, and its loop releases none"
+        );
 
         let mut raised = report.clone();
         *count(&mut raised) += 1;
@@ -3371,12 +3585,25 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
         (held, at, ticks.len())
     };
     for episode in [9, 12] {
+        // On root 1 script episode 9 is drawn round 9's and episode 12 is round 12's: the rounds ahead of each fire
+        // that many episodes, one of them firing two. Each of the two rounds draws a duty-store latency.
+        let (round, drawn) = (episode, &report.cycles.kinds);
+        let latency = super::cycles::Kind::DutyLatency;
+        assert_eq!(drawn[round - 1].0, latency, "round {round}");
+        let ahead = drawn[..round - 1].iter().map(|(kind, _)| kind.episodes());
+        assert_eq!(ahead.sum::<usize>(), episode, "round {round}");
         let mut windows = report.degraded.windows.iter();
         let window = windows.find(|window| window.episode == episode);
         let Some(Reach::Listed(actors)) = window.map(|window| &window.reach) else {
             panic!("a listed reach");
         };
         assert!(actors.iter().copied().all(faults::duty_scoped), "{episode}");
+        // Each of the two windows is a latency: with its duty scope, a duty-store latency.
+        let action = &window_of(&report, episode).action;
+        assert!(
+            matches!(action, Action::Latency(_)),
+            "{episode}: {action:?}"
+        );
         for one in [false, true] {
             let (held, at, ticks) = held(episode, one);
             assert_eq!(ticks, 4, "{episode}");
@@ -3506,9 +3733,9 @@ fn a_store_window_s_first_recovery_window_holds_the_stopped_requests_its_rounds_
 
 /// The drawn cycles under `Plant::Unhealed`, which drops the heal of each installed store window and control-plane
 /// outage, so the fleet reports each such fault it fires as one the run ended in, at a drawn episode that holds a
-/// heal. Root 41 of the `large` layout draws three windows of reconciler 2's store, a latency in rounds 2 and 9 and
-/// an outage in round 3, and zone 2's control-plane outage in round 15, and the planted run ends with the four
-/// unhealed and every named verdict passing. Its credit is the dependency-fault judgment's:
+/// heal. Root 21 of the `large` layout draws zone 1's duty-store latency in rounds 6 and 10 and zone 1's
+/// control-plane outage in round 16. The planted run ends with all three faults unhealed and every named verdict
+/// passing. The dependency-fault judgment assigns credit for the planted run:
 /// [`oracles::UNSCRIPTED`] at the outage, which the judgment reads ahead of the store windows. With the unhealed
 /// arm of the rule taken out, the outage matches its episode and fails [`oracles::UNCOUNTED`] instead, as an
 /// outage with no first recovery window.
@@ -3517,29 +3744,106 @@ fn the_drawn_cycles_under_dropped_heals_fail_the_unscripted_rule_at_the_outage_t
     let unscripted = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
     assert_eq!(unscripted, oracles::UNSCRIPTED);
     use super::cycles::{FIRST_ROUND, Kind, SPAN_ROUNDS};
-    let report = planted(Config::large(41), Plant::Unhealed, 0);
-    assert_eq!(report.cycles.kinds[1], (Kind::ReconcilerLatency, 2));
-    assert_eq!(report.cycles.kinds[2], (Kind::ReconcilerOutage, 2));
-    assert_eq!(report.cycles.kinds[8], (Kind::ReconcilerLatency, 2));
-    assert_eq!(report.cycles.kinds[14], (Kind::PlaneOutage, 2));
+    let report = planted(Config::large(21), Plant::Unhealed, 0);
+    assert_eq!(report.cycles.kinds[5], (Kind::DutyLatency, 1));
+    assert_eq!(report.cycles.kinds[9], (Kind::DutyLatency, 1));
+    assert_eq!(report.cycles.kinds[15], (Kind::PlaneOutage, 1));
     let drawn = |round: u64| FIRST_ROUND + (round - 1) * SPAN_ROUNDS;
     let [plane] = &report.degraded.planes[..] else {
         panic!("one outage: {:?}", report.degraded.planes);
     };
-    let fired = drawn(15);
-    assert_eq!((plane.zone, plane.fired, plane.healed), (2, fired, None));
+    let fired = drawn(16);
+    assert_eq!((plane.zone, plane.fired, plane.healed), (1, fired, None));
     let windows: Vec<_> = (report.degraded.windows.iter())
         .map(|window| (window.fired, window.healed()))
         .collect();
-    let unhealed = [drawn(2), drawn(3), drawn(9)].map(|fired| (fired, None));
+    let unhealed = [drawn(6), drawn(10)].map(|fired| (fired, None));
     assert_eq!(windows, unhealed);
-    let failed = Verdict::Fail(oracles::UNSCRIPTED, format!("zone 2 fired {fired}"));
+    let failed = Verdict::Fail(oracles::UNSCRIPTED, format!("zone 1 fired {fired}"));
     assert_eq!(oracles::degraded(&report), Some(failed.clone()));
     assert_eq!(hosts::expected(&report), failed);
     assert_eq!(report.credit(), failed);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(*verdict, Verdict::Pass, "{name}");
     }
+}
+
+#[test]
+fn a_served_shard_s_loss_unconfirmed_passes_f5_only_while_its_zone_s_control_plane_stays_down() {
+    let stale = "a shard that serves with an enrolled standby carries a blocker";
+    assert_eq!(stale, oracles::STALE_BLOCKER);
+    use super::cycles::{FIRST_ROUND, SPAN_ROUNDS};
+    let report = planted(Config::large(21), Plant::Unhealed, 0);
+    let f5 = |report: &Report| {
+        let faults = (&report.volumes, &report.end_faults());
+        oracles::settled(&report.evidence.settled, &report.recon, faults)
+    };
+    let fails = |shard: u32, blocker: Blocker| {
+        let at = format!("shard {shard} {:?}", Some(blocker));
+        Verdict::Fail(oracles::STALE_BLOCKER, at)
+    };
+    let zone_1: BTreeSet<u32> = (1..=8).collect();
+    let [plane] = &report.degraded.planes[..] else {
+        panic!("one outage: {:?}", report.degraded.planes);
+    };
+    assert_eq!(
+        (plane.zone, plane.fired, plane.healed),
+        (1, FIRST_ROUND + 15 * SPAN_ROUNDS, None),
+        "F5 passes a served shard's `LossUnconfirmed` only while both the degraded log and the script leave its \
+         zone's control plane down at the run's end. On the dropped-heals run of root 21 zone 1's plane stays down \
+         from its firing to the end and shards 1 to 8 end served under `LossUnconfirmed`: the run passes F5. A copy \
+         whose degraded log heals the outage, one whose script keeps the outage's heal, one that moves the blocker \
+         to shard 10 of zone 2, and one that gives shard 1 another blocker each fail `STALE_BLOCKER` at that shard"
+    );
+    assert_eq!(
+        report.end_faults().plane_down,
+        zone_1,
+        "`EndFaults::plane_down` holds each shard that the report's shard rows place in a zone whose control plane \
+         is down at the run's end by both records: the degraded log holds the zone's outage with no heal, and the \
+         script's outages of the zone fire at a bound round and keep their heal unless the run plants \
+         `Plant::Unhealed`"
+    );
+    for row in &report.evidence.settled {
+        let shard = row.shard.get();
+        let carried = match zone_1.contains(&shard) {
+            true => Some(Blocker::LossUnconfirmed),
+            false => row.blocker,
+        };
+        assert_eq!((row.served, row.blocker), (true, carried), "shard {shard}");
+        assert!(
+            row.settled(),
+            "the settle phase's reading of one shard: a served shard carries no blocker, `VolumeImpaired` or \
+             `LossUnconfirmed`, and an unserved shard carries a blocker; F5 reads a served shard's \
+             `LossUnconfirmed` at the run's end, where it holds only while `EndFaults::plane_down` names the \
+             shard: {row:?}"
+        );
+    }
+    assert_eq!(f5(&report), Verdict::Pass);
+    let mut healed = report.clone();
+    healed.degraded.planes[0].healed = Some(report.degraded.end);
+    assert_eq!(healed.end_faults().plane_down, BTreeSet::new());
+    assert_eq!(f5(&healed), fails(1, Blocker::LossUnconfirmed));
+    let mut scripted = report.clone();
+    scripted.config.profile = Profile::Legal;
+    let firings_bound =
+        "a copy whose profile keeps the scripted heals keeps the bound firings of its script";
+    assert_eq!(
+        scripted.end_faults().impaired,
+        BTreeSet::from([1]),
+        "{firings_bound}"
+    );
+    assert_eq!(scripted.end_faults().plane_down, BTreeSet::new());
+    assert_eq!(f5(&scripted), fails(1, Blocker::LossUnconfirmed));
+    let mut elsewhere = report.clone();
+    let row = &mut elsewhere.evidence.settled[9];
+    assert_eq!((row.shard.get(), row.blocker), (10, None));
+    row.blocker = Some(Blocker::LossUnconfirmed);
+    assert_eq!(f5(&elsewhere), fails(10, Blocker::LossUnconfirmed));
+    let mut other = report.clone();
+    let row = &mut other.evidence.settled[0];
+    row.blocker = Some(Blocker::CensusFull);
+    assert!(!row.settled(), "{row:?}");
+    assert_eq!(f5(&other), fails(1, Blocker::CensusFull));
 }
 
 /// A dependency-fault window is bound to the firing the driver logged when its episode's trigger held. A
@@ -4487,25 +4791,24 @@ fn excused(report: &Report, edit: impl FnOnce(&mut Report)) -> (Option<Verdict>,
     (oracles::degraded(&report), report.judged().settles)
 }
 
-/// An unserved shard's `VolumeImpaired` excuses it only while the impairment is in force when the run ends. Round 7
-/// of the drawn cycles on root 4 impairs s14's volume for [`hosts::IMPAIRED_ROUNDS`] rounds, and later rounds lose
-/// hosts that hold it; round 14 impairs s12's volume, whose span heals as well and whose shard ends served. Under
-/// `BlockerKept` at s14 the loop's rows name `VolumeImpaired` for s14 from the impairment
-/// to the end of the run, past the heal the volume log records, and its plans hold no step of s14. The run ends with
-/// s14 alone unserved, under the blocker its log entered last. The recovery judgment, F5 and the run's credit each
-/// fail by the rule's text at s14, and every other named verdict passes. The script's own rounds state the heal
-/// apart from the volume log: the impairment fired at its drawn round and its episode heals. With the heal taken
-/// out of the volume log alone, a span the injector left open, the report still fails both judgments at s14. With
-/// the report's end round also moved to the round before the heal fell due, F5 fails the same: no round a report
-/// states as its end is read.
 #[test]
-fn a_loop_that_names_volume_impaired_past_the_heal_leaves_its_unserved_shard_unexcused() {
+fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so_the_owner_returns_to_serve_and_an_unserved_copy_is_unexcused()
+ {
     use super::cycles::{FIRST_ROUND, Kind, SPAN_ROUNDS};
+    use super::degraded::Kind as Planned;
     let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
     assert_eq!(unexcused, oracles::UNEXCUSED);
     const CELL: u32 = 13;
     const SHARD: u32 = CELL + 1;
+    let withheld = "round 7 of the drawn cycles on root 4 impairs s14's volume, round 10 loses s14's owner and round \
+                    15's loss of zone 2 loses it again; under BlockerKept at s14 the loop's rows name VolumeImpaired \
+                    for s14 past the heal and its plans hold no step of s14, the fence's End, Detach and mark of the \
+                    lost owner among them, so the standby's takeover periods end Stopped with no device command while \
+                    they wait on the mark, past the round the unplanted run's takeover commits behind its mark; at \
+                    each loss the owner's host returns, its restart bumps the record and serves s14, and s14 ends \
+                    served under the kept blocker";
     let report = planted(volume_cycles(4), Plant::BlockerKept, CELL);
+    let fenced = run_shared(&volume_cycles(4)).expect("a run inside the limits");
     assert_eq!(
         report.cycles.kinds[6],
         (Kind::VolumeImpair, u64::from(CELL))
@@ -4525,22 +4828,119 @@ fn a_loop_that_names_volume_impaired_past_the_heal_leaves_its_unserved_shard_une
     assert_eq!(*last, (SHARD, Blocker::VolumeImpaired, fired, None));
     let entered = super::volume_tests::entered(&report, SHARD);
     assert_eq!(entered.last(), Some(&Blocker::VolumeImpaired));
-    assert_eq!(unserved(&report), [(SHARD, Some(Blocker::VolumeImpaired))]);
-
-    let lapsed = Verdict::Fail(unexcused, format!("shard {SHARD} VolumeImpaired"));
-    assert_eq!(oracles::degraded(&report), Some(lapsed.clone()));
-    assert_eq!(report.verdicts.settles, lapsed);
-    assert_eq!(hosts::expected(&report), lapsed);
-    assert_eq!(report.credit(), lapsed);
+    let history = |report: &Report| -> Vec<(u64, u32, Option<u64>)> {
+        let (_, versions) = (report.evidence.histories.iter())
+            .find(|(of, _)| of.get() == SHARD)
+            .expect("s14's history");
+        (versions.iter())
+            .map(|v| (v.owner.get(), v.attempts, v.standby.map(|host| host.get())))
+            .collect()
+    };
+    let versions = history(&report);
+    let (owner, booted, Some(standby)) = versions[1] else {
+        panic!("{withheld}: s14's boot bump names its standby: {versions:?}");
+    };
+    let fence = |report: &Report| -> Vec<(Planned, u64)> {
+        (report.recon.outcomes.iter())
+            .filter(|row| row.advanced())
+            .filter_map(|row| {
+                let (kind, shard) = row.planned();
+                let fence = matches!(
+                    kind,
+                    Planned::End | Planned::Detach | Planned::ReleaseAttach
+                );
+                (fence && shard == SHARD).then_some((kind, row.round))
+            })
+            .collect()
+    };
+    let attempts = |report: &Report| -> Vec<(Option<String>, bool, u64)> {
+        (report.hosts.takeovers.iter())
+            .filter(|attempt| (attempt.shard, attempt.host) == (SHARD, standby))
+            .map(|attempt| {
+                (
+                    attempt.refused.clone(),
+                    attempt.commands.is_empty(),
+                    attempt.round,
+                )
+            })
+            .collect()
+    };
+    let unplanted = fence(&fenced);
+    let [
+        (Planned::End, ended),
+        (Planned::Detach, detached),
+        (Planned::ReleaseAttach, marked),
+        ..,
+    ] = unplanted[..]
+    else {
+        panic!("{withheld}: the unplanted loop's fence of s14: {unplanted:?}");
+    };
+    let acquired = attempts(&fenced);
+    let taken = (acquired.iter())
+        .find(|(refused, ..)| refused.is_none())
+        .map(|&(.., round)| round)
+        .expect("the unplanted run's takeover of s14");
+    assert!(
+        ended < detached && detached < marked && marked < taken,
+        "{withheld}: End at {ended}, Detach at {detached}, mark at {marked}, takeover at {taken}"
+    );
+    assert_eq!(fence(&report), [], "{withheld}");
+    let waited = attempts(&report);
+    let stopped = Some("Stopped".to_owned());
+    assert!(
+        !waited.is_empty()
+            && (waited.iter()).all(|(refused, idle, _)| *refused == stopped && *idle)
+            && (waited.iter()).any(|&(.., round)| round >= taken),
+        "{withheld}: {waited:?} against the unplanted takeover at {taken}"
+    );
+    assert!(
+        (versions.iter()).all(|&(of, ..)| of == owner)
+            && versions.last().map(|v| v.1) == Some(booted + 2),
+        "{withheld}: {versions:?}"
+    );
+    let recoveries = &report.shards[CELL as usize].recoveries[..];
+    let [_, returns @ ..] = recoveries else {
+        panic!("{withheld}: s14's recoveries: {recoveries:?}");
+    };
+    assert!(
+        returns.len() == 2
+            && (returns.iter()).all(|served| {
+                served.host.get() == owner
+                    && served.after_crash
+                    && served
+                        .sweep
+                        .is_some_and(|(of, swept)| of > 0 && of == swept)
+            }),
+        "{withheld}: {returns:?}"
+    );
+    assert_eq!(unserved(&report), [], "{withheld}");
+    let settled = (report.evidence.settled.iter()).find(|settled| settled.shard.get() == SHARD);
+    let settled = *settled.expect("s14's settle state");
+    assert_eq!(
+        (settled.served, settled.blocker),
+        (true, Some(Blocker::VolumeImpaired)),
+        "{withheld}"
+    );
+    assert_eq!(oracles::degraded(&report), None);
     for (name, verdict) in report.verdicts.named() {
-        if name != "settle or blocker" {
-            assert_eq!(*verdict, Verdict::Pass, "{name}");
-        }
+        assert_eq!(*verdict, Verdict::Pass, "{name}");
     }
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
     assert_eq!(report.end_faults(), oracles::EndFaults::default());
-    let unhealed = excused(&report, |r| r.volumes.impaired[0].2 = None);
+    let mut unserved_copy = report.clone();
+    let copied = (unserved_copy.evidence.settled.iter_mut()).find(|of| of.shard.get() == SHARD);
+    copied.expect("s14's settle state").served = false;
+    assert_eq!(
+        unserved(&unserved_copy),
+        [(SHARD, Some(Blocker::VolumeImpaired))]
+    );
+    let lapsed = Verdict::Fail(unexcused, format!("shard {SHARD} VolumeImpaired"));
+    let judged = excused(&unserved_copy, |_| ());
+    assert_eq!(judged, (Some(lapsed.clone()), lapsed.clone()));
+    let unhealed = excused(&unserved_copy, |r| r.volumes.impaired[0].2 = None);
     assert_eq!(unhealed, (Some(lapsed.clone()), lapsed.clone()));
-    let (_, early) = excused(&report, |r| {
+    let (_, early) = excused(&unserved_copy, |r| {
         r.volumes.impaired[0].2 = None;
         r.degraded.end = fired + hosts::IMPAIRED_ROUNDS - 1;
     });

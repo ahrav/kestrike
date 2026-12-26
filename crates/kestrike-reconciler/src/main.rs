@@ -5,28 +5,51 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
-//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
+//! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
+//! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
+use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::failover::report::status::SCHEMA;
+use kestrike::failover::rollout::Family;
+use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
+use kestrike_reconciler::check::{self, Refused};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
-use kestrike_reconciler::state::State;
+use kestrike_reconciler::state::{LockedState, StateError};
+use kestrike_reconciler::{directory, status};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 10] = [
+    Format::Family(Family::ShardRecord, Access::Reads),
+    Format::Family(Family::VolumeRecord, Access::Reads),
+    Format::Family(Family::Census, Access::Reads),
+    Format::Family(Family::Receipt, Access::Reads),
+    Format::Family(Family::Watermark, Access::Both),
+    Format::Family(Family::AttachmentEra, Access::Reads),
+    Format::Own("configuration", config::FORMAT, Access::Reads),
+    Format::Own("directory", directory::FORMAT, Access::Reads),
+    Format::Own(status::JSON, status::FORMAT, Access::Writes),
+    Format::Own(status::SEALED, SCHEMA as u32, Access::Writes),
+];
 
 fn main() -> ExitCode {
-    let args: Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
-        .map(std::ffi::OsString::into_string)
-        .collect();
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
+        return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
+    }
+    let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
     let parsed = args
         .map_err(|arg| format!("argument {arg:?} is not valid UTF-8"))
         .and_then(|args| cli::parse(&args));
@@ -37,20 +60,46 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =
-        &command;
-    let service = match config::load(config) {
+    type Load = fn(&Path) -> Result<Service, config::ConfigError>;
+    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
+        Command::Check {
+            config,
+            candidate,
+            prior,
+        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+        Command::Init { config } => (config, config::load, init),
+        Command::Run { config } => (config, config::load, run),
+        Command::Verdict { config } => (config, config::load_unguarded, verdict),
+    };
+    let service = match load(&config) {
         Ok(service) => service,
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    ExitCode::from(match command {
-        Command::Init { .. } => init(&service),
-        Command::Run { .. } => run(&service),
-        Command::Verdict { .. } => verdict(&service),
-    })
+    ExitCode::from(serve(&service))
+}
+
+fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
+    let shown = candidate.display();
+    match check::check(config, candidate, prior) {
+        Ok(checked) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "kestrike-reconciler: candidate {shown}: {checked}"
+            );
+            cli::EXIT_OK
+        }
+        Err(Refused::Config(error)) => {
+            cli::report(format_args!("{}: {error}", config.display()));
+            cli::EXIT_CONFIG
+        }
+        Err(refused) => {
+            cli::report(format_args!("candidate {shown}: {refused}"));
+            cli::EXIT_CONFIG
+        }
+    }
 }
 
 fn init(service: &Service) -> u8 {
@@ -58,37 +107,52 @@ fn init(service: &Service) -> u8 {
         cli::report(format_args!("signal handlers: {error}"));
         return cli::EXIT_OPEN;
     }
-    match State::create(service.state()).and_then(|state| state.init()) {
+    let locked = LockedState::create(service.state());
+    if let Err(error) = locked
+        .as_ref()
+        .map_or(Ok(()), |locked| service.outside(locked))
+    {
+        cli::report(format_args!("{error}"));
+        return cli::EXIT_CONFIG;
+    }
+    match locked
+        .and_then(LockedState::swept)
+        .and_then(|state| state.init())
+    {
         Ok(()) => {
             let _ = writeln!(
                 std::io::stdout(),
-                "kestrike-reconciler: recorded the empty watermark in {}",
-                service.state().display()
+                "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
+                service.state().display(),
+                service.times()
             );
             cli::EXIT_OK
         }
         Err(error) => {
-            cli::report(format_args!(
-                "state directory {}: {error}",
-                service.state().display()
-            ));
+            refused_state(service, &error);
             cli::EXIT_STATE
         }
     }
 }
 
+/// Names a refused state directory on standard error by its configured path and the error, for `init` and for
+/// `run` alike.
+fn refused_state(service: &Service, error: &StateError) {
+    cli::report(format_args!(
+        "state directory {}: {error}",
+        service.state().display()
+    ));
+}
+
 fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = run::serve(
-        service,
-        || aws::table(service),
-        instances,
-        volumes,
-        signal::boot_us,
-    );
-    if !matches!(exit, Exit::Stopped) {
-        cli::report(format_args!("{exit}"));
+    let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
+    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
+    match &exit {
+        Exit::Stopped => {}
+        Exit::State(error) => refused_state(service, error),
+        exit => cli::report(format_args!("{exit}")),
     }
     exit.code()
 }

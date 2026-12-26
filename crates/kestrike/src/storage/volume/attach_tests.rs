@@ -204,6 +204,10 @@ fn foreign_holder_refuses_without_io() {
         key: foreign().key,
         ..own()
     };
+    let shared_key = Pair {
+        key: own().key,
+        ..foreign()
+    };
     let cases = [
         (
             row(20, true, foreign()),
@@ -213,6 +217,12 @@ fn foreign_holder_refuses_without_io() {
         ),
         (
             row(20, false, foreign()),
+            2,
+            GateRefusal::ForeignRegistrant,
+            Serving::Withdrawn,
+        ),
+        (
+            row(20, false, shared_key),
             2,
             GateRefusal::ForeignRegistrant,
             Serving::Withdrawn,
@@ -247,6 +257,13 @@ fn foreign_holder_refuses_without_io() {
             volume.metadata_outcome(),
             MetadataOutcome::Unfenced(refusal)
         );
+        let seen: &[Pair] = match refusal {
+            GateRefusal::ForeignHolder => &[foreign()],
+            GateRefusal::ForeignRegistrant if extra == row(20, false, foreign()) => &[foreign()],
+            _ => &[],
+        };
+        let listed: Vec<Pair> = volume.foreign_registrants().collect();
+        assert_eq!(listed, seen, "{refusal:?}");
         assert_eq!(medium(&control), 0, "{refusal:?}");
         assert!(registry.borrow().admissions.is_empty(), "{refusal:?}");
         assert!(storage.is_closed(), "{refusal:?}");

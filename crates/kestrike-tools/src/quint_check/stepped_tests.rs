@@ -105,9 +105,8 @@ fn the_rooted_wrapper_states_its_root_s_prefix_ahead_of_the_model_s_step() {
 
 /// The tenure family's reclaim wrapper states the reclaim root's prefix as its turns ahead of
 /// `reclaimStep`, an action narrower than the model's `step`, and a start of the case's own:
-/// no turn for the root `serving`, the six actions of the root `takenOver`, the eight of the
-/// root `ended` and the ten of the root `paused`. A site that knows the first two roots alone
-/// states nothing for the other two.
+/// The `serving` prefix takes zero turns, `takenOver` takes ten, `ended` takes twelve and `paused` takes
+/// fourteen.
 #[test]
 fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of_its_own() {
     let own = [false, false, true];
@@ -116,6 +115,10 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
         member("prefixed", &[], "reclaimStep", own)
     );
     let taken_over = [
+        r#"fenceEnd("h1")"#,
+        r#"fenceMark("h1")"#,
+        r#"fenceEnd("h3")"#,
+        r#"fenceMark("h3")"#,
         r#"takeoverStart("h2")"#,
         "decideAny",
         "reply(2)",
@@ -127,16 +130,20 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
         stated("tenure-reclaim-takenOver-h3"),
         member("prefixed", &taken_over, "reclaimStep", own)
     );
-    let ended = [&taken_over[..], &["endRead(1)", "endWrite(1)"]].concat();
+    let ended = [&taken_over[..], &["reportPoll", "dropPair(1)"]].concat();
     assert_eq!(
         stated("tenure-reclaim-ended-h3"),
         member("prefixed", &ended, "reclaimStep", own)
     );
     let paused = [
+        r#"fenceEnd("h1")"#,
+        r#"fenceMark("h1")"#,
         r#"takeoverStart("h2")"#,
         "decideAny",
         "reply(2)",
         r#"nameStandby("h3")"#,
+        r#"fenceEnd("h2")"#,
+        r#"fenceMark("h2")"#,
         r#"takeoverStart("h3")"#,
         "decideAny",
         "reply(3)",
@@ -147,6 +154,27 @@ fn the_reclaim_wrapper_states_its_root_s_prefix_a_narrower_action_and_a_start_of
     assert_eq!(
         stated("tenure-reclaim-paused-h3"),
         member("prefixed", &paused, "reclaimStep", own)
+    );
+    let roots: [(&str, &[&str]); 4] = [
+        ("serving", &[]),
+        ("takenOver", &taken_over),
+        ("ended", &ended),
+        ("paused", &paused),
+    ];
+    for (root, prefix) in roots {
+        let name = format!("tenure-reclaim-{root}-h4");
+        let four_hosts = member("prefixed", prefix, "reclaimStep", own);
+        assert_eq!(stated(&name), four_hosts, "{name}");
+    }
+    let attach = [
+        r#"recordAttach("h4")"#,
+        "attachRequest(4, true)",
+        "enroll(4)",
+    ];
+    let attached = [&taken_over[..], &attach].concat();
+    assert_eq!(
+        stated("tenure-reach-witnessFourthAttach"),
+        member("prefixed", &attached, "reclaimStep", [false; 3])
     );
 }
 

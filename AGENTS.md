@@ -83,8 +83,10 @@ Beside the section, three rules hold:
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
 - After Rust changes, run
-  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
-  then only the tests for the changed code and `/doc-rigor`. Select tests by
+  `git ls-files -z --deduplicate --cached --others --exclude-standard '*.rs' | xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
+  then only the tests for the changed code and `/doc-rigor`, the documentation
+  step: a session with no skill of that name reads the change against
+  `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by
   the crate and module touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
@@ -193,12 +195,18 @@ Beside the section, three rules hold:
   [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
   tools through the launcher, which builds on Linux alone: on a host without
   `/proc`, macOS among them, the hook refuses the push, so run the command and
-  push on a Linux host.
+  push on a Linux host. Set that hook path at the top of a repository: in a
+  copy below another repository's top the command changes that repository's
+  configuration.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
+  A pass prints nothing and exits 0. Before you read a finding of a run by hand as the change's,
+  compare it with the same command's output at the ref's base, as the hook does
+  ([The pre-push rows](docs/agents/chaos.md#the-pre-push-rows)): a finding that the base's output
+  lacks is the change's, you still report a finding that both print, and an incomplete comparison
+  is no pass. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
@@ -258,6 +266,14 @@ Beside the section, three rules hold:
   The pre-push hook runs those cases on the pushed tips that need them; the
   `workspace` job runs them with every case of the crate once its workflow is
   enabled, and no CI job runs them until then.
+- Before pushing a change to the TLC runner's or judge's Rust modules under
+  `crates/kestrike-tools/src/tla_check/` and
+  `crates/kestrike-tools/src/judge_tlc/`, their tool roots, their cases, a
+  model or a base configuration under `tla/`, `verification/tlc/expected.json`
+  or another file they read
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
+  The pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)
@@ -267,12 +283,13 @@ Beside the section, three rules hold:
   `workspace` job runs them with every case of the crate.
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
-  `crates/kestrike/src/exact_child.rs`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
-  The pre-push hook runs those cases on Linux on the pushed tips that need
-  them. Where the hook skips them, as on a host other than Linux, and the tip
-  holds the cases, run the command on the same tree on Linux before pushing.
+  `crates/kestrike/src/`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
+  before you add a process start and when a case fails.
+  The pre-push hook runs those cases on Linux for the cell's directory, the
+  cases' and the spawner alone. Where it skips them, run the command on the
+  same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
@@ -345,6 +362,14 @@ Apply these rules to every commit and PR.
   without that record is unverified. A warm-recovery change also needs the
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
+  While `measurement-frame check` lists an open item, or the frame's judge
+  derives no control's outcome from evidence on the platform row a change is
+  measured on, a warm-recovery change made for performance, and a diff that
+  adds a read, a device command or a suffix pass to a recovery, lands on a
+  before-and-after pair (the two commits on the same device kind and workload,
+  each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
+  its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
+  and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
@@ -370,7 +395,15 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file. When you change
+its restart settings. The word table
+`crates/kestrike-tools/tests/readiness_words/tables/reconciler-unit.json`
+holds the unit's restart, stop and start lines beside the sentences of the two
+runbooks and of `docs/agents/reconciler.md` that quote them, so change its
+rows in the same change. The cases of
+`crates/kestrike-reconciler/src/cli_tests.rs` and
+`crates/kestrike-reconciler/src/state_tests.rs` read the unit as well, and
+`crates/kestrike-tools/tests/readiness_words/tables/RB-census.json` pins one
+line of it. When you change
 `scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
 in the same change and raise its revision: step 2 of that runbook is the
 script's run and states what the script prints and how it exits, and no check

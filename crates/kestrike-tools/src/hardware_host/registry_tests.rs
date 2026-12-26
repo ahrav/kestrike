@@ -24,7 +24,7 @@ use crate::hardware_lane::recorded::{COMMIT, INTERPRETER, SCRIPTS};
 use crate::hardware_lane::{self, registry_rows, rows_through};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::load_registry;
+use crate::selector::{head_inventory, load_registry};
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -172,6 +172,13 @@ fn fixture(name: &str) -> Value {
     at(at(&RECORDED, "fixtures"), name).clone()
 }
 
+/// The fixture inventory as the scratch checkout holds it. The recording predates the situation names
+/// of the `fleet-scenarios` row, which the inventory's schema rule asks, so `head_inventory` writes
+/// that row in the head's form; the registry's rows read the inventory's baseline alone.
+fn inventory() -> Value {
+    head_inventory(fixture("inventory"))
+}
+
 fn written(path: &Path, bytes: &[u8]) {
     let mut file = OpenOptions::new()
         .write(true)
@@ -277,7 +284,7 @@ fn laid(scratch: &Scratch, row: &Value) -> (PathBuf, PathBuf) {
     );
     let inventory = root.join("scripts/test-inventory.json");
     match at(row, "inventory") {
-        Value::Null => written(&inventory, json::text(&fixture("inventory")).as_bytes()),
+        Value::Null => written(&inventory, json::text(&self::inventory()).as_bytes()),
         edit if string(edit) == "cut" => written(&inventory, b"{"),
         edit if string(edit) == "absent" => {}
         edit => panic!("no inventory edit {edit:?}"),

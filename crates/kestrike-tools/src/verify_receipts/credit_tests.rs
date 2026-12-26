@@ -30,6 +30,8 @@ const CATALOG: &str = r#"{"records": [
      "controls": []},
     {"id": "open", "job": "quint", "tests": ["q1"], "controls": []},
     {"id": "withheld", "job": "quint", "tests": ["q2"], "controls": []},
+    {"id": "by-control", "job": "quint", "tests": ["q1"],
+     "controls": [{"test": "q2", "violation": "x"}]},
     {"id": "built", "job": "workspace", "tests": ["w::one"], "controls": []},
     {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []},
     {"id": "unkeyed", "job": "loom", "tests": ["l::one"], "controls": []}
@@ -44,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t4194304\n";
+const PEAK: &str = "lib-0a\texit 0\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -209,6 +211,17 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    judge_under(world, (job, module), receipt, unheld, asked, true)
+}
+
+fn judge_under(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -216,7 +229,7 @@ fn judge(
         asked.set(asked.get() + 1);
         Ok(unheld.map(Text::from))
     };
-    let lane = Lane {
+    let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
         revision: &revision,
@@ -235,13 +248,17 @@ fn judge(
         },
         qualified: &texts(&["campaigns", "search"]),
         fuzz: &texts(&["fuzz"]),
-        workspace: Workspace {
+        workspace: Some(Workspace {
             contract_case: "contract::case",
             processes: &[OsStr::new("lib-[0-9a-f]+")],
             peak_mib: &Integer::from(4096u64),
+            tree_mib: Some(&Integer::from(11264u64)),
             unheld_gap: &unheld_gap,
-        },
+        }),
     };
+    if !bounded {
+        lane.workspace = None;
+    }
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
@@ -544,6 +561,59 @@ fn the_provenance_is_judged_from_the_one_read_of_the_pins_that_checks_their_dige
     assert_eq!(campaigns(&world, &[]), []);
 }
 
+/// The provenance rule holds `pins.txt` to 4,096 lines. A receipt that lists each line of a file at
+/// the bound is credited, and one line more is the gap of the count, whatever the receipt lists.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-lines");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |text: &str, provenance: &str| {
+        fs::write(&pins, text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    let listed = |lines: usize| {
+        let listed = vec![Value::String("- pin".into()); lines];
+        judged(&"- pin\n".repeat(lines), &json::line(&Value::Array(listed)))
+    };
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 4096 lines",
+    );
+    assert_eq!(listed(4096), []);
+    assert_eq!(listed(4097), over);
+    // The line feeds stand inside the text, so the strip of both ends keeps them.
+    let flooded = format!("- first{}- last", "\n".repeat(100_000));
+    assert_eq!(judged(&flooded, r#"["- first", "- last"]"#), over);
+}
+
+#[test]
+fn a_pins_file_past_its_byte_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-bytes");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |characters: usize| {
+        let text = "\u{1}".repeat(characters);
+        fs::write(&pins, &text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let provenance = json::line(&Value::Array(vec![Value::String(text.as_str().into())]));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", &*provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    assert_eq!(judged(1 << 20), []);
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 1048576 bytes",
+    );
+    assert_eq!(judged((1 << 20) + 1), over);
+}
+
 #[test]
 fn a_record_is_credited_by_the_ok_outcome_of_each_test_and_control() {
     let world = World::new("credit-records");
@@ -722,12 +792,39 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
     );
 }
 
+/// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
+/// that names a case the declaration's `tests` do not hold is the lane's refusal of the
+/// declaration, and `credit` returns it as its fault and judges no record. The mapping here
+/// names `q3` beside the tests `q1` and `q2`, and no record of the catalog cites `q3`, so a
+/// rule that read the mapping and did not validate it would withhold nothing and judge all
+/// three Quint records.
+#[test]
+fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() {
+    let world = World::new("credit-quint-undeclared");
+    fs::write(
+        world.top.0.join("verification/quint/expected.json"),
+        r#"{"tests": ["q1", "q2"], "blocked": {"q3": "gate 15"}}"#,
+    )
+    .unwrap();
+    let receipt = honest("quint", "null", "null");
+    let fault = judge(&world, ("quint", None), &receipt, None, &Cell::new(0))
+        .expect_err("the lane refuses the mapping");
+    assert_eq!(
+        fault.to_string(),
+        "Crash: the blocked mapping names an undeclared case or empty gate"
+    );
+}
+
 #[test]
 fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
     let world = World::new("credit-workspace");
     let asked = Cell::new(0);
+    let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
+    fs::write(world.evidence().join("run.txt"), ran).unwrap();
+    let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));
     let workspace = |edits: Edits<'_>, unheld: Option<&str>| {
-        let receipt = planted(honest("workspace", "null", r#""ordinary""#), edits);
+        let edits = [&[("inputs:run.txt", log.as_str())], edits].concat();
+        let receipt = planted(honest("workspace", "null", r#""ordinary""#), &edits);
         judge(&world, ("workspace", None), &receipt, unheld, &asked)
             .unwrap()
             .1
@@ -763,11 +860,12 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
         )
     );
     rebind("contract.txt", CONTRACT);
-    let gap = "the library's test process has no peak within its bound of 4096 MiB in the \
-               peak-rss.txt the receipt binds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\n");
-    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
-                its bound of 4096 MiB";
+    let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
+               bounds";
+    let over = rebind("peak-rss.txt", "lib-0a\texit 0\t4194305\t4194305\n");
+    let line = "the library's test process lib-0a (exit 0) peaked at 4097 MiB resident, above \
+                its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
+                within that tree's bound of 11264 MiB";
     assert_eq!(
         workspace(&[("inputs:peak-rss.txt", &over)], None),
         one("missing-result", &format!("{gap}: {line}"))
@@ -778,6 +876,43 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     );
     unbound.extend(one("missing-result", gap));
     assert_eq!(workspace(&[], None), unbound);
+
+    let other = rebind("peak-rss.txt", &PEAK.replace("lib-0a", "lib-0b"));
+    assert_eq!(
+        workspace(&[("inputs:peak-rss.txt", &other)], None),
+        one(
+            "missing-result",
+            &format!(
+                "{gap}: peak-rss.txt holds a row of lib-0b, which no Running line of the run names"
+            )
+        )
+    );
+    rebind("peak-rss.txt", PEAK);
+    assert_eq!(workspace(&[], None), []);
+    let unnamed = honest("workspace", "null", r#""ordinary""#);
+    assert_eq!(
+        judge(&world, ("workspace", None), &unnamed, None, &asked)
+            .unwrap()
+            .1,
+        one(
+            "missing-result",
+            &format!(
+                "{gap}: the receipt binds no run.txt that names the executables the run started"
+            )
+        )
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
+    let world = World::new("credit-no-bounds");
+    let receipt = honest("workspace", "null", r#""ordinary""#);
+    let lane = ("workspace", None);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    assert_eq!(
+        judged.expect_err("credit has no bounds").to_string(),
+        "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
+    );
 }
 
 #[test]
@@ -877,4 +1012,68 @@ fn credit_keys_by_a_module_the_jobs_whose_judge_names_one() {
         })
         .collect();
     assert_eq!(held, BTreeSet::from(KEYED));
+}
+
+#[test]
+fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_the_others() {
+    use super::credit::{Refused, reply_rows};
+    let refused = |code: &'static str, record: &str, reason: &str| Refused {
+        code,
+        record: parsed(record),
+        reason: parsed(reason),
+    };
+    assert_eq!(json::line(&reply_rows(&[])), "[]");
+    let refusals = [
+        refused("missing-result", r#""R1""#, r#""a::one has no ok outcome""#),
+        refused("unbound-input", "null", r#""run.txt changed""#),
+        refused("missing-result", r#""R2""#, r#""a::two has no ok outcome""#),
+        refused("selection-refused", "null", r#"{"why": [1, 2.5, null]}"#),
+        refused(
+            "missing-result",
+            r#""R1""#,
+            r#""control a::three has no ok outcome""#,
+        ),
+    ];
+    assert_eq!(
+        json::line(&reply_rows(&refusals)),
+        concat!(
+            r#"[{"code": "missing-result", "record": "R1", "#,
+            r#""reason": "a::one has no ok outcome", "more": 2}, "#,
+            r#"{"code": "unbound-input", "record": null, "reason": "run.txt changed", "#,
+            r#""more": 0}, {"code": "selection-refused", "record": null, "#,
+            r#""reason": {"why": [1, 2.5, null]}, "more": 0}]"#
+        )
+    );
+
+    let quoted = |value: &str| {
+        let rows = reply_rows(&[refused("unqualified", value, value)]);
+        let Value::Array(rows) = rows else {
+            panic!("the rows are a list");
+        };
+        let [Value::Object(row)] = rows.as_slice() else {
+            panic!("one refusal gives one row");
+        };
+        let (record, reason) = (row.get("record").unwrap(), row.get("reason").unwrap());
+        assert_eq!(record, reason);
+        json::line(reason)
+    };
+    let text = |count: usize| format!(r#""{}""#, "\u{e9}".repeat(count));
+    let cut = |more: usize| {
+        let first = "\\u00e9".repeat(8192);
+        format!(r#""{first} (cut behind 8192 characters, {more} more)""#)
+    };
+    assert_eq!(
+        quoted(&text(8192)),
+        format!(r#""{}""#, "\\u00e9".repeat(8192))
+    );
+    assert_eq!(quoted(&text(8193)), cut(1));
+    assert_eq!(quoted(&text(70 << 20)), cut((70 << 20) - 8192));
+    // A list of 2,730 zeros is a line of 8,190 characters, and one of 2,732 a line of 8,196.
+    let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(", "));
+    assert_eq!(quoted(&zeros(2730)), zeros(2730));
+    let first: String = zeros(2732).chars().take(8192).collect();
+    assert_eq!(
+        quoted(&zeros(2732)),
+        format!(r#""{first} (cut behind 8192 characters, 4 more)""#)
+    );
 }

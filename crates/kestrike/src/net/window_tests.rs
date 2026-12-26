@@ -117,7 +117,7 @@ fn inject_gets(scene: &mut Scene<'_, '_>, peer: usize, headers: &[Header], packe
 /// eight, under batches below, equal to and above the index's batch limit
 /// and limits of one and zero, the receiving poll prepares its GETs in
 /// successive windows of at most `min(batch, limit)`, with a lone GET left
-/// to the scalar path, and submits one read command per GET
+/// to its own preparation, and submits one read command per GET
 /// it received while the volume's six read commands last, and the GETs
 /// past the batch submit theirs in the polls that receive them. The seventh and eighth
 /// GETs of a full burst find every read command taken: each is admitted and
@@ -137,7 +137,7 @@ fn every_ready_get_submits_its_first_command_in_the_receiving_poll() {
                 let first = width.min(4).min(share) + width.saturating_sub(4).min(share);
                 // The receive's GETs are contiguous: they form successive
                 // windows of `C = min(batch, limit)`, and a final run of one
-                // takes the scalar path.
+                // is prepared alone.
                 let capacity = (batch as usize).min(batch_max);
                 let (count, gets) = run_windows(first, capacity);
                 let now = scene.owner.windows();
@@ -733,7 +733,7 @@ pub(super) fn derivations() -> usize {
 
 /// A window hashes each of its keys once, ahead of that key's lookup, and
 /// each lookup starts from its prepared route without hashing again; a
-/// lone GET derives its own route. Four hits from one peer form one window of four.
+/// lone GET's key is hashed once as well. Four hits from one peer form one window of four.
 /// The packed arm sends the four hits as one datagram: each frame's key is
 /// hashed as often as the same frame's alone.
 #[test]
@@ -764,6 +764,308 @@ fn window_hashes_each_key_once(packed: bool) {
         assert_eq!(scene.owner.windows(), windows(1, 4));
         assert_eq!(derivations(), 1);
     });
+}
+
+#[derive(Debug, PartialEq)]
+struct Left {
+    report: super::owner::OwnerReport,
+    lookups: u64,
+    live: u32,
+    lookahead_empty: bool,
+    derivations: usize,
+    read_hints: usize,
+    write_hints: usize,
+}
+
+fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Left {
+    use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
+    let mut left = None;
+    let config = OwnerConfig {
+        lookup_work,
+        ..config(8)
+    };
+    let principals = &super::owner_tests::PRINCIPALS;
+    scene_over(
+        storage_windowed(capacity, 8),
+        config,
+        principals,
+        |mut scene| {
+            let header = if get {
+                scene.get(0, request(0, 1), 1)
+            } else {
+                cancel_frame(&mut scene, 0, request(0, 1))
+            };
+            if forged {
+                inject_forged(&mut scene, 0, &header);
+            } else {
+                scene.inject(0, &header);
+            }
+            let lookups = scene.owner.lookups();
+            derivations();
+            READ_HINTS.with(|count| count.set(0));
+            WRITE_HINTS.with(|count| count.set(0));
+            scene.polls(1);
+            left = Some(Left {
+                report: scene.owner.report(),
+                lookups: scene.owner.lookups() - lookups,
+                live: scene.owner.census().live(),
+                lookahead_empty: scene.owner.preparation_is_empty(),
+                derivations: derivations(),
+                read_hints: READ_HINTS.with(std::cell::Cell::get),
+                write_hints: WRITE_HINTS.with(std::cell::Cell::get),
+            });
+        },
+    );
+    left.expect("the scene ran")
+}
+
+#[test]
+fn a_lone_get_that_fails_its_tag_leaves_one_hash_pass_three_hints_and_its_drop() {
+    use crate::storage::AHEAD;
+    let unauthenticated = super::DropReason::Unauthenticated as usize;
+    for capacity in [0, 1, 8] {
+        for (lookup_work, prepared) in
+            [(AHEAD - 1, false), (AHEAD, true), (OWNER.lookup_work, true)]
+        {
+            let at = format!("capacity {capacity}, lookup_work {lookup_work}");
+            let control = lone_poll(false, true, capacity, lookup_work);
+            assert_eq!(
+                (
+                    control.report.dropped_by[unauthenticated],
+                    control.derivations,
+                    control.lookups,
+                    control.lookahead_empty,
+                ),
+                (1, 0, 0, true),
+                "premise: the forged CANCEL is dropped unauthenticated, {at}"
+            );
+            let expected = Left {
+                derivations: usize::from(prepared),
+                read_hints: control.read_hints + if prepared { 3 } else { 0 },
+                ..control
+            };
+            assert_eq!(
+                lone_poll(true, true, capacity, lookup_work),
+                expected,
+                "{at}"
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Hashed(crate::index::Key),
+    Pinned,
+}
+
+thread_local! {
+    static TRACE: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hashed_into_one_bucket(key: &crate::index::Key) -> u64 {
+    TRACE.with(|trace| trace.borrow_mut().push(Step::Hashed(*key)));
+    u64::from(key[0]) << 32
+}
+
+fn trace_pins() {
+    INTERPOSE.with(|hook| {
+        hook.set(Some((
+            Pause::Pin,
+            Box::new(|| {
+                TRACE.with(|trace| trace.borrow_mut().push(Step::Pinned));
+                trace_pins();
+            }),
+        )));
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Chunk {
+    Hit,
+    Forged(u8),
+    Unparsed(u8),
+}
+
+struct Packed {
+    windows: super::owner::Windows,
+    unauthenticated: u64,
+    malformed: u64,
+    lookups: u64,
+    lookahead_empty: bool,
+    trace: Vec<Step>,
+    read_hints: usize,
+    write_hints: usize,
+}
+
+fn packed_poll(capacity: usize, chunks: &[Chunk]) -> Packed {
+    use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
+    let mut storage = storage_windowed(capacity, 8);
+    storage.install_hasher(crate::index::KeyHasher::with_seam(hashed_into_one_bucket));
+    let routed = |name| {
+        let route = storage
+            .route(&super::owner_tests::key(name))
+            .expect("a route");
+        (route.shard(), route.bucket(), route.tag())
+    };
+    assert_eq!(
+        [7, 8].map(routed),
+        [routed(1); 2],
+        "premise: the forged frames' keys share the published key's bucket and tag"
+    );
+    let mut seen = None;
+    let principals = &super::owner_tests::PRINCIPALS;
+    scene_over(storage, config(8), principals, |mut scene| {
+        let frames: Vec<Vec<u8>> = chunks
+            .iter()
+            .zip(0u16..)
+            .map(|(chunk, slot)| {
+                let (name, fails_parse, fails_tag) = match *chunk {
+                    Chunk::Hit => (1, false, false),
+                    Chunk::Forged(name) => (name, false, true),
+                    Chunk::Unparsed(name) => (name, true, false),
+                };
+                let get = scene.get(0, request(slot, 1), name);
+                let mut frame = scene.sealed(0, &get, &[], |encoded| {
+                    if fails_parse {
+                        encoded[0] ^= 1;
+                    }
+                });
+                if fails_tag {
+                    *frame.last_mut().expect("a tag") ^= 1;
+                }
+                frame
+            })
+            .collect();
+        inject_packed(&mut scene, 0, &frames);
+        let lookups = scene.owner.lookups();
+        TRACE.with(|trace| trace.borrow_mut().clear());
+        trace_pins();
+        READ_HINTS.with(|count| count.set(0));
+        WRITE_HINTS.with(|count| count.set(0));
+        scene.polls(1);
+        INTERPOSE.with(|hook| hook.take());
+        let dropped = scene.owner.report().packed_dropped_by;
+        seen = Some(Packed {
+            windows: scene.owner.windows(),
+            unauthenticated: dropped[super::DropReason::Unauthenticated as usize],
+            malformed: dropped[super::DropReason::Malformed as usize],
+            lookups: scene.owner.lookups() - lookups,
+            lookahead_empty: scene.owner.preparation_is_empty(),
+            trace: TRACE.with(|trace| trace.take()),
+            read_hints: READ_HINTS.with(std::cell::Cell::get),
+            write_hints: WRITE_HINTS.with(std::cell::Cell::get),
+        });
+    });
+    seen.expect("the scene ran")
+}
+
+#[test]
+fn a_packed_frame_outside_every_window_is_prepared_alone() {
+    use Chunk::{Forged, Hit, Unparsed};
+    use Step::{Hashed, Pinned};
+    let hit = Hashed(super::owner_tests::key(1));
+    let own = |name| Hashed(super::owner_tests::key(name));
+    let rows = [
+        (
+            "the fourth frame behind a window of three",
+            3,
+            vec![Hit, Hit, Hit, Forged(7)],
+            windows(1, 3),
+            vec![hit, hit, hit, Pinned, Pinned, Pinned, own(7)],
+        ),
+        (
+            "two frames under a capacity that forms no window",
+            1,
+            vec![Forged(7), Forged(8)],
+            windows(0, 0),
+            vec![own(7), own(8)],
+        ),
+        (
+            "a frame the window's scan parsed and kept before its neighbour failed the parse",
+            2,
+            vec![Forged(7), Unparsed(8)],
+            windows(0, 0),
+            vec![own(7)],
+        ),
+    ];
+    for (row, capacity, chunks, formed, trace) in rows {
+        let at = format!("{row}, capacity {capacity}");
+        let hits = chunks.iter().filter(|chunk| **chunk == Hit).count();
+        let forged = chunks
+            .iter()
+            .filter(|chunk| matches!(chunk, Forged(_)))
+            .count();
+        let seen = packed_poll(capacity, &chunks);
+        assert_eq!(
+            (
+                seen.windows,
+                seen.unauthenticated,
+                seen.malformed,
+                seen.lookups,
+                seen.lookahead_empty,
+                &seen.trace,
+            ),
+            (
+                formed,
+                forged as u64,
+                (chunks.len() - hits - forged) as u64,
+                hits as u64,
+                true,
+                &trace,
+            ),
+            "each forged frame's own key is hashed once, behind the window's lookups: {at}"
+        );
+        let matched: Vec<Chunk> = chunks
+            .iter()
+            .map(|chunk| match *chunk {
+                Forged(name) => Unparsed(name),
+                kept => kept,
+            })
+            .collect();
+        let control = packed_poll(capacity, &matched);
+        let mut verified = trace.clone();
+        verified.retain(|step| [hit, Pinned].contains(step));
+        assert_eq!(
+            (
+                control.windows,
+                control.unauthenticated,
+                control.malformed,
+                control.lookups,
+                &control.trace,
+                control.lookahead_empty,
+            ),
+            (
+                formed,
+                0,
+                (chunks.len() - hits) as u64,
+                hits as u64,
+                &verified,
+                true,
+            ),
+            "premise: the control's chunks fail the parse where the forged frames stand, {at}"
+        );
+        assert_eq!(
+            (seen.read_hints, seen.write_hints),
+            (control.read_hints + 3 * forged, control.write_hints),
+            "a forged frame takes three read hints and no write hint over a chunk that fails \
+             the parse: {at}"
+        );
+    }
+}
+
+#[test]
+fn a_lone_get_is_hashed_once_and_staged_behind_its_verified_tag() {
+    let work = OWNER.lookup_work;
+    let (forged, verified) = (
+        lone_poll(true, true, 8, work),
+        lone_poll(true, false, 8, work),
+    );
+    assert_eq!(verified.derivations, 1);
+    assert_eq!(verified.lookups, 1);
+    assert!(verified.lookahead_empty);
+    assert_eq!(verified.report.get_frames, forged.report.get_frames + 1);
+    assert_eq!(verified.read_hints, forged.read_hints + 2 + 3);
 }
 
 /// An allowance below one lookup's guard bundle and hash charge prepares no

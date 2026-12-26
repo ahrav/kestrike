@@ -1037,12 +1037,14 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
 
 /// The driver's open loop offers the steady GETs whose time has come in the tape's order and
 /// keeps each call's first offer, so the first attempts of the steady GET rows never run
-/// backwards. Two files are refused at the line of the later GET, with no line; with
+/// backwards. Three files are refused at the line of the later GET, with no line; with
 /// `--record` each ending is the same and no entry stands at the record's path. In the first a
 /// hit is first tried and started a microsecond behind the first attempt of the GET on the
 /// row behind it, ahead of its own end. In the second a miss is, and the GET stands two rows
 /// behind it, past the miss's fill: the rule keeps the first attempt of the GET before a fill
-/// and reads none of the fill's.
+/// and reads none of the fill's. The third is the first with that GET ended in an error: the
+/// loop offers a GET in the tape's order whatever its outcome, and a rule that keeps the order
+/// over the hits and the misses alone passes over that GET and takes the file.
 ///
 /// The controls are taken with the fixture's own seven lines, since no latency reads a first
 /// attempt or a start: the hit first tried and started at the first attempt of the GET behind
@@ -1061,9 +1063,11 @@ fn a_steady_get_first_tried_ahead_of_the_get_before_it_refuses_the_file() {
     assert!(base[miss + 1].contains("\"fill\""), "{}", base[miss + 1]);
     let row = |at: usize| format!("line {}: {REVERSED}", at + 1);
     let desk = Desk::new();
+    let late = tried_at(&base, hit, stamp(hit + 1, 8) + 1);
     for (lines, refusal) in [
-        (tried_at(&base, hit, stamp(hit + 1, 8) + 1), row(hit + 1)),
+        (late.clone(), row(hit + 1)),
         (tried_at(&base, miss, stamp(miss + 2, 8) + 1), row(miss + 2)),
+        (errored(&late, hit), row(hit + 1)),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
@@ -1447,19 +1451,21 @@ fn a_row_off_its_intended_send_prints_no_line() {
 }
 
 /// The planted mutation: the check of a steady row's intended send replaced by a constant
-/// false, so the refusal [`OFF_TIME`] never stands. The planted judgment passes over that
-/// refusal as a whole, which is the only one the moved row draws and ends the judgment at its
-/// row; the rows behind it are the fixture's own. It prints the seven lines, and the assertion
-/// of [`off_time_prints_no_line`] fails on them with their count.
+/// false, so the refusal [`OFF_TIME`] never stands. The planted judgment first requires that
+/// refusal of the moved row, by its whole text, and then passes over it; it is the only one
+/// the moved row draws and ends the judgment at its row, and the rows behind it are the
+/// fixture's own. It prints the seven lines, and the assertion of [`off_time_prints_no_line`]
+/// fails on them with their count.
 #[test]
 #[should_panic(expected = "a row off its intended send printed lines: 7 of MEASURE")]
 fn negative_control_an_intended_send_left_unchecked_prints_lines() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;
-        match held(workload, &driven) {
-            Err(refusal) if refusal.ends_with(OFF_TIME) => {}
-            held => held?,
-        }
+        assert_eq!(
+            held(workload, &driven),
+            Err(format!("line {}: {OFF_TIME}", late_hit(&driver()) + 1)),
+            "premise: the judgment refuses the moved row and no other"
+        );
         lines(workload, &driven.run(workload.population_objects()), None)
             .map(|verdict| verdict.text())
     });

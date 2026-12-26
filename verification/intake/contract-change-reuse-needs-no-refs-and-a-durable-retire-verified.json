@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reuse-needs-no-refs-and-a-durable-retire-verified",
+  "kind": "contract-change",
+  "changed": "The last clause of the invariant of the obligation record reuse-needs-no-refs-and-a-durable-retire-verified. It said a position never equals a sentinel and keeps its LSN in its high 32 bits. It now says a position of an LSN at most LSN_READ_LIMIT, 2^48 - 2, lies below every reserved word and keeps its LSN in its high 48 bits and its record index in its low 16. The position word of crates/kestrike/src/storage/recovery/durable.rs is lsn << 16 | index with a u16 index, where it was lsn << 32 | index with a u32 index. The contract of position requires an LSN at most LSN_READ_LIMIT and ensures a word below RESERVED, 2^64 - 6, the lower parked marker, whose bits above the low 16 are the LSN and whose low 16 bits are the index; the contract of reusable compares those high 48 bits with the durable prefix. The highest position, 2^64 - 65,537, lies 65,531 below that marker, and each reserved word reads LSN_READ_LIMIT + 1 in its high 48 bits, so reusable holds a parked marker and the unstaged word at every prefix up to LSN_READ_LIMIT + 1 while admission is open. LSN_LIMIT stays 2^32 - 2, the highest LSN a journal issues, so every prefix a log reaches stays at or below LSN_LIMIT + 1. A position is a word in memory alone: no record, block or checkpoint unit stores one, so no stored byte moves. The record's transition, job, tests and empty controls list stay as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reuse-needs-no-refs-and-a-durable-retire-verified",
+    "reason": "The record's invariant states the 48-bit LSN and the 16-bit index, and its two tests are the Verus contracts of reusable and position that state them. The workspace case storage::recovery::suffix_tests::the_highest_position_keeps_its_lsn_and_its_index_below_every_reserved_word holds the highest position to the word 0xFFFF_FFFF_FFFE_FFFF, 65,531 below the lower parked marker, a position in block 2^32 to its LSN and index, and each reserved word to a held slot at the prefix LSN_READ_LIMIT + 1; with the shift planted back to 32 the marker assertion of storage/recovery/journal.rs refuses the build, and with that assertion planted away the case fails on the highest position's word."
+  }
+}

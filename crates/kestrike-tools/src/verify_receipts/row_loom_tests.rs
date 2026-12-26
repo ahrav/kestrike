@@ -1,0 +1,418 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use super::super::admit::{Checkout, WORKFLOW};
+use super::super::command::Judged;
+use super::super::credit::Refused;
+use super::super::pointer_links::{Judge, Selection};
+use super::super::pointer_sides::Tree;
+use super::super::quint_cases::Runner;
+use super::super::quint_declaration::QuintDeclaration;
+use super::super::row::{Arm, Mutant, Run, verdict};
+use super::super::row_receipt::Outcome;
+use super::super::starts::Starts;
+use super::{
+    BEHIND_THE_LANE, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES,
+    bound, bracketed, library, overridden, reruns,
+};
+use crate::environ::{self, Environ};
+use crate::json::{self, Text, Value};
+use crate::paths::tests::Scratch;
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const MODULE: &str = "route_model";
+const PASSING: &str = "net::route_model::a_read_takes_one_binding";
+const CONTROL: &str = "net::route_model::negative_control_a_read_tears";
+const SEARCH: &str = "search loom v0.7.2: no LOOM_ variable in the lane's environment";
+
+fn inventory() -> Value {
+    let text = r#"{"loom": {"route_model": {"target": "replay"}, "twice_model": {"target": "shared"},
+        "bare_model": {}},
+        "ordinary": {"replay": {"targets": ["replay", "shared"]}, "other": {"targets": ["shared"]}}}"#;
+    json::parse(text).expect("an inventory")
+}
+
+fn catalog() -> Value {
+    let text = format!(
+        r#"{{"records": [
+        {{"id": "route-binds", "job": "loom", "module": "{MODULE}", "tests": ["{PASSING}"],
+          "controls": [{{"test": "{CONTROL}", "violation": "torn binding"}}]}},
+        {{"id": "controls-alone", "job": "loom", "module": "{MODULE}", "tests": [],
+          "controls": [{{"test": "{CONTROL}", "violation": "torn binding"}}]}}]}}"#
+    );
+    json::parse(&text).expect("a catalog")
+}
+
+fn checkout(top: &Path) -> Checkout<'_> {
+    Checkout {
+        top,
+        quint: Runner::new(Starts::own(top)),
+        declaration: QuintDeclaration::new(top),
+        catalog: catalog(),
+        inventory: inventory(),
+        fuzz: Vec::new(),
+        qualified: Vec::new(),
+    }
+}
+
+fn judge(selection: Selection<'static>) -> Judge<'static> {
+    Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "e-route-binds",
+        job: "loom",
+        module: Some(MODULE),
+        selection,
+    }
+}
+
+fn run<'a>(checkout: &'a Checkout<'a>, environ: &'a Environ, judge: &'a Judge<'a>) -> Run<'a> {
+    Run {
+        top: checkout.top,
+        environ,
+        checkout,
+        commit: COMMIT,
+        side: Tree::new(checkout.top, environ).at(COMMIT),
+        judge,
+        mutant: Mutant {
+            path: "crates/replay/src/lib.rs",
+            old: "a",
+            new: "b",
+            expect: "a torn binding",
+        },
+        reported: None,
+    }
+}
+
+fn reason<T>(refused: Result<T, super::Fault>) -> String {
+    let refused = refused.err().expect("a refusal");
+    refused.reason().to_string()
+}
+
+#[test]
+fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
+    let scratch = Scratch::new("row-loom-outcomes");
+    let checkout = checkout(&scratch.0);
+    let environ = Environ::new();
+    let held = |id: &str| {
+        let found = super::record(&checkout.catalog, id);
+        found.ok().flatten().expect("the fixture's record").clone()
+    };
+    let refused = |code: &'static str, record: Option<&str>, reason: &str| Refused {
+        code,
+        record: record.map_or(Value::Null, |record| Value::String(record.into())),
+        reason: Value::String(reason.into()),
+    };
+    let lane = |records: &[&str], refusals: Vec<Refused>| Judged {
+        records: records.iter().map(|id| held(id)).collect(),
+        refusals,
+        receipt: Value::Null,
+        passed: Vec::new(),
+    };
+    let own = judge(Selection::Record("route-binds"));
+    let own = run(&checkout, &environ, &own);
+    let ends = |shows: &str, lane: Judged, ends: (Outcome, &str, &str)| {
+        let ended = verdict(&own, &Loom, &lane, &[], false);
+        let ended = ended.unwrap_or_else(|fault| panic!("{shows}: {}", fault.reason()));
+        let ended = (ended.outcome, ended.detail.as_str(), ended.said.as_str());
+        assert_eq!(ended, ends, "{shows}");
+    };
+    let credited = format!(
+        "route-binds: loom credited at {COMMIT}; {PASSING} ... ok; control {CONTROL} ... ok"
+    );
+    let judged = lane(&["route-binds"], Vec::new());
+    ends("credited", judged, (Outcome::Credited, &credited, ""));
+    let missing = format!("control {CONTROL} has no ok outcome");
+    let failed = refused("missing-result", Some("route-binds"), &missing);
+    let detail = format!("route-binds: loom missing-result: {missing}");
+    let judged = lane(&[], vec![failed]);
+    ends("mismatch", judged, (Outcome::Mismatch, &detail, ""));
+    let stopped = "the run exited 124";
+    ends(
+        "incomplete",
+        lane(&[], vec![refused("timeout", None, stopped)]),
+        (Outcome::Incomplete, "route-binds: loom timeout", stopped),
+    );
+    ends(
+        "tool failure",
+        lane(&["controls-alone"], Vec::new()),
+        (
+            Outcome::Failure,
+            "route-binds: loom unjudged",
+            "the lane's run did not judge the record",
+        ),
+    );
+    let exact = judge(Selection::Exact {
+        package: "replay",
+        target: "lib",
+        tests: vec![PASSING],
+    });
+    let mut exact = run(&checkout, &environ, &exact);
+    exact.reported = Some("replay".to_owned());
+    let receipt = format!(r#"{{"executed": ["{PASSING}"]}}"#);
+    let ran_under = |target: &str| Judged {
+        receipt: json::parse(&receipt).expect("a receipt"),
+        passed: vec![(Text::from(target), vec![Text::from(PASSING)])],
+        ..lane(&[], Vec::new())
+    };
+    let ended = |target: &str| {
+        let ended = verdict(&exact, &Loom, &ran_under(target), &[], false);
+        let ended = ended.unwrap_or_else(|fault| panic!("{}", fault.reason()));
+        (ended.outcome, ended.detail)
+    };
+    let credited = format!("replay lib: loom credited at {COMMIT}; {PASSING} ... ok");
+    assert_eq!(ended("replay"), (Outcome::Credited, credited));
+    let elsewhere = format!(
+        "replay lib: loom missing-result: {PASSING} has no ok outcome under the target replay of the lane's run"
+    );
+    assert_eq!(ended("shared"), (Outcome::Mismatch, elsewhere));
+    assert_eq!(Loom.jobs(), ["loom"]);
+    assert!(Loom.exact());
+}
+
+#[test]
+fn the_search_is_read_from_the_run_s_evidence_and_a_run_that_states_none_gives_no_verdict() {
+    let scratch = Scratch::new("row-loom-search");
+    let evidence = scratch.0.as_path();
+    let receipt = |pins: &str| {
+        let text = format!(r#"{{"tool": {{"name": "cargo test", "provenance": [{pins}]}}}}"#);
+        json::parse(&text).expect("a receipt")
+    };
+    let pinned = receipt(r#""- rustc 1.99.0", "- loom v0.7.2", "- release codegen units 16""#);
+    let unstated = "the lane run states no effective search of Loom, so it gives no verdict: ";
+    let refused = |receipt: &Value, why: &str| {
+        let reason = reason(Loom.search(evidence, receipt, false));
+        assert_eq!(reason, format!("{unstated}{why}"));
+    };
+    let absent = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
+    refused(&pinned, absent);
+    let kept = evidence.join(LANE_ENVIRONMENT_RECORD);
+    fs::write(&kept, "LOOM_MAX_PERMUTATIONS=1\n").expect("the lane's record");
+    let overriding = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
+    refused(&pinned, overriding);
+    fs::write(&kept, "").expect("the lane's record");
+    let stored = format!("{SEARCH}; Cargo's env table unread");
+    let marker = evidence.join("loom-cargo-env.txt");
+    for marked in [None, Some(""), Some("LOOM_MAX_DURATION\n")] {
+        if let Some(text) = marked {
+            fs::write(&marker, text).expect("a file of the recipe's former name");
+        }
+        let stated = Loom
+            .search(evidence, &pinned, false)
+            .expect("a stated search");
+        assert_eq!(stated.as_deref(), Some(stored.as_str()), "{marked:?}");
+        assert!(!stored.contains("bounds"), "a stored run claims no bounds");
+    }
+    let unpinned = "the receipt's tool provenance names no one version of Loom, the line `- loom v<version>` of pins.txt";
+    for pins in [
+        r#""- rustc 1.99.0""#,
+        r#""- loom v0.7.2", "- loom v0.7.1""#,
+        r#""- loom v""#,
+        r#""- loom v0.7.2; /usr/lib""#,
+    ] {
+        refused(&receipt(pins), unpinned);
+    }
+    refused(&Value::Null, unpinned);
+    let stated = Loom
+        .search(evidence, &pinned, true)
+        .expect("a stated search");
+    let whole =
+        format!("{SEARCH}, and none in Cargo's env table ahead of and behind the lane's steps");
+    assert_eq!(stated.as_deref(), Some(whole.as_str()));
+    fs::remove_file(&kept).expect("the lane's record goes");
+    symlink(&marker, &kept).expect("a link at the lane's record");
+    let linked = reason(Loom.search(evidence, &pinned, true));
+    assert!(linked.ends_with("is a symbolic link"), "{linked}");
+}
+
+#[test]
+fn a_cargo_configuration_that_sets_a_loom_variable_is_refused_ahead_of_the_lane() {
+    let config = |env: &str| json::parse(&format!(r#"{{"build": {{}}{env}}}"#)).expect("a table");
+    let set = config(
+        r#", "env": {"RUST_LOG": "x", "LOOM_MAX_PERMUTATIONS": {"value": "1"}, "LOOM_LOG": "1"}"#,
+    );
+    let refused = overridden(&set).expect("a refusal");
+    assert!(
+        refused.starts_with("a Cargo configuration file in effect for the scratch copy sets 'LOOM_LOG', 'LOOM_MAX_PERMUTATIONS' in its env table"),
+        "{refused}"
+    );
+    assert_eq!(overridden(&config("")), None);
+    assert_eq!(overridden(&config(r#", "env": {"RUST_LOG": "x"}"#)), None);
+    let formless = overridden(&config(r#", "env": "LOOM_LOG=1""#)).expect("a refusal");
+    assert!(formless.contains("reads as no table"), "{formless}");
+}
+
+#[test]
+fn a_module_s_library_is_the_one_package_that_lists_its_declared_target() {
+    let inventory = inventory();
+    assert_eq!(library(&inventory, MODULE), Ok(("replay", "replay")));
+    let twice = "2 packages of scripts/test-inventory.json list the target shared of the Loom module twice_model, not one";
+    assert_eq!(library(&inventory, "twice_model"), Err(twice.to_owned()));
+    for module in ["bare_model", "no_model"] {
+        let undeclared =
+            format!("scripts/test-inventory.json declares no Loom module {module} with a target");
+        assert_eq!(library(&inventory, module), Err(undeclared));
+        assert!(library(&Value::Null, module).is_err());
+    }
+}
+
+#[test]
+fn a_judge_is_bound_to_the_module_s_package_and_library_by_cargo_s_metadata() {
+    let listing = |library: &str| {
+        let text = format!(
+            r#"{{"packages": [{{"name": "replay", "targets": [
+            {{"name": "{library}", "kind": ["lib"], "test": true}},
+            {{"name": "replay_it", "kind": ["test"], "test": true}}]}}]}}"#
+        );
+        json::parse(&text).expect("Cargo's metadata")
+    };
+    let own = bound(&listing("replay"), "replay", "replay", MODULE);
+    assert_eq!(own.ok().as_deref(), Some("replay"));
+    let renamed = reason(bound(&listing("replayed"), "replay", "replay", MODULE));
+    assert_eq!(
+        renamed,
+        "the library of the package replay reports its tests under the name replayed at the judged commit, and scripts/test-inventory.json declares the target replay for the Loom module route_model"
+    );
+    let absent = reason(bound(&listing("replay"), "other", "replay", MODULE));
+    assert!(
+        absent.contains("cargo metadata lists no package other"),
+        "{absent}"
+    );
+    let scratch = Scratch::new("row-loom-plan");
+    let checkout = checkout(&scratch.0);
+    let environ = Environ::new();
+    for (package, target) in [("other", "lib"), ("replay", "replay_it")] {
+        let judge = judge(Selection::Exact {
+            package,
+            target,
+            tests: vec![PASSING],
+        });
+        let refused = reason(Loom.planned(&run(&checkout, &environ, &judge), false));
+        let named =
+            format!("names --package replay --target lib, and this one names {package} {target}");
+        assert!(refused.ends_with(&named), "{refused}");
+    }
+    let record = judge(Selection::Record("route-binds"));
+    let planned = Loom.planned(&run(&checkout, &environ, &record), false);
+    assert_eq!(
+        planned.ok(),
+        Some(Ok(None)),
+        "a record's plan starts no child"
+    );
+}
+
+#[test]
+fn a_rerun_builds_as_the_lane_does_and_starts_under_no_loom_variable() {
+    let mut environ: Environ = [
+        ("LOOM_MAX_PERMUTATIONS", "1"),
+        ("LOOM_CHECKPOINT_FILE", "x"),
+        ("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}other"),
+        ("RUSTFLAGS", "--cfg other"),
+        ("PATH", "/usr/bin"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .into();
+    (RERUN_BUILD.lane_variables)(&mut environ);
+    let held: Vec<(&str, &str)> = environ
+        .iter()
+        .map(|(name, value)| (name.to_str().unwrap(), value.to_str().unwrap()))
+        .collect();
+    assert_eq!(held, [("PATH", "/usr/bin"), ("RUSTFLAGS", "--cfg loom")]);
+    assert_eq!(environ::get(&environ, "LOOM_MAX_PERMUTATIONS"), None);
+    assert_eq!(
+        RERUN_BUILD.reproducer_words,
+        ["--release", "--watchdog", "3600"]
+    );
+    let scratch = Scratch::new("row-loom-reruns");
+    let checkout = checkout(&scratch.0);
+    let caller = Environ::new();
+    let record = judge(Selection::Record("route-binds"));
+    let tests = reruns(&run(&checkout, &caller, &record), "replay").expect("a record's tests");
+    let tests: Vec<_> = tests
+        .iter()
+        .map(|rerun| (rerun.package, rerun.target, rerun.test))
+        .collect();
+    assert_eq!(tests, [("replay", "lib", PASSING)]);
+    let bare = judge(Selection::Record("controls-alone"));
+    let unplanned = reason(Loom.planned(&run(&checkout, &caller, &bare), true));
+    assert!(unplanned.ends_with("holds no test to rerun, so no run of it rejects a mutant"));
+    let none = reason(reruns(&run(&checkout, &caller, &bare), "replay"));
+    assert!(
+        none.ends_with("holds no test to rerun, so no run of it rejects a mutant"),
+        "{none}"
+    );
+}
+
+#[test]
+fn the_recipe_is_the_loom_job_s_steps_under_the_workflow_s_own_values() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the hosted workflow reads");
+    let (shared, jobs) = workflow
+        .split_once("\njobs:\n")
+        .expect("the workflow's jobs");
+    for name in WORKFLOW_VALUES {
+        assert!(
+            shared.contains(&format!("\n  {name}: \"")),
+            "the workflow states {name}"
+        );
+    }
+    let (_, job) = jobs.split_once("\n  loom:\n").expect("the loom job");
+    let job = job.split("\n  fuzz:\n").next().unwrap_or_default();
+    for name in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
+        assert!(
+            !job.contains(name),
+            "the loom job sets {name} over the workflow's value"
+        );
+    }
+    let words = job.split_whitespace().collect::<Vec<_>>().join(" ");
+    let step = |step: &str| step.replace("\"$1\"", "\"$MODULE\"");
+    let summary = step(
+        HOSTED_STEPS[1]
+            .strip_prefix("exec ")
+            .expect("the summary step"),
+    );
+    let receipt = "run: >- bash scripts/tool.sh verify-receipts credit --job loom --module \"$MODULE\" --evidence evidence";
+    let mut rest = words.as_str();
+    for held in [
+        format!("run: >- {}", step(HOSTED_STEPS[0])),
+        format!("run: {summary}"),
+        receipt.to_owned(),
+    ] {
+        let (_, behind) = rest
+            .split_once(&held)
+            .unwrap_or_else(|| panic!("the loom job holds, in order: {held}"));
+        rest = behind;
+    }
+}
+
+#[test]
+fn the_cargo_configuration_is_read_ahead_of_the_lane_and_again_behind_its_steps() {
+    let ran = |readings: &[bool], stopped: Option<&str>| {
+        let (mut asked, mut started) = (Vec::new(), false);
+        let ended = bracketed(
+            |at| {
+                asked.push(at.to_owned());
+                match readings[asked.len() - 1] {
+                    true => Ok(()),
+                    false => Err(super::refusal(format!("{at}: a LOOM_ entry"))),
+                }
+            },
+            || {
+                started = true;
+                Ok(stopped.map(str::to_owned))
+            },
+        );
+        let ended = ended.map_err(|refused| refused.reason().to_string());
+        (ended, asked.len(), started)
+    };
+    assert_eq!(ran(&[true, true], None), (Ok(None), 2, true));
+    let behind = format!("{BEHIND_THE_LANE}: a LOOM_ entry");
+    assert_eq!(ran(&[true, false], None), (Err(behind), 2, true));
+    let ahead = "no lane run: a LOOM_ entry".to_owned();
+    assert_eq!(ran(&[false, true], None), (Err(ahead), 1, false));
+    let stopped = Some("signal 15 stopped the lane's run");
+    let interrupted = Ok(stopped.map(str::to_owned));
+    assert_eq!(ran(&[true, false], stopped), (interrupted, 1, true));
+}

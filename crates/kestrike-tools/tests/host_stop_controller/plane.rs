@@ -118,6 +118,10 @@ pub(crate) struct State {
     pub(crate) stop_reply: String,
     pub(crate) stop_code: String,
     pub(crate) stopping: Option<String>,
+    /// With `hold_stop` set, the plane answers a stop request, stores the request's arguments in
+    /// `held` and leaves the instance's state unchanged. [`State::carry_out`] applies `held`.
+    pub(crate) hold_stop: bool,
+    pub(crate) held: Option<Vec<String>>,
     /// Makes the call that runs now read the record once it is answered and end with the signal
     /// the read raises, as a launch whose wait reads the record does.
     pub(crate) interrupt: bool,
@@ -191,6 +195,8 @@ impl State {
             stop_reply: "stopping".to_owned(),
             stop_code: "Client.UserInitiatedShutdown".to_owned(),
             stopping: None,
+            hold_stop: false,
+            held: None,
             interrupt: false,
             slept: None,
             undated: None,
@@ -538,7 +544,9 @@ impl State {
     }
 
     /// A stop request of a running instance: it reads `stopping`, with a user's shutdown dated at
-    /// the request's second plus `transition_offset`, until `stop_after` status reads.
+    /// the request's second plus `transition_offset`, until `stop_after` status reads. With
+    /// `hold_stop` set, the plane answers the request, stores its arguments in `held` and leaves
+    /// the instance's state unchanged.
     pub(crate) fn stop_instances(&mut self, args: &[String]) -> Result<Value, Ended> {
         let ids = self.ids(args)?;
         let [id] = ids.as_slice() else {
@@ -547,7 +555,9 @@ impl State {
         let second = self.t.floor() as i64 + self.transition_offset;
         let code = self.stop_code.clone();
         let instance = self.instances.get_mut(id).expect("checked");
-        if instance.state == "running" {
+        if self.hold_stop {
+            self.held = Some(args.to_vec());
+        } else if instance.state == "running" {
             instance.state = "stopping".to_owned();
             instance.reason = Some(code);
             instance.transition = format!("User initiated ({} GMT)", calendar(second, ' '));
@@ -560,6 +570,15 @@ impl State {
             text(&string(id)),
             text(&string(&self.stop_reply)),
         )))
+    }
+
+    /// Clears `hold_stop` and applies the stop request in `held`. An instance that is `running`
+    /// at that point moves to `stopping`.
+    pub(crate) fn carry_out(&mut self) {
+        let args = self.held.take().expect("the plane holds a stop request");
+        self.hold_stop = false;
+        self.stop_instances(&args)
+            .expect("the held request names a declared instance");
     }
 
     fn describe_alarms(&self, args: &[String]) -> Value {

@@ -595,6 +595,141 @@ fn dropping_an_unreleased_arena_unmaps_nothing() {
     assert!(log.calls(Op::Unmap).is_empty());
 }
 
+#[test]
+fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_phase_its_call() {
+    let words = |code: i32| std::io::Error::from_raw_os_error(code).to_string();
+    for (op, code, nodes, line) in [
+        (
+            Op::MapHuge(HugepageSize::TwoMiB),
+            libc::ENOMEM,
+            &[0][..],
+            format!(
+                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
+                 beyond the native environment's draw from the same pool, and run again",
+                words(libc::ENOMEM)
+            ),
+        ),
+        (
+            Op::Populate,
+            libc::EFAULT,
+            &[0, 1][..],
+            format!(
+                "the Populate of 2 hugepages of 2 MiB on nodes 0, 1 failed: {}, as it does where the pages run \
+                 short there or this process's hugetlb control group is at its limit; reserve 2 free 2 MiB pages \
+                 on nodes 0, 1 beyond the native environment's draw from the same pool, or raise that limit, and \
+                 run again",
+                words(libc::EFAULT)
+            ),
+        ),
+        (
+            Op::Populate,
+            libc::ENOMEM,
+            &[0][..],
+            format!("the Populate of Buffers failed: {}", words(libc::ENOMEM)),
+        ),
+        (
+            Op::Protect,
+            libc::ENOMEM,
+            &[0][..],
+            format!("the Protect of Buffers failed: {}", words(libc::ENOMEM)),
+        ),
+        (
+            Op::Protect,
+            libc::EPERM,
+            &[0][..],
+            format!("the Protect of Buffers failed: {}", words(libc::EPERM)),
+        ),
+        (
+            Op::MapHuge(HugepageSize::TwoMiB),
+            libc::EINVAL,
+            &[0][..],
+            format!("the Map of Buffers failed: {}", words(libc::EINVAL)),
+        ),
+    ] {
+        let (platform, _log) = heap();
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+        let validated = config(node_mask(nodes)).validate().unwrap();
+        let failure =
+            BufferArena::initialize(&validated, platform, &mut budget(CHARGE)).unwrap_err();
+        assert_eq!(failure.refusal(&validated), line, "{op:?} {code}");
+    }
+    let envelope = ArenaFailure {
+        error: InitError::Envelope(EngineBudgetExceeded {
+            limit: 1,
+            used: 1,
+            requested: 1,
+        }),
+        retained: Some(RetainedMapping {
+            region: Region::Buffers,
+            base: 1 << 21,
+            len: 1 << 21,
+            code: OsCode(libc::EBUSY),
+        }),
+    };
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    assert_eq!(
+        envelope.refusal(&validated),
+        format!(
+            "{:?}; arena rollback retained {:?}",
+            envelope.error,
+            envelope.retained.unwrap()
+        )
+    );
+    let one_gib = BufferConfig {
+        hugepage: HugepageSize::OneGiB,
+        ..config(node_mask(&[0]))
+    }
+    .validate()
+    .unwrap();
+    let short = ArenaFailure {
+        error: InitError::Os {
+            phase: InitPhase::Map,
+            region: Region::Buffers,
+            code: OsCode(libc::ENOMEM),
+        },
+        retained: None,
+    };
+    assert_eq!(
+        short.refusal(&one_gib),
+        format!(
+            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB page on node 0 \
+             beyond the native environment's draw from the same pool, and run again",
+            words(libc::ENOMEM)
+        )
+    );
+}
+
+#[test]
+fn a_refused_populate_whose_rollback_kept_the_mapping_ends_with_the_mapping_and_no_act() {
+    let (platform, log) = heap();
+    for (op, code) in [(Op::Populate, libc::EFAULT), (Op::Unmap, libc::EBUSY)] {
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+    }
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let failure = BufferArena::initialize(&validated, platform, &mut budget(CHARGE)).unwrap_err();
+    let base = mapped_base(&log);
+    assert_eq!(
+        failure.refusal(&validated),
+        format!(
+            "the Populate of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its limit; arena rollback retained \
+             RetainedMapping {{ region: Buffers, base: {base}, len: 4194304, code: OsCode({}) }}",
+            std::io::Error::from_raw_os_error(libc::EFAULT),
+            libc::EBUSY
+        )
+    );
+}
+
 /// A 1 GiB configuration maps with its own size and refuses typed; the heap
 /// backing never allocates a gigabyte for it.
 #[test]
@@ -874,7 +1009,7 @@ fn native_hugepage_node_shortage_fails_at_populate() {
             InitError::Os {
                 phase: InitPhase::Populate,
                 region: Region::Buffers,
-                ..
+                code: OsCode(libc::EFAULT),
             }
         ),
         "{failure:?}"

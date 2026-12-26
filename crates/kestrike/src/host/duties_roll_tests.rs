@@ -1113,9 +1113,12 @@ fn a_step_that_finds_the_capture_mutex_held_starts_no_roll_and_cancels_none() {
 
 /// A bound roll, raised by a placement refusal planted before the tenure's first Publish, whose first turn in `Sealed`
 /// runs with the capture mutex held: returns each check
-/// of [`BusySeal`] that failed, and a failure when the tenure ends otherwise than `Rerun::Planned`.
+/// of [`BusySeal`] that failed, a failure where that turn's one try of the mutex, the roll's read of the log's
+/// position, raised the pool's count of lost tries by another number than one, and a failure when the tenure ends
+/// otherwise than `Rerun::Planned`.
 fn roll_under_a_busy_seal() -> Vec<String> {
     let mut busy = BusySeal::default();
+    let mut lost = None;
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
         let storage = stage.storage;
@@ -1131,9 +1134,14 @@ fn roll_under_a_busy_seal() -> Vec<String> {
                 }
                 let held = busy.holds(duties.roll_sealed());
                 let exit = match held {
-                    true => storage
-                        .with_suffix(|_| duties.turn(owner, now))
-                        .expect("the capture mutex"),
+                    true => {
+                        let before = storage.capture_lost();
+                        let exit = storage
+                            .with_suffix(|_| duties.turn(owner, now))
+                            .expect("the capture mutex");
+                        lost = Some(storage.capture_lost() - before);
+                        exit
+                    }
                     false => duties.turn(owner, now),
                 };
                 busy.after(held, duties.roll_seal_asked());
@@ -1143,6 +1151,11 @@ fn roll_under_a_busy_seal() -> Vec<String> {
         served.exit
     });
     let mut failures = busy.failures();
+    if lost != Some(1) {
+        failures.push(format!(
+            "the held turn's lost tries in the pool's count: {lost:?}"
+        ));
+    }
     if exit != Exit::Rerun(crate::host::Rerun::Planned) {
         failures.push(format!("the roll ended {exit:?}"));
     }
@@ -1151,7 +1164,7 @@ fn roll_under_a_busy_seal() -> Vec<String> {
 
 /// FP-HAND-06 under a busy capture mutex: a bound roll whose seal, asked on its first turn in `Sealed`, finds the
 /// capture mutex held keeps that seal asked, a later turn admits it, and the roll ends the tenure with
-/// `Rerun::Planned`.
+/// `Rerun::Planned`. The held turn's one lost try stands in the pool's count.
 #[test]
 fn a_roll_s_seal_that_finds_the_capture_mutex_held_is_admitted_on_a_later_turn() {
     let failures = roll_under_a_busy_seal();
@@ -1936,10 +1949,10 @@ fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation
 
 const PINNED: [&str; 3] = [
     "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
-     placement 1; early 0; fills 29; removals 31; checks 36; identity ae30464e367f3c89",
+     placement 1; early 0; fills 31; removals 31; checks 36; identity 8ecf8ec25a4ac5d1",
     "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 29; removals 29; checks 36; identity 592be0b3cc537095",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 58; removals 60; checks 72",
+     placement 1; early 0; fills 30; removals 30; checks 36; identity 89a4d72bbbd34b5d",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 61; removals 61; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

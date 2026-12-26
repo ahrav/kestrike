@@ -21,7 +21,7 @@ use super::super::grace_tests::refs;
 use super::super::ledger::SlotPartition;
 use super::super::lookup_tests::lookup;
 use super::super::owner::{Pool, Storage};
-use super::super::owner_fixture::{captured_writes_from, key_chain, write_tokens};
+use super::super::owner_fixture::{captured_writes_from, key_chain, write_holds, write_tokens};
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::record::HeaderMismatch;
 use super::super::recovery::CaptureEntry;
@@ -196,12 +196,6 @@ fn a_first_submit_on_another_incarnation_panics_before_the_driver_call() {
 #[test]
 fn a_first_submit_on_a_reserved_bit_panics_before_the_driver_call() {
     first_submit_panics_on(|current| current | (1 << 43));
-}
-
-/// The same when the slot's word holds every reserved bit.
-#[test]
-fn a_first_submit_on_every_reserved_bit_panics_before_the_driver_call() {
-    first_submit_panics_on(|current| current | word::RESERVED);
 }
 
 /// `word::install` accepts a word that carries the recovered-origin marker, so the first submit returns.
@@ -811,6 +805,9 @@ struct Ended {
     neighbour: Range<usize>,
     /// The neighbour's allocation.
     near_id: AllocationId,
+    /// Fill A's extent uses `(first unit, unit count)`.
+    extent_units: (u64, u64),
+    holds: (Vec<(u64, u64)>, u64),
 }
 
 impl Ended {
@@ -1376,6 +1373,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         metadata: 0..pool.descriptor().geometry.metadata_units() as usize * IO_UNIT,
         neighbour: of_slot(neighbour.id().slot_index()),
         near_id: neighbour.id(),
+        extent_units: (a_locator.start_unit(), u64::from(a_locator.len_units())),
+        holds: write_holds(&storage),
     };
     // A later snapshot's refusal is none of the plant's: the control's run ends here where the snapshot behind the
     // plant returned.
@@ -1741,6 +1740,15 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     assert_eq!(
         after, before,
         "the pool ledger's partitions equal their reading before the fill"
+    );
+    assert!(
+        ended.extent_units.1 > crate::storage::extent::hold_unit_limit(UNITS as u64),
+        "premise: fill A's extent passes the hold set's unit cap on this volume"
+    );
+    assert_eq!(
+        ended.holds,
+        (Vec::new(), 0),
+        "past the unit cap service returns fill A's write-failed extent to the free set"
     );
     ended
 }

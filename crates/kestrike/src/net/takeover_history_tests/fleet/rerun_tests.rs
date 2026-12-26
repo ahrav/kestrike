@@ -23,15 +23,35 @@ fn shard(report: &Report, shard: u32) -> &ShardReport {
 
 /// Each tenure of `shard` that activated, in activation order: twice the attempt its record held, and its host.
 fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
-    let activated = self::shard(report, shard).activated.iter();
+    let activated = report.activated(self::shard(report, shard).placement.shard);
     activated
+        .iter()
         .map(|(tenure, host)| (tenure.a, host.get()))
         .collect()
 }
 
+fn mark_then_takeover(report: &Report, shard: u32) -> Option<(u64, u64)> {
+    use crate::failover::zone_loop::actuate::Verdict as Acted;
+    use crate::failover::zone_loop::plan::Step;
+    let mut marks = (report.recon.outcomes.iter()).filter_map(|row| match row.step {
+        Step::ReleaseAttach { shard: of, .. }
+            if of.get() == shard && row.verdict == Acted::Advance =>
+        {
+            Some(row.round)
+        }
+        _ => None,
+    });
+    let marked = marks.next()?;
+    let acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard && attempt.refused.is_none())
+        .map(|attempt| attempt.round)
+        .find(|&round| round >= marked)?;
+    Some((marked, acquired))
+}
+
 fn last_host(report: &Report, shard: u32) -> u64 {
-    let activated = self::shard(report, shard).activated.last();
-    activated.expect("an activated tenure").1.get()
+    let activated = report.activated(self::shard(report, shard).placement.shard);
+    activated.last().expect("an activated tenure").1.get()
 }
 
 /// On root 9, H1001 restarts s1 to s4 and holds on s2 after its bump commits with an unknown reply, which leaves the
@@ -67,6 +87,13 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     assert_eq!(tenures(&report, 2), [(10, 1001), (14, 1006)]);
     let taken: Vec<(u32, u64)> = (1..=4).map(|of| (of, last_host(&report, of))).collect();
     assert_eq!(taken, [(1, 1004), (2, 1006), (3, 1004), (4, 1006)]);
+    for of in 1..=4 {
+        let (marked, taken) = mark_then_takeover(&report, of).expect("a fenced takeover");
+        assert!(
+            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+            "s{of}: the mark at round {marked}, the takeover at {taken}"
+        );
+    }
 
     let planted =
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
@@ -89,7 +116,21 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert_eq!(planted.hosts.refused_reruns, 0);
+    assert_eq!(
+        planted.hosts.rerun_shards,
+        [1, 3, 4, 6, 13],
+        "the fence's End of H1001's attaches of s1, s3 and s4 withdraws those tenures, whose processes rerun once \
+         the takeovers behind the mark commit; so do H1003's attach of s6 and H2003's of s13, which H1006 and \
+         H2002 take over behind their marks after the stalls of s5 in round 9 and of s14 in round 14 on those \
+         hosts; the held restart of s2 reruns none"
+    );
+    for of in [6, 13] {
+        let (marked, taken) = mark_then_takeover(&planted, of).expect("a fenced takeover");
+        assert!(
+            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+            "s{of}: the mark at round {marked}, the takeover at {taken}"
+        );
+    }
     // The boot tenure alone, on a record that stays at the bumped attempt 6.
     assert_eq!(tenures(&planted, 2), [(10, 1001)]);
     let s2 = shard(&planted, 2);
@@ -111,6 +152,9 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
     let report = run(&unknown_restarts(124)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
@@ -123,6 +167,30 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(held, [6]);
     let blockers = &shard(&report, 6).blockers;
     assert_eq!(*blockers, ["Bump"], "the run records the hold once");
+    // The script arms the bump of that restart, H1003's as member 2 of the layout, with an unknown reply to a write
+    // that does not commit.
+    let arms: Vec<_> = (report.cycles.script.iter())
+        .filter_map(|(action, reach, _)| match action {
+            super::faults::Action::RestartArm(arm) => Some((arm, reach)),
+            _ => None,
+        })
+        .collect();
+    let uncommitted = crate::storage::store::sim::Arm::Timeout { commit: false };
+    let member = super::faults::Reach::Listed(vec![2]);
+    assert_eq!(arms, [(&uncommitted, &member)]);
+    // H1003's report starts the run's one held entry, of s6, with the recovery of a restart whose bump refused as a
+    // hold under the store class of an unknown reply: the reply the restart met, where the script holds the one asked.
+    let unknown = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    let held: Vec<_> = (report.hosts.held.iter().zip(&report.hosts.held_recovery))
+        .map(|(&(_, host, shard), recovery)| (host, shard, *recovery))
+        .collect();
+    assert_eq!(held, [(1003, 6, unknown)]);
     // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
     // attempt 7.
     assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
@@ -137,6 +205,43 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         tenures(&report, 5),
         [(10, 1003), (12, 1003), (14, 1002), (16, 1002)]
     );
+}
+
+fn takes_over_behind_its_mark(config: &Config, shard: u32) {
+    let report = run_shared(config).expect("a run inside the limits");
+    let (marked, taken) = mark_then_takeover(&report, shard).unwrap_or_else(|| {
+        panic!(
+            "s{shard}: no takeover follows the fence's mark: {:?}",
+            (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.shard == shard)
+                .map(|attempt| (attempt.round, attempt.host, attempt.refused.clone()))
+                .collect::<Vec<_>>()
+        )
+    });
+    assert!(
+        taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+        "s{shard}: the mark at round {marked}, the takeover at {taken}"
+    );
+}
+
+#[test]
+fn the_shared_stall_s_third_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::shared_stall(1), 3);
+}
+
+#[test]
+fn the_quorum_loss_s_sixth_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::quorum_loss(1), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_on_root_2_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(2), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_under_dropped_heals_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 14);
 }
 
 /// One entry of a sealed host report: the host whose agent sealed the report, the entry's shard and tenure, the
@@ -283,8 +388,8 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     use super::supervised::starting_order;
     use crate::failover::report::Ended;
     // The last tenure the shard's owner activated, where the owner's host activated the shard's last tenure.
-    let last_own = |shard: &ShardReport| {
-        let &(tenure, host) = shard.activated.last()?;
+    let last_own = |report: &Report, shard: &ShardReport| {
+        let &(tenure, host) = report.activated(shard.placement.shard).last()?;
         (host == shard.owner).then_some(tenure)
     };
     for cell in [Cell::RecordReadFails, Cell::Outage] {
@@ -297,7 +402,8 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
         // The shards whose owner's entries for its last tenure all carry `Rerun`, with one entry at least.
         let labelled: Vec<u32> = (report.shards.iter())
             .filter(|shard| {
-                let served = last_own(shard).map(|tenure| served_entries(&entries, shard, tenure));
+                let served =
+                    last_own(&report, shard).map(|tenure| served_entries(&entries, shard, tenure));
                 let rerun = |entry: &SealedEntry| entry.ended == Some(Ended::Rerun);
                 served.is_some_and(|served| !served.is_empty() && served.iter().all(rerun))
             })
@@ -314,8 +420,10 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     let entries = sealed_entries(&report);
     let shard = &report.shards[super::supervised::KILLED];
     let killed = shard.placement.shard.get();
-    assert_eq!(shard.activated.len(), 2, "{:?}", shard.activated);
-    let restart = last_own(shard).expect("the successor's tenure on the killed owner's host");
+    let activated = report.activated(shard.placement.shard);
+    assert_eq!(activated.len(), 2, "{activated:?}");
+    let restart =
+        last_own(&report, shard).expect("the successor's tenure on the killed owner's host");
     let successor = served_entries(&entries, shard, restart);
     assert!(
         !successor.is_empty(),

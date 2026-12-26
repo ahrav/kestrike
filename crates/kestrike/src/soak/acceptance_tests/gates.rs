@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::device::IdentityPart;
 
 const INSIDE: &str = "the stop outlived its deadline inside its unregistration";
 const BEHIND: &str = "the stop outlived its deadline at its unregistration";
@@ -161,7 +162,7 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
         "gates::a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_next_gated_call",
         || {
             let refused = Live::Serial("vol0fedcba9876543210");
-            let rows: [(Live, Call, &str, Call); 5] = [
+            let rows: [(Live, Call, &str, Call); 6] = [
                 (Live::Recorded, Call::ConnectOptions, CONNECT, Call::Connect),
                 (
                     Live::Recorded,
@@ -177,6 +178,7 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
                 ),
                 (refused, Call::Pci, ROLLBACK, Call::Detach),
                 (Live::NoQpair, Call::AllocQpair, ROLLBACK, Call::Detach),
+                (refused, Call::Registers, ROLLBACK, Call::Detach),
             ];
             let bdfs = [
                 "0000:5d:0d.0",
@@ -189,6 +191,8 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
                 "0000:5d:0d.7",
                 "0000:5d:0f.0",
                 "0000:5d:0f.1",
+                "0000:5d:0f.2",
+                "0000:5d:0f.3",
             ];
             let cases = rows
                 .into_iter()
@@ -262,6 +266,42 @@ fn a_connect_that_returns_behind_the_attach_s_deadline_parks_the_owner_with_or_w
                     "{bdf}: the late connect printed nothing"
                 );
                 assert_eq!(began(&step.deadlines), [Deadline::Attach], "{bdf}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_rollback_whose_disconnect_returns_at_the_attach_s_deadline_parks_the_owner_with_its_stop_unproven()
+ {
+    child(
+        "gates::a_rollback_whose_disconnect_returns_at_the_attach_s_deadline_parks_the_owner_with_its_stop_unproven",
+        || {
+            let serial = "vol0fedcba9876543210";
+            let refusal = SpdkAttachError::Identity(IdentityPart::Serial {
+                read: Some(serial.to_owned()),
+            });
+            let why = format!(
+                "attach: {refusal}\nkestrike: the refused attach kept the controller attached with its stop unproven"
+            );
+            let bdfs = ["0000:5d:10.0", "0000:5d:10.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
+                let (pause, paused) = pause();
+                let step = apart_live(bdf, Live::Serial(serial), move |_| {
+                    Scripted::entering(Call::Disconnect, paused);
+                });
+                pause.entered();
+                clocked(&step.deadlines, Deadline::Attach, late);
+                pause.resume();
+                let log = parked(&step, bdf, &why);
+                assert_eq!(
+                    log.last(),
+                    Some(&Call::Disconnect),
+                    "{how}: no native call begins behind the crossing: {log:?}"
+                );
+                assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
+                assert_eq!(began(&step.deadlines), [Deadline::Attach], "{how}");
             }
         },
     );

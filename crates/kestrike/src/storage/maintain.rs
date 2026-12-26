@@ -53,7 +53,8 @@
 //! `transfer_bytes` are what the call debited from the operation and byte
 //! allowances, zero for every stage, and `reclaimed_bytes` is the bytes of
 //! the full charged extents (header, payload and padding) Reclaim returned
-//! to the allocator in this call.
+//! to the allocator's free set in this call; an extent the hold set takes
+//! after a failed write adds no byte.
 //!
 //! Minimum. [`Storage::maintain_minimum`] is the root gate attempt plus the
 //! largest stage minimum, derived from the configuration: fill service's
@@ -109,11 +110,8 @@
 //! flight beyond that bound. Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
-//! Removal identities use two inline entries. The stage loop runs each
-//! stage at most once; Expiry and Headroom each select at most one victim.
-//! Successful commits append the copied fingerprint and allocation identity
-//! in this call's execution order, starting at `started_in`. This bound covers
-//! both expiry and headroom removals for every allowance and storage geometry.
+//! The stage loop runs each stage at most once; Expiry selects at most one
+//! victim.
 //!
 //! Report readings, where `claimable_units == 0` means the free units sit
 //! at or below the clean reserve `R` plus the escrow `U` of units promised
@@ -150,7 +148,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use super::allocation::AllocationId;
+use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
@@ -177,6 +175,8 @@ const CERTIFY_SIGHTING: usize = 3;
 /// Steps the Fills run charges a shard without a fill table: the visit that
 /// reads the shard's entry in the root image.
 const ABSENT_TABLE: usize = 1;
+
+const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
 
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -373,6 +373,8 @@ impl DomainReport {
 
 /// Exact identity removed by one maintenance stage. The allocation names
 /// its slot and incarnation; the fingerprint names its index routing key.
+/// A call's removals reach the sink of [`Storage::maintain_into`] in commit
+/// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemovedMember {
     pub fingerprint: u64,
@@ -396,18 +398,16 @@ pub struct MaintainReport {
     pub reclaim: StageReport,
     pub expiry: StageReport,
     pub headroom: StageReport,
-    /// Victims headroom eviction removed.
+    /// Victims headroom eviction removed, over every pass of the stage.
     pub evicted: usize,
     /// Residents the sweep removed as expired.
     pub expired: usize,
-    /// Successful removals in commit order, occupying the prefix of length
-    /// `evicted + expired`.
-    pub removed: [Option<RemovedMember>; 2],
     /// Pending eviction marks found stale when applied.
     pub stale_marks: usize,
     /// Inner gate attempts that found the gate busy or poisoned, fill or
-    /// shard tables found malformed (their gate poisoned), and commits
-    /// refused `Contended`.
+    /// shard tables found malformed (their gate poisoned), commits
+    /// refused `Contended`, and reads of the suffix queue by the Headroom
+    /// stage that found the capture mutex held.
     pub contended: usize,
     /// Evictions and expiries the tenure's suffix refused to record: the log is full, stalled, past its bound, not yet
     /// open or closed. The stage counts them as done with no more work, so a later call after the owner's rest
@@ -424,7 +424,8 @@ pub struct MaintainReport {
     pub unpublished: usize,
     /// Parked retirements detached on sighting.
     pub detached_seen: usize,
-    /// The headroom domain this call examined, as its predicate read it.
+    /// The headroom domain this call examined, as the stage's last pass
+    /// read it under its selection hold.
     pub domain: Option<DomainReport>,
     pub certify_stall: Option<CertifyStall>,
     /// A stage still has work: the call stopped early, a unit stopped on its
@@ -445,13 +446,16 @@ pub struct MaintainReport {
     /// at its placeable watermark by evictions in flight, or no candidate
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
-    /// The allowance ended in front of a stage. Set exactly when
-    /// `stopped_by` is `Some`.
+    /// The budget stopped execution before a stage or a repeated Headroom
+    /// step.
+    /// `budget_exhausted` equals `stopped_by.is_some()`.
     pub budget_exhausted: bool,
-    /// The allowance dimension that stopped the call in front of a stage.
+    /// The budget dimension that stopped execution before a stage or a
+    /// repeated Headroom step.
     pub stopped_by: Option<BudgetDimension>,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// Reclaim returned to the allocator in this call.
+    /// Reclaim returned to the allocator's free set in this call. An extent
+    /// the hold set takes after a failed write adds no byte.
     pub reclaimed_bytes: usize,
     /// Storage commands this call debited from the operation allowance.
     pub operations: usize,
@@ -471,9 +475,15 @@ struct Retention {
 }
 
 impl MaintainReport {
-    /// Adds one removal step's counts and its commit: a found commit is an
-    /// eviction when `evicting`, else an expiry.
-    fn tally(&mut self, kept: Retention, commit: Option<Commit>, evicting: bool) {
+    /// The eviction and expiry stages share `Commit::Evicted`; `evicting`
+    /// identifies which stage removed the member.
+    fn tally(
+        &mut self,
+        kept: Retention,
+        commit: Option<Commit>,
+        evicting: bool,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
         self.held += kept.held;
         self.unpublished += kept.unpublished;
         self.detached_seen += kept.detached_seen;
@@ -484,15 +494,15 @@ impl MaintainReport {
                 fingerprint,
                 ..
             }) => {
-                self.removed[self.evicted + self.expired] = Some(RemovedMember {
-                    fingerprint,
-                    allocation: victim,
-                });
                 if evicting {
                     self.evicted += 1;
                 } else {
                     self.expired += 1;
                 }
+                removed(RemovedMember {
+                    fingerprint,
+                    allocation: victim,
+                });
             }
             Some(Commit::Replacing) => self.replacing += 1,
             Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt) => self.contended += 1,
@@ -554,21 +564,28 @@ impl<P: Platform> Storage<P> {
     #[inline(always)]
     pub fn maintain(&self, budget: &mut WorkBudget) -> Result<Maintained, MaintainError> {
         let mut report = MaintainReport::default();
-        Ok(match self.maintain_into(budget, &mut report)? {
+        Ok(match self.maintain_into(budget, &mut report, |_| {})? {
             None => Maintained::Open(report),
             Some(closing) => Maintained::Closed(closing),
         })
     }
 
     /// [`maintain`](Self::maintain) for a caller that keeps the open report
-    /// in its own frame. An open call writes its counts into `report` and
-    /// returns `None`. A call on closed storage returns the close service's
-    /// report and leaves `report` unchanged. `report` must equal
-    /// [`MaintainReport::default`] on entry; debug builds assert it.
+    /// in its own frame and follows each removal. An open call writes its
+    /// counts into `report` and returns `None`. A call on closed storage
+    /// returns the close service's report and leaves `report` unchanged.
+    /// `report` must equal [`MaintainReport::default`] on entry; debug builds
+    /// assert it.
+    ///
+    /// `report` records counts; `removed` receives each member's identity.
+    /// It runs once for each member an open call removes, in the call's
+    /// execution order, under the root gate with every inner gate released,
+    /// so `report.evicted + report.expired` counts its runs. The budget
+    /// bounds the number of removals; `report` has fixed size.
     ///
     /// # Errors
     ///
-    /// As `maintain`; `report` is then unchanged.
+    /// As `maintain`; `report` is then unchanged and `removed` has not run.
     // Forced inline: within `maintain`, a successful open call returns the
     // constant `Ok(None)` and a successful closed call returns `Ok(Some(_))`,
     // so the optimizer resolves that match at each return and the open path
@@ -579,6 +596,7 @@ impl<P: Platform> Storage<P> {
         &self,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
+        mut removed: impl FnMut(RemovedMember),
     ) -> Result<Option<ClosingReport>, MaintainError> {
         debug_assert_eq!(*report, MaintainReport::default());
         if self.phase() != Phase::Live {
@@ -590,7 +608,7 @@ impl<P: Platform> Storage<P> {
                 .map(Some)
                 .map_err(MaintainError::Close);
         }
-        self.maintain_open(budget, report)?;
+        self.maintain_open(budget, report, &mut removed)?;
         Ok(None)
     }
 
@@ -607,6 +625,7 @@ impl<P: Platform> Storage<P> {
         &self,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
     ) -> Result<(), MaintainError> {
         let Some(marks) = self.pool.watermarks() else {
             return Err(MaintainError::NotConfigured);
@@ -662,8 +681,10 @@ impl<P: Platform> Storage<P> {
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
-                MaintainStage::Expiry => self.expiry_stage(budget, report),
-                MaintainStage::Headroom => self.headroom_stage(marks, budget, report),
+                MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
+                MaintainStage::Headroom => {
+                    self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
+                }
             }
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
@@ -934,7 +955,12 @@ impl<P: Platform> Storage<P> {
     }
 
     #[inline(never)]
-    fn expiry_stage(&self, budget: &mut WorkBudget, report: &mut MaintainReport) {
+    fn expiry_stage(
+        &self,
+        budget: &mut WorkBudget,
+        report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
         report.expiry.ran = true;
         match self.expire_step(budget) {
             Ok(swept) => {
@@ -955,6 +981,7 @@ impl<P: Platform> Storage<P> {
                     },
                     swept.commit,
                     false,
+                    removed,
                 );
                 // A removal that happened, here or by another caller, or
                 // may happen soon leaves more to sweep, as the sweep stopped
@@ -977,115 +1004,174 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// The stage repeats `evict_step` after a recorded eviction if
+    /// `budget.remaining() >= minimum`. `report.headroom.done` describes the
+    /// final step.
     #[inline(never)]
     fn headroom_stage(
         &self,
         marks: VolumeWatermarks,
+        minimum: usize,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
     ) {
         report.headroom.ran = true;
         #[cfg(test)]
         if let Some(interpose) = INTERPOSE_BEFORE_HEADROOM_SELECT.with(std::cell::Cell::take) {
             interpose();
         }
-        // The predicate is read under the selection hold, so an extent or a
-        // slot freed before the hold is counted before a victim is chosen,
-        // and a busy gate costs the attempt alone.
-        let mut short = false;
-        let evicted = match self.evict_step(budget, |tables, budget| {
-            budget
-                .debit(WorkKind::Comparison)
-                .expect("the stage minimum covered the predicate read");
-            let read = self.read_domain(tables, marks);
-            short = read.short();
-            report.domain = Some(read);
-            short
-        }) {
-            Ok(evicted) => evicted,
-            Err(EvictError::Gate(error)) => {
-                // A poisoned pool gate stays poisoned; only a busy one may
-                // free up.
-                report.contended += 1;
-                report.more_work |= error == GateError::Contended;
+        let mut first = true;
+        loop {
+            report.headroom.done = false;
+            // The predicate is read under the selection hold, so an extent or a
+            // slot freed before the hold is counted before a victim is chosen,
+            // and a busy gate costs the attempt alone.
+            let mut short = false;
+            let admit = |tables: &mut super::tables::Tables<'_>, budget: &mut WorkBudget| {
+                budget
+                    .debit(WorkKind::Comparison)
+                    .expect("the stage minimum covered the predicate read");
+                let read = self.read_domain(tables, marks);
+                short = read.short();
+                report.domain = Some(read);
+                short
+            };
+            let evicted = match self.evict_step(budget, admit) {
+                Ok(evicted) => evicted,
+                Err(EvictError::Gate(error)) => {
+                    // A poisoned pool gate stays poisoned; only a busy one may
+                    // free up.
+                    report.contended += 1;
+                    report.more_work |= error == GateError::Contended;
+                    return;
+                }
+                Err(EvictError::TornDown | EvictError::BudgetExhausted) => {
+                    unreachable!(
+                        "an open call runs on a live storage and checked the stage minimum"
+                    )
+                }
+            };
+            if short && first {
+                saturating_add(&self.maintain.short_stages, 1);
+            }
+            let recorded = matches!(
+                evicted.commit,
+                Some(Commit::Evicted {
+                    retirement: RetireOutcome::Recorded,
+                    ..
+                })
+            );
+            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+            }
+            let domain = report
+                .domain
+                .as_ref()
+                .expect("the selection hold read the domain");
+            // With no claimable unit, a volume kept at its placeable watermark
+            // only by evictions still in flight, and certification not
+            // advancing, only readers leaving grace can recover capacity.
+            let only_in_flight =
+                domain.claimable_units == 0 && domain.in_flight_units > 0 && !domain.units_short();
+            if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
+                report.blocked_by_readers_or_io = true;
+            }
+            let members = domain.members;
+            // The hold applied any pending mark before the predicate, so its
+            // count is tallied whether or not a victim was chosen.
+            report.headroom.visited += evicted.visited;
+            report.tally(
+                Retention {
+                    held: evicted.held,
+                    unpublished: evicted.unpublished,
+                    detached_seen: evicted.detached_seen,
+                    stale_marks: evicted.stale_marks,
+                },
+                evicted.commit,
+                true,
+                removed,
+            );
+            let refused = &self.maintain.refused_commits;
+            if !short {
+                refused.store(0, Ordering::Relaxed);
+                report.headroom.done = true;
                 return;
             }
-            Err(EvictError::TornDown | EvictError::BudgetExhausted) => {
-                unreachable!("an open call runs on a live storage and checked the stage minimum")
+            if evicted.beyond_allowance {
+                // Only returns of retired extents make room for this victim;
+                // Reclaim's stage carries that work.
+                refused.store(0, Ordering::Relaxed);
+                report.headroom.done = true;
+                report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
+                return;
             }
-        };
-        if short {
-            saturating_add(&self.maintain.short_stages, 1);
-        }
-        if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
-            saturating_add(&self.maintain.evicted_units, evicted.units);
-        }
-        let domain = report
-            .domain
-            .as_ref()
-            .expect("the selection hold read the domain");
-        // With no claimable unit, a volume kept at its placeable watermark
-        // only by evictions still in flight, and certification not
-        // advancing, only readers leaving grace can recover capacity.
-        let only_in_flight =
-            domain.claimable_units == 0 && domain.in_flight_units > 0 && !domain.units_short();
-        if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
-            report.blocked_by_readers_or_io = true;
-        }
-        let members = domain.members;
-        // The hold applied any pending mark before the predicate, so its
-        // count is tallied whether or not a victim was chosen.
-        report.headroom.visited = evicted.visited;
-        report.tally(
-            Retention {
-                held: evicted.held,
-                unpublished: evicted.unpublished,
-                detached_seen: evicted.detached_seen,
-                stale_marks: evicted.stale_marks,
-            },
-            evicted.commit,
-            true,
-        );
-        let refused = &self.maintain.refused_commits;
-        if !short {
-            refused.store(0, Ordering::Relaxed);
-            report.headroom.done = true;
-            return;
-        }
-        if evicted.beyond_allowance {
-            // Only returns of retired extents make room for this victim;
-            // Reclaim's stage carries that work.
-            refused.store(0, Ordering::Relaxed);
-            report.headroom.done = true;
+            if evicted.commit == Some(Commit::History) {
+                // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
+                refused.store(0, Ordering::Relaxed);
+                report.headroom.done = true;
+                return;
+            }
+            if matches!(evicted.commit, Some(Commit::Poisoned | Commit::Corrupt)) {
+                // The hand has passed the refused member. Before SIEVE chooses an
+                // evictable member of a healthy shard, it refuses each member of a
+                // poisoned shard at most once per pass and clears a visited member
+                // in the first of two passes, so only a run of refusals spanning
+                // two passes over the members leaves no commit a funded call can
+                // make.
+                let run = refused.load(Ordering::Relaxed).saturating_add(1);
+                refused.store(run, Ordering::Relaxed);
+                report.more_work |= run < 2 * members;
+                return;
+            }
+            if evicted.commit.is_some() {
+                refused.store(0, Ordering::Relaxed);
+            }
+            report.headroom.done =
+                !evicted.budget_exhausted && evicted.commit != Some(Commit::Contended);
             report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
-            return;
+            // The domain was short when read; a later step or call decides again.
+            report.more_work = true;
+            if !recorded {
+                return;
+            }
+            if self.closed().load(Ordering::Relaxed) {
+                report.headroom.done = false;
+                return;
+            }
+            match self.queue_admits_repeat() {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) => {
+                    report.contended += 1;
+                    report.headroom.done = false;
+                    return;
+                }
+            }
+            if budget.remaining() < minimum {
+                // When `budget.remaining() < minimum`, `report.headroom.done`
+                // stays false because the last domain read preceded the eviction.
+                report.headroom.done = false;
+                report.budget_exhausted = true;
+                report.stopped_by = Some(BudgetDimension::Cpu);
+                return;
+            }
+            first = false;
         }
-        if evicted.commit == Some(Commit::History) {
-            // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
-            refused.store(0, Ordering::Relaxed);
-            report.headroom.done = true;
-            return;
-        }
-        if matches!(evicted.commit, Some(Commit::Poisoned | Commit::Corrupt)) {
-            // The hand has passed the refused member. Before SIEVE chooses an
-            // evictable member of a healthy shard, it refuses each member of a
-            // poisoned shard at most once per pass and clears a visited member
-            // in the first of two passes, so only a run of refusals spanning
-            // two passes over the members leaves no commit a funded call can
-            // make.
-            let run = refused.load(Ordering::Relaxed).saturating_add(1);
-            refused.store(run, Ordering::Relaxed);
-            report.more_work |= run < 2 * members;
-            return;
-        }
-        if evicted.commit.is_some() {
-            refused.store(0, Ordering::Relaxed);
-        }
-        report.headroom.done =
-            !evicted.budget_exhausted && evicted.commit != Some(Commit::Contended);
-        report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
-        // The domain was short when read; a later call decides again.
-        report.more_work = true;
+    }
+
+    /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
+    /// queue's bound, rounded down. The read is one try of the capture mutex on the owner thread, so a try that
+    /// finds the mutex held raises the pool's count of lost tries by one beside the stage's own `contended`. A
+    /// poisoned mutex reads as no queue and raises nothing.
+    fn queue_admits_repeat(&self) -> Result<bool, GateError> {
+        let queue = match self.pool.capture_lock_counted() {
+            Ok(capture) => capture.suffix.backlog(|| None),
+            Err(GateError::Poisoned) => None,
+            Err(GateError::Contended) => return Err(GateError::Contended),
+        };
+        Ok(queue
+            .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.

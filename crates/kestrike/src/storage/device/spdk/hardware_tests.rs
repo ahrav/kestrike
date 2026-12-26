@@ -759,6 +759,82 @@ fn the_attached_volume_derives_a_persistence_profile() {
     teardown(registration, disk);
 }
 
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_depth() {
+    use crate::storage::{AttachShape, ReservationLimits};
+    let (lock, env) = bound();
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let config = |queue_depth| {
+        let config = SpdkConfig {
+            queue_depth,
+            ..CONFIG
+        };
+        (config, policy)
+    };
+    let refused = Refused::Stops(PATIENCE);
+    let first = arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    let facts = disk.attach_facts().expect("the attach's facts").clone();
+    let depth = disk.geometry().queue_depth;
+    let shape = AttachShape::granted(&disk, 8192);
+    crate::soak::complain(format_args!(
+        "grant: {:?} queue_depth {depth} serial {} nsid {} shape {shape:?}",
+        facts.identify.transfer(),
+        facts.identity.serial,
+        facts.identity.nsid
+    ));
+    let shape = shape.expect("a shape the grant selects");
+    assert!(
+        u32::from(shape.table_depth) <= depth,
+        "the selected table of {} fits the driver's depth of {depth}",
+        shape.table_depth
+    );
+    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    assert!(matches!(
+        first.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    let buffer = shape.buffer_bytes;
+    let second = crate::storage::volume_fixture::pools_with(
+        TestPlatform::linux(),
+        (16, buffer),
+        (8, buffer),
+        16_384,
+        2,
+    );
+    let depth = u32::from(shape.table_depth);
+    let (registration, disk) =
+        attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+    let again = disk.attach_facts().expect("the attach's facts").clone();
+    crate::soak::complain(format_args!(
+        "grant: again {:?} queue_depth {} serial {} nsid {}",
+        again.identify.transfer(),
+        disk.geometry().queue_depth,
+        again.identity.serial,
+        again.identity.nsid
+    ));
+    assert_eq!(
+        (again.identity.serial, again.identity.nsid),
+        (facts.identity.serial, facts.identity.nsid)
+    );
+    assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
+    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    assert!(matches!(
+        second.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
 /// The persistence contract holds on the volume across a host-side
 /// controller disable, a detach and a fresh attach in this process.
 /// `KESTRIKE_IDLE_OBSERVATION_MS` is the window, in milliseconds, a write

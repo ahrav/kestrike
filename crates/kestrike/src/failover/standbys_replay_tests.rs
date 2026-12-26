@@ -11,7 +11,7 @@
 //! `begin` step named. Four exceptions: the read of the operation's coverage page 0
 //! right after a shard read in `record_standby` and `enroll_standby`, and after the census read in `designate`, is
 //! answered with no model step, and any other page read fails the replay; `endRead` answers the end's shard and
-//! volume reads; `endWrite` answers the end's write and its shard reread, writes the owner's pair drop and runs
+//! volume reads; `endWrite` answers the end's write, writes the owner's pair drop and runs
 //! `detachable` and `release_attach`, which the model makes one step; and a release whose census read finds a census
 //! that lists no entry for its shard returns at that read while the model goes on to read the shard and then the
 //! volume record, which the driver accepts in that order with no request. `detachable` and `release_attach` run on
@@ -41,8 +41,7 @@
 //! must equal the model's `(ss, slot)`, each process must be idle or run the model's operation with the request
 //! the model's `pc` names pending ([`Replay::stands`]), and the decided end must be the one the model's
 //! `en.ending` holds ([`Replay::decided`]). A step that ends an operation must find it ended with a result [`agrees`]
-//! maps to the model's, and a step that does not end it must find it running; an end that lands must report the
-//! host named by the shard record it rereads exactly when the model's shard record names it owner or standby. A
+//! maps to the model's, and a step that does not end it must find it running. A
 //! `deliver` step requires the held write to be one of the record its event names.
 //!
 //! A write request is matched by its key alone: its condition and its value are compared through the stored records
@@ -91,7 +90,7 @@ use crate::failover::standbys::{
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
+    Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Version, Write,
 };
 use crate::storage::store_tests::{client, record};
 
@@ -108,7 +107,7 @@ macro_rules! fixtures {
 
 /// The traces `standbys_fixtures` writes: the directed recipes, then 32 seeded runs of 24 steps of the
 /// model's `step`, each named `step_` and its seed in hexadecimal.
-const FIXTURES: [(&str, &str); 97] = fixtures![
+const FIXTURES: [(&str, &str); 113] = fixtures![
     "recipe_conflictBeforeDesignation",
     "recipe_designationBeforeEndLands",
     "recipe_designationOvertaken",
@@ -140,10 +139,26 @@ const FIXTURES: [(&str, &str); 97] = fixtures![
     "replay_endEnrolledAttach",
     "replay_endFailedAttach",
     "replay_endRecordedAttach",
+    "replay_enrollBackHeldDelivered",
+    "replay_enrollBackHeldRefused",
+    "replay_enrollBackRefusedAfterBump",
+    "replay_enrollBackUnknownCommitted",
+    "replay_enrollBackUnknownLost",
     "replay_enrollConditionLost",
+    "replay_enrollRetryBackHeldDelivered",
+    "replay_enrollRetryBackRefusedAfterBump",
+    "replay_enrollRetryBackUnknownCommitted",
     "replay_enrollUnknownLost",
     "replay_occupiedRefusesHeadroom",
+    "replay_recordBackHeldDelivered",
+    "replay_recordBackHeldRefused",
+    "replay_recordBackRefusedAfterBump",
+    "replay_recordBackUnknownCommitted",
+    "replay_recordBackUnknownLost",
     "replay_recordHeldDelivered",
+    "replay_recordRetryBackHeldDelivered",
+    "replay_recordRetryBackRefusedAfterBump",
+    "replay_recordRetryBackUnknownCommitted",
     "replay_recordUnknownCommitted",
     "replay_releaseAbsent",
     "replay_releaseHeldDelivered",
@@ -257,8 +272,7 @@ enum Driver {
     OtherSlot,
     /// A release returns `unlisted` once its census read is answered, whatever the census holds.
     UnlistedRelease,
-    /// An end that lands reports the host named by no role of the shard record it rereads.
-    Unnamed,
+    SkipsConfirm,
     /// A census write commits with one more entry, for shard 9, outside the instance.
     ExtraCensusEntry,
     /// A volume write commits with one more live attach, of host 9, outside the instance.
@@ -275,6 +289,10 @@ enum Driver {
     PageAfterVolume,
     /// An attach record reads coverage page 1 of its shard right after its shard read.
     OtherPage,
+    /// `BackVersion` advances `expect` by two versions for `Write::Exact` shard writes.
+    BackVersion,
+    /// `BackPageCap` raises the page cap of each shard write's record by one.
+    BackPageCap,
 }
 
 fn num(v: &Value, what: &str) -> Result<u64, String> {
@@ -447,6 +465,9 @@ struct Running {
     early: bool,
     served: Vec<Key>,
     skipped: usize,
+    shard_read: Option<Item>,
+    sent_volume: bool,
+    written: Option<(Key, Write)>,
 }
 
 impl Running {
@@ -460,6 +481,9 @@ impl Running {
             early: false,
             served: Vec::new(),
             skipped: 0,
+            shard_read: None,
+            sent_volume: false,
+            written: None,
         }
     }
 
@@ -1085,6 +1109,23 @@ impl Replay<'_> {
                     .ok_or("planted attach")?;
                 held.encode()
             }
+            (Driver::BackVersion, Key::Shard(_)) => {
+                let Write::Exact { expect, value } = write else {
+                    return Ok(write.clone());
+                };
+                let expect = (expect.next())
+                    .and_then(Version::next)
+                    .ok_or("planted version")?;
+                return Ok(Write::Exact {
+                    expect,
+                    value: value.clone(),
+                });
+            }
+            (Driver::BackPageCap, Key::Shard(_)) => {
+                let mut held = ShardRecord::decode(value).map_err(|error| format!("{error:?}"))?;
+                held.page_cap = held.page_cap.checked_add(1).ok_or("planted page cap")?;
+                held.encode()
+            }
             _ => return Ok(write.clone()),
         };
         Ok(match write {
@@ -1102,7 +1143,14 @@ impl Replay<'_> {
             None => {
                 run.op.read_of(&key)?;
                 self.requests.push((self.at, "read", key));
-                Reply::Read(inner.read(&key))
+                let read = inner.read(&key);
+                let binder = matches!(run.name.as_str(), "record" | "enroll");
+                if let (true, Key::Shard(_), None, Ok(Some(item))) =
+                    (binder, key, &run.shard_read, &read)
+                {
+                    run.shard_read = Some(item.clone());
+                }
+                Reply::Read(read)
             }
             Some(arm) => {
                 let written = self.planted(key, run.op.write_of(&key)?)?;
@@ -1111,6 +1159,8 @@ impl Replay<'_> {
                 let outcome = inner.write(&key, &written);
                 run.wrote |= matches!(outcome, Outcome::Committed(_))
                     || arm == (Arm::Timeout { commit: true });
+                run.sent_volume |= matches!(key, Key::Volume(_));
+                run.written = Some((key, written));
                 Reply::Write(outcome)
             }
         };
@@ -1216,11 +1266,68 @@ impl Replay<'_> {
             }
             Ok(()) => self
                 .key_of(key, run.shard)
-                .and_then(|key| self.serve(&mut run, key, arm)),
+                .and_then(|key| self.serve(&mut run, key, arm))
+                .and_then(|()| match (arm, key) {
+                    (Some(_), "shard") => self.written_back(r, &run),
+                    _ => Ok(()),
+                }),
         };
         self.procs[r].running = Some(run);
         served?;
         self.settle(r, res)
+    }
+
+    /// The `record` and `enroll` operations must write back the value from their shard read at that read's version,
+    /// with the generation, owner, attempt, standby and version of the record the model's process holds ahead of
+    /// this step.
+    fn written_back(&self, r: usize, run: &Running) -> Result<(), String> {
+        if !matches!(run.name.as_str(), "record" | "enroll") {
+            return Ok(());
+        }
+        let Some((Key::Shard(_), write)) = &run.written else {
+            return Err("the write-back is no shard write".into());
+        };
+        let read = (run.shard_read.as_ref()).ok_or("the write-back follows no shard read")?;
+        let Write::Exact { expect, value } = write else {
+            return Err("the write-back creates the shard record".into());
+        };
+        if *expect != read.version {
+            return Err(format!(
+                "the write-back expects version {}, the shard read returned version {}",
+                expect.get(),
+                read.version.get()
+            ));
+        }
+        if *value != read.value {
+            return Err(
+                "the write-back's value differs from the one the shard read returned".into(),
+            );
+        }
+        let before = (self.at.checked_sub(1))
+            .and_then(|at| self.states.get(at))
+            .ok_or("the write-back has no state ahead of it")?;
+        let rec = &at(&before[PROCS], r as u64, "procs")?["rec"];
+        let modeled = (
+            num(&rec["g"], "rec")?,
+            num(&rec["owner"], "rec")?,
+            num(&rec["e"], "rec")?,
+            num(&rec["standby"], "rec")?,
+            num(&rec["ver"], "rec")?,
+        );
+        let held = ShardRecord::decode(value).map_err(|error| format!("{error:?}"))?;
+        let sent = (
+            held.generation.get(),
+            held.owner.get(),
+            held.attempts.into(),
+            held.standby.map_or(0, Host::get),
+            expect.get(),
+        );
+        if sent != modeled {
+            return Err(format!(
+                "the write-back sends {sent:?}, the model's process holds {modeled:?}"
+            ));
+        }
+        Ok(())
     }
 
     /// Requires process `r` to stand where the model's process stands at `state`: idle, or running the model's
@@ -1253,12 +1360,12 @@ impl Replay<'_> {
                 "process {r} returned early, the model's reads {next}"
             ));
         }
-        if next != "write" {
+        if !matches!(next, "write" | "back") {
             return run.op.read_of(&self.key_of(next, run.shard)?);
         }
-        let written = match op {
-            "reserve" | "release" => "census",
-            "designate" => "shard",
+        let written = match (op, next) {
+            ("reserve" | "release", _) => "census",
+            ("designate", _) | (_, "back") => "shard",
             _ => "volume",
         };
         run.op.write_of(&self.key_of(written, run.shard)?).map(drop)
@@ -1313,7 +1420,6 @@ impl Replay<'_> {
             .latest(target)
             .ok_or("the host holds no attach entry")?;
         let seq = seq + u32::from(self.driver == Driver::OtherEntry);
-        let unnamed = self.driver == Driver::Unnamed;
         let op = Op::start(move |proxy| {
             match Reconciler::new(open(proxy)).end_attach(
                 &StandbyGate::qualified(),
@@ -1322,39 +1428,34 @@ impl Replay<'_> {
                 target,
                 seq,
             ) {
-                Ok(ended) if ended.named() && !unnamed => "named".into(),
+                Ok(ended) if ended.named() => "named".into(),
                 Ok(_) => "unnamed".into(),
                 ended => outcome(ended),
             }
         })?;
         let mut run = Running::new(op, "end", s, h);
-        self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
         self.serve(&mut run, Key::Volume(self.active(s)?), None)?;
+        self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
         self.ending = Some(run);
         Ok(())
     }
 
-    /// Answers the decided end's volume write and, when it lands, its shard reread, requiring the reread's role bit
-    /// to equal `named`, the model's shard record naming the host owner or standby; then runs the cleanup the model's
-    /// one step holds.
-    fn end_write(&mut self, s: u64, h: u64, lands: bool, named: bool) -> Result<(), String> {
+    fn end_write(&mut self, s: u64, h: u64, lands: bool, modeled: &str) -> Result<(), String> {
         let mut run = self.ending.take().ok_or("no end is decided")?;
         run.names("end", s, h)?;
         let volume = self.active(s)?;
         self.serve(&mut run, Key::Volume(volume), Some(Arm::Pass))?;
         if lands {
-            self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
+            self.serve(&mut run, Key::Shard(shard_of(s)), Some(Arm::Pass))?;
         }
         let result = Self::ended(&run).ok_or("the end continues")?;
         run.op.finish()?;
-        match (lands, result.as_str()) {
-            (true, "named" | "unnamed") if (result == "named") != named => {
-                return Err(format!("the end reports {result}, modeled named {named}"));
-            }
-            (true, "named" | "unnamed") => {}
-            (false, "condition") => return Ok(()),
-            (_, result) => return Err(format!("the end ended {result}")),
-        }
+        let moved = match (result.as_str(), modeled) {
+            ("condition", "") => return Ok(()),
+            ("unnamed", "ended") => false,
+            ("conflict", "conflict") => true,
+            _ => return Err(format!("the end ended {result}, modeled {modeled}")),
+        };
         let mut owner = client(&self.store);
         let read = owner
             .read::<VolumeRecord>(Key::Volume(volume))
@@ -1378,9 +1479,18 @@ impl Replay<'_> {
             log: Rc::clone(&log),
             keep: self.driver == Driver::EndStaysEnded,
         }));
+        if moved && self.driver != Driver::SkipsConfirm {
+            reconciler
+                .confirm_ends(&StandbyGate::qualified(), shard_of(s), volume)
+                .map_err(|error| format!("confirm_ends {error:?}"))?;
+        }
         let tenure = self.shard_record(s)?;
+        let held: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
+        let others = held.events.iter().map(|event| event.host);
+        let others = others.filter(|&other| other != host(h) && !held.fenced(other));
+        let open: BTreeSet<Host> = others.collect();
         let witness = reconciler
-            .detachable(&tenure, volume, host(h))
+            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1403,12 +1513,22 @@ impl Replay<'_> {
                         requested: 0,
                         settle: 1,
                     },
+                    &[],
+                    || Err(crate::failover::attachments::Unlisted),
                 )
                 .map_err(|error| format!("release_attach {error:?}"))?;
         }
         let cleanup = log.take();
         let key = Key::Volume(volume);
-        if cleanup != [("read", key), ("read", key), ("write", key)] {
+        let confirmed = Key::Shard(shard_of(s));
+        let confirms = [("read", confirmed), ("write", confirmed)];
+        let mut requests = Vec::from(if moved { &confirms[..] } else { &[] });
+        requests.extend([("read", key), ("read", key)]);
+        if open.len() < 2 {
+            requests.push(("read", confirmed));
+        }
+        requests.push(("write", key));
+        if cleanup != requests {
             return Err(format!("the end's cleanup requests {cleanup:?}"));
         }
         self.requests
@@ -1493,7 +1613,7 @@ fn order(op: &str) -> &'static [&'static str] {
     match op {
         "reserve" | "release" => &["census", "shard", "volume", "write"],
         "designate" => &["volume", "shard", "census", "write"],
-        "record" | "enroll" => &["volume", "shard", "write", "shard"],
+        "record" | "enroll" => &["volume", "shard", "write", "back"],
         _ => &[],
     }
 }
@@ -1528,6 +1648,8 @@ fn leaf(act: &str, taken: &str) -> Option<&'static str> {
 struct Replayed {
     reached: Vec<(&'static str, String, String, String, String)>,
     requests: Vec<(usize, &'static str, Key)>,
+    write_backs: Vec<(String, bool, String, String)>,
+    deliveries: Vec<(String, String, String)>,
 }
 
 fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
@@ -1566,6 +1688,8 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
         return Err("fixture instance".into());
     }
     let mut reached = Vec::new();
+    let mut write_backs = Vec::new();
+    let mut deliveries = Vec::new();
     for (i, state) in states.iter().enumerate() {
         replay.at = i;
         let ev = &state[EV];
@@ -1607,21 +1731,20 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
                     .request(r, (op, s, h), key, None, res)
                     .map_err(fail)?;
             }
-            "request" => {
-                let arm = (act == "write").then_some(Arm::Pass);
-                replay
-                    .request(proc()?, (op, s, h), key, arm, res)
-                    .map_err(fail)?;
-            }
-            "unknown" => {
+            "request" | "unknown" => {
                 let arm = match act {
-                    "commit" => Arm::Timeout { commit: true },
-                    "lost" => Arm::Timeout { commit: false },
-                    _ => Arm::Hold,
+                    "read" => None,
+                    "write" => Some(Arm::Pass),
+                    "commit" => Some(Arm::Timeout { commit: true }),
+                    "lost" => Some(Arm::Timeout { commit: false }),
+                    _ => Some(Arm::Hold),
                 };
-                replay
-                    .request(proc()?, (op, s, h), key, Some(arm), res)
-                    .map_err(fail)?;
+                let r = proc()?;
+                let retry = (replay.procs[r].running.as_ref()).is_some_and(|run| !run.sent_volume);
+                replay.request(r, (op, s, h), key, arm, res).map_err(fail)?;
+                if arm.is_some() && key == "shard" && matches!(op, "record" | "enroll") {
+                    write_backs.push((op.to_owned(), retry, act.to_owned(), res.to_owned()));
+                }
             }
             "crash" => replay.crash(proc()?),
             "deliver" => {
@@ -1655,6 +1778,14 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
                 if landed != res {
                     return Err(fail(format!("released {landed}, modeled {res}")));
                 }
+                let held = &states[i
+                    .checked_sub(1)
+                    .ok_or_else(|| fail("no held write".into()))?][ST]["held"];
+                let text = |field: &str| held[field].as_str().map(str::to_owned);
+                let (Some(op), Some(why)) = (text("op"), text("why")) else {
+                    return Err(fail("model held write".into()));
+                };
+                deliveries.push((op, why, res.to_owned()));
             }
             "lose" | "occupy" => {}
             "learn" | "suspect" => {
@@ -1670,11 +1801,9 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
             },
             "endRead" => replay.end_read(s, h).map_err(fail)?,
             "endWrite" => {
-                let modeled = at(&state[ST]["shards"], s, "shard").map_err(fail)?;
-                let named = num(&modeled["owner"], "owner").map_err(fail)? == h
-                    || num(&modeled["standby"], "standby").map_err(fail)? == h;
+                let res = ev["res"].as_str().ok_or_else(|| fail("event res".into()))?;
                 replay
-                    .end_write(s, h, act == "endWrite", named)
+                    .end_write(s, h, act == "endWrite", res)
                     .map_err(fail)?;
             }
             "flip" => {
@@ -1726,6 +1855,8 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     Ok(Replayed {
         reached,
         requests: replay.requests,
+        write_backs,
+        deliveries,
     })
 }
 
@@ -1849,8 +1980,61 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
             ("attachEnds", "", "attached"),
             ("attachEnds", "", "failed"),
             ("deliver", "census", "committed"),
+            ("deliver", "shard", "committed"),
             ("deliver", "shard", "refused"),
             ("deliver", "volume", "committed"),
+            ("endWrite", "", "conflict"),
+            ("endWrite", "", "ended"),
+        ])
+    );
+}
+
+/// The directed traces cover first-attempt and retry write-backs for both `record_standby` and `enroll_standby`.
+/// Both attempts cover refusal, commit with an `unknown` result, and hold; first attempts also cover acknowledged
+/// success and loss. For each binder, deliveries of held write-backs cover both `committed` and `refused` outcomes.
+#[test]
+fn the_directed_traces_reach_each_end_of_both_binders_write_backs() {
+    let mut write_backs = BTreeSet::new();
+    let mut deliveries = BTreeSet::new();
+    for (name, json) in FIXTURES
+        .iter()
+        .filter(|(name, _)| !name.starts_with("step_"))
+    {
+        let replayed =
+            replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
+        write_backs.extend(replayed.write_backs);
+        deliveries.extend((replayed.deliveries.into_iter()).filter(|(_, why, _)| why == "back"));
+    }
+    let write_backs: BTreeSet<_> = (write_backs.iter())
+        .map(|(op, retry, act, res)| (op.as_str(), *retry, act.as_str(), res.as_str()))
+        .collect();
+    let mut expected = BTreeSet::new();
+    for (op, written, refused) in [
+        ("record", "recorded", "notServing"),
+        ("enroll", "enrolled", "tenure"),
+    ] {
+        expected.extend([
+            (op, false, "write", written),
+            (op, false, "write", refused),
+            (op, false, "commit", "unknown"),
+            (op, false, "lost", "unknown"),
+            (op, false, "hold", "unknown"),
+            (op, true, "write", refused),
+            (op, true, "commit", "unknown"),
+            (op, true, "hold", "unknown"),
+        ]);
+    }
+    assert_eq!(write_backs, expected);
+    let deliveries: BTreeSet<_> = (deliveries.iter())
+        .map(|(op, _, res)| (op.as_str(), res.as_str()))
+        .collect();
+    assert_eq!(
+        deliveries,
+        BTreeSet::from([
+            ("enroll", "committed"),
+            ("enroll", "refused"),
+            ("record", "committed"),
+            ("record", "refused"),
         ])
     );
 }
@@ -1877,13 +2061,13 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
             (6, "read", shard),
             (6, "page", page),
             (7, "write", volume),
-            (8, "read", shard),
+            (8, "write", shard),
             (8, "page", page),
             (10, "read", volume),
             (11, "read", shard),
             (11, "page", page),
             (12, "write", volume),
-            (13, "read", shard),
+            (13, "write", shard),
             (13, "page", page),
             (14, "read", volume),
             (15, "read", shard),
@@ -1940,9 +2124,10 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
         end,
         [
             (10, "write", volume),
+            (10, "write", shard),
+            (10, "read", volume),
+            (10, "read", volume),
             (10, "read", shard),
-            (10, "read", volume),
-            (10, "read", volume),
             (10, "write", volume),
         ]
     );
@@ -1982,9 +2167,27 @@ fn negative_control_a_designation_given_the_other_slot_fails_the_standbys_replay
     );
 }
 
+#[test]
+fn negative_control_a_write_back_off_its_shard_read_fails_the_standbys_replay() {
+    let failed = |name, driver| replay(fixture(name), driver).err().unwrap_or_default();
+    assert_eq!(
+        [
+            failed("replay_recordBackRefusedAfterBump", Driver::BackVersion),
+            failed("replay_recordBackUnknownLost", Driver::BackVersion),
+            failed("replay_endRecordedAttach", Driver::BackPageCap),
+            failed("replay_endEnrolledAttach", Driver::BackPageCap),
+        ],
+        [
+            "write at 9: the write-back expects version 3, the shard read returned version 1",
+            "lost at 8: the write-back expects version 3, the shard read returned version 1",
+            "write at 8: the write-back's value differs from the one the shard read returned",
+            "write at 8: the write-back's value differs from the one the shard read returned",
+        ]
+    );
+}
+
 /// Each wrong driver breaks one fact the replay compares, and the replay refuses it at the step that shows it: a
-/// release that returns `unlisted` at its census read while the census lists its shard; an end that reports the host
-/// unnamed while the shard record names it standby; a census write that holds an entry outside the instance; a
+/// release that returns `unlisted` at its census read while the census lists its shard; a census write that holds an entry outside the instance; a
 /// volume write that holds a live attach outside the instance.
 #[test]
 fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay() {
@@ -1997,10 +2200,17 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
         .err(),
         Some("read at 11: the operation ended unlisted".into())
     );
-    // recipe_designationBeforeEndLands: the end lands at state 10 on a shard record that names host 2 standby.
+    let volume = Key::Volume(volume_of(1, 1));
     assert_eq!(
-        replay(fixture("recipe_designationBeforeEndLands"), Driver::Unnamed).err(),
-        Some("endWrite at 10: the end reports unnamed, modeled named true".into())
+        replay(
+            fixture("recipe_designationBeforeEndLands"),
+            Driver::SkipsConfirm
+        )
+        .err(),
+        Some(format!(
+            "endWrite at 10: the end's cleanup requests {:?}",
+            [("read", volume), ("read", volume), ("write", volume)]
+        ))
     );
     assert_eq!(
         replay(fixture("run_enrollOne"), Driver::ExtraCensusEntry).err(),
@@ -2035,7 +2245,6 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
     );
     // replay_endRecordedAttach: the end lands at state 10. A cleanup with no `release_attach` call makes one read,
     // and a gone mark that commits the record it read leaves the entry ended.
-    let volume = Key::Volume(volume_of(1, 1));
     assert_eq!(
         replay(fixture("replay_endRecordedAttach"), Driver::SkipsGoneMark).err(),
         Some(format!(
@@ -2199,12 +2408,15 @@ fn negative_control_an_altered_standbys_trace_fails_at_the_altered_state() {
             "volume".into()),
         "read at 6: the operation ended unlisted"
     );
-    // replay_endRecordedAttach: the end's write lands at state 10 and the end goes on to its shard reread, so a
-    // trace that records the write refused finds the end still running.
     assert_eq!(
         altered("replay_endRecordedAttach", 10, &|state| state[EV]["act"] =
             "endRefused".into()),
         "endRefused at 10: the end continues"
+    );
+    assert_eq!(
+        altered("replay_endRecordedAttach", 10, &|state| state[EV]["res"] =
+            "conflict".into()),
+        "endWrite at 10: the end ended unnamed, modeled conflict"
     );
     // run_enrollOne: the action recorded at state 4 is a `request`, which the event's `write` names.
     assert_eq!(

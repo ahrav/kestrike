@@ -33,6 +33,9 @@ pub const PROFILED: [&str; 3] = ["genmc", "kani", "tlc"];
 /// The job of the Quint lane, whose records the pointer rule reads a link to.
 pub(super) const QUINT: &str = "quint";
 
+/// The path of the Quint lane's declaration below a checkout's top.
+pub(super) const QUINT_DECLARATION: &str = "verification/quint/expected.json";
+
 /// A checker job, the path of its declaration below the top level, and the tool that judges it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checker {
@@ -58,7 +61,7 @@ pub const CHECKERS: [Checker; 8] = [
     checker("verus", "verification/verus/expected.json", "judge-verus"),
     checker("kani", "verification/kani/expected.json", "judge-kani"),
     checker("tlc", "verification/tlc/expected.json", "judge-tlc"),
-    checker(QUINT, "verification/quint/expected.json", "judge-quint"),
+    checker(QUINT, QUINT_DECLARATION, "judge-quint"),
     checker(TAG_COMPARE[0], TAG_DECLARATION, TAG_TOOL),
     checker(TAG_COMPARE[1], TAG_DECLARATION, TAG_TOOL),
 ];

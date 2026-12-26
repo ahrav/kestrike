@@ -15,6 +15,7 @@
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
+# `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
@@ -25,6 +26,7 @@ unset CDPATH
 # A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
 # records and the outputs.
 unset GLOBIGNORE
+shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
@@ -182,6 +184,12 @@ output=$(command env -u BASH_ENV native/output-digest.sh "$out")
 [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
   || { echo "regenerate.sh: native/output-digest.sh answered \`$output\`, which is no 16 hexadecimal digits" >&2; exit 1; }
 mkdir -p src/generated/outputs src/generated/installs
+# The sweep must preserve every output a record names. A reader needs its selected output from the record read
+# through the final output read.
+[[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
+  || { echo "regenerate.sh: src/generated/lock is no regular file of this checkout, so the run writes no output and no record" >&2; exit 1; }
+flock -w 600 -x "$lock" \
+  || { echo "regenerate.sh: flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so the run writes no output and no record" >&2; exit 1; }
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
     || { echo "regenerate.sh: src/generated/outputs/$output differs from the files it is named for" >&2; exit 1; }
@@ -191,12 +199,11 @@ fi
 record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
-mv -T -- "$record" "$install"
-for dir in src/generated/outputs/*/; do
-  dir=${dir%/}
-  named=0
-  # Without `-q`, grep reads every record and exits 2 where one cannot be read, whichever record names the output.
-  grep -xF "Output: ${dir##*/}" src/generated/installs/* >/dev/null || named=$?
-  [ "$named" -le 1 ] || { echo "regenerate.sh: reading the install records failed, so $dir stays" >&2; exit 1; }
-  [ "$named" -eq 0 ] || rm -r "$dir"
-done
+mv -fT -- "$record" "$install"
+unnamed=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install unnamed-outputs src/generated "$install" {lock}>&-) \
+  || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
+[[ $unnamed =~ ^([0123456789abcdef]{16}($'\n'[0123456789abcdef]{16})*)?$ ]] \
+  || { echo "regenerate.sh: native-install unnamed-outputs answered \`$unnamed\`, which is no list of output names, so every output stays" >&2; exit 1; }
+while IFS= read -r name; do
+  [[ -z $name ]] || rm -rf -- "src/generated/outputs/$name"
+done <<<"$unnamed"

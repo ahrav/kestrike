@@ -13,7 +13,7 @@ use crate::clock::Clock;
 use crate::config::Config;
 use crate::credentials::Role;
 use crate::sign::{ADDED, Scope, sign};
-use crate::wire::{BODY_HEADERS, LostAt, Reply, Request, Wire};
+use crate::wire::{BODY_HEADERS, LostAt, Reply, Request, Step, Wire};
 
 /// One AWS operation: its header names stay distinct from each other and
 /// from the names `Client::send` reserves.
@@ -40,10 +40,11 @@ pub enum Stage {
 }
 
 /// `Fault` reports a call that ended without a complete reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     pub action: &'static str,
     pub stage: Stage,
+    pub step: Option<Step>,
     /// `kind` preserves the `io::ErrorKind` returned by credential lookup
     /// or `Wire::send`.
     pub kind: io::ErrorKind,
@@ -51,6 +52,22 @@ pub struct Fault {
     /// `Client::send`, or, for a page of a paged read, from the start of
     /// that page's request.
     pub elapsed: Duration,
+}
+
+impl fmt::Debug for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut fault = f.debug_struct("Fault");
+        fault
+            .field("action", &self.action)
+            .field("stage", &self.stage);
+        if let Some(step) = self.step {
+            fault.field("step", &format_args!("{step}"));
+        }
+        fault
+            .field("kind", &self.kind)
+            .field("elapsed", &self.elapsed)
+            .finish()
+    }
 }
 
 impl fmt::Display for Fault {
@@ -146,9 +163,10 @@ impl<W: Wire, C: Clock> Client<W, C> {
         start: Instant,
         deadline: Instant,
     ) -> Result<Reply, Fault> {
-        let fault = |stage, kind| Fault {
+        let fault = |stage, step, kind| Fault {
             action: call.action,
             stage,
+            step,
             kind,
             elapsed: start.elapsed(),
         };
@@ -165,14 +183,14 @@ impl<W: Wire, C: Clock> Client<W, C> {
             .collect();
         names.sort_unstable();
         if names.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(fault(Stage::Connect, io::ErrorKind::InvalidInput));
+            return Err(fault(Stage::Connect, None, io::ErrorKind::InvalidInput));
         }
         let (keys, now) = self
             .role
             .keys(&self.clock, deadline)
-            .map_err(|kind| fault(Stage::Credentials, kind))?;
+            .map_err(|kind| fault(Stage::Credentials, None, kind))?;
         if Instant::now() >= deadline {
-            return Err(fault(Stage::Connect, io::ErrorKind::TimedOut));
+            return Err(fault(Stage::Connect, None, io::ErrorKind::TimedOut));
         }
         let scope = Scope {
             region: &self.config.region,
@@ -190,7 +208,7 @@ impl<W: Wire, C: Clock> Client<W, C> {
                 LostAt::Connect => Stage::Connect,
                 LostAt::Exchange => Stage::Exchange,
             };
-            fault(stage, lost.kind)
+            fault(stage, lost.step, lost.kind)
         })
     }
 }

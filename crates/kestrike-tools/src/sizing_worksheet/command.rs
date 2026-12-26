@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
+use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate, input_lines, pins};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
 use crate::json::{Object, Value};
@@ -208,16 +208,26 @@ fn commanded(
                 .get("--inputs")
                 .expect("the reader requires `--inputs` of `evaluate`");
             let raw = hit_gate::read_file(Path::new(given), Form::Text, &what, None)?;
-            let document = hit_gate::parse(&raw, &what)?;
+            let document = hit_gate::parse_unique(&raw, &what)?;
             Some((hexdigest(&raw), document))
         }
         "check" => None,
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     };
     let what = Text::from("sizing worksheet");
-    let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
-    let worksheet = hit_gate::parse(&data, &what)?;
-    let inputs = inputs.map(|(inputs_sha256, inputs)| (hexdigest(&data), inputs_sha256, inputs));
+    let place = path("--worksheet", WORKSHEET);
+    let file = hit_gate::open_file(&place, Form::Text, &what)?;
+    let staged = match values.get("--worksheet") {
+        Some(given) if word == "check" && !pins::pinned(&file, &place, top)? => Some(given),
+        _ => None,
+    };
+    let data = hit_gate::read_open(file, &place, Form::Text, &what, None)?;
+    let worksheet = hit_gate::parse_unique(&data, &what)?;
+    let worksheet_sha256 = hexdigest(&data);
+    let inputs = match inputs {
+        Some((inputs_sha256, inputs)) => Some((input_lines(&data)?, inputs_sha256, inputs)),
+        None => None,
+    };
     drop(data);
     let (records, log) = measurement_frame::load(&path("--records", RECORDS_PATH))?;
     let (document, manifest_sha256) =
@@ -229,18 +239,28 @@ fn commanded(
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
     measurement_frame::check(sources, &records, &log, qualification, None)?;
     let mut constants = Constants::new();
-    let Some((worksheet_sha256, inputs_sha256, inputs)) = inputs else {
+    let Some((lines, inputs_sha256, inputs)) = inputs else {
         let open = check(&worksheet, &records, sources, &mut constants, &COUNTS)?;
         let mut printed = Object::new();
         printed.insert(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
+        match staged {
+            Some(source) => printed.insert("staged", pins::staged(source, &worksheet_sha256)),
+            None => {
+                let moved = pins::moved(top, &worksheet_sha256)?;
+                if !moved.is_empty() {
+                    printed.insert("pins", Value::Array(moved));
+                }
+            }
+        }
         return Ok(Some(hit_gate::render(&Value::Object(printed))?));
     };
     let (frame, judge) = (digest("measurement_frame")?, digest("sizing_worksheet")?);
     let out = evaluate(
         &worksheet,
+        &lines,
         &records,
         &inputs,
         &Text::from(worksheet_sha256),

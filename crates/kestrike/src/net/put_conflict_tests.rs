@@ -10,12 +10,10 @@
 use super::datagram::PeerId;
 use super::frame::{Header, Kind, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
-use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, payload};
+use super::owner_tests::{ONE_REPLY_RING, PRINCIPALS, payload};
 use super::put_tests::{
     Scene, cancel, error, prepare, request, scene, scene_with, send_all, slot_bound, upload_at,
 };
-use super::serve::ServeConfig;
 
 /// The key name every upload here writes.
 const NAME: u8 = 5;
@@ -207,18 +205,12 @@ fn a_changed_prepare_to_a_failed_row_with_a_shape_conflicts_and_the_error_still_
 /// An upload cancelled while its writes are held, whose PUT ERROR a full
 /// reply ring dropped, still drains under its binding. Each changed PREPARE
 /// draws `ConflictingRequest` and keeps that binding and the draining
-/// record; the original PREPARE then replays `Cancelled`, which frees the
-/// binding once sent, and the fill drains when its writes return.
+/// record; the original PREPARE then replays `Cancelled` under the request,
+/// the key and the serial that PREPARE carried, which frees the binding
+/// once sent, and the fill drains when its writes return.
 #[test]
 fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 64);
         let (at, serial) = upload_at(&mut scene, request(1, 1), &object, TTL_MS);
         let writes = send_all(&mut scene, at, serial, &object, 0..2);
@@ -271,10 +263,16 @@ fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() 
             NAME,
             prepare(serial, object.len() as u32, TTL_MS),
         );
+        let replay = scene.one(1, &original);
         assert_eq!(
-            error(&scene.one(1, &original)),
+            error(&replay),
             Some(Status::Cancelled),
             "the matching duplicate recovers the original terminal"
+        );
+        assert_eq!(
+            (replay.request, replay.key, replay.allocation),
+            (original.request, original.key, original.allocation),
+            "the replayed terminal names the request, the key and the serial its PREPARE carried"
         );
         assert!(
             !slot_bound(&scene, 1),

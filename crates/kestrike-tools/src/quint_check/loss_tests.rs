@@ -98,29 +98,49 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
         [whole.as_str(), &alone, names],
         [&whole, &swapped, names],
         [&whole, &doubled, names],
-        [lose, r#"all { turn == 0, lose(2) }"#, differ],
+        [
+            lose,
+            r#"all { turn == 0, lose(2) }"#,
+            recorded_tests::DIFFERS,
+        ],
         [&case_row, "", differ],
         [&input_row, "", "the recording holds one input row a case"],
     ];
     recorded_tests::held(RECORDING, "loss", 159, &planted);
     let bare = Scratch::new("loss-bare-top");
-    let quint = bare.0.join("quint");
-    std::fs::create_dir(&quint).unwrap();
-    let witnessed = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    let mut models: Vec<&str> = witnessed.chain(["loss.qnt"]).collect();
-    models.sort_unstable();
-    models.dedup();
-    for file in models {
-        std::fs::copy(source().join(file), quint.join(file)).unwrap();
-    }
+    recorded_tests::modelled(&bare.0, &["loss.qnt".to_owned()]);
     let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
         error.starts_with("loss-replay: the dispatch refuses the bound replay: ")
             && error.ends_with(": fixture names differ from the declaration"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_model_text_other_than_the_bound_traces_record_fails_the_family_at_its_first_trace() {
+    let stale = Scratch::new("loss-stale-top");
+    let quint = recorded_tests::modelled(&stale.0, &["loss.qnt".to_owned()]);
+    recorded_tests::traced("loss", &stale.0);
+    let compared = recorded_tests::compare(RECORDING, "loss", &stale.0);
+    assert!(compared.is_ok(), "{compared:?}");
+    let pairs = recorded_tests::blobs(RECORDING).unwrap();
+    let (_, recorded) = pairs
+        .iter()
+        .find(|(path, _)| path == "quint/loss.qnt")
+        .unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&stale.0, "quint/loss.qnt");
+    let changed = recorded_tests::changed_copy(&tree, recorded);
+    std::fs::write(quint.join("loss.qnt"), changed).unwrap();
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    assert_eq!(
+        recorded_tests::compare(RECORDING, "loss", &stale.0).unwrap_err(),
+        format!(
+            "loss-replay: the dispatch refuses the bound replay: {}: fixture model, recipe or \
+             bounds drifted",
+            declaration.traces()[0].name()
+        )
     );
 }
 
@@ -504,7 +524,10 @@ fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_targ
 }
 
 fn model() -> String {
-    newlines(std::fs::read_to_string(source().join("loss.qnt")).unwrap())
+    newlines(crate::quint_check::sweep_tests::source_text(
+        &source(),
+        "loss.qnt",
+    ))
 }
 
 static PINNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -1011,7 +1034,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     let root = Scratch::new("loss-replay-drift");
     let quint = root.0.join("quint");
     fs::create_dir(&quint).unwrap();
-    fs::copy(source().join("loss.qnt"), quint.join("loss.qnt")).unwrap();
+    crate::quint_check::sweep_tests::staged(&source(), "loss.qnt", &quint).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(declaration.directory());
@@ -1019,7 +1042,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     fs::create_dir_all(&copied).unwrap();
     for trace in declaration.traces() {
         let file = format!("{}.itf.json", trace.name());
-        fs::copy(fixtures.join(&file), copied.join(file)).unwrap();
+        crate::quint_check::sweep_tests::staged(&fixtures, &file, &copied).unwrap();
     }
     DISPATCH.inputs(&case, &quint).unwrap();
     let target = copied.join("run_host_loss.itf.json");

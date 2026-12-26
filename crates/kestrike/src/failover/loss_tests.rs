@@ -63,6 +63,7 @@ pub(crate) fn receipt() -> Receipt {
         phase: Phase::Open,
         held: false,
         released: false,
+        fence: None,
     }
 }
 
@@ -897,5 +898,109 @@ pub(crate) mod single_reach {
             evidence += usize::from(made.is_some());
         }
         assert_eq!(evidence, 2);
+    }
+}
+
+#[test]
+fn a_fence_marked_receipt_encodes_format_two_and_keeps_its_mark_for_its_attempt() {
+    let base = Receipt {
+        phase: created("vol-0c"),
+        ..receipt()
+    };
+    let mark = FenceMark {
+        volume: VolumeId::new("vol-a1").unwrap(),
+        streak: 3,
+        origin_us: 1_270_000_000,
+    };
+    let marked = Receipt {
+        fence: Some(mark),
+        ..base.clone()
+    };
+    let bytes = marked.encode();
+    assert_eq!(bytes.len(), RECEIPT_FENCE_LEN);
+    assert_eq!(bytes[4..6], RECEIPT_FENCE_VERSION.to_be_bytes());
+    assert_eq!(bytes[6..RECEIPT_LEN], base.encode()[6..]);
+    assert_eq!(Receipt::decode(&bytes), Ok(marked.clone()));
+    for held in [true, false] {
+        let value = Receipt {
+            held,
+            ..marked.clone()
+        };
+        assert_eq!(Receipt::decode(&value.encode()), Ok(value));
+    }
+    let patched = |at: usize, with: &[u8]| {
+        let mut bytes = marked.encode();
+        bytes[at..at + with.len()].copy_from_slice(with);
+        Receipt::decode(&bytes)
+    };
+    assert_eq!(
+        patched(4, &RECEIPT_VERSION.to_be_bytes()),
+        Err(CodecError::Version)
+    );
+    let mut short = base.encode();
+    short[4..6].copy_from_slice(&RECEIPT_FENCE_VERSION.to_be_bytes());
+    assert_eq!(Receipt::decode(&short), Err(CodecError::Version));
+    assert_eq!(
+        Receipt::decode(&bytes[..bytes.len() - 1]),
+        Err(CodecError::Length)
+    );
+    assert_eq!(patched(RECEIPT_LEN, &[0; VOLUME]), Err(CodecError::Field));
+    let created = VolumeId::new("vol-0c").unwrap().field();
+    assert_eq!(patched(RECEIPT_LEN, &created), Err(CodecError::Field));
+    for phase in [Phase::Open, Phase::Issued] {
+        let unmade = Receipt {
+            phase,
+            ..marked.clone()
+        };
+        assert_eq!(
+            Receipt::decode(&unmade.encode()),
+            Err(CodecError::Field),
+            "{phase:?}"
+        );
+        assert_eq!(
+            unmade.succeeds(&receipt()),
+            Err(SuccessorRule::State),
+            "{phase:?}"
+        );
+    }
+
+    let latched = Receipt {
+        held: true,
+        ..marked.clone()
+    };
+    let raised = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        fence: None,
+        ..base.clone()
+    };
+    let moved = Receipt {
+        fence: Some(FenceMark {
+            origin_us: mark.origin_us + 1,
+            ..mark
+        }),
+        ..base.clone()
+    };
+    let named_created = Receipt {
+        fence: Some(FenceMark {
+            volume: VolumeId::new("vol-0c").unwrap(),
+            ..mark
+        }),
+        ..base.clone()
+    };
+    for (next, prior) in [
+        (&marked, &base),
+        (&latched, &marked),
+        (&raised, &marked),
+        (&marked, &marked),
+    ] {
+        assert_eq!(next.succeeds(prior), Ok(()), "{next:?} after {prior:?}");
+    }
+    for (next, prior) in [(&base, &marked), (&moved, &marked), (&named_created, &base)] {
+        assert_eq!(
+            next.succeeds(prior),
+            Err(SuccessorRule::State),
+            "{next:?} after {prior:?}"
+        );
     }
 }

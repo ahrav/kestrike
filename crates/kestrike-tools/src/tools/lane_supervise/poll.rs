@@ -58,10 +58,6 @@ pub(super) fn polled<T>(
 
 /// `polled_until` runs the wait of [`polled`] with `cutoff` as its deadline on the monotonic
 /// clock. With `None`, the wait has no deadline.
-///
-/// # Errors
-///
-/// `polled_until` propagates errors from `step` and `pause`.
 pub(super) fn polled_until<T>(
     cutoff: Option<Instant>,
     cap: Duration,

@@ -38,6 +38,7 @@ pub const ALARM_NAME_MAX: usize = 255;
 pub const MISSING_DATA: [&str; 2] = ["missing", "breaching"];
 /// The state reason code of an instance a user's request stopped.
 pub const USER_SHUTDOWN: &str = "Client.UserInitiatedShutdown";
+pub const STEPS_LINE: &str = "GD-2's restoration steps: ";
 /// The words before the steps' digest at the end of an abort mark's detail.
 pub const STEPS_PREFIX: &str = "; restoration steps sha256 ";
 

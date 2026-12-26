@@ -101,7 +101,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
+    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -111,6 +112,10 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+// The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
+// (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
+const _: () =
+    assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -247,9 +252,9 @@ struct Received {
 }
 
 impl Received {
-    /// A status is fresh for [`STALE_US`] after its arrival.
-    fn fresh_at(&self, now: u64) -> bool {
-        now.saturating_sub(self.at) <= STALE_US
+    /// A status is fresh for `stale_us` after its arrival.
+    fn fresh_at(&self, now: u64, stale_us: u64) -> bool {
+        now.saturating_sub(self.at) <= stale_us
     }
 }
 
@@ -303,6 +308,8 @@ pub struct Agent {
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
+    /// A received status stays fresh for this many microseconds.
+    stale_us: u64,
     /// The time of the last turn, and zero before the first.
     turned_at: u64,
     /// The shards, each with its record's active volume, that the last sync lists with this host owner and a
@@ -323,8 +330,10 @@ pub struct Agent {
     sequence: u64,
     beat_at: u64,
     kept: Vec<Kept>,
-    /// Device commands and answered requests the host's processes completed since this agent started, summed
-    /// from each status's increase over the last one of the same incarnation and tenure.
+    /// The host's progress totals: payload and metadata device commands that ended at its processes, done or
+    /// failed, and requests those processes answered, as their statuses count them. Each total sums each accepted
+    /// status's increase over the last one of the same incarnation and tenure, and the first status of an
+    /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
@@ -404,6 +413,7 @@ impl Agent {
             },
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
+            stale_us: STALE_US,
             turned_at: 0,
             standby_named: Vec::new(),
             unreported: Vec::new(),
@@ -661,12 +671,21 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let entry = Self::own_entry(status)?;
-                Some(VolumeEntry {
+                let mut own = Self::own_entry(status)?;
+                if own.waiting_takeover() {
+                    let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
+                    let age = own.recovery.age_us.zip(waited);
+                    let kept = own.recovery.outcome != Some(RecoveryOutcome::Refused)
+                        || self.nominates(&own, now, inputs.clock, healthy);
+                    own.recovery.age_us =
+                        (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
+                }
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..entry
-                })
+                    ..own
+                };
+                entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();
@@ -678,6 +697,10 @@ impl Agent {
         let credited = tests::early_credit();
         #[cfg(not(test))]
         let credited = false;
+        #[cfg(test)]
+        let held_credited = tests::held_credit();
+        #[cfg(not(test))]
+        let held_credited = false;
         let ended_early = |entry: &VolumeEntry| {
             let stands = matches!(
                 entry.phase,
@@ -691,8 +714,8 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
-                        && !entry.held_unsent()
-                        && !entry.held_load()
+                        && (held_credited || !entry.held_unsent())
+                        && (held_credited || !entry.held_load())
                         && !ended_early(entry)
                 })
             }))
@@ -715,6 +738,15 @@ impl Agent {
         }
     }
 
+    fn nominates(&self, entry: &VolumeEntry, now: u64, clock: Clock, healthy: bool) -> bool {
+        self.kept.iter().any(|kept| {
+            let nominated = &kept.nominated;
+            nominated.shard == entry.shard
+                && held_tenure(nominated.nomination.target) == entry.tenure
+                && self.watch.stands(nominated, now, clock, healthy)
+        })
+    }
+
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
         let tenure = match status.tenure {
@@ -726,11 +758,14 @@ impl Agent {
                         .is_some_and(|target| entry.tenure == held_tenure(target))
                     && (entry.held_restart() || entry.held_unsent() || entry.held_load())
             }
+            None if status.phase == Phase::Standby && entry.tenure.is_some() => {
+                entry.waiting_takeover()
+            }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
         let waiting = status.phase != Phase::Standby
             || (status.tenure.is_none()
-                && entry.tenure.is_none()
+                && (entry.tenure.is_none() || entry.waiting_takeover())
                 && entry.serving.is_none()
                 && matches!(
                     entry.role,
@@ -990,8 +1025,9 @@ impl Agent {
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
+        let stale_us = self.stale_us;
         (self.statuses.iter())
-            .filter(move |kept| kept.fresh_at(now))
+            .filter(move |kept| kept.fresh_at(now, stale_us))
             .map(|kept| &kept.status)
     }
 
@@ -1008,8 +1044,9 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let silent = now.saturating_sub(kept.at) > grace
-                && !matches!(status.phase, Phase::Parked | Phase::Closing);
+            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
+                && !Self::unheld_park(status);
+            let silent = now.saturating_sub(kept.at) > grace && !exempt;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1025,6 +1062,18 @@ impl Agent {
         self.grace_us
     }
 
+    fn unheld_park(status: &Status) -> bool {
+        let unheld = |entry: VolumeEntry| {
+            entry.tenure.is_none()
+                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                && entry.recovery.check == Some(RecoveryCheck::Unheld)
+                && entry.role == Some(RecordedRole::Owner)
+        };
+        status.phase == Phase::Parked
+            && status.ended == Some(Ended::Refused)
+            && Self::own_entry(status).is_some_and(unheld)
+    }
+
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
     /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
     /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
@@ -1036,6 +1085,11 @@ impl Agent {
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stale(&mut self, stale_us: u64) {
+        self.stale_us = stale_us;
     }
 
     fn keep(&mut self) {
@@ -1075,6 +1129,7 @@ impl Agent {
     ) {
         let h = self.h;
         let (watch, statuses, roles) = (&self.watch, &self.statuses, &self.roles);
+        let stale_us = self.stale_us;
         for kept in &mut self.kept {
             if kept.sent_at.is_some_and(|at| now < at.saturating_add(h)) {
                 continue;
@@ -1092,7 +1147,7 @@ impl Agent {
                 continue;
             };
             let standby = statuses.iter().find(|received| {
-                received.fresh_at(now)
+                received.fresh_at(now, stale_us)
                     && received.status.shard == witness.shard
                     && roles.contains(&(witness.shard, received.status.volume))
                     && received.status.phase == Phase::Standby
@@ -1148,7 +1203,8 @@ impl Agent {
         let listed = |received: &&Received| {
             planted || (self.roles).contains(&(received.status.shard, received.status.volume))
         };
-        let fresh = || (self.statuses.iter()).filter(|received| received.fresh_at(now));
+        let fresh =
+            || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
         let entries: Vec<_> = (fresh().filter(listed))
             .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))
@@ -1203,7 +1259,7 @@ impl Agent {
         }
         let mut serving = std::mem::take(&mut self.serving);
         serving.clear();
-        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now));
+        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now, self.stale_us));
         serving.extend(
             fresh
                 .filter(|kept| kept.status.phase == Phase::Serving)

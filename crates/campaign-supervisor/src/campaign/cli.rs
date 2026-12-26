@@ -54,8 +54,8 @@ enum Action {
 }
 
 impl Args {
-    fn parse(command: &str, args: &[OsString]) -> Result<Self, Error> {
-        let keys: &[&str] = match command {
+    fn keys(command: &str) -> Option<&'static [&'static str]> {
+        Some(match command {
             "corpus-add" => &[
                 "--state",
                 "--archive",
@@ -71,6 +71,7 @@ impl Args {
                 "--run",
                 "--watchdog",
                 "--cgroup-root",
+                "--set",
             ],
             "admit" => &[
                 "--target",
@@ -85,6 +86,7 @@ impl Args {
                 "--attempts",
                 "--watchdog",
                 "--cgroup-root",
+                "--set",
             ],
             "dispatch" => &[
                 "--state",
@@ -116,8 +118,9 @@ impl Args {
                 "--cgroup-root",
                 "--scope",
                 "--verdict",
+                "--set",
             ],
-            "sweep-status" => &["--root"],
+            "sweep-status" => &["--root", "--summary"],
             "fuzz" => &[
                 "--root",
                 "--archive",
@@ -131,15 +134,20 @@ impl Args {
             ],
             "fuzz-status" => &["--root"],
             "confirm" => &["--root", "--archive", "--slots", "--cgroup-root", "--scope"],
-            "configure" | "show" | "findings" | "status" | "report" | "collect" => &["--state"],
+            "configure" => &["--state", "--set"],
+            "collect" => &["--state", "--dry-run"],
+            "show" | "findings" | "status" | "report" => &["--state"],
             "dispose" => &["--state", "--finding", "--disposition", "--evidence"],
-            _ => return Err(Error::Rejected("unknown campaign command".into())),
-        };
-        let flag = match command {
-            "admit" => Some("--explore"),
-            "collect" => Some("--dry-run"),
-            _ => None,
-        };
+            _ => return None,
+        })
+    }
+
+    fn parse(command: &str, args: &[OsString]) -> Result<Self, Error> {
+        let keys = Self::keys(command)
+            .ok_or_else(|| Error::Rejected("unknown campaign command".into()))?;
+        let flag = super::usage::FLAGS
+            .into_iter()
+            .find(|flag| keys.contains(flag));
         let mut parsed = Self {
             values: BTreeMap::new(),
             settings: Vec::new(),
@@ -170,7 +178,7 @@ impl Args {
             let key = pair[0]
                 .to_str()
                 .ok_or_else(|| Error::Rejected("option must be ASCII".into()))?;
-            if key == "--set" && matches!(command, "admit" | "calibrate" | "configure" | "sweep") {
+            if key == "--set" && keys.contains(&key) {
                 parsed.settings.push(
                     pair[1]
                         .to_str()
@@ -211,6 +219,11 @@ impl Args {
                 let (key, value) = setting
                     .split_once('=')
                     .ok_or_else(|| Error::Rejected("setting requires KEY=COUNT".into()))?;
+                if key == "root" {
+                    return Err(Error::Rejected(format!(
+                        "--set {setting} is refused: a run's root is its seed, which admission derives"
+                    )));
+                }
                 Ok((text(key)?, decimal(value, canonical)?))
             })
             .collect()
@@ -237,6 +250,25 @@ fn window(value: &str) -> Result<Duration, Error> {
     crate::sim::seconds(value).map_err(Error::Rejected)
 }
 
+fn outside(key: &str, value: impl std::fmt::Display, takes: impl std::fmt::Display) -> Error {
+    Error::Rejected(format!("{key} {value} is refused: it takes {takes}"))
+}
+
+fn within(workers: u64, memory: u64, processes: u64) -> Result<(), Error> {
+    if !(1..=super::seeds::WORKERS).contains(&workers) {
+        let takes = format_args!("1 to {} workers", super::seeds::WORKERS);
+        return Err(outside("--workers", workers, takes));
+    }
+    if memory == 0 {
+        return Err(outside("--memory", memory, "1 byte or more"));
+    }
+    if !(1..=crate::custody::MAX_PIDS).contains(&processes) {
+        let takes = format_args!("1 to {} processes", crate::custody::MAX_PIDS);
+        return Err(outside("--processes", processes, takes));
+    }
+    Ok(())
+}
+
 /// What a command prints: a JSON value, the status snapshot, which
 /// serializes straight to standard output, or a JSON value that reports a
 /// verdict other than success, after which the command exits 1.
@@ -244,6 +276,7 @@ enum Output {
     Value(serde_json::Value),
     Status(Box<super::status::Snapshot>),
     Verdict(serde_json::Value),
+    Lines(String),
 }
 
 impl Output {
@@ -251,7 +284,7 @@ impl Output {
     fn exit(&self) -> Supervisor {
         match self {
             Self::Verdict(_) => Supervisor::Verdict,
-            Self::Value(_) | Self::Status(_) => Supervisor::Success,
+            Self::Value(_) | Self::Status(_) | Self::Lines(_) => Supervisor::Success,
         }
     }
 }
@@ -263,9 +296,15 @@ fn execute(command: &str, args: &[OsString]) -> Result<Output, Error> {
         return super::status(&path).map(|snapshot| Output::Status(Box::new(snapshot)));
     }
     let ran = match command {
-        "sweep" | "sweep-status" | "confirm" => {
-            sweep_campaign(command, &Args::parse(command, args)?)?
+        "sweep-status" => {
+            let args = Args::parse(command, args)?;
+            let status = sweep_campaign(command, &args)?;
+            if args.values.contains_key("--summary") {
+                return super::seeds::summarized(&status).map(Output::Lines);
+            }
+            status
         }
+        "sweep" | "confirm" => sweep_campaign(command, &Args::parse(command, args)?)?,
         "fuzz" | "fuzz-status" => fuzz_campaign(command, &Args::parse(command, args)?)?,
         _ => return value(command, args).map(Output::Value),
     };
@@ -289,7 +328,7 @@ fn reported(value: serde_json::Value, failure: Option<Error>) -> Result<serde_js
     match failure {
         None => Ok(value),
         Some(failure) => {
-            let _ = writeln!(std::io::stdout().lock(), "{value}");
+            crate::output::line(&value);
             Err(failure)
         }
     }
@@ -456,18 +495,16 @@ fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error
             let length = seconds("--for")?;
             let memory = args.number("--memory", 2 << 30)?;
             let processes = args.number("--processes", 64)?;
-            if profiles.iter().any(|profile| profile.as_str().is_empty())
-                || !(1..=super::seeds::WORKERS).contains(&workers)
-                || batch.is_zero()
-                || wall.is_zero()
-                || memory == 0
-                || !(1..=crate::custody::MAX_PIDS).contains(&processes)
-            {
-                return Err(Error::Rejected(format!(
-                    "sweep needs profiles, 1 to 1024 workers, a batch, a wall limit, a memory limit and 1 to {} processes",
-                    crate::custody::MAX_PIDS
-                )));
+            if profiles.iter().any(|profile| profile.as_str().is_empty()) {
+                let takes = "profile names with no empty name";
+                return Err(outside("--profiles", args.string("--profiles")?, takes));
             }
+            for (key, length) in [("--batch", batch), ("--wall", wall)] {
+                if length.is_zero() {
+                    return Err(outside(key, args.string(key)?, "more than 0 seconds"));
+                }
+            }
+            within(workers, memory, processes)?;
             let verdict = verdict_token(args)?;
             // The range checks above, and for a sweep that names no cgroup
             // root the checks of its campaign, profile names and counts,
@@ -500,7 +537,7 @@ fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error
     }
 }
 
-/// Runs `campaign fuzz`, or prints the `fuzz.json` of a fuzz root for
+/// Runs `campaign fuzz`, or prints the status of a fuzz root for
 /// `fuzz-status`. The range checks and the root and archive paths' byte
 /// check come before a scope is made, so each refusal is a rejection on a
 /// host that can start no scope too. A `fuzz` with no cgroup root runs
@@ -517,17 +554,11 @@ fn fuzz_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error>
     let workers = args.number("--workers", 1)?;
     let memory = args.number("--memory", fuzz::MEMORY)?;
     let processes = args.number("--processes", 64)?;
-    if !(1..=fuzz::SECONDS).contains(&seconds)
-        || !(1..=super::seeds::WORKERS).contains(&workers)
-        || memory == 0
-        || !(1..=crate::custody::MAX_PIDS).contains(&processes)
-    {
-        return Err(Error::Rejected(format!(
-            "fuzz needs 1 to {} seconds, 1 to 1024 workers, a memory limit and 1 to {} processes",
-            fuzz::SECONDS,
-            crate::custody::MAX_PIDS
-        )));
+    if !(1..=fuzz::SECONDS).contains(&seconds) {
+        let takes = format_args!("1 to {} seconds", fuzz::SECONDS);
+        return Err(outside("--for", seconds, takes));
     }
+    within(workers, memory, processes)?;
     fuzz::accepted(&root, &archive)?;
     let verdict = verdict_token(args)?;
     let Some(cgroup) = cgroup(args)? else {
@@ -597,7 +628,17 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .iter()
                 .copied()
                 .find(|decision| decision.name() == label)
-                .ok_or_else(|| Error::Rejected("unknown disposition".into()))?;
+                .ok_or_else(|| {
+                    let names: Vec<&str> = crate::record::Decision::ALL
+                        .iter()
+                        .rev()
+                        .map(|decision| decision.name())
+                        .collect();
+                    Error::Rejected(format!(
+                        "unknown disposition {label}; a disposition is one of {}",
+                        names.join(", ")
+                    ))
+                })?;
             return super::dispose(
                 &path,
                 text(args.string("--finding")?)?,
@@ -778,7 +819,14 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
         _ => return Err(Error::Rejected("unknown campaign command".into())),
     };
     crate::store::given_ancestors(&path).map_err(Error::input_path)?;
-    crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
+    if matches!(action, Action::Configure(_)) {
+        crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
+    } else if !crate::store::directory_host(&path)? {
+        return Err(Error::Rejected(format!(
+            "--state {} names no directory; `campaign configure` makes a state directory",
+            path.display()
+        )));
+    }
     let store = Store::open(&path)?;
     store.check_path()?;
     match action {
@@ -913,38 +961,33 @@ pub fn run(command: &str, args: &[OsString]) -> Supervisor {
                 && (args[0] == "add" || args[0] == "remove")
                 && args[1] == "--help"))
     {
-        let _ = writeln!(
-            std::io::stdout().lock(),
-            "usage: campaign corpus add --state DIR --archive DIR --bundle FILE --milestone NAME [--cgroup-root DIR]\n       campaign corpus remove --state DIR --asset DIGEST\nConfigure corpus_count and corpus_bytes before registration. Registration requires a verified one-suffix probe under custody. A probe's attempt_output holds two bundle copies, four 1 MiB stream bounds and controller-record bytes; its attempt_inodes hold two bundle files, the fixed branch files and controller inodes. Every probe directory stays in probes/ and the census charges it the running-attempt charge against artifact_bytes and artifact_inodes. Retirement keeps probe bytes counted toward corpus_bytes and frees one corpus_count slot. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT."
+        crate::output::line(
+            "usage: campaign corpus add --state DIR --archive DIR --bundle FILE --milestone NAME [--cgroup-root DIR]\n       campaign corpus remove --state DIR --asset DIGEST\nConfigure corpus_count and corpus_bytes before registration. Registration requires a verified one-suffix probe under custody. A probe's attempt_output holds two bundle copies, four 1 MiB stream bounds and controller-record bytes; its attempt_inodes hold two bundle files, the fixed branch files and controller inodes. Every probe directory stays in probes/ and the census charges it the running-attempt charge against artifact_bytes and artifact_inodes. Retirement keeps probe bytes counted toward corpus_bytes and frees one corpus_count slot. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT.",
         );
         return Supervisor::Success;
     }
     if command == "admit" && args.len() == 1 && args[0] == "--help" {
-        let _ = writeln!(
-            std::io::stdout().lock(),
-            "usage: campaign admit --state DIR --archive DIR --campaign NAME --profile NAME [--run N] [--attempts N] [--set KEY=COUNT] [--watchdog SECONDS] [--cgroup-root DIR]\n       campaign admit --state DIR --archive DIR --campaign NAME --target ASSET (--suffixes N [--siblings M] | --explore) [--run N] [--attempts N] [--watchdog SECONDS] [--cgroup-root DIR]\nTargeted admission freezes an active corpus asset and the corpus version current at admission. Branch suffixes range from 1 to 16 and siblings from 1 to 4. Exploration uses the asset's manifest bounds. Retired assets exit 2 before a probe or job write. Admitted jobs keep their own replay inputs through retirement. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT; --cgroup-root supplies an explicit root."
+        crate::output::line(
+            "usage: campaign admit --state DIR --archive DIR --campaign NAME --profile NAME [--run N] [--attempts N] [--set KEY=COUNT] [--watchdog SECONDS] [--cgroup-root DIR]\n       campaign admit --state DIR --archive DIR --campaign NAME --target ASSET (--suffixes N [--siblings M] | --explore) [--run N] [--attempts N] [--watchdog SECONDS] [--cgroup-root DIR]\nTargeted admission freezes an active corpus asset and the corpus version current at admission. Branch suffixes range from 1 to 16 and siblings from 1 to 4. Exploration uses the asset's manifest bounds. Retired assets exit 2 before a probe or job write. Admitted jobs keep their own replay inputs through retirement. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT; --cgroup-root supplies an explicit root.",
         );
         return Supervisor::Success;
     }
     if command == "triage" && args.len() == 1 && args[0] == "--help" {
-        let _ = writeln!(
-            std::io::stdout().lock(),
-            "usage: campaign triage --state DIR --from-run FINDING_ID --step replay|rerun|reduce [--archive DIR] [--cgroup-root DIR]\nTargeted findings support explicit replay. Child finding IDs append a child label to the parent attempt. Explicit commands may repeat a bounded step under the triage reserve. Each repeat creates a new step and preserves earlier records. A reduced or unreducible result ends automatic reduction for the finding; explicit reduce may repeat. Triage preserves the finding's disposition. A drain exits 0 and prints its drained or interrupted state. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT. The archive option validates the recorded build; execution uses the recorded archive."
+        crate::output::line(
+            "usage: campaign triage --state DIR --from-run FINDING_ID --step replay|rerun|reduce [--archive DIR] [--cgroup-root DIR]\nTargeted findings support explicit replay. Child finding IDs append a child label to the parent attempt. Explicit commands may repeat a bounded step under the triage reserve. Each repeat creates a new step and preserves earlier records. A reduced or unreducible result ends automatic reduction for the finding; explicit reduce may repeat. Triage preserves the finding's disposition. A drain exits 0 and prints its drained or interrupted state. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT. The archive option validates the recorded build; execution uses the recorded archive.",
         );
+        return Supervisor::Success;
+    }
+    if args.len() == 1
+        && args[0] == "--help"
+        && let Some(keys) = Args::keys(command)
+    {
+        crate::output::line(super::usage::line(command, keys));
         return Supervisor::Success;
     }
     match execute(command, args) {
         Ok(output) => {
-            let mut stdout = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-            let written = match &output {
-                Output::Value(value) | Output::Verdict(value) => {
-                    serde_json::to_writer(&mut stdout, value).map_err(std::io::Error::from)
-                }
-                Output::Status(snapshot) => snapshot.write(&mut stdout),
-            };
-            let _ = written
-                .and_then(|()| writeln!(stdout))
-                .and_then(|()| stdout.flush());
+            crate::output::print(|out| written(&output, out));
             output.exit()
         }
         Err(error) => {
@@ -952,6 +995,19 @@ pub fn run(command: &str, args: &[OsString]) -> Supervisor {
             error.exit()
         }
     }
+}
+
+fn written(output: &Output, out: &mut dyn Write) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::with_capacity(64 << 10, out);
+    match output {
+        Output::Value(value) | Output::Verdict(value) => {
+            serde_json::to_writer(&mut out, value).map_err(std::io::Error::from)?;
+        }
+        Output::Status(snapshot) => snapshot.write(&mut out)?,
+        Output::Lines(text) => out.write_all(text.as_bytes())?,
+    }
+    writeln!(out)?;
+    out.flush()
 }
 
 #[cfg(test)]

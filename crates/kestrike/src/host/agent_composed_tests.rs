@@ -5,7 +5,9 @@
 //! held case A's agent goes on turning over a held status after A's process stops, so its heartbeats report A
 //! unhealthy, and the probers read the declared hold. In the denied case A's next incarnation holds at a bump the
 //! store denies and hands over no final status, so A's agent turns over no status after that incarnation's
-//! `Starting` one and reports A unhealthy once that status is older than the restart grace.
+//! `Starting` one and reports A unhealthy once that status is older than the restart grace. In the capture case A's
+//! duties run under a capture policy and C's agent turns ahead of A's each round, so C's detector admits each
+//! heartbeat of A's agent a round after that agent sent it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,8 +32,9 @@ use super::serve::tests::warm_volume_certified;
 use super::{Exit, HostGate};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::attachments::InstanceId;
+use crate::failover::detect::beat;
 use crate::failover::detect::host::{Reading, WatchBounds};
-use crate::failover::detect::tests::{DECLARED, SILENT, planted};
+use crate::failover::detect::tests::{DECLARED, SILENT, key, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Namespace, ShardRecord};
@@ -42,8 +45,11 @@ use crate::failover::report::{
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
-use crate::failover::takeover::tests::{c_host, c_pair, holder_of, instance_of, stored_c};
+use crate::failover::takeover::tests::{
+    c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
+};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
+use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
@@ -150,6 +156,7 @@ struct Standby {
     reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.
     read: RefCell<Vec<Failure>>,
+    fence: Option<Shared>,
     /// Whether C's standby wait runs. Before it does, C's agent turns over a fixed standby status in its place; while
     /// it runs, over the statuses the wait publishes to C's link.
     waiting: Cell<bool>,
@@ -166,6 +173,7 @@ impl Standby {
             reading: SILENT,
             read: RefCell::new(Vec::new()),
             waiting: Cell::new(false),
+            fence: None,
         }
     }
 
@@ -190,6 +198,11 @@ impl Standby {
         );
         self.nominations
             .set(self.nominations.get() + deliver(&out, self.link));
+        if self.nominations.get() > 0
+            && let Some(store) = self.fence.take()
+        {
+            fence_owner(&store);
+        }
         if let Some(Liveness::Dead(s)) = self.agent.watch().liveness(a_host()) {
             self.read.borrow_mut().push(s.failure);
         }
@@ -421,9 +434,21 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
+    standby.fence = Some(store.clone());
+    let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
+    super::first_end_tests::counted();
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
+    let census = census.borrow();
+    assert!(
+        census.commands > 0,
+        "{census:?}: C's tenure read the medium"
+    );
+    assert_eq!(
+        census.at_activation_unit, 0,
+        "{census:?}: no command of C's takeover and tenure covers the activation unit"
+    );
     let record = shard_now(&store);
     assert_eq!((record.owner, record.standby), (c_host(), None));
     let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
@@ -467,6 +492,7 @@ fn a_held_owners_standby_takes_it_over_on_one_class_and_serves_the_retained_set(
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
+    standby.fence = Some(store.clone());
     standby.reading = DECLARED;
     let unhealthy = Cell::new(true);
     let succeeded = succeed_beside(&store, &media, &registry, &mut standby, &mut |now, c| {
@@ -526,6 +552,58 @@ fn a_held_owner_is_nominated_on_declared_votes_and_not_on_gray_votes_of_one_clas
 fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     let nominations = planted("declared-as-gray", || held_nominations(DECLARED));
     assert_eq!(nominations, 0, "the control nominates no held owner");
+}
+
+const SCALED_GRACE: u64 = 50 * H;
+
+fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
+    let store = warm_volume_certified(0).0.clone();
+    let (mut owner, mut standby) = agents(&store);
+    owner.agent.set_restart_grace(SCALED_GRACE);
+    standby.reading = DECLARED;
+    let parked = Status {
+        volume: volume_id(),
+        shard: shard(),
+        ..super::agent::tests::unheld_parked(shard().get())
+    };
+    let parked = Status {
+        entry: parked
+            .entry
+            .map(|entry| crate::failover::report::VolumeEntry {
+                volume: volume_id(),
+                ..entry
+            }),
+        ..parked
+    };
+    let mut bits = Vec::new();
+    for n in 1..=100 {
+        let now = n * H;
+        let published = [parked];
+        let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
+        let inputs = Inputs {
+            statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = owner.agent.turn(now, inputs);
+        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+        bits.push(owner.agent.healthy(now));
+        standby.turn(now);
+    }
+    (standby.nominations.get(), bits)
+}
+
+#[test]
+fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated() {
+    let (nominations, bits) = unheld_park_turns(false);
+    let received = H;
+    let silent_from = ((received + SCALED_GRACE) / H) as usize;
+    assert_eq!(bits.iter().position(|healthy| !healthy), Some(silent_from));
+    assert!(bits[silent_from..].iter().all(|healthy| !healthy));
+    assert!(nominations >= 1, "C's agent nominates A's target");
+    let (nominations, bits) = unheld_park_turns(true);
+    assert!(bits.iter().all(|healthy| *healthy), "a standing park");
+    assert_eq!(nominations, 0, "a standing park");
 }
 
 /// One GET of A's client: the object, the request, whether the client issued it after C's preempt, the network
@@ -631,6 +709,7 @@ fn isolated(c_registry: fn(&Control) -> Control) -> Isolated {
                 let isolated = turns.get() > 20;
                 exchange(&mut owner, &mut standby, now, isolated);
                 if succeeded.borrow().is_none() && standby.nominations.get() > 0 {
+                    fence_owner(&store);
                     let taken = succeed(&store, &media, &registry, &mut standby);
                     *succeeded.borrow_mut() = Some(taken);
                 }
@@ -825,6 +904,7 @@ fn a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby() 
         let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
         assert_eq!(exit, Exit::Stopped);
         let held = held_restart(&store, &registry, commit, &owner);
+        standby.fence = Some(store.clone());
         let now = standby.now.get() + H;
         resync(&mut owner.agent, &store, now);
         resync(&mut standby.agent, &store, now);
@@ -878,6 +958,7 @@ fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_
     );
     let held = built.unwrap();
     assert!(super::recover::hand_over(&owner.link.status, held, 8).is_ok());
+    standby.fence = Some(store.clone());
     let now = standby.now.get() + H;
     resync(&mut owner.agent, &store, now);
     resync(&mut standby.agent, &store, now);
@@ -1160,6 +1241,7 @@ fn denied_takeover() -> DeniedTakeover {
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     let denied = denied_restart(&store, &registry, &mut owner, &mut standby);
+    standby.fence = Some(store.clone());
     owner.agent.set_restart_grace(SHORT_GRACE_US);
     standby.reading = DECLARED;
     let mut health = Vec::new();
@@ -1246,3 +1328,300 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
         );
     }
 }
+
+type Sealed = Vec<(bool, Vec<(Option<crate::failover::serving::State>, bool)>)>;
+
+fn sealed_beside(volume: (Shared, Media), stops: bool) -> Sealed {
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let mut owner = Owner {
+            agent: agent_of(a_host(), &store),
+            link: Box::leak(Box::default()),
+        };
+        let mut duties = linked_duties(&stage, records(), owner.link);
+        let record = shard_now(&store);
+        let tenure = crate::failover::report::held_tenure(Target::of(&record));
+        let mut reader = Reader::default();
+        let sealed = RefCell::new(Sealed::new());
+        let (mut stopped, mut behind) = (false, false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                let sealed = sealed.borrow();
+                if sealed.iter().filter(|(behind, _)| *behind == stops).count() >= 4 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                let exit = duties.turn(a, now);
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                behind |= stopped && !statuses.is_empty();
+                stopped = duties.observed().spent;
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                if let Some(bytes) = &out.report {
+                    let report = reader.accept(bytes, reader_key);
+                    let report = report.expect("the reader accepts the sealed report");
+                    let own = (report.entries.iter())
+                        .filter(|entry| entry.shard == shard())
+                        .map(|entry| {
+                            assert_eq!(
+                                (entry.volume, entry.tenure),
+                                (record.active, tenure),
+                                "the entry names the record's active volume and the tenure's (g, 2E)"
+                            );
+                            (entry.serving, entry.spent)
+                        })
+                        .collect();
+                    sealed.borrow_mut().push((behind, own));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        sealed.into_inner()
+    })
+}
+
+#[test]
+fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status() {
+    use crate::failover::serving::State;
+    let serving = |spent| vec![(Some(State::Serving), spent)];
+    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume(), true);
+    let behind: Vec<_> = spent.iter().filter(|(behind, _)| *behind).collect();
+    assert!(
+        behind.len() >= 4 && behind.iter().all(|(_, own)| *own == serving(true)),
+        "each report sealed from a status built behind the stop holds the tenure's entry with the spent flag: \
+         {spent:?}"
+    );
+    let unspent = sealed_beside(warm_volume_certified(0), false);
+    assert!(
+        unspent.len() >= 4
+            && unspent
+                .iter()
+                .all(|sealed| *sealed == (false, serving(false))),
+        "a tenure whose record leaves LSNs seals the entry with no spent flag: {unspent:?}"
+    );
+}
+
+/// The window closes of C's detector the capture case watches.
+const WATCHED: usize = 5;
+
+/// What stood behind one window close of C's detector in A's capturing tenure: the consecutive stalled windows C's
+/// detector counted for A, the metadata and the payload commands A's volume had counted as ended, and the requests
+/// A had answered.
+#[derive(Debug, Clone, Copy)]
+struct Close {
+    stalled: u32,
+    metadata: u64,
+    payload: u64,
+    answered: u64,
+}
+
+/// A's capturing tenure as C's detector read it.
+#[derive(Debug)]
+struct Captured {
+    /// Each window close of C's detector behind the first heartbeat of A's agent, in order, through the last
+    /// watched one.
+    closes: Vec<Close>,
+    /// How many of `closes` stand ahead of the watch: ahead of the first heartbeat of A's agent whose status counted
+    /// an ended command of a capture pass. The [`WATCHED`] closes behind them are the watched ones.
+    ahead: usize,
+    /// The heartbeats of the watch that carried a command in `pending`, each ahead of a watched close.
+    working: usize,
+}
+
+impl Captured {
+    /// The stalled counts at the closes ahead of the watch and at the watched ones.
+    fn stalled(&self) -> (Vec<u32>, Vec<u32>) {
+        let stalled = |closes: &[Close]| closes.iter().map(|close| close.stalled).collect();
+        let (ahead, watched) = self.closes.split_at(self.ahead);
+        (stalled(ahead), stalled(watched))
+    }
+}
+
+/// A serves the warm volume under a capture policy whose time ceiling is one millisecond, so a pass is due once
+/// none is in flight and a millisecond has passed since the last one started, and answers no request.
+/// Each round C's agent turns first, over the heartbeats A's agent sent the round before, and A's agent then turns
+/// over A's status of the round, so a window C's detector closes is read before A's next heartbeat reaches it. The
+/// watch starts at the first heartbeat of A's agent whose status was built with an ended command of a capture pass
+/// in the volume's report, and the tenure stops once C's detector closed [`WATCHED`] windows behind it. With
+/// `payload_alone`, A's agent turns over statuses whose `io` holds the volume report's four payload counters alone.
+///
+/// # Panics
+///
+/// Where the tenure ends before the watch has its [`WATCHED`] closes.
+fn captured_under_watch(payload_alone: bool) -> Captured {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let (mut owner, mut standby) = agents(&store);
+            let policy = super::duties::capture_tests::policy_bounded(1_000_000, 1 << 12);
+            let mut duties = linked_duties(&stage, records(), owner.link)
+                .capturing(policy, EngineBudget::unlimited())
+                .expect("the stage's storage admits a capture policy");
+            let mut captured = Captured {
+                closes: Vec::new(),
+                ahead: 0,
+                working: 0,
+            };
+            // The metadata commands ended when a capture pass first had a command at the device, and whether the
+            // newest status A's agent turned over counted an ended command of a pass.
+            let mut pass = None;
+            let mut counted = false;
+            let (mut beating, mut watching) = (false, false);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |a: &mut TestOwner<'_>, now| {
+                    let exit = duties.turn(a, now);
+                    let report = a.volume_report();
+                    let payload = report.reads_done
+                        + report.reads_failed
+                        + report.writes_done
+                        + report.writes_failed;
+                    let metadata = report.metadata_done + report.metadata_failed;
+                    let watch = standby.agent.watch();
+                    let closes = watch.deadline().is_some_and(|due| due <= now);
+                    assert!(
+                        !closes || standby.inbound.borrow().is_empty(),
+                        "a turn that closes a window admits no heartbeat behind the close"
+                    );
+                    standby.turn(now);
+                    if closes && beating {
+                        let stalled = standby.agent.watch().stalled(a_host());
+                        captured.closes.push(Close {
+                            stalled: stalled.expect("C's detector tracks A"),
+                            metadata,
+                            payload,
+                            answered: a.answered(),
+                        });
+                    }
+                    if pass.is_none() && report.metadata_submitted > metadata {
+                        pass = Some(metadata);
+                    }
+                    let mut statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                    if payload_alone {
+                        statuses.iter_mut().for_each(|status| status.io = payload);
+                    }
+                    if !statuses.is_empty() {
+                        counted = pass.is_some_and(|base| metadata > base);
+                    }
+                    let out = owner.agent.turn(
+                        now,
+                        Inputs {
+                            statuses: &statuses,
+                            clock: clock(now),
+                            ..Inputs::NONE
+                        },
+                    );
+                    deliver(&out, owner.link);
+                    let beats = beats_to(&out, c_host());
+                    if !beats.is_empty() {
+                        beating = true;
+                        if counted && !watching {
+                            watching = true;
+                            captured.ahead = captured.closes.len();
+                        }
+                        // A heartbeat behind the last watched close is read by no close of `closes`.
+                        let read = watching && captured.closes.len() < captured.ahead + WATCHED;
+                        let carrying = |bytes: &&Vec<u8>| {
+                            let opened = beat::decode(bytes, c_host(), key);
+                            let (header, _) = opened.expect("C's key opens A's heartbeat");
+                            header.pending > 0
+                        };
+                        let carried = beats.iter().filter(carrying).count();
+                        captured.working += if read { carried } else { 0 };
+                    }
+                    (standby.inbound.borrow_mut()).extend(beats);
+                    let watched = watching && captured.closes.len() == captured.ahead + WATCHED;
+                    exit.or(watched.then_some(Exit::Stopped))
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert!(
+                watching && captured.closes.len() == captured.ahead + WATCHED,
+                "the tenure stopped behind the last watched close: {captured:?}"
+            );
+            captured
+        })
+    };
+    crate::host::serve::tests::inline(serve)
+}
+
+/// A capture pass under the detector. A answers no request and no payload command ends, while its capture passes
+/// write their checkpoints through metadata commands, one or more ending in each watched window, and one watched
+/// heartbeat or more carries a command in `pending`. C's detector reads A through the heartbeats of A's agent and
+/// counts no stalled window of A at any watched close.
+///
+/// Ahead of the watch the window at the first pass's onset reads stalled, by the detector's own rule: its heartbeat
+/// carries the pass's first command, submitted on the turn that built its status, and nothing ended since the
+/// heartbeat before it. It is one window, and the count stays below `D` at every close.
+#[test]
+fn a_capture_pass_that_serves_no_request_reads_no_stalled_window_at_the_standby() {
+    let captured = captured_under_watch(false);
+    let (ahead, watched) = captured.closes.split_at(captured.ahead);
+    let mut before = ahead.last().expect("a close ahead of the watch");
+    for close in watched {
+        assert_eq!(
+            (close.payload, close.answered),
+            (captured.closes[0].payload, 0),
+            "no payload command ended and A answered no request: {captured:?}"
+        );
+        assert!(
+            close.metadata > before.metadata,
+            "a metadata command of a pass ended in every watched window: {captured:?}"
+        );
+        before = close;
+    }
+    assert!(
+        captured.working > 0,
+        "a watched heartbeat carried a command in `pending`: {captured:?}"
+    );
+    let (ahead, watched) = captured.stalled();
+    assert_eq!(
+        ahead,
+        [0, 1],
+        "the onset's one stalled window: {captured:?}"
+    );
+    assert_eq!(
+        watched, [0; WATCHED],
+        "C's detector counts no stalled window of A: {captured:?}"
+    );
+    let d = watch_bounds().detect.d;
+    assert!(
+        captured.closes.iter().all(|close| close.stalled < d),
+        "the stalled count stays below D at every close: {captured:?}"
+    );
+}
+
+/// The control: A's agent turns over statuses whose `io` holds the four payload counters alone, which stand still
+/// through the capture passes. A watched heartbeat that carries a command in `pending` then carries a progress sum
+/// that stands still, and C's detector counts a stalled window of A at a watched close. Ahead of the watch the
+/// control reads what the case reads.
+#[test]
+fn the_control_whose_statuses_count_payload_commands_alone_reads_stalled_windows() {
+    let captured = captured_under_watch(true);
+    assert!(
+        captured.working > 0,
+        "a watched heartbeat carried a command in `pending`: {captured:?}"
+    );
+    let (ahead, watched) = captured.stalled();
+    assert_eq!(
+        ahead,
+        [0, 1],
+        "the onset's one stalled window: {captured:?}"
+    );
+    assert!(
+        watched.iter().any(|&stalled| stalled > 0),
+        "the control reads a stalled window at a watched close: {captured:?}"
+    );
+}
+
+#[path = "agent_rollout_grade_tests.rs"]
+mod rollout_grade_tests;

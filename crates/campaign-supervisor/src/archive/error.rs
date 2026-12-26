@@ -164,7 +164,7 @@ impl fmt::Display for Invalid {
             }
             Self::Missing(name) => write!(f, "the archive holds no {name}"),
             Self::Unreadable(name, why) => write!(f, "the archive's {name} is unreadable: {why}"),
-            Self::Refused(refusal) => write!(f, "the archive's directory is refused: {refusal:?}"),
+            Self::Refused(refusal) => write!(f, "the archive's directory is refused: {refusal}"),
             Self::Record(held) => write!(f, "the build record is held: {held}"),
             Self::Digest(name) => write!(f, "the archive's {name} differs from its build record"),
             Self::Libraries => f.write_str("the archive holds other libraries than its record"),
@@ -189,7 +189,7 @@ impl fmt::Display for Error {
             Self::Incomplete(why) => write!(f, "incomplete archive: {why}"),
             Self::Refused(output, refusal) => write!(
                 f,
-                "the output {} is refused and stays in place: {refusal:?}",
+                "the output {} is refused and stays in place: {refusal}",
                 output.display()
             ),
             Self::Store(error) => error.fmt(f),
@@ -208,3 +208,18 @@ impl std::error::Error for Invalid {}
 impl std::error::Error for Unfinished {}
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::Invalid;
+    use crate::store::Refusal;
+
+    #[test]
+    fn a_refused_directory_prints_the_store_sentence_for_its_refusal() {
+        assert_eq!(
+            Invalid::Refused(Refusal::Mode(0o755)).to_string(),
+            "the archive's directory is refused: its permission bits are 0755, and the store \
+             takes 0700"
+        );
+    }
+}

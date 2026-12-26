@@ -654,6 +654,62 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
     }
 }
 
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(4), with_c());
+    let past = ending_at(shard_record(4), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (exit, device, class) = ended_with_class(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        exit,
+        Exit::Refused(Refusal::Restart(Check::PastLimit(past_limit(4))))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(
+        class,
+        Some((RecoveryCheck::Records, RecoveryNext::Stop)),
+        "the refusal's class"
+    );
+    assert_eq!(commands(&registry), [""; 0], "no device command");
+    assert!(matches!(device, Release::Unconnected));
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(4), LSN_LIMIT + 1));
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        (
+            next.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (5, 5),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+}
+
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
 /// host owner, so the restart issues the lineage preempt naming C's key, takes Report #2 with the own pair as the one
 /// holder, leaves the record at the bumped `E` and returns a tenure at that `E`. The order of the bump before the
@@ -1296,7 +1352,7 @@ fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
 /// record that does not decode and a fence that is no activated session park as `Refused`, and a later tenure's
-/// session deposes. The fresh path at `E = 0` refuses after its bump with the retention released, and the restart at
+/// session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
 /// `E = 1`, over the same host-local records, refuses after its bump; each leaves the page as it was, issues no
 /// medium command after the refusal, and returns its driver.
 #[test]
@@ -1403,7 +1459,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
              as the restart role the record names"
         );
         assert!(matches!(device, Release::Driver(_)));
-        assert!(!local.refused, "{parked:?}: the retention released");
+        assert!(!local.refused, "{parked:?}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
 
         let medium = registry.borrow().medium;
@@ -1511,10 +1567,6 @@ impl LocalRecords for Unreadable {
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!("the restart retains no refusal")
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!("the restart releases no refusal")
-    }
 }
 
 impl HoldSource for Unreadable {
@@ -1619,7 +1671,7 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
-/// release failed takes the exit of the refusal it wraps.
+/// failed takes the exit of the refusal it wraps.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1673,6 +1725,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             Some(at),
             held.clone(),
         ),
+        (Check::Unfenced, None, Some(at), held.clone()),
         (
             Check::Coverage(FenceRefused::Unresolved { page: 0 }),
             None,
@@ -1707,9 +1760,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
         Check::Named,
+        Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
+        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1749,28 +1804,34 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             check: check.clone(),
             flip: None,
         };
-        assert_eq!(fresh_exit(&refused, volume), expected, "{check:?}");
+        assert_eq!(fresh_exit(&refused, shard(), volume), expected, "{check:?}");
     }
     // A retirement request comes first, before any wrapper is followed, including a retention that failed after an
     // unknown bump.
     let own = Target { attempts: 1, ..at };
+    let late = [
+        fresh::Check::Write(crate::failover::restart::Failed(None)),
+        fresh::Check::Confirm(StoreError::Refused(
+            crate::storage::store::Refusal::Rejected,
+        )),
+        fresh::Check::Named,
+    ];
     let retiring = [
         fresh::Check::Register(crate::failover::restart::Failed(None)),
         wrapped(fresh::Check::Bump(StoreError::Unknown)),
         wrapped(fresh::Check::Fence(malformed)),
-    ];
+    ]
+    .into_iter()
+    .chain(late.iter().cloned())
+    .chain(late.iter().cloned().map(wrapped));
     for check in retiring {
         let refused = fresh::Refused {
             check: check.clone(),
             flip: Some(own),
         };
-        let target = refused
-            .retirement(volume)
-            .expect("a retirement request")
-            .target;
         assert_eq!(
-            fresh_exit(&refused, volume),
-            Exit::Retire(target),
+            fresh_exit(&refused, shard(), volume),
+            Exit::Retire(own),
             "{check:?}"
         );
     }
@@ -1785,13 +1846,17 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
+        fresh::Check::PastLimit(crate::failover::restart::tests::past_limit(0)),
+        wrapped(fresh::Check::PastLimit(
+            crate::failover::restart::tests::past_limit(0),
+        )),
     ];
     for check in fresh_parks {
         let refused = fresh::Refused {
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             exit,
             Exit::Refused(Refusal::Fresh(check.clone())),
@@ -1900,7 +1965,7 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             next(RecoveryKind::Fresh, RecoveryRefusal::from(&refused)),
             Some(step),

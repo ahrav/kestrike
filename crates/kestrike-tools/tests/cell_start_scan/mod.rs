@@ -7,6 +7,7 @@
 //! call's tokens as items. The two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
 //! expands to its call's tokens and that the start form's in `binding_start.rs` expands to nothing.
 
+mod library;
 mod planted;
 mod rows;
 mod scan;
@@ -24,6 +25,14 @@ use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
+const FORMS: [&str; 2] = ["binding.rs", "binding_start.rs"];
+
+fn library() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src")
+}
+
+/// The cell's directory, relative to the library's sources.
+const CELL: &str = "storage/device/spdk/hardware_tests/cell/";
 
 fn cell() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -102,7 +111,11 @@ fn walk(directory: &Path, top: &Path, each: &mut Each<'_>) -> Result<(), String>
 fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
     let mut found = Vec::new();
     walk(directory, directory, &mut |named, text| {
-        let read = scan::starts(text).map_err(|error| format!("{named}:{error}"))?;
+        let read = match FORMS.contains(&named) {
+            true => scan::form_starts(text),
+            false => scan::starts(text),
+        };
+        let read = read.map_err(|error| format!("{named}:{error}"))?;
         found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
         Ok(())
     })?;
@@ -136,30 +149,20 @@ const CREDITED: &[&str] = &[
     "binding/held_log_tests.rs the_stop_mark_s_hold_writes_the_held_lines_aside_while_it_writes_the_mark_again run crate::exact_child",
     "binding/held_log_tests.rs a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_both_threads run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
-    "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
+    "binding.rs spawned .spawn() _quiet",
+    "binding.rs unshared unshare _quiet",
+    "binding_start.rs spawned .spawn() _quiet",
+    "binding_start.rs unshared unshare _quiet",
     "binding_tests.rs in_namespaces spawn_under crate::exact_child",
-    "commands_tests.rs stalled_by .spawn() quiet",
-    "commands_tests.rs with_private_descriptor_table unshare _quiet",
     "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
-    "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
-    "device_tests.rs written_where_another_directory_holds_the_roots_number unshare _quiet",
-    "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
     "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
-    "extend_tests.rs launched .spawn() quiet",
-    "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
-    "owner_tests.rs removed_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
-    "tools.rs captured .spawn() quiet",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
-    "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
-    "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
-    "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
     "tools_tests.rs ended_by spawn crate::exact_child",
-    "units.rs ran .spawn() quiet",
 ];
 
 #[test]
@@ -272,7 +275,7 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
 #[test]
 fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth() {
     let defined = defining(&cell()).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
+    assert_eq!(defined, FORMS);
     let top =
         crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
     let failed =
@@ -542,6 +545,7 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         "use crate::bind::fixture::spawn_quiet",
         "quiet spawn_quiet",
         "run child::run_through quiet",
+        "child_only child::marked",
         " type child::ExactChild",
         "spawn child::ExactChild::spawn_through quiet",
         "spawn_under child::ExactChild::spawn_under_through quiet",
@@ -685,6 +689,7 @@ pub fn planted_trees() -> Vec<String> {
     failed.extend(verdict_tree(&top.join("verdict")));
     failed.extend(limit_tree(&top.join("limit")));
     failed.extend(reader_tree(&top.join("reader")));
+    failed.extend(form_tree(&top.join("form")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
     }
@@ -799,6 +804,62 @@ fn socket_row(case: &Path) -> Result<(), String> {
         true => Ok(()),
         false => Err(format!("the reader of a socket: read {read:?}")),
     }
+}
+
+fn form_tree(case: &Path) -> Vec<String> {
+    let made = ["inner", "binding"].into_iter().try_for_each(|name| {
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700).recursive(true).create(case.join(name))
+    });
+    let write = |name: &str| fs::write(case.join(name), rows::START_FORM);
+    let written = made.and_then(|()| FORMS.into_iter().try_for_each(write));
+    let credited: Vec<String> = FORMS
+        .iter()
+        .flat_map(|form| {
+            [
+                format!("{form} spawned .spawn() quiet"),
+                format!("{form} unshared unshare quiet"),
+            ]
+        })
+        .collect();
+    let credited: Vec<&str> = credited.iter().map(String::as_str).collect();
+    let check = |written: std::io::Result<()>| -> Result<(), String> {
+        written.map_err(|error| error.to_string())?;
+        verdict(&scanned(case)?, &credited)
+    };
+    let forms = check(written);
+    let forged = "fn forged() -> super::Quiet {\n    super::Quiet {\n        _spawn_guard: OTHER.lock().unwrap(),\n    }\n}\n";
+    let nested = check(fs::write(case.join("binding/forged.rs"), forged));
+    let mut reported = vec!["binding/forged.rs:3: _spawn_guard".to_owned()];
+    let built = format!("starts no guard credits: {reported:?}");
+    let others = ["inner/binding.rs", "other.rs"];
+    let beside = check(others.into_iter().try_for_each(write));
+    let lines = [
+        "2: _spawn_guard",
+        "4: spawn_quiet",
+        "6: _spawn_guard",
+        "10: .spawn()",
+        "14: unshare",
+    ];
+    for other in others {
+        reported.extend(lines.map(|line| format!("{other}:{line}")));
+    }
+    let reported = format!("starts no guard credits: {reported:?}");
+    let mut failed = Vec::new();
+    if forms.is_err() {
+        failed.push(format!("verdict of the two binding forms: {forms:?}"));
+    }
+    if nested.as_ref() != Err(&built) {
+        failed.push(format!(
+            "verdict of a guard type built in a source under binding/: {nested:?}"
+        ));
+    }
+    if beside.as_ref() != Err(&reported) {
+        failed.push(format!(
+            "verdict of the forms' text under two other names: {beside:?}"
+        ));
+    }
+    failed
 }
 
 fn verdict_tree(case: &Path) -> Vec<String> {

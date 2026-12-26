@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-nineteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim has the takeover fence stand down while the shard's loss fence stands. The record had the takeover fence end the owner's live attach, detach it and write the mark wherever the named standby read live and nominating, whatever the shard's replacement held, so in a lone volume loss whose standby's host runs the takeover fence's release landed in the tick the loss flip fell due and the standby took the lost shard over on the volume the loss fence had detached it from, a tenure of record on a host with no attachment of the volume, and the flip followed four settle periods behind its detaches under Alarm(Fence). Zone::fences (failover/zone_loop/plan.rs) now plans no End and no ReleaseAttach of the owner while flip_awaits reads the shard record naming the spare that the pending, unheld receipt records as created, or the receipt's fence mark standing, and keeps the Detach of an ended owner entry. The receipt's abandon and the landed flip each end the wait. The plan runs in the zone-loop and fleet worlds; the shipped reconciler surveys only.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"while the shard's replacement awaits its flip behind the loss fence\" and ends at \"plan the owner's End again at the standby's nomination\". failover::zone_loop::tests::takeover_fence::an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence loses a volume and names its spare while the named standby nominates the owner on every survey, loses the spare's host behind the fence's first detach and asserts no End and no ReleaseAttach of the owner on each survey whose records name the spare under the unheld receipt or hold its mark, and the owner's End on the survey behind the abandon; failover::zone_loop::tests::takeover_fence::a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence asserts the same from the naming to the flip and the new owner's End behind the flip. At the loop that planned the takeover fence over a standing loss fence both fail on the first survey behind the naming, which plans the owner's End."
+  }
+}

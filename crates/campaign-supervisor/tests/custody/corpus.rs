@@ -1757,6 +1757,8 @@ pub(crate) fn targeted_child_capture_binds_actual_parent_and_retains_independent
     let mut copied = finding;
     copied.artifact.as_mut().unwrap().reason =
         text("another attempt's artifact with the same label and bundle");
+    copied.finished.bound.as_mut().unwrap().artifact =
+        campaign_supervisor::record::Record::encoded_digest(copied.artifact.as_ref().unwrap());
     store
         .replace_record(&dir, &name("finding.json"), &copied)
         .unwrap();

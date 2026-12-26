@@ -25,7 +25,7 @@ const VOLUME: &str = "vol-0a";
 const RECORD: &str = "shard-1";
 const PAGE: u64 = 4096;
 const UNKNOWN: &str = "soak store: Unknown";
-const REGRESSION: &str = "soak store: Regression(Value(Shard(Shard(1))))";
+const REGRESSION: &str = "soak store: shard 1 fell below or reused the mark its watermark holds (Regression(Value(Shard(Shard(1))))); restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 thread_local! {
     static UNWRITTEN: Cell<bool> = const { Cell::new(false) };

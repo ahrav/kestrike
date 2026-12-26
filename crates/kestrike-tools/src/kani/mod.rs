@@ -27,7 +27,9 @@ pub mod surface;
 pub(crate) mod top;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
-pub use surface::{COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, build_sources, compiled_sources};
+pub use surface::{
+    COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, PACKAGES, build_sources, compiled_sources, packages,
+};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn bounded(
@@ -70,6 +72,25 @@ pub const ACTIONS: [&str; 5] = ["begin", "remaining", "batch", "timeout", "compl
 /// The three files each batch writes: its command, one argument per line, its output and its exit
 /// code.
 pub const KINDS: [&str; 3] = ["argv", "txt", "exit"];
+
+pub const HEAD_WORDS: usize = 6;
+
+/// `command_head` returns the first words of each `cargo kani` command the lane runs for
+/// `package`: the library target, with each harness named exactly.
+pub fn command_head(package: &str) -> [String; HEAD_WORDS] {
+    ["cargo", "kani", "-p", package, "--lib", "--exact"].map(str::to_owned)
+}
+
+/// `stated_head` renders [`command_head`] for `package` as one line of a refusal.
+pub fn stated_head(package: &dyn std::fmt::Display) -> String {
+    command_head(&package.to_string()).join(" ")
+}
+
+/// A refusal of a batch's command quotes this many of its leading words.
+pub const BATCH_QUOTE: usize = HEAD_WORDS + 3;
+
+/// A refusal of a comparison arm's command quotes this many of its leading words.
+pub const ARM_QUOTE: usize = HEAD_WORDS + 1;
 
 /// `compared` gives the CBMC version and the field-sensitivity size [`COMPARED`] records for the Kani
 /// release `kani`, or `None` for a release it does not record.

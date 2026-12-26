@@ -277,7 +277,7 @@ fn copied_across_a_fault(planted: bool) {
         &holder,
         Target::of(&shard),
         own(),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         dev.serving_sample(),
     );
@@ -332,7 +332,7 @@ fn copied_across_a_fault(planted: bool) {
     );
     assert_eq!(
         dev.polled_since_fault(Ok(copied.clone())),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         "the view's copy is filtered before the poll, the reclaim step and the withdrawal cause read it"
     );
     assert_eq!(
@@ -610,7 +610,14 @@ fn a_poll_that_does_not_continue_preempts_and_drops_nothing() {
             .iter()
             .any(|entry| entry.pair == ended_pair(1))
     );
-    let retire = Retirement::new(holder.volume, Role::Active, target, Trigger::Events).unwrap();
+    let retire = Retirement::new(
+        serving().shard,
+        holder.volume,
+        Role::Active,
+        target,
+        Trigger::Events,
+    )
+    .unwrap();
     let gate = StandbyGate::qualified();
     let before = registry.borrow().log.len();
     for verdict in [
@@ -927,10 +934,19 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
             outstanding.is_some(),
             "unwinds at {unwinds_at:?}: the accepted preempt's token is recorded"
         );
+        assert!(
+            !dev.table.recorded_loss(),
+            "premise: unwinds at {unwinds_at:?}: the table recorded no loss"
+        );
+        let readiness = dev.readiness();
         assert_eq!(
-            (dev.is_lost(), dev.readiness() == ready),
-            (unwinds_at.is_some(), unwinds_at.is_none()),
-            "unwinds at {unwinds_at:?}: the query that unwound leaves the volume lost and its readiness withdrawn"
+            (readiness, dev.is_lost()),
+            if unwinds_at.is_some() {
+                (crate::storage::readiness::State::Withheld, true)
+            } else {
+                (ready, false)
+            },
+            "unwinds at {unwinds_at:?}: the query that unwound withdraws the readiness ahead of any later read, and leaves the volume lost"
         );
         time.set(1_100);
         let again = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));

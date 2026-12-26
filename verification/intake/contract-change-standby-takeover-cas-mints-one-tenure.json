@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-takeover-cas-mints-one-tenure",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-takeover-cas-mints-one-tenure adds step 1's fence check: the takeover refuses Check::Unfenced, with no write and no device call, unless the predecessor host's latest event is the takeover fence's mark behind its ended entry with its pair recorded there (VolumeRecord::deposed in failover/records.rs), and the volume rereads after Reports #1 and #2 repeat the check for the entry step 1 read. Step 1 no longer admits a predecessor whose pair pins a live attach. The report's recovery check gains the label unfenced (failover/report/contract.json).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-takeover-cas-mints-one-tenure",
+    "reason": "The invariant states the change in the clause that begins \"and Unfenced\". failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach and ::a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark assert the refusal with no write and no device command; ::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair asserts the takeover behind the mark; ::a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure asserts the reread's check; failover::records::tests::the_fence_mark_ends_the_owners_attach_and_appends_its_detach_with_the_pair_kept asserts that the mark's record passes the volume successor rule and decodes."
+  }
+}

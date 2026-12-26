@@ -6,19 +6,21 @@
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number.
+//! and the host or shard number; a listing refusal names its check, with the host or shard number where the check
+//! has one, and the condition the check refuses ([`condition`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::records::{Host, Layout};
-use kestrike::failover::report::ReportKey;
-use kestrike::failover::standbys::Zone;
+use kestrike::failover::records::{Host, Layout, MIN_SLOTS};
+use kestrike::failover::report::{MAX_ENTRIES, ReportKey};
+use kestrike::failover::standbys::{MAX_SLOTS, Zone};
 use kestrike::failover::zone_loop::directory::{
-    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, Listing, Placement,
-    ReconcilerProjection, ShardEntry,
+    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, Listing, MAX_HOSTS,
+    Placement, ReconcilerProjection, ShardEntry,
 };
 use kestrike::net::ownership::Shard;
 use serde::Deserialize;
@@ -27,6 +29,11 @@ use crate::file::{self, Access, FileError};
 
 pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 4 << 20;
+/// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
+/// `Directory::succeeds`).
+pub const SUCCESSION: &str = "the loop admits that listing and its report and request keys at its `version`, or a \
+                              higher `version` that keeps every host it listed, with its instance and zone, and \
+                              every retired host retired";
 
 #[derive(Debug)]
 pub enum DirectoryError {
@@ -36,8 +43,10 @@ pub enum DirectoryError {
     Syntax(String),
     Format(u32),
     /// A host or shard number of zero, a malformed instance ID or a key other than 64 lowercase hexadecimal
-    /// digits; the text names the field.
+    /// digits; the text names the field, and for a key the digits it must hold.
     Value(String),
+    /// `Directory::new` refused the listing. The text is `refused: `, the refusal's `Debug` form, then
+    /// [`condition`]'s words for it.
     Refused(DirectoryRefusal),
 }
 
@@ -48,8 +57,59 @@ impl fmt::Display for DirectoryError {
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Format(format) => write!(f, "format {format}, expected {FORMAT}"),
             Self::Value(value) => f.write_str(value),
-            Self::Refused(refusal) => write!(f, "refused: {refusal:?}"),
+            Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
         }
+    }
+}
+
+/// The condition `Directory::new` refuses under `refusal`, in this module's words and in numbers: a host or shard
+/// number, and the bounds the check holds a listing to. The reconciler projection holds two kinds of key, so its
+/// key lists together hold at most twice [`MAX_HOSTS`] entries.
+fn condition(refusal: &DirectoryRefusal) -> String {
+    use DirectoryRefusal as Refusal;
+    match *refusal {
+        Refusal::TooMany => format!(
+            "the file lists more than {MAX_HOSTS} hosts, more than {} keys in `report_keys` and `request_keys` \
+             together, or more than {MAX_SLOTS} shards",
+            2 * MAX_HOSTS
+        ),
+        Refusal::RolesMax => format!("`host_roles_max` is 0 or above {MAX_ENTRIES}"),
+        Refusal::DuplicateHost(host) => format!("host {} is listed more than once", host.get()),
+        Refusal::DuplicateInstance(host) => format!(
+            "host {} names the instance of a lower-numbered host",
+            host.get()
+        ),
+        Refusal::DuplicateShard(shard) => {
+            format!("shard {} is listed more than once", shard.get())
+        }
+        Refusal::ForeignShard(shard) => format!(
+            "shard {} belongs to another zone than the directory's",
+            shard.get()
+        ),
+        Refusal::Layout(shard, _) => format!(
+            "the layout of shard {} has fewer than {MIN_SLOTS} slots, a `slot_units` other than its `entries` \
+             require, or `units` below the floor of its slots",
+            shard.get()
+        ),
+        Refusal::MissingKey(host) => {
+            format!("host {} lacks a report key or a request key", host.get())
+        }
+        Refusal::ForeignKey(host) => format!(
+            "a key of host {} is of a kind the reconciler's key lists do not hold",
+            host.get()
+        ),
+        Refusal::DuplicateKey(host) => format!(
+            "host {} has two report keys or two request keys",
+            host.get()
+        ),
+        Refusal::SharedKey(host) => format!(
+            "a key of host {} holds the value of an earlier entry of `report_keys` or `request_keys`",
+            host.get()
+        ),
+        Refusal::UnlistedKey(host) => format!(
+            "a key names host {}, which `hosts` does not list",
+            host.get()
+        ),
     }
 }
 
@@ -96,6 +156,7 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
+    #[serde(deserialize_with = "state")]
     state: StateFile,
 }
 
@@ -105,6 +166,21 @@ enum StateFile {
     Active,
     Draining,
     Retired,
+}
+
+/// A host's `state` must be a JSON string naming a [`StateFile`] variant in lowercase.
+fn state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StateFile, D::Error> {
+    struct Name;
+    impl serde::de::Visitor<'_> for Name {
+        type Value = StateFile;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON string")
+        }
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<StateFile, E> {
+            StateFile::deserialize(serde::de::value::StrDeserializer::new(name))
+        }
+    }
+    deserializer.deserialize_str(Name)
 }
 
 #[derive(Deserialize)]
@@ -141,27 +217,58 @@ struct KeyFile {
     key: String,
 }
 
-/// The [`DirectoryError::Syntax`] of `error`. serde's text for a missing or repeated field names a field of the
-/// schema, and its text for a syntax error quotes nothing; any other data error, such as a value of the wrong type,
-/// an unknown variant or an unknown field, can quote the file, so it is reported by its line and column alone.
+/// The [`DirectoryError::Syntax`] of `error`: `file::shape`'s text, which quotes nothing of the file, an unknown
+/// field's name included.
 fn syntax(error: &serde_json::Error) -> DirectoryError {
-    let text = error.to_string();
-    let schema = ["missing field `", "duplicate field `"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
-    DirectoryError::Syntax(if error.is_data() && !schema {
-        format!(
-            "a value of the wrong type, an unknown variant or an unknown field at line {} column {}",
-            error.line(),
-            error.column()
-        )
-    } else {
-        text
-    })
+    DirectoryError::Syntax(file::shape(error, false))
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {
     Host::new(value).ok_or_else(|| DirectoryError::Value("host 0".to_owned()))
+}
+
+/// The key `text` spells for `host`'s entry of the `kind` key list (`report` or `request`), or the
+/// [`DirectoryError::Value`] that names the entry and the digits a key holds.
+fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
+    file::key(text).ok_or_else(|| {
+        DirectoryError::Value(format!(
+            "the {kind} key of host {host}: expected 64 lowercase hexadecimal digits"
+        ))
+    })
+}
+
+/// `Keys` retains the checked directory file's report and planned-request keys for comparison across listings.
+/// [`Keys::replaced`] identifies key changes by host number.
+pub struct Keys {
+    reports: BTreeMap<Host, [u8; 32]>,
+    requests: BTreeMap<Host, [u8; 32]>,
+}
+
+/// The comparison processes all 32 byte pairs regardless of where the keys differ.
+fn same(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+fn differing(next: &BTreeMap<Host, [u8; 32]>, prior: &BTreeMap<Host, [u8; 32]>) -> Vec<Host> {
+    let differs = |(host, key): (&Host, &[u8; 32])| {
+        let other = prior.get(host)?;
+        (!same(key, other)).then_some(*host)
+    };
+    next.iter().filter_map(differs).collect()
+}
+
+impl Keys {
+    /// The hosts that this file and `prior` both list whose report key differs, then those whose planned-request
+    /// key differs, each ascending.
+    pub fn replaced(&self, prior: &Self) -> (Vec<Host>, Vec<Host>) {
+        (
+            differing(&self.reports, &prior.reports),
+            differing(&self.requests, &prior.requests),
+        )
+    }
 }
 
 /// The checked directory in the file at `path`.
@@ -174,12 +281,27 @@ fn host(value: u64) -> Result<Host, DirectoryError> {
 /// each shard's number and each key's digits and host ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
+    read_keyed(path).map(|(directory, _)| directory)
+}
+
+/// [`read`] with the file's [`Keys`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_keyed(path: &Path) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
     let bytes = file::read(path, LIMIT, Access::Private).map_err(DirectoryError::File)?;
-    let format = file::format(&bytes).map_err(|error| syntax(&error))?;
+    checked(&bytes)
+}
+
+pub(crate) fn checked(
+    bytes: &[u8],
+) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
+    let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format != FORMAT {
         return Err(DirectoryError::Format(format));
     }
-    let parsed: DirectoryFile = serde_json::from_slice(&bytes).map_err(|error| syntax(&error))?;
+    let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
     for Object(entry) in parsed.hosts {
@@ -212,17 +334,18 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         });
     }
     let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());
+    let (mut reports, mut requests) = (BTreeMap::new(), BTreeMap::new());
     for Object(entry) in parsed.report_keys {
-        let key = file::key(&entry.key).ok_or_else(|| {
-            DirectoryError::Value(format!("the report key of host {}", entry.host))
-        })?;
-        keys.push((host(entry.host)?, DerivedKey::Report(ReportKey(key))));
+        let key = key(&entry.key, "report", entry.host)?;
+        let host = host(entry.host)?;
+        reports.insert(host, key);
+        keys.push((host, DerivedKey::Report(ReportKey(key))));
     }
     for Object(entry) in parsed.request_keys {
-        let key = file::key(&entry.key).ok_or_else(|| {
-            DirectoryError::Value(format!("the request key of host {}", entry.host))
-        })?;
-        keys.push((host(entry.host)?, DerivedKey::Request(key)));
+        let key = key(&entry.key, "request", entry.host)?;
+        let host = host(entry.host)?;
+        requests.insert(host, key);
+        keys.push((host, DerivedKey::Request(key)));
     }
     let listing = Listing {
         version: parsed.version,
@@ -232,5 +355,10 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         hosts,
         shards,
     };
-    Directory::new(listing, keys).map_err(DirectoryError::Refused)
+    let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
+    Ok((directory, Keys { reports, requests }))
 }
+
+#[cfg(test)]
+#[path = "directory_tests.rs"]
+mod tests;

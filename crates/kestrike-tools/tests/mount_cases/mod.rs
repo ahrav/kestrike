@@ -50,6 +50,12 @@ fn listed(script: &str) -> Vec<String> {
         .collect()
 }
 
+fn cases() -> Vec<String> {
+    let cases = listed(&lane_script());
+    assert_eq!(cases.len(), 12, "{cases:?}");
+    cases
+}
+
 fn body(case: &str) -> String {
     format!("body ran {case}")
 }

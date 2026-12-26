@@ -31,8 +31,7 @@
 //!
 //! Before each step runs, the action the trace records for it must be the
 //! one its event names. After every step, `init` included, the stored
-//! volume record, read as [`Seen`], must equal the model's, and the shard
-//! record must stand at the version the trace began on.
+//! volume record, read as [`Seen`], must equal the model's.
 //!
 //! Model host 1 is the owner, host 2 the spare host and host 3 the host
 //! after it; model instance `i` is the test instance of model host `i`, and
@@ -73,7 +72,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::{
     Detachable, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
-use crate::failover::records::{ERA, EventKind, Host, Reach, VolumeRecord};
+use crate::failover::records::{ERA, EventKind, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::sim::{host, instance_of_host};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog};
 use crate::storage::store::{Client, Key, Outcome, Refusal, Store, StoreError, Write};
@@ -89,14 +88,16 @@ macro_rules! fixtures {
     };
 }
 
-/// The committed traces of the model: eleven directed recipes, then four seeded runs of twenty-four steps of the
+/// The committed traces of the model: directed recipes and seeded runs of twenty-four steps of the
 /// model's `step` in each of the four roots, each named `step_`, its root and its seed in hexadecimal.
-const FIXTURES: [(&str, &str); 27] = fixtures![
+const FIXTURES: [(&str, &str); 29] = fixtures![
     "binding_end",
     "racing_ends",
     "gone_instance_is_free",
     "stored_record",
     "unknown_outcomes_of_the_end",
+    "write_back_outcomes",
+    "racing_write_backs",
     "held_end_refused_after_a_binding",
     "other_writers_proposals",
     "racing_gone_marks",
@@ -262,6 +263,7 @@ enum Driver {
     ForgedWitness,
     /// A `bind` step issues no write.
     BindDropped,
+    TouchDropped,
     /// A `hold` step writes under `Arm::Timeout { commit: false }`, so the store parks nothing and a later
     /// `deliver` applies nothing.
     HeldDropped,
@@ -376,8 +378,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let gate = StandbyGate::qualified();
                             let ended = match bound {
                                 None => reconciler.end_attach(&gate, sid(), volume, target, seq),
-                                Some(_) => reconciler
-                                    .end_attach_bound(&gate, sid(), volume, target, seq, bound),
+                                Some(_) => reconciler.end_attach_bound(
+                                    &gate,
+                                    super::ZONE,
+                                    sid(),
+                                    volume,
+                                    target,
+                                    seq,
+                                    &super::row(target, bound),
+                                    &[], crate::failover::reconcile::Judged::Exempt),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);
                             let named = format!(
@@ -398,9 +407,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let mut reconciler =
                                 Reconciler::new(Client::open(proxy, MemLog::default()).unwrap());
                             let witness = if driver == Driver::ForgedWitness {
-                                Detachable::forged(volume, target, latest, instance_of_host(target))
+                                Detachable::forged(
+                                    super::ZONE,
+                                    volume,
+                                    target,
+                                    latest,
+                                    instance_of_host(target),
+                                )
                             } else {
-                                match reconciler.detachable(&tenure, volume, target) {
+                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[]) {
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }
@@ -412,7 +427,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             };
                             let gate = StandbyGate::qualified();
                             let listings = [clean(1), clean(2)];
-                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing) {
+                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], || Err(crate::failover::attachments::Unlisted)) {
                                 Ok(()) => match modeled_instance(Some(witness.instance())) {
                                     Some(instance) => format!("ok {instance}"),
                                     None => format!("{witness:?}"),
@@ -508,6 +523,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                     return Err(fail(format!("delivered {landed}, modeled {res}")));
                 }
             }
+            "touch" if driver == Driver::TouchDropped => {}
+            "touch" => {
+                let mut other = client(&store);
+                let read = (other.read::<ShardRecord>(Key::Shard(sid())))
+                    .map_err(|error| fail(format!("{error:?}")))?;
+                (other.replace(&read, *read.value()))
+                    .map_err(|error| fail(format!("{error:?}")))?;
+            }
             "bind" if driver == Driver::BindDropped => {}
             "bind" => {
                 let (entry, instance) = (number("seq")?, number("inst")?);
@@ -550,8 +573,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
         if stored != modeled {
             return Err(fail(format!("stored {stored:?}, modeled {modeled:?}")));
         }
-        if commits(&store, Key::Shard(sid())) != shard {
-            return Err(fail("the shard record moved".into()));
+        let version = model["shard"].as_u64().ok_or("model shard")?;
+        let written = commits(&store, Key::Shard(sid())) - shard;
+        if written as u64 + 1 != version {
+            return Err(fail(format!(
+                "{written} shard writes, modeled version {version}"
+            )));
         }
         let before = model["was"].as_array().ok_or("model was")?;
         let bound = (before.iter().zip(&modeled.0))
@@ -612,6 +639,7 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
             "request(p),",
             "unknown(p, fault),",
             "deliver,",
+            "touch,",
             "bind(e, kind, inst),"
         ],
         "the model's step chooses among other actions than the replay drives"
@@ -620,7 +648,7 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
     assert_eq!(
         actions,
         BTreeSet::from([
-            "begin", "bind", "commit", "deliver", "hold", "init", "lost", "read", "write"
+            "begin", "bind", "commit", "deliver", "hold", "init", "lost", "read", "touch", "write"
         ])
     );
     let outcomes: BTreeSet<(&str, &str, &str, &str, bool)> = reached
@@ -647,18 +675,21 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
             ("bind", "bind", "ended", "admitted", true),
             ("bind", "bind", "ended", "refused", false),
             ("bind", "bind", "gone", "refused", false),
+            ("deliver", "end", "shard", "committed", false),
+            ("deliver", "end", "shard", "refused", false),
             ("deliver", "end", "volume", "committed", false),
             ("deliver", "end", "volume", "refused", false),
             ("deliver", "gone", "volume", "committed", false),
             ("deliver", "gone", "volume", "refused", false),
-            ("read", "end", "shard", "ended", false),
-            ("read", "end", "shard", "found", false),
-            ("read", "end", "volume", "named", false),
-            ("read", "end", "volume", "nolive", false),
-            ("read", "end", "volume", "norow", false),
-            ("read", "end", "volume", "taken", false),
+            ("read", "end", "shard", "named", false),
+            ("read", "end", "shard", "nolive", false),
+            ("read", "end", "shard", "norow", false),
+            ("read", "end", "shard", "taken", false),
             ("read", "gone", "volume", "found", false),
             ("read", "gone", "volume", "nowitness", false),
+            ("write", "end", "shard", "conflict", false),
+            ("write", "end", "shard", "ended", false),
+            ("write", "end", "shard", "found", false),
             ("write", "end", "volume", "", true),
             ("write", "end", "volume", "condition", false),
             ("write", "gone", "volume", "condition", false),
@@ -694,8 +725,6 @@ fn record_of(entries: &[(u64, &str, u64)], version: u64) -> Seen {
 /// of its version at that step.
 #[test]
 fn negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay() {
-    // binding_end: the end of host 3 with no row reads the volume record at state 3; the end of host 2 reads it
-    // at state 9; the gone mark of host 3 begins at state 24 and makes its second read at state 26.
     assert_eq!(
         replay(fixture("binding_end"), Driver::OwnInstance).unwrap_err(),
         "read at 3: the operation continues, modeled conflict"
@@ -734,13 +763,17 @@ fn negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay() {
     // state 1.
     let witness = replay(fixture("binding_end"), Driver::OtherWitness).unwrap_err();
     assert!(
-        witness.starts_with("read at 11: result AttachEnded {")
+        witness.starts_with("write at 11: result AttachEnded {")
             && witness.ends_with("seq: 1, named: false }, modeled ok"),
         "{witness}"
     );
     assert_eq!(
         replay(fixture("binding_end"), Driver::ShardBumped).unwrap_err(),
-        "begin at 1: the shard record moved"
+        "begin at 1: 1 shard writes, modeled version 1"
+    );
+    assert_eq!(
+        replay(fixture("write_back_outcomes"), Driver::TouchDropped).unwrap_err(),
+        "touch at 5: 0 shard writes, modeled version 2"
     );
 }
 
@@ -751,9 +784,6 @@ fn negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay() {
 /// any state replays.
 #[test]
 fn negative_control_an_altered_endbind_trace_fails_at_the_altered_state() {
-    // binding_end: host 2's entry ends as it stands at state 10; the binding end of host 3 begins at state 15,
-    // reads the volume record at state 17 and writes at state 18; a second end finds the entry ended at state
-    // 23; the gone mark lands at state 27.
     // The replay's error for the trace `name` with the field at `pointer` of its state `state` set to `value`.
     let altered = |name: &str, state: usize, pointer: &str, value: Value| {
         let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
@@ -790,11 +820,15 @@ fn negative_control_an_altered_endbind_trace_fails_at_the_altered_state() {
     );
     assert_eq!(
         altered("binding_end", 23, "/ev/res", text("condition")),
-        "read at 23: result ok, modeled condition"
+        "write at 23: result ok, modeled condition"
+    );
+    assert_eq!(
+        altered("binding_end", 23, "/shard", number(3)),
+        "write at 23: 3 shard writes, modeled version 3"
     );
     assert!(
-        altered("binding_end", 9, "/ev/key", text("shard"))
-            .starts_with("read at 9: the operation reads Volume(")
+        altered("binding_end", 9, "/ev/key", text("volume"))
+            .starts_with("read at 9: the operation reads Shard(")
     );
     assert_eq!(
         altered("binding_end", 15, "/ev/lookup", number(2)),

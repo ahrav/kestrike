@@ -75,8 +75,8 @@ const SCRIPT: &str = "quint/check.py";
 const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];
 const ROWS: usize = 66;
 const MACHINE: &str = "aarch64";
-/// The members of the document's head, in the recorder's order, and the note behind them.
-const HEAD: [&str; 11] = [
+/// `HEAD` preserves the recorder's field order and appends `again` and the note.
+const HEAD: [&str; 12] = [
     "commit",
     "blob",
     "python",
@@ -87,6 +87,7 @@ const HEAD: [&str; 11] = [
     "start",
     "environment",
     "models",
+    "again",
     "note",
 ];
 /// The environment of each recorded start, to which a row's `environment` is added.
@@ -471,6 +472,7 @@ fn launch(rows: &[&Row]) -> Launch {
     )
     .expect("the build's path links to the test executable's binary");
     copied(&top().join("quint"), &tree.join("quint"));
+    crate::quint_check::pinned(&tree);
     let mut standins = BTreeMap::new();
     for text in rows.iter().flat_map(|row| row.standins.values()) {
         if !standins.contains_key(text) {
@@ -557,6 +559,7 @@ fn start(launch: &Launch, row: &Row, number: usize) -> Started {
             format!("{}:{place}/bin:/usr/bin:/bin", launch.bin.display()),
         )
         .env("LC_ALL", LOCALE)
+        .env("QUINT_HOME", &launch.tree)
         .envs(
             row.environment
                 .iter()
@@ -631,7 +634,7 @@ fn line(name: &str) -> Result<&'static str, String> {
     match name {
         "an-output-directory-that-exists" => Ok("{scratch}/out: File exists (os error 17)"),
         "a-quint-path-that-names-nothing" => {
-            Ok("{scratch}/absent --version did not start: No such file or directory (os error 2)")
+            Ok("Quint was not found at '{scratch}/absent': No such file or directory (os error 2)")
         }
         other => Err(format!("{other}: no line stands for the row's traceback")),
     }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks-fenced-bring-up",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks states what the retained-set check asks of a tenure whose host's attach the takeover fence ended. A tenure whose bring-up ended for that reason ahead of its sweep owes none and stands in the shard row's list ShardReport::fenced_rising: no recovery takes its activation, its recovery line, where a serving turn read one, adds nothing to the count the retention row owes, and that line still names an activation. A sweep that meets its tenure's attach ended records no counts, and Fleet::recovered takes the tenure's unserved objects out of the shard row, also where the fence lands while the sweep's last GET is out. The judge failed both reports before, the first by its count of activations and the second by its rule that a recovery with no sweep holds no unserved object. Every other clause is as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks",
+    "reason": "The invariant states the change in the clause on tenures that owe no sweep and in the terms on activations and recovery lines. net::takeover_history_tests::fleet::driven::a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object ends the owner's attach at the GET of object 2 and at the GET of the last object: the recovery holds no counts, the shard row lists no unserved object, and the check reads the sweep missing. net::takeover_history_tests::fleet::tests::a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit gains two arms on the host loss: the boot recovery left out of a row that counts one activation fewer passes where the shard row lists the boot tenure as fenced, and the taker's recovery refiled under that tenure, with the taker's recovery line taken out, fails."
+  }
+}
