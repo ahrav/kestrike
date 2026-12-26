@@ -4978,7 +4978,12 @@ fn unmarkable(
     let shared = || owner_shares_instance(held, host, peers, last);
     match event.kind {
         EventKind::Attach => {
-            unpaired || !bindable(held, (host, lookup), peers, listing, stated) || shared()
+            let given = lookup.filter(|_| event.instance.is_none());
+            let disowned = given.is_some_and(|row| misstated(stated, host, row));
+            unpaired
+                || disowned
+                || !bindable(held, (host, lookup), peers, listing, stated)
+                || shared()
         }
         EventKind::Ended => unpaired || event.instance.is_none() || shared(),
         EventKind::Detach | EventKind::Force | EventKind::Gone => {

@@ -1712,10 +1712,10 @@ fn a_fenced_end_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradic
             mismatch,
         ),
         (
-            "the row's instance is detached",
+            "the row's instance is detached, and its host's own end would refuse the row",
             false,
             &[row(d_host(), moved)],
-            None,
+            Some(ReconcileError::Conflict),
         ),
     ];
     let gate = StandbyGate::qualified();
@@ -3286,15 +3286,17 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
         &'static [(EventKind, bool)],
         bool,
         Vec<Peer>,
+        Vec<Peer>,
         bool,
     );
     let own = |host: Host| row(host, instance_of(host));
-    let rows: [Row; 15] = [
+    let rows: [Row; 16] = [
         (
             "a force-detach",
             d,
             &[(Attach, true), (Force, false)],
             false,
+            vec![],
             vec![],
             false,
         ),
@@ -3304,6 +3306,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Ended, false)],
             false,
             vec![],
+            vec![],
             false,
         ),
         (
@@ -3311,6 +3314,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             d,
             &[(Attach, false)],
             false,
+            vec![],
             vec![],
             false,
         ),
@@ -3320,6 +3324,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Attach, false)],
             false,
             vec![row(d, instance_of(c))],
+            vec![],
             false,
         ),
         (
@@ -3328,6 +3333,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Ended, true)],
             false,
             vec![row(generated(1), instance_of(d))],
+            vec![],
             false,
         ),
         (
@@ -3336,13 +3342,24 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Attach, false)],
             false,
             vec![own(d)],
+            vec![],
             true,
+        ),
+        (
+            "an attach whose row its own fresh report contradicts",
+            d,
+            &[(Attach, false)],
+            false,
+            vec![own(d)],
+            vec![row(d, instance_of(generated(2)))],
+            false,
         ),
         (
             "an ended entry that binds its instance",
             d,
             &[(Ended, true)],
             false,
+            vec![],
             vec![],
             true,
         ),
@@ -3352,14 +3369,24 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Ended, true), (Detach, false)],
             false,
             vec![],
+            vec![],
             true,
         ),
-        ("a gone entry", d, &[(Gone, true)], false, vec![], true),
+        (
+            "a gone entry",
+            d,
+            &[(Gone, true)],
+            false,
+            vec![],
+            vec![],
+            true,
+        ),
         (
             "the owner's attach with no pair",
             owner,
             &[(Attach, true)],
             false,
+            vec![],
             vec![],
             false,
         ),
@@ -3369,6 +3396,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Ended, true)],
             false,
             vec![],
+            vec![],
             false,
         ),
         (
@@ -3376,6 +3404,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             owner,
             &[(Ended, true), (Detach, false)],
             false,
+            vec![],
             vec![],
             false,
         ),
@@ -3385,6 +3414,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Gone, true)],
             false,
             vec![],
+            vec![],
             false,
         ),
         (
@@ -3392,6 +3422,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             owner,
             &[(Ended, true)],
             true,
+            vec![],
             vec![],
             true,
         ),
@@ -3401,11 +3432,12 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
             &[(Ended, true), (Detach, false)],
             true,
             vec![],
+            vec![],
             true,
         ),
     ];
     let gate = StandbyGate::qualified();
-    for (row, host, events, paired, peers, ends) in rows {
+    for (row, host, events, paired, peers, said, ends) in rows {
         let store = world_with_b();
         rewrite_volume(&store, |volume| {
             let looked_up = volume.push(Attach, generated(1), ERA).unwrap();
@@ -3437,7 +3469,7 @@ fn a_fenced_end_commits_nothing_while_another_displaced_host_takes_no_mark() {
         let ending = if host == owner { b } else { owner };
         let read = witness_of(&mut steps, &store, ending).unwrap();
         let written = commits(&store);
-        let ended = steps.end_deposed(&gate, &read, None, &peers, &shown(), (&[], &[]));
+        let ended = steps.end_deposed(&gate, &read, None, &peers, &shown(), (&said, &[]));
         let expected = ends.then_some(()).ok_or(ReconcileError::Conflict);
         assert_eq!(ended, expected, "{row}");
         assert_eq!(volume_now(&store).live(ending).is_none(), ends, "{row}");
