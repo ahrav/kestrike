@@ -3598,15 +3598,16 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
 
 /// A start gives the port it attaches the start's writer, and a start that has none leaves the port its
 /// replay. Each start runs one recovery of its port through the lent transport's reclaim, over a function
-/// that resets and a driver whose re-initialization writes a two-line log and fails. With a writer, the
-/// writer's stream holds the log line for line and descriptor 2 takes no byte: a bring-up that kept the
-/// writer to itself leaves the log on descriptor 2, where the polling thread can wait on a reader. With
-/// none, descriptor 2 takes the log's bytes as the environment's replay writes them. The case runs in a
-/// child, since descriptor 2 and DPDK's log stream are the process's.
+/// that resets and a driver whose re-initialization writes a two-line log, the last line without its line
+/// feed, and fails. With a writer, the writer's stream holds the log line for line, its last line with a
+/// feed added, and descriptor 2 takes no byte: a bring-up that kept the writer to itself leaves the log on
+/// descriptor 2, where the polling thread can wait on a reader. With none, descriptor 2 takes the log's own
+/// bytes, no feed added, as the environment's replay writes them. The case runs in a child, since
+/// descriptor 2 and DPDK's log stream are the process's.
 #[test]
 fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay() {
     const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
-                       ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
+                       ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency";
     let id = concat!(
         "native::bringup_tests::",
         "a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay",
@@ -3643,7 +3644,7 @@ fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_lea
         assert_eq!(link, Some(Link::Down), "the scripted restart failed");
         let ended = lines.finish(DEADLINE);
         assert_eq!(ended, tally(2, 0, 2, 0), "the writer took the log");
-        assert_eq!(kept.text(), LOG, "the writer's stream");
+        assert_eq!(kept.text(), format!("{LOG}\n"), "the writer's stream");
         assert_eq!(took, "", "descriptor 2 beside a writer");
         let (took, link) = recovered(None);
         assert_eq!(link, Some(Link::Down), "the scripted restart failed");
