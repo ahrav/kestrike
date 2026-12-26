@@ -3699,7 +3699,9 @@ fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted()
         let judge = || session.judged(&control, filed);
         let (judged, reached) = crate::store::fixture::scripted([], judge);
         judged.expect("the judgment returns").unwrap();
-        let compared = reached.iter().position(|step| *step == Step::Check);
+        let store = reached.iter().position(|step| *step == Step::Rename);
+        let ahead = &reached[..store.expect("the judgment stores its count")];
+        let compared = ahead.iter().rposition(|step| *step == Step::Check);
         let compared = compared.expect("the judgment compares control with its name");
         assert!(
             compared > 0,
@@ -4605,7 +4607,7 @@ fn a_failing_input_rewritten_in_place_during_its_read_is_held_unstaged() {
     assert_eq!(std::fs::read(&input).unwrap(), b"THE input");
 }
 
-fn sync_behind_the_publication_s_rename(files: &[(&str, &str)]) -> usize {
+fn publication_s_rename(files: &[(&str, &str)]) -> usize {
     use crate::step::Step;
     session!(case, plan, worker, session);
     let artifacts = left(&session, "w0", files);
@@ -4616,7 +4618,7 @@ fn sync_behind_the_publication_s_rename(files: &[(&str, &str)]) -> usize {
         .collect();
     let named = renames[4];
     assert_eq!(reached[named + 1..named + 3], [Step::Check, Step::Sync]);
-    named + 2
+    named
 }
 
 #[test]
@@ -4626,7 +4628,7 @@ fn a_failed_sync_of_failures_behind_the_rename_keeps_the_key_out_of_the_stored_k
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "i"),
     ];
-    let sync = sync_behind_the_publication_s_rename(&files);
+    let sync = publication_s_rename(&files) + 2;
     session!(case, plan, worker, session, locked);
     let artifacts = left(&session, "w0", &files);
     let failed = [(sync, Outcome::Errno(libc::EIO))];
@@ -5593,23 +5595,12 @@ fn a_refused_publication_leaves_its_key_unknown_to_the_intakes_behind_it() {
 
 #[test]
 fn a_publication_whose_rename_fails_leaves_its_key_free_for_the_next_filing() {
-    use crate::step::{Outcome, Step};
+    use crate::step::Outcome;
     let files = [
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "i"),
     ];
-    let rename = {
-        session!(case, plan, worker, session);
-        let artifacts = left(&session, "w0", &files);
-        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
-        filed.expect("the filing returns").unwrap();
-        let renames: Vec<usize> = (0..reached.len())
-            .filter(|&at| reached[at] == Step::Rename)
-            .collect();
-        let named = renames[4];
-        assert_eq!(reached[named + 1..named + 3], [Step::Check, Step::Sync]);
-        named
-    };
+    let rename = publication_s_rename(&files);
     session!(case, plan, worker, session);
     let artifacts = left(&session, "w0", &files);
     let failed = [(rename, Outcome::Errno(libc::EIO))];
@@ -6589,7 +6580,7 @@ fn a_key_whose_publication_failed_at_its_sync_takes_its_next_failure_as_a_repeat
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "i"),
     ];
-    let sync = sync_behind_the_publication_s_rename(&files);
+    let sync = publication_s_rename(&files) + 2;
     session!(case, plan, worker, session);
     let artifacts = left(&session, "w0", &files);
     let failed = [(sync, Outcome::Errno(libc::EIO))];
@@ -7381,11 +7372,14 @@ fn a_finding_stored_again_syncs_the_list_ahead_of_the_count_that_rests_on_its_li
 #[test]
 fn a_kept_repeat_whose_own_input_changed_behind_its_sync_is_held_with_its_corpus_copies() {
     use crate::step::Step;
-    let files = [
-        ("first-failure.claim", "a claim\n"),
-        ("first-failure.input", "the input"),
-    ];
-    for replacement in [None, Some("THE INPUT")] {
+    let files = [&SET_A[..], &[("crash-1", "the input")]].concat();
+    for (name, replacement) in [
+        ("first-failure.input", None),
+        ("first-failure.input", Some("another input")),
+        ("first-failure.claim", None),
+        ("first-failure.bundle", None),
+        ("crash-1", None),
+    ] {
         session!(case, plan, worker, session);
         filed(&session, &left(&session, "w0", &files)).unwrap();
         let stored = plan.root.join("failures").join(id("a claim"));
@@ -7395,26 +7389,31 @@ fn a_kept_repeat_whose_own_input_changed_behind_its_sync_is_held_with_its_corpus
         assert!(kept.unwrap().kept);
         let reads = [Step::Open, Step::Stat, Step::Read, Step::Check, Step::List];
         let synced = reached.iter().position(|step| !reads.contains(step));
+        let synced = synced.unwrap();
+        let sync = format!("{:?}", reached[synced]);
+        assert!(sync.starts_with("Sync"), "premise: {sync}");
         let corpus = plan.root.join("corpus");
         std::fs::write(corpus.join("copy"), "the input").unwrap();
         let artifacts = left(&session, "w2", &files);
-        let (input, mut at) = (artifacts.join("first-failure.input"), 0);
+        let (file, mut at) = (artifacts.join(name), 0);
         let observe = move |_| {
-            if Some(at) == synced {
-                std::fs::remove_file(&input).unwrap();
+            if at == synced {
+                std::fs::remove_file(&file).unwrap();
                 if let Some(bytes) = replacement {
-                    std::fs::write(&input, bytes).unwrap();
+                    std::fs::write(&file, bytes).unwrap();
                 }
             }
             at += 1;
         };
-        let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+        let filing = || filed(&session, &artifacts);
+        let (held, again) = crate::store::fixture::traced(observe, filing);
+        assert_eq!(again[..=synced], reached[..=synced], "premise: {name}");
         assert!(
-            matches!(&held, Err(Error::Held(text)) if text.contains("first-failure.input")),
-            "{replacement:?}: {held:?}"
+            matches!(&held, Err(Error::Held(text)) if text.contains(name)),
+            "{name} {replacement:?}: {held:?}"
         );
-        assert_eq!(names(&corpus), ["copy"], "{replacement:?}");
-        assert_eq!(count(&plan.root, "a claim"), Some(1), "{replacement:?}");
+        assert_eq!(names(&corpus), ["copy"], "{name}");
+        assert_eq!(count(&plan.root, "a claim"), Some(1), "{name}");
     }
 }
 
@@ -7425,7 +7424,7 @@ fn a_list_that_leaves_its_name_at_its_sync_carries_no_count() {
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "the input"),
     ];
-    for (repair, at) in [(true, 1), (false, 2)] {
+    for (repair, at) in [(true, 1), (true, 2), (false, 2), (false, 3)] {
         session!(case, plan, worker, session);
         filed(&session, &left(&session, "w0", &files)).unwrap();
         let stored = plan.root.join("failures").join(id("a claim"));
@@ -7477,6 +7476,10 @@ fn a_failed_sync_of_the_control_s_list_holds_its_judgment_with_the_counts_unchan
         "the stored input",
         "the stored input's directory",
     ];
+    let (caught_once, reached) = crate::store::fixture::traced(|_| {}, || caught(&control, &filed));
+    assert!(caught_once.unwrap());
+    let clean = reached.iter().filter(|step| **step == Step::Sync).count();
+    assert_eq!(clean, syncs.len());
     for (sync, synced) in syncs.iter().enumerate() {
         crate::step::install(Some(Script {
             nth: Some((Step::Sync, sync, Outcome::Errno(libc::EIO))),
@@ -7496,6 +7499,24 @@ fn a_failed_sync_of_the_control_s_list_holds_its_judgment_with_the_counts_unchan
     let judged = session.judged(&control, Some(&filed));
     crate::step::install(None);
     assert!(matches!(judged, Err(Error::Held(_))), "{judged:?}");
+    let (list, aside) = (
+        plan.root.join("control/findings.jsonl"),
+        case.root.join("aside"),
+    );
+    let (from, to, mut synced) = (list.clone(), aside.clone(), 0);
+    let observe = move |step| {
+        synced += usize::from(step == Step::Sync);
+        if synced == 2 && !to.exists() {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    };
+    let judge = || session.judged(&control, Some(&filed));
+    let judged = crate::store::fixture::observed(observe, judge);
+    assert!(
+        matches!(&judged, Err(Error::Held(text)) if text.contains("gives another entry")),
+        "{judged:?}"
+    );
+    std::fs::rename(&aside, &list).unwrap();
     assert_eq!(controls(&plan.root), (0, 0, false));
     assert_eq!(
         session.judged(&control, Some(&filed)).unwrap(),
@@ -7748,7 +7769,13 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
             let (input, record) = (stored.join("input"), stored.join("record.json"));
             match change {
                 _ if Some(at) != read => {}
-                "in place" => std::fs::write(&input, "THE INPUT").unwrap(),
+                "in place" => {
+                    std::fs::write(&input, "THE INPUT").unwrap();
+                    let input = std::fs::File::options().write(true).open(&input).unwrap();
+                    input
+                        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                        .unwrap();
+                }
                 "input" | "gone" | "kind" => {
                     std::fs::remove_file(&input).unwrap();
                     match change {
@@ -7772,7 +7799,6 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
             at += 1;
         };
         let artifacts = left(&session, "w2", &files);
-        std::thread::sleep(Duration::from_millis(50));
         let filing = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
         match reason {
             None => assert!(filing.unwrap().kept, "{change}"),

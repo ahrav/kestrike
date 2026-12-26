@@ -3363,8 +3363,14 @@ fn a_read_syncs_the_directory_it_opened_the_list_in_whatever_the_root_s_path_giv
             std::fs::rename(&from, &to).unwrap();
         }
     };
-    let read = crate::store::fixture::observed(observe, || suspects(&root, 0));
+    let (read, reached) = crate::store::fixture::traced(observe, || suspects(&root, 0));
     let read = read.map(|(listed, lines)| (listed.len(), lines));
+    let scan = reached.iter().position(|step| *step == Step::Read).unwrap();
+    assert_eq!(
+        reached[scan - 2..scan],
+        [Step::Sync, Step::Sync],
+        "{reached:?}"
+    );
     assert!(
         aside.is_dir() && !root.exists(),
         "premise: the root left its path behind the check of the list's name"
