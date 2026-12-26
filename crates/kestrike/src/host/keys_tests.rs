@@ -287,18 +287,21 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     assert!(PrincipalKeys::load(&path, &PEERS, &[]).is_ok());
 }
 
+/// The key file's line of `principal` with the line end `end`: its key is the principal's four bytes, eight
+/// times, a key of the principal alone.
+fn own_line(principal: u32, end: &str) -> String {
+    let key: String = (principal.to_be_bytes().iter().cycle().take(KEY_LEN))
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{principal}={key}{end}")
+}
+
 /// One key file of the bound holds the keys of the most clients a configuration names, whatever their
 /// principals: 862 lines of 76 bytes, each a ten-digit principal, its key and a line feed, are 65,512 bytes and
 /// load, and one more such line passes the bound of 65,536, with its line feed and without.
 #[test]
 fn a_key_file_of_the_most_clients_a_configuration_names_loads() {
-    let line = |principal: &u32| {
-        // The principal's four bytes, eight times: a key of the principal alone.
-        let key: String = (principal.to_be_bytes().iter().cycle().take(KEY_LEN))
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        format!("{principal}={key}\n")
-    };
+    let line = |principal: &u32| own_line(*principal, "\n");
     let mut principals: Vec<u32> = (0..862).map(|at| u32::MAX - at).collect();
     assert_eq!(principals.len(), usize::from(CLIENTS_MAX));
     let text: String = principals.iter().map(line).collect();
@@ -321,6 +324,30 @@ fn a_key_file_of_the_most_clients_a_configuration_names_loads() {
         let loaded = PrincipalKeys::load(&path, &principals, &[]).map(drop);
         assert_eq!(loaded, Err(KeysError::File(FileError::Size)), "{name}");
     }
+}
+
+/// The ceiling on a configuration's clients assumes one spelling of a key file, lines that end in a bare line
+/// feed. The loader also takes a carriage return ahead of each line feed, and a line of a ten-digit principal
+/// is then 77 bytes: 851 such lines are 65,527 bytes and load, and 852 are 65,604 bytes, above the bound of
+/// 65,536, and are refused as `Size`, though a configuration of 852 clients loads.
+#[test]
+fn a_key_file_whose_lines_end_in_a_carriage_return_holds_fewer_keys_than_the_ceiling() {
+    let principals: Vec<u32> = (0..852).map(|at| u32::MAX - at).collect();
+    let scratch = Scratch::new("owner-keys");
+    let loaded = |name: &str, count: usize, bytes: usize| {
+        let peers = &principals[..count];
+        let text: String = (peers.iter())
+            .map(|principal| own_line(*principal, "\r\n"))
+            .collect();
+        assert_eq!(text.len(), bytes, "{name}");
+        let path = scratch.file(name, text.as_bytes(), 0o600);
+        PrincipalKeys::load(&path, peers, &[]).map(drop)
+    };
+    assert_eq!(loaded("most.keys", 851, 65_527), Ok(()));
+    assert_eq!(
+        loaded("more.keys", 852, 65_604),
+        Err(KeysError::File(FileError::Size))
+    );
 }
 
 /// The key file is read under the configuration file's rules: a relative path, a link and a directory that its

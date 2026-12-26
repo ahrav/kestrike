@@ -571,10 +571,26 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
 /// does the widest value of the type for the endpoint, the ports, the principals and the three sizing values,
-/// which the loader holds to their type alone.
+/// which the loader holds to their type alone. The four periods load at the widest values `Periods::new` takes
+/// together, each stated here apart from the constants that constructor reads: one microsecond more of any
+/// of them is that constructor's refusal.
 #[test]
 fn each_number_is_read_into_the_whole_width_of_its_type() {
     const ABOVE_32_BITS: u64 = 1 << 32;
+    // The longest view period and the longest listing deadline. Two store calls and the longer deadline stay
+    // below the view period, 2 × 749,999 + 1,000,000 = 2,499,998, and the listing period with the deadlines
+    // behind it stays below the 120,000,000 a poll may hold a listing, 117,250,000 + 1,000,000 + 1,000,000 +
+    // 749,999 = 119,999,999.
+    const PERIODS: [(&str, u64, PeriodRefusal); 4] = [
+        ("view_us", 2_500_000, PeriodRefusal::View),
+        ("listing_us", 117_250_000, PeriodRefusal::Listing),
+        ("store_deadline_us", 749_999, PeriodRefusal::Deadlines),
+        (
+            "listing_deadline_us",
+            1_000_000,
+            PeriodRefusal::ListingDeadline,
+        ),
+    ];
     let wide = [
         ("endpoint", "4294967295"),
         ("port", "65535"),
@@ -593,6 +609,9 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
     ];
     let text = wide.iter().fold(VALID.to_owned(), |text, (key, value)| {
         edited(&text, key, Some(value))
+    });
+    let text = PERIODS.iter().fold(text, |text, (key, widest, _)| {
+        edited(&text, key, Some(&widest.to_string()))
     });
     let bounds = Bounds::new(
         65_535,
@@ -621,13 +640,19 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
         limits: ReservationLimits::new(65_535, 2, ABOVE_32_BITS, u64::MAX).unwrap(),
         bounds,
         clock_error_us: ABOVE_32_BITS + 2,
-        periods: Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000)).unwrap(),
+        periods: Periods::new(&bounds, 2_500_000, 117_250_000, (749_999, 1_000_000)).unwrap(),
         volume_bytes: u64::MAX,
         keys_max: u64::MAX - 1,
         object_bytes: u64::MAX - 2,
         ..parse(VALID).unwrap()
     };
     assert_eq!(parse(&text), Ok(expected));
+    for (key, widest, refusal) in PERIODS {
+        let above = edited(&text, key, Some(&(widest + 1).to_string()));
+        let refused =
+            matches!(parse(&above), Err(ConfigError::Periods(_, named)) if named == refusal);
+        assert!(refused, "{key} above {widest}");
+    }
 }
 
 /// The loader takes a path and holds no disk, store or port: a load, taken or refused, leaves the paths its
@@ -697,6 +722,12 @@ fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() 
     refused(and(&client(862)) + "color=blue\n", 862);
     refused(and("client.65535=x"), 65_535);
     refused(and("client.900=13@10.0.0.13:4100") + &client(862), 900);
+    // A value that is no text changes nothing: the key is judged ahead of the bytes behind its `=`.
+    let no_text = [VALID.as_bytes(), b"client.862=\xff\xfe\n"].concat();
+    assert_eq!(
+        Config::parse(&no_text).map(drop),
+        Err(ConfigError::Clients(Key::Client(862)))
+    );
     // A client's number is one of 32 bits, the width of a principal: 65,536 and the top of 32 bits are refused
     // by their key, as every number at or past the ceiling is. A number above 32 bits names no client, so
     // the bytes ahead of its `=` are no key of the format and the line is refused by its number.
@@ -958,8 +989,12 @@ fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
     let state = scratch.path("state");
     let text = with("state", state.to_str().unwrap());
     let named = scratch.file("owner.conf", text.as_bytes(), 0o600);
-    // A thread keeps the table for its life, and the harness runs a case on a thread of its own where it can
-    // spawn none for the case. The case takes the table on a thread it spawns and joins: a spawn that fails
+    // The case keeps one descriptor of the table its own thread shares across the thread it spawns.
+    let kept = fs::File::open(&named).unwrap();
+    let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let held = identity(kept.metadata().unwrap());
+    // A thread keeps the table for its life, and the harness runs a case on its own thread where it can spawn
+    // none for the case. The case takes the table on a thread it spawns and joins: a spawn that fails
     // panics here, ahead of the unshare.
     let reader = std::thread::spawn(move || {
         // SAFETY: the call takes no pointer. It gives the calling thread a descriptor table of its own that
@@ -977,6 +1012,9 @@ fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
         Config::load(&named).map(|config| config.state)
     });
     assert_eq!(reader.join().unwrap(), Ok(state));
+    // Behind the join the kept descriptor's number still names the case's file: the thread closed the
+    // descriptors of a table of its own and none of the table the suite's cases share.
+    assert_eq!(kept.metadata().ok().map(identity), Some(held));
 }
 
 /// How long a lease's case runs in its child: less than the 45 seconds for which the kernel, by default, keeps
@@ -1001,9 +1039,19 @@ fn within_the_deadline(id: &str, body: impl FnOnce()) {
     }
 }
 
+/// `F_GETSIG` as Linux's `fcntl.h` defines it; the `libc` crate has no constant for it on this target.
+const F_GETSIG: libc::c_int = 11;
+
+/// Whether `file` took a write lease. Granted or not, the signal of a lease's break reads back as `SIGURG`,
+/// which a process ignores by default: the helper set it ahead of its request, so a break never sends the
+/// `SIGIO` whose default action ends the process that runs the suite.
 fn leased(file: &fs::File) -> bool {
     let granted = crate::lease::granted(file, libc::F_WRLCK);
-    granted.unwrap_or_else(|refused| panic!("the write lease: {refused}"))
+    let granted = granted.unwrap_or_else(|refused| panic!("the write lease: {refused}"));
+    // SAFETY: `file` keeps the descriptor open, and `F_GETSIG` takes no argument.
+    let signal = unsafe { libc::fcntl(file.as_raw_fd(), F_GETSIG) };
+    assert_eq!(signal, libc::SIGURG, "the signal of a lease's break");
+    granted
 }
 
 /// The lease `file` holds: `F_WRLCK` for a write lease that no open has asked its holder for.
@@ -1043,8 +1091,10 @@ fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
 
 /// The file rules run on the look at the named file, ahead of the open that reads: a file they refuse is
 /// refused by its rule and is never opened, so a write lease on it stays its holder's, unasked. An open of
-/// such a file would ask the holder for the lease, and the file would be refused as `Open`. A file of another
-/// user takes a caller that can give one away, which no caller without a capability over a second user can.
+/// such a file would ask the holder for the lease, and the file would be refused as `Open`. The two refusals
+/// are asserted on every host; that the lease is kept is asserted where the file system grants a write lease.
+/// A file of another user takes a caller that can give one away, which no caller without a capability over a
+/// second user can.
 #[test]
 fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
     const ID: &str =
@@ -1057,22 +1107,36 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
             ("group.conf", 0o640, VALID.as_bytes(), FileError::Mode),
             ("large.conf", 0o600, &large, FileError::Size),
         ];
+        let mut granted = true;
         for (name, mode, bytes, rule) in refused {
             let path = scratch.file(name, bytes, mode);
             let holder = fs::File::open(&path).unwrap();
-            if !leased(&holder) {
-                eprintln!("the lease is passed over: the file system grants no write lease");
-                return;
-            }
+            let held = leased(&holder);
+            // The rule's refusal stands ahead of the guard on the lease, so a host that grants none holds it.
             assert_eq!(read(&path), Err(rule), "{name}");
-            assert_eq!(lease_on(&holder), libc::F_WRLCK, "{name}");
+            if held {
+                assert_eq!(lease_on(&holder), libc::F_WRLCK, "{name}");
+            }
+            granted &= held;
         }
-        let given = scratch.file("given.conf", VALID.as_bytes(), 0o600);
-        let holder = fs::File::open(&given).unwrap();
+        if !granted {
+            eprintln!("the lease is passed over: the file system grants no write lease");
+            return;
+        }
+        // The case creates the stranger's file itself and keeps that descriptor, the file's one open, for the
+        // lease and for the change of owner: no second open by the file's name stands between its creation and
+        // either, and the path names the file for the reader alone.
+        let given = scratch.path("given.conf");
+        let mut holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&given)
+            .unwrap();
+        holder.write_all(VALID.as_bytes()).unwrap();
         assert!(leased(&holder));
         let stranger = user().unwrap() + 1;
-        // The owner changes through `holder`, the file's one open and the lease's: the change reaches that
-        // file, whatever the name leads to by then, and the path names the file for the reader alone.
         if std::os::unix::fs::fchown(&holder, Some(stranger), None).is_err() {
             eprintln!(
                 "the owner's rule is passed over: this caller can give no file to another user"
@@ -1113,29 +1177,35 @@ fn code_lines(source: &str, text: &str) -> usize {
     source.lines().filter(|line| code(line)).count()
 }
 
-/// Two rules of the reader that no case of this file can hold on every host are held in its source. No case
-/// can give a thread another user than its thread-group leader's, which takes a capability over a second
-/// mapped user: the loader reads its user once, as the owner of `/proc/thread-self`, and no code of it names
-/// an entry of `/proc/self`. The lease's case holds nothing where a file system grants no lease: the loader
-/// sets `O_NONBLOCK` on one open, and no code of it opens a file with no flags of its own. Each control is
-/// the same source with one of the two put back.
+/// Rules of the reader that no case of this file can hold on every host are held in its source. No case can
+/// give a thread another user than its thread-group leader's, which takes a capability over a second mapped
+/// user: the loader reads its user once, as the owner of `/proc/thread-self`, and no code of it names an entry
+/// of `/proc/self`. The case of the rule `mapped` holds the rule and not the loader's call of it, which only a
+/// caller that reads as unmapped could show: one line of the loader's code calls the rule on the user it read
+/// and the overflow user ID. The lease's case holds nothing where a file system grants no lease: the loader
+/// sets `O_NONBLOCK` on one open, and no code of it opens a file with no flags of its own. Each control is the
+/// same source with one of the three changed: the user read from the leader's entry, the rule's call taken
+/// out, the open left to wait.
 #[test]
 fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_source() {
     const USER: &str = r#"fs::metadata("/proc/thread-self")"#;
+    const MAPPED: &str = "mapped(user, overflow_uid()";
     const FLAGS: &str = ".custom_flags(libc::O_NONBLOCK)";
     let held = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        let user = (lines(USER), lines("\"/proc/self"));
+        let user = (lines(USER), lines("\"/proc/self"), lines(MAPPED));
         (user, (lines(FLAGS), lines("File::open(")))
     };
     let source = include_str!("config.rs");
-    assert_eq!(held(source), ((1, 0), (1, 0)));
+    assert_eq!(held(source), ((1, 0, 1), (1, 0)));
     let leader_s = source.replace(USER, r#"fs::metadata("/proc/self")"#);
-    assert_eq!(held(&leader_s), ((0, 1), (1, 0)));
+    assert_eq!(held(&leader_s), ((0, 1, 1), (1, 0)));
+    let unruled = source.replace(MAPPED, "Ok(user); drop(overflow_uid()");
+    assert_eq!(held(&unruled), ((1, 0, 0), (1, 0)));
     let waiting = source
         .replace(FLAGS, "")
         .replace(".open(held)", ";File::open(held)");
-    assert_eq!(held(&waiting), ((1, 0), (0, 1)));
+    assert_eq!(held(&waiting), ((1, 0, 1), (0, 1)));
 }
 
 /// The reader names its path in one open, the open that opens nothing of the file, and reads through the
