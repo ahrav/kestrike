@@ -7,9 +7,11 @@
 //!   duties' own pass submitted to the lane.
 //! - LANE-APART: the lane takes the store's one client before the first serving turn, on a thread of its own, and the
 //!   recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets `INLINE_RECOVERY` or
-//!   `PARK_RECOVERY`, which would run either on the owner's thread. In a test build the owner still waits for the
-//!   encode: a poll of a pool started under the default `helpers::WAIT` returns once the running job has ended. A span
-//!   timed on this tenure carries that wait, which a shipped build does not have.
+//!   `PARK_RECOVERY`, which would run either on the owner's thread. In a test build the owner can still wait for a
+//!   running job of the capture pool, an encode or the discard of a pass's leftovers: a poll of a pool started under
+//!   the default `helpers::WAIT` waits for that job's end, for up to 60 seconds a poll. While it waits, the owner
+//!   serves no request, adopts no view and reads no stop. A span timed on this tenure therefore holds a wait that the
+//!   shipped poll lacks, and this module holds no timed span.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, a cap, a command table and an arena that carry the plan, and a state
