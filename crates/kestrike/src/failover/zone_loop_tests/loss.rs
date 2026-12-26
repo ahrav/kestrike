@@ -1982,6 +1982,26 @@ fn an_issued_receipt_s_recorded_volume_stays_out_of_its_own_shard_s_count() {
     }
 }
 
+#[test]
+fn an_issued_receipt_s_recorded_volume_with_no_status_value_leaves_its_own_shard_s_view_complete() {
+    let mut fixture = roomy_fixture(6, 2);
+    let made = unrecorded(&fixture, 2, &mut Provisioner::default());
+    let row = condition(ListedVolumeState::Creating, VolumeStatus::InsufficientData);
+    fixture.world.volume(made, row);
+    fixture.world.volume(volume(2), error());
+    let survey = warmed(&mut fixture);
+    let own = judgement(&survey, 2);
+    assert_eq!(
+        (own.health, own.others, own.complete, own.confirmed),
+        (Some(Health::Lost), 0, true, true)
+    );
+    assert_eq!(state(&survey, 2), issued());
+    let other = judgement(&survey, 1);
+    assert_eq!((other.others, other.complete), (1, false));
+    let view = survey.observation().zone.as_ref().unwrap();
+    assert_eq!(view.unnamed, Some(0));
+}
+
 fn name_shard_2(store: &Shared, volume: VolumeId, state: VolumeState) {
     let mut reconciler = reconciler(store);
     reconciler.provision_for(id(2), volume, layout()).unwrap();
@@ -1997,7 +2017,7 @@ fn name_shard_2(store: &Shared, volume: VolumeId, state: VolumeState) {
 #[test]
 fn every_other_volume_counts_beside_an_issued_receipt_s_recorded_volume() {
     type Plant = fn(&Shared);
-    let cases: [(&str, Plant, usize); 4] = [
+    let cases: [(&str, Plant, usize); 5] = [
         (
             "a record that names no shard",
             |store| provision(store, orphan()),
@@ -2014,6 +2034,11 @@ fn every_other_volume_counts_beside_an_issued_receipt_s_recorded_volume() {
         (
             "the record of a volume that a flip of the shard displaced",
             |store| name_shard_2(store, orphan(), VolumeState::Active),
+            1,
+        ),
+        (
+            "a fresh record that names the shard",
+            |store| name_shard_2(store, orphan(), VolumeState::Fresh),
             1,
         ),
         (

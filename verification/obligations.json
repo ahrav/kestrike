@@ -29858,6 +29858,7 @@
         "failover::zone_loop::tests::single_reach::the_same_created_receipt_beside_a_shared_shard_leaves_its_shard_unread_and_the_neighbor_waiting",
         "failover::zone_loop::tests::single_reach::a_later_generation_receipt_beside_a_single_reach_shard_alone_starts_no_lookup",
         "failover::zone_loop::tests::loss::an_issued_receipt_s_recorded_volume_stays_out_of_its_own_shard_s_count",
+        "failover::zone_loop::tests::loss::an_issued_receipt_s_recorded_volume_with_no_status_value_leaves_its_own_shard_s_view_complete",
         "failover::zone_loop::tests::loss::every_other_volume_counts_beside_an_issued_receipt_s_recorded_volume",
         "failover::zone_loop::tests::loss::a_provisioning_record_that_names_a_shard_counts_beside_its_open_or_created_receipt",
         "failover::zone_loop::tests::loss::a_provisioning_record_counts_for_the_shard_it_names_beside_an_issued_receipt_of_no_later_generation",
