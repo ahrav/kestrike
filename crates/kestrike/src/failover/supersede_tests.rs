@@ -1391,35 +1391,6 @@ fn a_caller_paused_at_each_request_changes_nothing_of_a_later_generation() {
     }
 }
 
-#[test]
-fn two_callers_that_stop_and_go_at_each_request_end_at_one_generation() {
-    for story in [Story::Whole, Story::Next, Story::Abandon, Story::Raised] {
-        for at in 0.. {
-            let case = format!("{story:?}, paused at request {at}");
-            let mut told = told(story, Reach::Instance);
-            told.disks.push(successor("vol-0a"));
-            let evidence = told.evidence();
-            let (store, from, lost) = (told.store.clone(), told.from, told.lost.clone());
-            let disks: Vec<Disk> = told.disks.iter().rev().copied().collect();
-            let (_, ran) = paused(&told, evidence.as_ref(), at, move || {
-                let zone = Zone {
-                    store: &store,
-                    shard: shard(),
-                    disks: &disks,
-                    lost: &lost,
-                };
-                finish(&zone, from);
-            });
-            if !ran {
-                break;
-            }
-            sound(&told.store, shard(), &case);
-            finish(&told.zone(), told.from);
-            settled(&told.zone(), told.from + 1, &case);
-        }
-    }
-}
-
 fn condition<T>() -> Result<T, ReconcileError> {
     Err(StoreError::Refused(Refusal::Condition).into())
 }

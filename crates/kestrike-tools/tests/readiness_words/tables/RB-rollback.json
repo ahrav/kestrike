@@ -230,7 +230,7 @@
   {"case": "a_committed_outcome_covers_every_end_its_steps_allow",
    "document": "crates/kestrike/src/failover/reconcile.rs",
    "region": [],
-   "in": ["if *held.value() != unnamed {\n                    return Err(ReconcileError::Conflict);"]},
+   "in": ["if reach != Reach::Shared || *held.value() != unnamed {\n                    return Err(ReconcileError::Conflict);"]},
   {"case": "a_committed_outcome_covers_every_end_its_steps_allow",
    "document": "crates/kestrike/src/failover/zone_loop/actuate.rs",
    "region": [],

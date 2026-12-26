@@ -8262,8 +8262,11 @@ coverage fence.
 [succession.qnt](succession.qnt) models the claim of the next generation of
 a shard whose device one host reaches, and the change to it. Such a shard
 has one copy. When its tenure is lost, a zone's reconciler loop moves the
-shard to the next generation on an empty listed disk. No code makes these
-steps: the model and its cases decide whether the order they need exists.
+shard to the next generation on an empty listed disk. The steps stand in
+`crates/kestrike/src/failover/reconcile.rs` and no shipped program calls them.
+`claim` makes W0, W1 and W1b, `create_replacement` W2 to W4,
+`record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
+`retire_created` A1 and A2, and `abandon` A3.
 
 Three store records carry the change:
 
