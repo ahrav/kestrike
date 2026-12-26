@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::super::super::super::gated::authority::{based, prepare_command as lay};
+use super::super::super::super::gated::authority::{based, prepare_single_command as lay};
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
@@ -30,7 +30,8 @@ use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
-use crate::bind::{DeviceKind, SerialRule};
+use crate::bind::{DeviceKind, SerialRule, identity_reach};
+use crate::failover::records::Reach;
 use crate::native::ArenaRegistration;
 use crate::storage::device::spdk::disk::SpdkDisk;
 
@@ -380,7 +381,7 @@ pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
     kind.map(drop).ok_or_else(|| unstated(Reader::name(KIND)))
 }
 
-pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32) -> i32 {
+pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
     let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
@@ -392,10 +393,11 @@ pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32
         ));
     }
     let volume = Reader::name(VOLUME);
-    lay(&|name| match name == volume {
+    let stated_volume = |name: &str| match name == volume {
         true => Some(stated.volume.clone().into()),
         false => var(name),
-    })
+    };
+    lay(&stated_volume, identity_reach(stated.kind, stated.pci))
 }
 
 pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> Result<(), String> {
