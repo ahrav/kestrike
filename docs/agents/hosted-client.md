@@ -226,6 +226,8 @@ Passing the caps' check promises neither bound that stays on the polling thread 
 
 "`PrincipalKey` is `#[repr(transparent)]` over `[u8; 32]`. Only this crate can borrow its bytes; there is no public conversion back. Its `Debug` is redacted, no printed form shows a byte, and the type derives no `PartialEq`, `Eq`, `Hash` or `Ord`. `Config` does not derive equality over the secret." A service that compares two configurations compares their members and not the credential. No refusal of a credential comes from the polling thread.
 
+One owner holds one space of keys for every principal it serves. The owner looks an object up by its 32-byte key alone and keeps no record of the principal that put it (`crates/kestrike/src/net/owner.rs`). So a get under any principal's session reads an object that any principal put, and a put or an invalidate of a principal that may change replaces, removes and fences the key's object and versions for all of them. The owner's configuration names the principals that may put, and the owner takes an invalidate under the same grant ([Permission](#permission-to-change-is-not-session-health)); a grant names a principal and no key. Two services at one owner that form equal keys therefore read and purge each other's objects: a service that shares an owner puts a name of its own into what it digests to a key.
+
 ### Refusals behind the reservation
 
 Some checks need what a start acquires, so they refuse on the polling thread, behind the native stages, as `StartError::Stage`. Custody is released in order, and a retry needs a fresh process.
@@ -397,7 +399,7 @@ Behind a stop the same rows hold, a pending request being ended first.
 
 Neither `Submitted` nor `admitted_us` orders effects across tickets. A service waits for a read's completion before it submits a purge that depends on that read, and for `Acknowledged` before it submits a read that depends on the removal.
 
-A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
+A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime. Under load `Busy` rises for a table that is too small and for tickets let go alike. A service tells the two apart by stopping its own calls for the longest deadline it gives, taking and dropping every completion it holds, and reading `Counters::entries_in_use` again: an entry that stays in use then is held by a ticket, a loan or a completion that the service let go.
 
 An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime`, every handle, every `Lent` and every `Completion` are gone: each of them keeps the whole table, every entry's buffer with it, and not its own entry alone. The stop's release frees what the start acquired; the table is process heap and stays with its last holder. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Free entries are lent in the order they were freed; only the loan that a refused submit returns is lent first again. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
 
@@ -412,6 +414,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 - "A cancel gives up interest in a request; it reserves no place for a replacement at the peer, and a fresh get can read pressure while the owner still drains the cancelled one."
 - A successful cancel discards this ticket's answer and does not confirm that the owner stopped the put; the cancelled put may still publish or have published; a service that must learn the outcome keeps the ticket to its deadline and does not cancel; there is no final take behind a discard, also where the owner answers; the count of late results rises when a cancelled put's answer arrives, which is no fault.
 - The polling thread acts on the cancel in its next turn. A cancelled get or invalidate ends there; an invalidate that was sent may have applied. A put the engine has not admitted never starts. For a put the engine holds, the engine sends a PUT CANCEL only where it has not settled the put and a send call was offered a frame of it, and the put then ends inside the engine as the owner's reply settles it, or unsettled.
+- A get that a cancel ends ahead of its own wait shows the session policy no silence, also where its first frame was taken. A service that cancels every get ahead of its wait, and ends no put `Unknown`, gives the policy no request to open a session on behind a restart of the owner in place ([Silence does not name a successor](#silence-does-not-name-a-successor)). So a service gives each get the deadline it is willing to wait and lets the get end there, by its `wait` or by a `take` at the deadline.
 
 ## Completions
 
@@ -518,6 +521,7 @@ A completed get gives the object's bytes and both lengths, and the manifest's al
 - "No live object returned; an otherwise serving owner may withhold this hit. It skips lookup while it withholds. Both a lookup miss and a withheld hit give `Missing` (2), the endpoint and no status."
 - "A fill is optional; bound it. It can end `Published` while gets still miss. Old bytes can serve again once the withhold ends."
 - "A miss proves neither absence nor deletion. Only `Acknowledged` on the named invalidate confirms the purge." The receipt confirms the removal that the first hold of that key and interval made; an invalidate that matches one still held removes nothing anew.
+- A fill belongs behind `Missing`, where the owner answered and returned no object. Behind `Pressure`, `OwnerUnavailable` and `Expired` a fill can meet what ended the get: the owner's pressure, the session or the route that admission lacked, or the owner's silence, under which the put ends `NotStarted`, `Unknown` or `Expired` and holds an entry until then. [A get that ends `Failed`](#a-get-that-ends-failed) states the fill behind a failed get.
 
 ### A get that joined a fill
 
@@ -614,6 +618,15 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 - Status 26 (`PermissionDenied`) is the owner's status for a principal that may not change objects ([Permission](#permission-to-change-is-not-session-health)).
 - Status 27 (`AttemptExhausted`) is about a storage index shard, not about the named key. Once it comes, no key that the owner places on that index shard can start a new fill in that storage instance. Gets and invalidates still work.
 
+**Status 3 on every fill of a key.** A put refused for a passing cause, a busy gate among them, publishes at a later try. Where every fill of a key ends `Failed` with status 3 while its gets end `Missing` and its invalidates `Acknowledged`, one of two causes lasts, and a service's own counts read alike under both. Either an acknowledged interval holds the version the service puts, or the key's coverage page is saturated ([What a shard's coverage holds](#what-a-shards-coverage-holds)). One put tells them apart: a put at version 1 of a key that the service never purged and that shares the first eight bytes of the refused key, which place it on the same page.
+
+| The probe ends | The cause | Who acts |
+| --- | --- | --- |
+| `Failed` with status 3, at each of a bounded count of tries | The page is saturated and excludes every version of every key on it. | The cache's operator. No call of the service repairs it, and the service stops putting the page's keys and serves them from its store. |
+| `Published` | The page has room, and an interval holds the version the service puts under the refused key. The service's versions stand at or below ones it purged, as behind a restore of its store from an older copy. | The service. A put at a version above every purged one, with bytes of a newer snapshot, ends it. |
+
+The probe leaves one object of the service's own under the probe's key. It holds while a key's first eight bytes choose its page.
+
 ### `Unknown` and `Expired`
 
 > A frame may have reached the owner. The attempt may still be held; it may have published. This outcome confirms neither publication nor its absence. The runtime will not start the write again.
@@ -649,6 +662,18 @@ Two recipes for a value that changes:
 
 "Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it. If that refusal decides the put, it ends `Failed` with status 3. This order excludes old values, not future misses."
 
+**The order of a save.** The recipe for one key reused orders the purge against the cache's puts. A service that saves a new value to its store also orders that purge against the store's commit, and the client leaves that choice to the service. Both orders fence the earlier versions once the purge is acknowledged. They differ in what stands between the two steps of a save from version `v` to `v + 1`:
+
+| | Commit, then purge | Purge, then commit |
+| --- | --- | --- |
+| The steps | Commit `v + 1` to the store. Invalidate 1 through `v` and wait for `Acknowledged`. | Read `v` at the store. Invalidate 1 through `v` and wait for `Acknowledged`. Commit `v + 1` on the condition that the store still holds `v`. |
+| Between the steps | The cache can hold `v` while the store holds `v + 1`: a get returns the old value, and a late put of `v` replaces a put of `v + 1` ([Versions](#versions)). | The cache holds no object of the key and refuses each put of `v` with status 3. A get submitted behind the receipt misses, and the store still holds `v`. |
+| The saving process ends between the steps, or the purge ends in another outcome than `Acknowledged` | Every process of the service can read the old value from the cache until the life of its put ends, or until a later save's purge is acknowledged. A mark that the saving process keeps reaches no other process. | The cache holds no old value. The save is refused or tried again, and the store still holds `v`. A save that ends behind its acknowledged purge leaves the key uncached until the next save commits: the cache refuses `v`, and the store holds no later version. |
+| While the owner is silent | Each save commits and stands in the row above. | No save commits, unless the service takes the other order for that time with what it costs. |
+| What the commit waits for | Nothing of the cache. | The purge's receipt. |
+
+Under either order the save that makes a key's first version submits no invalidate ([Versions](#versions)).
+
 ### Versions
 
 Writers and invalidators of a key share its versions, counted from 1. Version 0 stays an accepted input.
@@ -657,6 +682,10 @@ Writers and invalidators of a key share its versions, counted from 1. Version 0 
 - A put at a nonzero version is refused with status 3 while an interval holds that version.
 - A saturated coverage page refuses every version of the key.
 - Status 3 alone is no instruction to retry.
+- The owner holds a put's version against the key's intervals and compares it with no stored object. A put the owner publishes replaces the key's object whatever version that object carries: a late put at a lower version replaces a higher one and ends `Published`, unless an interval holds the lower version.
+- A key's versions never start again, since coverage gives back no interval. A source object that is deleted and made again under its key takes its next version above the highest one the key ever had. The service keeps that number beyond the object's life, or gives the new object a key of its own.
+- A key's first version has nothing to purge ahead of it. An interval of 1 through 0 is refused `Invalid`, so the save that makes version 1 submits no invalidate.
+- An interval whose `high` is `u64::MAX` fences every version from its `low` up. With a `low` of 0 or 1 it ends the caching of the key for good, so the delete of a source object purges through that object's last version and no further.
 
 One example, in order, on one key:
 
@@ -678,12 +707,27 @@ Step 2 is a fenced zero and no local refusal. The put got a ticket and a complet
 
 - The entry is one of `entries`, which sizes the handle's table and the request driver's alike. An equal purge that waits unsent behind a pending one of its key and interval holds an entry of its own for all of that wait.
 - A purge's entry is free again once its completion was taken and dropped, or the purge was cancelled, and the driver's request behind it retired. A result nobody takes keeps its entry past the deadline, until the table is destroyed.
+- A service sets `entries` above the most requests its threads hold at once, its purges counted: a get and a purge each hold an entry from the submit until the completion is dropped, and a put from its `lend`. With `entries` at the count of reading threads, a saver's purge finds no entry while every reader holds a get, and is refused `Busy` as a get is.
+
+### What a shard's coverage holds
+
+The owner keeps the intervals of a shard's keys in the shard's coverage pages (`crates/kestrike/src/storage/cache/coverage.rs`). The shard's record fixes the count of pages and the cap of a page's bytes at its creation, as `pages` and `page_cap`, which `kestrike-record` prints for the record (`crates/kestrike/src/bin/kestrike-record.rs`). Coverage gives back no interval and no entry, so what a shard's pages hold is a budget for the shard's life.
+
+- **A key's page.** A key's first eight bytes, read as a little-endian number, modulo the count of pages, choose its page (`page_of`). Keys that share their first eight bytes share one page, so a service forms each key as a digest of its own name for the object, which spreads its keys over the pages.
+- **A page's room.** An entry is 48 bytes, a key and one interval, and an encoded page holds 19 bytes beside its entries: a page holds `(page_cap - 19) / 48` entries, rounded down. A key whose every purge starts at the key's lowest version holds one entry, since an interval takes the place of the intervals it contains. A key purged in separate intervals holds an entry for each, up to the owner's bound for one key, past which the owner keeps their hull.
+- **A page that fills.** A coverage write that would pass the cap writes the page saturated. A saturated page excludes every version of every key on it, the keys nobody purged among them, for good: each put of such a key ends `Failed` with status 3 ([A put that ends `Failed`](#a-put-that-ends-failed)).
+- **The count.** A shard therefore takes the purges of at most `pages × ((page_cap - 19) / 48)` distinct keys over its life, and that many only where the keys spread evenly: a page saturates at its own count whatever room the others have. A service asks the cache's operator for `pages` and `page_cap` and holds the count of distinct keys it will ever purge well below that product. An object that is deleted or expires returns no entry.
+- **The alarm.** The operator's alarm `coverage-saturated` reads half the shard's pages saturated (`docs/runbooks/failover/RB-route-store.md`), so one saturated page among many raises none. A service counts its puts that end `Failed` with status 3 itself.
 
 ### What an invalidate removes and fences
 
 - A newly held invalidate removes the key's current object whatever its version and ends the key's fill in flight; `low..=high` is the interval it fences from then on. One whose key and interval match an invalidate still held removes nothing anew; an error removes nothing; a read already holding the object finishes with it.
 - Rely on the fence for the interval, not on removal outside it. Ending the fill revokes its right to publish; the owner need not destroy the fill at that instant. The hold fences the interval in this tenure; submitting an invalidate alone does not make the fence durable.
 - When the owner's reply for the revocation decides the put, the put ends `Failed` with status 3 (`Contended`). A service may put a version outside the interval again as a new write, with no promise that every such version can refill. Other intervals can still exclude that version. Any held interval for the key excludes version 0. If the key's coverage page saturates, it excludes every version of the key. An invalidate is no receipt for a prior put.
+
+### What an acknowledged invalidate leaves
+
+An acknowledged invalidate ends the cache's service of the versions it names: a get submitted behind the receipt returns none of them, also behind a restart of the owner and behind a takeover. It erases nothing. The object's bytes stand on the owner's volume until a later fill is written over their place, at no stated time, and in every snapshot taken of the volume meanwhile: the storage issues its device a read, a write and three reservation commands, and no deallocate (`crates/kestrike/src/storage/device/spdk/native.rs`). The invalidate also writes the object's key into the shard's coverage page, where the key stays for the shard's life ([What a shard's coverage holds](#what-a-shards-coverage-holds)). So a service forms a key from a digest, and never from a name or an address. Frames are authenticated and not encrypted (`crates/kestrike/src/net/auth.rs`): a key and an object's bytes cross the link in clear, and an encrypted path is the deployment's to provide. A service for which erasure matters encrypts an object's bytes ahead of the put, under a key of its own for each user, and destroys that key to erase.
 
 ### Receipts
 
@@ -809,6 +853,7 @@ The client's own port recovers in place on the polling thread, behind the public
 - The snapshot holds no key epoch and no count of decided rekeys. The peers' rows are read by a call of their own, `Handle::peers` ([The peer rows](#the-peer-rows)). Of the native transport it holds the client port's six counts and, of the transport's own report, its two counts of recoveries and no other count.
 - A rising `failed_polls` tells a receive or a send that the transport failed from an owner that stays silent, and a rising `port_resets` tells a recovery of the port from both. A frame lost on the wire, a frame the device dropped or never sent, a frame the port or the client discarded on receipt, and a send the port took short or took none of with no error each leave all four flat by themselves. Two of them can also begin a recovery behind their turn's publication, which raises `port_resets`: a post that may have left a frame with the device, and a loss whose fault makes the device announce a reset or raises a reset-cause counter the port checks. A recovery shows in the port's two only in a look's write behind its return.
 - `fetch.parked_answers`, which the C record carries as `fetch_parked_answers`, counts the owner's answers that restarted a get's count of unanswered resends. Each named an undecided get by its session, request and key, whether the owner held the get parked behind a fill or waiting on its own read, ahead of the get's START or behind it. An answer that names a decided get, or another request, key or session, is left out.
+- No member counts a put or an invalidate by its outcome: `fetch` and `refusals` count gets. An owner that publishes nothing shows in the snapshot as gets that miss, so a service counts its puts and its invalidates by outcome and status itself.
 
 ### The peer rows
 
