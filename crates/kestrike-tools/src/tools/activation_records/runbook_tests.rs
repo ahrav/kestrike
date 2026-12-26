@@ -599,6 +599,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         (lead, &format!("{lead}\n| Row | Content |\n| --- | --- |\n| Revision | 5 |\n"), 16, "a later table under the head `| Row | Content |`"),
         ("| Status | DRAFT |", "| **Revision** | 5 |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
+        ("| Status | DRAFT |", "| :status: | DRAFT |", 7, CODED),
         ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
         (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
         (lead, &format!("{lead}\n| **Row** | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
@@ -714,6 +715,7 @@ const HASH: &str = "a line that opens with `#` and is neither line 1 nor `### St
 const SPAN: &str = "a code span in a link's text, or one whose text opens or ends with a blank";
 const OUTSIDE: &str = "a `|` outside a table ahead of the first step";
 const INDENTED: &str = "an indented line outside a step's item";
+const CODED: &str = "a short code `:name:` outside a code span";
 
 /// `everywhere` is one verdict at each of the five places.
 const fn everywhere(verdict: &'static str) -> [&'static str; 5] {
@@ -747,7 +749,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 73] = [
+const TABLE: [(&str, bool, [&str; 5]); 78] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -771,6 +773,11 @@ const TABLE: [(&str, bool, [&str; 5]); 73] = [
     ("5%", false, spanless("`%` outside a code span")),
     ("x://y", false, spanless("`://` outside a code span")),
     ("www.x", false, spanless("`www.` outside a code span")),
+    (":warning:", false, spanless(CODED)),
+    ("at 10:20:30", false, spanless(CODED)),
+    ("a::b::c", false, spanless(CODED)),
+    ("`:warning:`", false, marked_up("")),
+    ("a: b: c", false, ["", "", "", EFFECT_FORM, ""]),
     ("a  b", false, spanless("two blanks in a row outside a code span")),
     ("\"quoted\"", false, ["", "", "", EFFECT_FORM, ""]),
     ("**bold**", false, marked_up("")),

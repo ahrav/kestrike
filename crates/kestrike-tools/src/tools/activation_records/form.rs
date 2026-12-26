@@ -144,6 +144,16 @@ fn characters(line: &str, tabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `coded` is whether `behind`, the text behind a colon, goes on as a short code `:name:`: one
+/// or more of lowercase letters, digits, `_`, `+` and `-`, and a second colon. A renderer can
+/// show such a name as a pictograph, whatever the name.
+fn coded(behind: &str) -> bool {
+    let lettered =
+        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_+-".contains(&byte);
+    let name = behind.split_once(':').map(|(name, _)| name);
+    name.is_some_and(|name| !name.is_empty() && name.bytes().all(lettered))
+}
+
 /// `inline` holds `text`, one line's text or one cell's, to the inline rows of the form. `link`
 /// is whether a link's text stands open: at the text's start as the line above left it, and at
 /// its end as this text leaves it.
@@ -214,6 +224,9 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
             }
             b':' if text[at..].starts_with("://") => {
                 return Err("`://` outside a code span".to_owned());
+            }
+            b':' if coded(&text[at + 1..]) => {
+                return Err("a short code `:name:` outside a code span".to_owned());
             }
             b'w' if text[at..].starts_with("www.") => {
                 return Err("`www.` outside a code span".to_owned());
