@@ -469,31 +469,20 @@ fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then
 }
 
 #[test]
-fn each_hdd_step_prints_each_supply_verdict_and_refuses() {
+fn the_direct_hdd_step_prints_each_supply_verdict_and_refuses() {
     child(
-        "each_hdd_step_prints_each_supply_verdict_and_refuses",
+        "the_direct_hdd_step_prints_each_supply_verdict_and_refuses",
         || {
             let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\"";
-            let cases = [
-                (
-                    2,
-                    "kind=hdd serial=AWS1F2E3D4C5B6A79802",
-                    format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
-                    "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
-                    "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
-                    "extended_host_id=false reservations=false",
-                    &[0, 1, 3][..],
-                ),
-                (
-                    3,
-                    "kind=hdd serial=vol0123456789abcdef0",
-                    "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
-                    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-                    "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                    "extended_host_id=false reservations=false",
-                    &[3][..],
-                ),
-            ];
+            let cases = [(
+                2,
+                "kind=hdd serial=AWS1F2E3D4C5B6A79802",
+                format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
+                "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
+                "extended_host_id=false reservations=false",
+                &[0, 1, 3][..],
+            )];
             for (row, kind, model, durable, atomic, ownership, refusing) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
@@ -539,6 +528,51 @@ fn each_hdd_step_prints_each_supply_verdict_and_refuses() {
                 );
                 assert_eq!(exit_status(ran.outcome), (1, None), "row {row}");
             }
+        },
+    );
+}
+
+#[test]
+fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops() {
+    child(
+        "the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops",
+        || {
+            const ST1_DEVICE: &str = "kind=hdd serial=vol0123456789abcdef0";
+            let (out, ran, _) = printing(3, Live::Recorded, "0000:5c:1c.6");
+            let reach = format!(
+                "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
+            );
+            let slots = [
+                "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+                &reach,
+                "Mechanism::LabelAtOpen reading=label-at-open state=volume limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
+            ];
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1c.6 {ST1_DEVICE} nsid=1"),
+                EBS_MODEL,
+                PAIR,
+                &slot_lines(slots),
+                "verdict=accepted",
+                &device_line(ST1_DEVICE, "accepted", &slot_reasons(slots, &[0, 1, 2, 3])),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(out, expected);
+            assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(
+                ran.host_id,
+                Some([0; 16]),
+                "the step connects with no host identifier"
+            );
+            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
+            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(ran.maps, 0, "the registration is never mapped");
+            assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
+            assert_eq!(ran.log, TORN);
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert_eq!(exit_status(ran.outcome), (0, None));
         },
     );
 }
@@ -727,18 +761,21 @@ fn terminate() {
 
 /// A step that met a SIGTERM: nothing printed, the teardown in its order, status 2 with the mode's line.
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
+    stopped_by(ran, out, "SIGTERM");
+}
+
+fn stopped_by(ran: Ran, out: &[u8], name: &str) {
     assert!(out.is_empty(), "the step printed {out:?}");
     assert_eq!(ran.judged, Judged::Refused);
-    assert_eq!(ran.printed, unprinted(STOPPED));
+    assert_eq!(ran.printed, unprinted(&format!("{name}: {STOPPED}")));
     assert_eq!(ran.log, TORN);
     assert_eq!(
         exit_status(ran.outcome),
         (
             2,
-            Some(
-                "kestrike-soak: SIGTERM: the acceptance mode stopped before it printed a record"
-                    .to_owned()
-            )
+            Some(format!(
+                "kestrike-soak: {name}: the acceptance mode stopped before it printed a record"
+            ))
         )
     );
 }
@@ -966,6 +1003,43 @@ fn a_sigterm_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_stat
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             stopped_by_the_request(ran, &out);
         },
+    );
+}
+
+fn stopped_inside_connect(signal: libc::c_int, name: &str) {
+    crate::exact_child::default_action(signal);
+    let _serving = crate::net::serving::Serving::try_installed().unwrap();
+    let mut out = Vec::new();
+    let ran = hooked(0, Live::Recorded, "0000:5c:1a.6", &mut out, || {
+        Scripted::on_connect(Box::new(move || {
+            // SAFETY: `raise` sends `signal` to the calling thread.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }));
+    });
+    let at = |call| ran.calls.iter().position(|&c| c == call);
+    let stop = [Call::Disconnect, Call::Registers, Call::Free, Call::Detach].map(at);
+    assert!(
+        stop.iter().all(Option::is_some) && stop.is_sorted(),
+        "{name}: the attached driver stopped in order: {:?}",
+        ran.calls
+    );
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    stopped_by(ran, &out, name);
+}
+
+#[test]
+fn a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name() {
+    child(
+        "a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name",
+        || stopped_inside_connect(libc::SIGINT, "SIGINT"),
+    );
+}
+
+#[test]
+fn a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name() {
+    child(
+        "a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name",
+        || stopped_inside_connect(libc::SIGHUP, "SIGHUP"),
     );
 }
 
@@ -2896,11 +2970,33 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
         || {
             let refused = Live::Serial("vol0fedcba9876543210");
             let rows = [
-                ("attach", Deadline::Attach, refused, "0000:5c:1e.7"),
-                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1f.0"),
-                ("stop", Deadline::Stop, Live::DetachRefused, "0000:5c:1f.1"),
+                ("attach", Deadline::Attach, refused, "0000:5c:1e.7", false),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::Recorded,
+                    "0000:5c:1f.0",
+                    false,
+                ),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::DetachRefused,
+                    "0000:5c:1f.1",
+                    false,
+                ),
+                ("attach", Deadline::Attach, refused, "0000:5c:1c.0", true),
+                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1c.1", true),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::DetachRefused,
+                    "0000:5c:1c.2",
+                    true,
+                ),
             ];
-            for (phase, which, live, bdf) in rows {
+            for (phase, which, live, bdf, preclaimed) in rows {
+                let row = format!("{phase}, with a claim taken ahead of the step: {preclaimed}");
                 let detached = !matches!(live, Live::DetachRefused);
                 let setup = recorded_attach(0, live, bdf);
                 let (deadlines, supervisor) =
@@ -2912,6 +3008,11 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     instance: &mappings.instance,
                     boot: &mappings.boot,
                 };
+                let named = Named::of(mappings.nvme.as_ref().unwrap()).unwrap();
+                let claim = preclaimed.then(|| {
+                    crate::storage::device::DeviceClaim::acquire(setup.host(), named.entry())
+                        .unwrap()
+                });
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -2920,7 +3021,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     &setup.lock,
                     registration,
                     provenance,
-                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
+                    (named, claim),
                     limits().unwrap(),
                     &mut out,
                     arming(deadlines.clone(), supervisor.clone()),
@@ -2929,23 +3030,28 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     stepped.map(|stepped| stepped.judged),
                     Err(Unjudged::Error(format!(
                         "{phase}: the phase outlived its deadline"
-                    )))
+                    ))),
+                    "{row}"
                 );
-                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
-                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
-                assert_eq!(scripted_attached(bdf), !detached, "{phase}: {bdf}");
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{row}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "{row}: {:?}", calls());
+                assert_eq!(scripted_attached(bdf), !detached, "{row}: {bdf}");
                 let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
                 assert!(
                     claimed(&locks, bdf),
-                    "{phase}: the device lock stays held behind the late detach"
+                    "{row}: the device lock stays held behind the late detach"
                 );
                 let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
-                    assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
-                    assert!(!calls().contains(&Call::Free), "{:?}", calls());
+                    assert_eq!(
+                        (began, out.as_deref()),
+                        (vec![Deadline::Attach], Ok("")),
+                        "{row}"
+                    );
+                    assert!(!calls().contains(&Call::Free), "{row}: {:?}", calls());
                 } else {
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
-                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
+                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))), "{row}");
                 }
             }
         },
@@ -4136,7 +4242,10 @@ fn a_capped_notice_child() {
 
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
-    let notice = format!("kestrike: {EXPIRED}; custody stays held until the host is contained\n");
+    let notice = format!(
+        "kestrike: {EXPIRED}; custody stays held until the host is contained\n\
+         kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
+    );
     for (capped, written) in [(true, String::new()), (false, notice)] {
         let dir = owner_lock_scratch("capped-notice");
         let named = dir.as_os_str();
@@ -4659,7 +4768,7 @@ fn a_sigterm_at_the_start_of_the_mode_s_native_half_reaches_the_mode_s_guard_and
             assert_eq!(log.take(), TORN);
             assert_eq!(
                 exit_status(outcome),
-                (2, Some(format!("kestrike-soak: {STOPPED}")))
+                (2, Some(format!("kestrike-soak: SIGTERM: {STOPPED}")))
             );
             assert_eq!(
                 std::fs::read(unprinted.join("out")).unwrap(),
@@ -4691,7 +4800,7 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
             );
             drop(held);
             assert!(!opened, "the mode went on with no guard");
-            let line = "kestrike-soak: SIGTERM: one serving loop owns SIGTERM at a time";
+            let line = "kestrike-soak: the stop signals: one serving loop owns SIGTERM at a time";
             assert_eq!(exit_status(outcome), (2, Some(line.to_owned())));
         },
     );

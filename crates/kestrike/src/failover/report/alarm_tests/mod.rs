@@ -47,6 +47,7 @@ mod first_reading;
 mod flat;
 mod late;
 mod matched;
+mod near_cap;
 mod owner_states;
 mod rises;
 mod status_rows;
@@ -1660,7 +1661,7 @@ fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, 
 
 /// Each shipped report row that fires over `entry` sealed by host 1 in one report more than the longest report
 /// window, with its count of firings, and those reports.
-fn report_rows_firing(
+pub(crate) fn report_rows_firing(
     entry: crate::failover::report::VolumeEntry,
 ) -> (Vec<(String, usize)>, Vec<controls::Step>) {
     let catalog = catalog();
@@ -1918,7 +1919,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 81);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 83);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
