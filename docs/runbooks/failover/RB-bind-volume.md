@@ -2094,7 +2094,10 @@ What the read does not see:
     it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
     record refuses with this line. The refusal is the attach's, and the bind stands. A release and a new bind put
     the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and
-    the new bind reads the size the namespace then has and records it. Make that release as the item below makes the
+    the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
+    `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
+    `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace
+    then shows a geometry an attach accepts. Make that release as the item below makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, the owner's operator confirms the
     attach's detach and the process's own exit within `{bind_wait}`, and a release that ends another way than
