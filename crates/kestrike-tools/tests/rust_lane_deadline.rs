@@ -1033,6 +1033,33 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 }
 
 #[test]
+fn a_stop_unlinks_a_fifo_or_a_linked_file_at_exit_txt_and_writes_143_to_a_file_of_its_own() {
+    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    let rows = [
+        ("a FIFO", "mkfifo \"$EVIDENCE/exit.txt\"\n", None),
+        (
+            "a regular file",
+            "echo 0 > \"$EVIDENCE/exit.txt\"\nln \"$EVIDENCE/exit.txt\" \"$EVIDENCE/second\"\n",
+            Some("0\n"),
+        ),
+    ];
+    for (name, planted, second) in rows {
+        let lane = Lane::new();
+        let text = format!(
+            "{}{planted}builtin kill -TERM $$\nsleep 60\n",
+            prelude(&lane, &bodies)
+        );
+        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
+        assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
+        let record = fs::symlink_metadata(lane.path("exit.txt")).expect("the exit record stands");
+        assert!(record.file_type().is_file(), "{name}");
+        assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let linked = fs::read_to_string(lane.path("second")).ok();
+        assert_eq!(linked.as_deref(), second, "{name}: the entry's second name");
+    }
+}
+
+#[test]
 fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
     own_proc();
     let script = lane_script();
