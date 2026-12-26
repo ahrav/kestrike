@@ -1,12 +1,14 @@
 /// The overlap of a former single-reach owner F and the next owner N: one shard record, F at `E = n` on a
-/// record-basis serving machine, N's start that connects to its device ahead of its bump, and one tick counter that
-/// both share. In `L`, `D` and `U`, N is the same-host restart of the next execution. In `W`, N is the first tenure of
-/// a new generation on another device. Each step is one act of F, of N, of the store or of the clock. The model
+/// record-basis serving machine, N's start, and one tick counter that both share. In `L`, `D` and `U`, N is the
+/// same-host restart of the next execution, which connects to its device ahead of its bump. In `W`, N is the first
+/// tenure of a new generation on another device: `nConnect` stands for the successor write, N's bump and its connect,
+/// so F's reads name F until the bump. Each step is one act of F, of N, of the store or of the clock. The model
 /// defines four targets H1 to H4 and four configurations; its cases search H1 in `L`, `D` and `U`, H2 in `D` and `U`,
 /// and H3 and H4 in `D`, `U` and `W`. `noH1` in `L`, `D` and `U`, `noH2` in `D` and `U`, and `noH3` and `noH4` in `W`
 /// are its property, checked for the model alone. The contract restated is the window rule of the record
-/// `single-reach-window-renews-on-the-record-read`, whose Rust tests check the implementation. H3 and H4 are reached
-/// in `D` and `U` and stand as named witnesses. The cases pin a model at the revision the guide read
+/// `single-reach-window-renews-on-the-record-read`, and in `W` the wait of the record
+/// `a-new-generation-waits-out-the-displaced-owner`; the Rust tests of the two check the implementation. H3 and H4 are
+/// reached in `D` and `U` and stand as named witnesses. The cases pin a model at the revision the guide read
 /// (`quint/README.md`, "Former-owner overlap model", which names the revision and the source files); a passing lane
 /// says nothing of the code behind it; a maintainer reads the mapping again when a source the guide names changes.
 /// Each ghost field below is the oracle's record of a send, a commit, an acknowledgment or a reached state; a guard

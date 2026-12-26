@@ -60,12 +60,6 @@ fn each_argv_takes_the_given_executable_directory_and_port() {
 #[test]
 fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edits_the_target_s_search()
  {
-    let quint = std::ffi::OsStr::new("quint");
-    let argv = |case: &Case| {
-        DISPATCH
-            .command(case, quint, Path::new("/evidence"), Some(9999), None)
-            .unwrap()
-    };
     let held: Vec<&Case> = CASES
         .iter()
         .filter(|case| case.fields().name.starts_with("overlap-W-"))
@@ -77,15 +71,14 @@ fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edit
         let twin = match name.split_once("-mutant-") {
             Some((_, rest)) => {
                 let (plant, target) = rest.split_once('-').unwrap();
-                let f = case.fields();
-                planted.push((plant.to_owned(), target.to_owned(), f.mutations.clone()));
-                assert_eq!(f.expected, Expected::Violation, "{name}");
-                let mut whole = named(&format!("overlap-W-{target}")).fields().clone();
-                whole.name.clone_from(name);
-                whole.expected = Expected::Violation;
-                whole.after = once(Expected::Violation);
-                whole.mutations.clone_from(&f.mutations);
-                Case::try_from(whole).unwrap()
+                let mutations = &case.fields().mutations;
+                planted.push((plant.to_owned(), target.to_owned(), mutations.clone()));
+                edit(named(&format!("overlap-W-{target}")), |f| {
+                    f.name.clone_from(name);
+                    f.expected = Expected::Violation;
+                    f.after = once(Expected::Violation);
+                    f.mutations.clone_from(mutations);
+                })
             }
             None => {
                 let unlocked = match name.as_str() {
@@ -109,7 +102,6 @@ fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edit
             }
         };
         assert_eq!(case, &twin, "{name}");
-        assert_eq!(argv(case), argv(&twin), "{name}");
     }
     let edits = |old: &str, new: &str| vec![(old.to_owned(), new.to_owned())];
     let crossing = r#"closed: if (CONFIG == "W") s.clock + HOLD else NONE"#;

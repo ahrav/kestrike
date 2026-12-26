@@ -305,8 +305,7 @@ impl Restart<'_> {
         local: &impl HoldSource,
         device: &mut impl Device,
     ) -> Result<(Acquired<Restarted>, Enrolled), Refused> {
-        let window = self.bounds.window();
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, window)?;
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, &self.bounds)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
         let refuse = |check| Refused {
@@ -432,7 +431,7 @@ fn records<S: Store, L: WatermarkLog>(
     shard: Shard,
     holder: &Holder,
     reach: Reach,
-    window: u64,
+    bounds: &Bounds,
 ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
     let refuse = |check| Refused {
         check,
@@ -455,8 +454,8 @@ fn records<S: Store, L: WatermarkLog>(
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
-    if window > WINDOW_MAX_US {
-        return Err(refuse(SingleReachCheck::Window(window)));
+    if bounds.window() > WINDOW_MAX_US {
+        return Err(refuse(SingleReachCheck::Window(bounds.window())));
     }
     Ok((shard, volume))
 }
@@ -541,8 +540,7 @@ impl Fresh {
         local: &mut impl HoldRecords,
         device: &mut impl Device,
     ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
-        let window = self.bounds.window();
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, window)?;
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, &self.bounds)?;
         let record = *shard.value();
         let read = Target::of(&record);
         let refuse = |check| Refused {

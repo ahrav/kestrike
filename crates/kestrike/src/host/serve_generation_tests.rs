@@ -304,11 +304,11 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
     let (lost, _) = lost_then(Reach::Instance, &arena, superseded);
     let local = Locals::default();
     let now = Rc::new(Cell::new(0));
-    for (crossed, mark, attempts, waits_out) in [
-        (1_000, 20_001_000, 1, false),
-        (15_000_000, 35_000_000, 2, true),
+    for (attempts, mark, inside) in [
+        (1, 20_001_000, &[1_000][..]),
+        (2, 35_000_000, &[15_000_000, 34_999_999, 35_000_000]),
     ] {
-        now.set(crossed);
+        now.set(inside[0]);
         let strategy = Strategy::Honest {
             offset_us: 0,
             error_us: 0,
@@ -339,7 +339,7 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
         inline(|| {
-            for at in [crossed, mark - 1, mark] {
+            for &at in inside {
                 now.set(at);
                 for _ in 0..64 {
                     let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
@@ -354,9 +354,9 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
                 assert_eq!((record.attempts, record.label), (attempts, None));
                 let commands = [Operation::Read, Operation::Write].map(|op| control.accepted(op));
                 assert_eq!(commands, [0, 0], "no device command inside the wait");
-                if !waits_out {
-                    return;
-                }
+            }
+            if attempts == 1 {
+                return;
             }
             now.set(mark + READ_PERIOD);
             let risen = (0..4_000)

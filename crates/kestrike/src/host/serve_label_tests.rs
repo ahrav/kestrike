@@ -1656,10 +1656,12 @@ fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, 
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
     let run = inline(|| {
-        while label == Labeled::Unlabeled && control.admissions() == 0 {
-            turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
-        }
         if label == Labeled::Unlabeled {
+            let crossed = (0..64).any(|_| {
+                turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                control.admissions() > 0
+            });
+            assert!(crossed, "premise: the gate crosses");
             let waited = world.now() + crate::failover::single_reach::GENERATION_WAIT_US;
             world.clock.set(waited);
         }

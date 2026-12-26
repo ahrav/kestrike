@@ -1,4 +1,4 @@
-//! Overlap family: the cases of the former-owner window model `overlap.qnt` in its three
+//! Overlap family: the cases of the former-owner window model `overlap.qnt` in its four
 //! configurations, and the scan that admits the model against the family's tables.
 //!
 //! Case construction requires the model text to pass both the scan and the table checks.

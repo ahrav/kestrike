@@ -112,23 +112,7 @@ pub(crate) fn recovered<'a>(
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
     let log = fresh_tests::Log::default();
-    recovered_as(
-        store,
-        device,
-        arena,
-        (&inputs(), |role| local_for(role, store, &log)),
-    )
-}
-
-pub(crate) fn recovered_as<'a, R>(
-    store: &Shared,
-    device: (&Media, bool),
-    arena: &'a BufferArena<TestPlatform>,
-    sources: (&super::Inputs, impl FnOnce(Role) -> R),
-) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
-where
-    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
-{
+    let sources = (&inputs(), |role| local_for(role, store, &log));
     recovered_under(store, device, (arena, Box::new(ZeroClock)), sources)
 }
 
@@ -156,12 +140,12 @@ where
 
 struct PastWait {
     inner: Box<dyn crate::storage::ServingClock>,
-    disk: Rc<std::cell::RefCell<Option<SimControl>>>,
+    disk: Rc<std::cell::OnceCell<SimControl>>,
 }
 
 impl crate::storage::ServingClock for PastWait {
     fn now_us(&self) -> Option<u64> {
-        let crossed = (self.disk.borrow().as_ref()).is_some_and(|disk| disk.admissions() > 0);
+        let crossed = self.disk.get().is_some_and(|disk| disk.admissions() > 0);
         let waited = u64::from(crossed) * (crate::failover::single_reach::GENERATION_WAIT_US + 1);
         self.inner.now_us().map(|now| now + waited)
     }
@@ -179,14 +163,14 @@ pub(crate) fn recovered_past_the_wait<'a, R>(
 where
     R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
 {
-    let disk = Rc::default();
+    let disk = Rc::<std::cell::OnceCell<_>>::default();
     let clock = PastWait {
         inner,
         disk: Rc::clone(&disk),
     };
     let clocked: (_, Box<dyn crate::storage::ServingClock>) = (arena, Box::new(clock));
     let (recovery, control) = recovered_under(store, device, clocked, sources);
-    disk.replace(Some(control.clone()));
+    assert!(disk.set(control.clone()).is_ok(), "the control is set once");
     (recovery, control)
 }
 

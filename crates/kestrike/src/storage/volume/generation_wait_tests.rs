@@ -27,20 +27,17 @@ enum Arm {
 
 #[derive(Clone, Default)]
 struct ByHand {
-    now: Rc<Cell<u64>>,
-    unreadable: Rc<Cell<bool>>,
+    now: Rc<Cell<Option<u64>>>,
     behind_the_fault: Rc<Cell<Option<u64>>>,
 }
 
 impl ServingClock for ByHand {
     fn now_us(&self) -> Option<u64> {
-        (!self.unreadable.get()).then(|| self.now.get())
+        self.now.get()
     }
     fn clear_suspend(&mut self) {
-        if let Some(now) = self.behind_the_fault.take() {
-            self.now.set(now);
-            self.unreadable.set(false);
-        }
+        self.now
+            .set(self.behind_the_fault.take().or(self.now.get()));
     }
 }
 
@@ -70,7 +67,7 @@ fn attached(
 ) {
     let _gated = gated();
     let clock = ByHand::default();
-    clock.now.set(CROSSED);
+    clock.now.set(Some(CROSSED));
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = disk(reach);
     let authority = authority(arm, session, label, &clock);
@@ -82,7 +79,7 @@ fn waiting(check: impl FnOnce(&mut TestVolume<'_, '_>, &SimControl, &ByHand)) {
     let row = (Arm::Pending, Reach::Instance);
     attached(
         row,
-        (session_at(2, 0), Labeled::Unlabeled),
+        (session_at(3, 0), Labeled::Unlabeled),
         |volume, control, clock| {
             ticks(volume, control, 32);
             assert_eq!(volume.serving_window(), (None, None, Some(MARK)), "premise");
@@ -92,7 +89,7 @@ fn waiting(check: impl FnOnce(&mut TestVolume<'_, '_>, &SimControl, &ByHand)) {
 }
 
 fn read_at(volume: &mut TestVolume<'_, '_>, clock: &ByHand, now: u64) {
-    clock.now.set(now);
+    clock.now.set(Some(now));
     read_naming(volume);
 }
 
@@ -171,7 +168,7 @@ fn a_tenure_of_generation_1_and_one_whose_record_holds_a_label_cross_with_no_wai
 #[test]
 fn a_failed_read_and_a_clock_fault_inside_the_wait_keep_its_mark() {
     waiting(|volume, _, clock| {
-        clock.now.set(5_000_000);
+        clock.now.set(Some(5_000_000));
         volume.authority_event(Event::ReadFailed { sent_at: 5_000_000 });
         assert_eq!(volume.withhold().failed_at(), Some(5_000_000), "premise");
         read_at(volume, clock, 5_000_001);
@@ -180,7 +177,7 @@ fn a_failed_read_and_a_clock_fault_inside_the_wait_keep_its_mark() {
             (None, None, Some(MARK)),
             "a naming read behind a failed one opens nothing inside the wait"
         );
-        clock.unreadable.set(true);
+        clock.now.set(None);
         clock.behind_the_fault.set(Some(6_000_000));
         assert_eq!(volume.serving_now(), 6_000_000, "premise: the fault passed");
         read_at(volume, clock, 6_000_001);
@@ -195,7 +192,7 @@ fn a_failed_read_and_a_clock_fault_inside_the_wait_keep_its_mark() {
 #[test]
 fn a_suspend_that_outlasts_the_wait_moves_its_mark_to_the_resumed_reading() {
     waiting(|volume, _, clock| {
-        clock.unreadable.set(true);
+        clock.now.set(None);
         clock.behind_the_fault.set(Some(30_000_000));
         assert_eq!(volume.serving_now(), 30_000_000, "premise: the resume");
         read_at(volume, clock, 30_000_000);
@@ -210,7 +207,7 @@ fn an_unreadable_clock_at_the_crossing_leaves_the_pending_fence_until_a_reading_
     let row = (Arm::Pending, Reach::Instance);
     let tenure = (session_at(2, 0), Labeled::Unlabeled);
     attached(row, tenure, |volume, control, clock| {
-        clock.unreadable.set(true);
+        clock.now.set(None);
         ticks(volume, control, 32);
         assert_eq!(
             (
@@ -221,8 +218,7 @@ fn an_unreadable_clock_at_the_crossing_leaves_the_pending_fence_until_a_reading_
             (Serving::PreBoundary, true, 0),
             "no crossing and no medium admission without a reading"
         );
-        clock.unreadable.set(false);
-        clock.now.set(7_000_000);
+        clock.now.set(Some(7_000_000));
         ticks(volume, control, 32);
         assert_eq!(volume.authority_state(), Serving::Recovering);
         assert_eq!(

@@ -10713,17 +10713,22 @@ owner, and in `W` the order of its last admission and the next owner's first
 acknowledgment. They claim nothing stronger. The contract restated is the decision of
 2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
 `c-record-window-bounds-admission` in the obligation record
-`single-reach-window-renews-on-the-record-read`. The Rust tests of that record
+`single-reach-window-renews-on-the-record-read`, and in `W` the decision of
+2026-12-26 on the wait of a new generation and the obligation record
+`a-new-generation-waits-out-the-displaced-owner`. The Rust tests of the two records
 check the implementation, and the overlap family's record does not check
 correspondence.
 The obligation record `overlap-former-owner-window-bounds-admission-model`
 states the model's property and names its cases. The model describes the code as
 it stands at revision `9b0ef14ed2`, and in `W` with the attach gate's wait
-(GENERATION-WAIT in `storage/volume/fence.rs`) beside it: one
+(GENERATION-WAIT in `storage/volume/fence.rs`) beside it, read at the change that
+added the wait: one
 shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
 or `hdd`), with a record-basis serving machine; and N, the next owner,
-whose start connects to its device ahead of its bump
-(`failover::single_reach`). No checkpoint, hold, label or coverage fence. Each
+whose start in `L`, `D` and `U` connects to its device ahead of its bump
+(`failover::single_reach`). No checkpoint, host-local hold, label or coverage
+fence. `W` models a tenure that waits: one above generation 1 whose record holds
+no label (`waits_out_predecessor` in `storage/volume/fence.rs`). Each
 step is one act of F, of N, of the store or of the shared tick counter:
 
 - `advance`: one tick, also while F stalls and while its reads fail.
@@ -10751,7 +10756,10 @@ step is one act of F, of N, of the store or of the shared tick counter:
   a lock F still held, as separate states. A detached F in `D` keeps renewing;
   in `L` its machine reads as gone.
 - `nConnect`: N's connect and, in the same step, the store's commit of N's
-  bump; a held lock refuses the connect in `L` and `D`.
+  bump; a held lock refuses the connect in `L` and `D`. In `W` the step also
+  stands for the successor write, which the code commits ahead of the bump, and
+  the bump comes ahead of the connect there. F's reads name F until the step, so
+  F renews for longer than the code lets it.
 - `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
   commit, crossing into `Recovering`, in `W` with its last close recorded `HOLD`
   ticks past the clock in the same step; two bring-up reads (`host::renewal`),
@@ -10793,8 +10801,9 @@ whose reply named F's tenure and the tick of N's commit, which no renewal under
 test writes; a guard reads a ghost field only to skip a step that would change
 nothing else. The oracle searches four targets. The negations of H1 in `L`,
 `D` and `U`, of H2 in `D` and `U`, and of H3 and H4 in `W` are the family's
-property; the reaches of H3 and H4 in `D` and `U`, which hold no wait, are its
-controls:
+property. The reaches of H3 and H4 in `D` and `U` are its controls. Those of `U`,
+which is `W` without the hold, and the two `noHold` cases show that H3 and H4 rest
+on the hold; `D` differs from `W` in the lock as well:
 
 | Target | The oracle reaches it when |
 |---|---|
@@ -10829,9 +10838,12 @@ In `W`, F and N run on two hosts, and the one counter stands for true time.
 for the shortest true time that N's wait can take. The kernel's clock
 discipline admits 226,000 ppm each way with no `ntp_tick_adj=` at boot, so the
 longest window, 10 s, stands at most 12.92 s of true time, and the wait of 20 s
-takes at least 16.31 s. `HOLD` equals `DELTA` in the model, which is less than
-that margin. The premise beside it is that F's boot clock counts a pause of its
-guest: an uncounted pause of up to 3.3 s fits between the two at the worst rates.
+takes at least 16.31 s. N's first read that can open its window is sent `HOLD + 1`
+ticks behind its crossing, so the searches show the order for a wait longer than
+the window and do not reproduce the ratio of the two real lengths. Two premises on
+a suspend stand beside the rates: F's boot clock counts a pause of its guest, where
+an uncounted pause of up to 3.3 s fits between the two lengths at the worst rates,
+and N's boot clock counts no more than the true time of a suspend.
 
 In configuration D, which drops the premise that a former owner admits no hit
 once its driver is detached, the bounded search reaches H4. The premise is
@@ -10994,8 +11006,8 @@ already admitted hit returns. The record's cases test the
 model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
 check the implementation. The Rust tests of
 `a-new-generation-waits-out-the-displaced-owner` check the wait that `W` models.
-The wait is a precaution beside the evidence that the former owner ended, and no
-claim of the product's safety rests on `W`. The family claims no liveness
+The wait is a precaution beside the evidence of loss that permits the successor
+write, and no claim of the product's safety rests on `W`. The family claims no liveness
 property, so not that a wait ends,
 and no conformance of the model to the code. The cases pin a model
 at the revision this section read, `9b0ef14ed2`; a passing lane says nothing

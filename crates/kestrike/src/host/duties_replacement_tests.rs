@@ -1516,7 +1516,7 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
     let (n, held) = base.held.iter().next().expect("an object of generation g");
     let (blank, local) = (media(MEDIA), Locals::default());
     let true_us = Rc::new(Cell::new(0));
-    let moving = Moving::over(&true_us);
+    let _moving = Moving::over(&true_us);
     let rated = |ppm| {
         let true_us = Rc::clone(&true_us);
         Box::new(Rated { true_us, ppm }) as Box<dyn crate::storage::ServingClock>
@@ -1554,7 +1554,6 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
             let mut asked = None::<(RequestId, Vec<u8>)>;
             let refused = Cell::new(false);
             let failure = RefCell::new(None::<String>);
-            let mut viewed = 0;
             let (served, _) = stage.serve_until(
                 |rounds, _, stop| {
                     if let Some((id, bytes)) = asked.as_mut()
@@ -1580,8 +1579,7 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
                         return exit;
                     }
                     if overlap.superseded.get().is_none() {
-                        viewed += usize::from(viewed > 0 || requests > 0);
-                        if viewed < 3 {
+                        if requests == 0 {
                             return None;
                         }
                         duties.lane.inline_mut().defer();
@@ -1608,7 +1606,6 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
             failure.take().map_or(Ok(served.exit), Err)
         },
     )?;
-    drop(moving);
     if served != Exit::Deposed {
         return Err(format!("the old owner's tenure ended {served:?}"));
     }
@@ -1619,7 +1616,7 @@ fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
     }
 }
 
-fn last_get_ahead_of_live(kind: Kind, waits: bool) -> (u64, u64) {
+fn last_get_ahead_of_live(kind: Kind, waits: bool) -> u64 {
     let overlap = crate::host::serve::tests::inline(|| slow_old_owner(kind, waits))
         .unwrap_or_else(|failure| panic!("{kind:?}: {failure}"));
     let written = overlap.superseded.get().expect("the successor write");
@@ -1633,14 +1630,14 @@ fn last_get_ahead_of_live(kind: Kind, waits: bool) -> (u64, u64) {
         last_get < live,
         "{kind:?}: the old owner answers its last GET at {last_get}, behind its successor's Live at {live}"
     );
-    (last_get, live)
+    live
 }
 
 #[test]
 fn an_old_owner_on_the_slowest_clock_answers_its_last_get_ahead_of_the_successor_s_first_acknowledgment()
  {
     for kind in [INSTANCE, ATTACHED] {
-        let (_, live) = last_get_ahead_of_live(kind, true);
+        let live = last_get_ahead_of_live(kind, true);
         assert!(
             live >= 16_313_000,
             "{kind:?}: the fast clock's 20 s take 16.313 s: {live}"

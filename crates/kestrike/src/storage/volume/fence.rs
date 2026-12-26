@@ -4,7 +4,7 @@
 //!
 //! SINGLE-REACH: when the driver states single reach and no reservation limits at the gate step, the gate passes a pending [`Fenced`] value only on [`Basis::Record`], ends `Unfenced(Unsupported)` for a [`Basis::Report`] value of the driver's pair, or uses the statement to mint [`Fenced::single_reach`] for the held serving token's pair.
 //!
-//! GENERATION-WAIT: Only a single-reach tenure that opens in generation 2 or later with [`Labeled::Unlabeled`] requires a generation wait. For such a tenure, the gate samples the serving clock before taking or minting a fence. If the sample is unavailable, the gate defers crossing and preserves the phase, pending fence and last close. On crossing, the gate records `now.saturating_add(GENERATION_WAIT_US)` as the serving machine's last close. Only a naming shard-record read sent after that close can open the window. The bootstrap waits for the window to open before submitting device commands.
+//! GENERATION-WAIT: Only a single-reach tenure that opens in generation 2 or later with [`Labeled::Unlabeled`] requires a generation wait. For such a tenure, the gate samples the serving clock before taking or minting a fence. If the sample is unavailable, that gate step defers crossing and preserves the phase, pending fence and last close. Under a held token with no pending fence, the deadline pass that reads the same clock fault ends the attach `Unfenced(AuthorityLost)`. On crossing, the gate records `now.saturating_add(GENERATION_WAIT_US)` as the serving machine's last close. Only a naming shard-record read sent after that close can open the window. The bootstrap waits for the window to open before submitting device commands.
 //!
 //! ADMISSION-CAPABILITY: a [`Fenced`] value licenses the volume's medium work under its tenure. A Report establishes admission by showing the own pair holding after the sequence's reservation commands complete. [`Fenced::single_reach`] relies solely on the attached driver's statement of single reach for the own pair at the gate step. The reservation is a deposition observable and stops the ordinary new writes of a preempted registration. The Report shows the registrant set at one instant and the controller's view of completed commands, so the recovery order after the boundary, the record checks and the preservation mechanism carry the residual of an earlier registration's effect that is already past the controller.
 //!
@@ -583,9 +583,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.end(MetadataOutcome::Unfenced(GateRefusal::AuthorityLost));
             return;
         }
-        if let Some(now) = closed_until {
+        if let Some(until) = closed_until {
             let machine = &mut self.authority.machine;
-            machine.step(crate::failover::serving::Event::Expire { now });
+            machine.step(crate::failover::serving::Event::Expire { now: until });
         }
         self.table.admit_medium(&fenced);
         self.authority_effects();
