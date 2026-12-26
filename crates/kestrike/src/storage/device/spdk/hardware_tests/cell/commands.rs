@@ -993,7 +993,7 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
     }
 }
 
-fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
+pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
     for kind in ["tenure", "open", "ready", "took", "end"] {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1741,6 +1741,11 @@ fn tenure(
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    #[cfg(test)]
+    let record = {
+        let held = || super::binding::shard_held(&lock.0);
+        super::returned::refused(exercise, (serial, binder.stated_volume()), held, record)
+    };
     reported(&mut rig.started);
     let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
     let noted = announced_row(base, ordinal, row, workload_sha256);
@@ -2426,6 +2431,8 @@ pub(crate) fn launched(
             let (given, volume) = ((base, exercise.event), binder.stated_volume());
             super::replace::succeeded(probed, given, volume, lock, &replaced)
         };
+        #[cfg(test)]
+        let probed = super::returned::readmitted(probed, (base, exercise.event), &replaced);
         probed
     });
     #[cfg(test)]
@@ -2986,7 +2993,7 @@ pub(crate) fn remote(
 }
 
 /// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
-const PATTERN: &str = "cell-pattern";
+pub(crate) const PATTERN: &str = "cell-pattern";
 
 /// `patterned` returns the pattern record of `exercise` with the SHA-256 digest of `workload`, and whether that
 /// record stands in the state directory.
@@ -3099,6 +3106,7 @@ pub(crate) fn filled_by<C: Call>(
         }
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
+        let (pattern, follows) = super::returned::second(exercise, &opening, pattern)?;
         let header = exercise.header();
         if peered.is_some() {
             let empty = Ledger {
@@ -3108,9 +3116,9 @@ pub(crate) fn filled_by<C: Call>(
             historied(&pattern, &empty, &opening, exercise.event, (peered, None))?;
         }
         patterned(exercise, &workload)?;
-        Ok((pattern, last, opening, workload))
+        Ok((pattern, last, opening, workload, follows))
     });
-    let (pattern, last, opening, workload) = match read {
+    let (pattern, last, opening, workload, follows) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -3120,14 +3128,17 @@ pub(crate) fn filled_by<C: Call>(
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
     }
-    if let Err(reason) = blank(&exercise.base.state, &exercise.header()) {
+    if follows.is_none()
+        && let Err(reason) = blank(&exercise.base.state, &exercise.header())
+    {
         return usage(&reason);
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
     let filled = filled.and_then(|mut call| {
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
-        let written = (blank_book(dir, &exercise.header())).and_then(|book| {
+        let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
+        let written = held.and_then(|book| {
             let (record, standing) = patterned(exercise, &workload)?;
             if !standing {
                 state::publish(dir, PATTERN, record.as_bytes())
@@ -3465,9 +3476,19 @@ pub(crate) fn checked<'p, C: Call>(
             ));
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
-        Ok((pattern, opening, start, clean, (peer, marked), last))
+        let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
+        let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());
+        Ok((
+            pattern,
+            opening,
+            start,
+            clean,
+            (peer, marked),
+            last,
+            returned,
+        ))
     });
-    let (pattern, opening, start, clean, (peer, marked), last) = match taken {
+    let (pattern, opening, start, clean, (peer, marked), last, returned) = match taken {
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
@@ -3536,6 +3557,7 @@ pub(crate) fn checked<'p, C: Call>(
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
         Ok((result, unanswered, invalidated)) => {
+            let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
             let published = match publisher {

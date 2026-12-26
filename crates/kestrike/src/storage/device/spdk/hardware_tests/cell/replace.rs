@@ -104,7 +104,7 @@ fn report(value: &Value) -> Option<Report> {
     }
 }
 
-fn session_of(generation: u64, attempts: u32) -> Option<u64> {
+pub(super) fn session_of(generation: u64, attempts: u32) -> Option<u64> {
     let epoch = u64::from(attempts).checked_mul(2)?;
     (generation < 1 << 32 && epoch < 1 << 32).then_some((generation << 32) | epoch)
 }
