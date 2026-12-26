@@ -2,7 +2,7 @@
 
 use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
-    Directory, DirectoryState, HostEntry, ReconcilerProjection,
+    Directory, DirectoryState, HostEntry, MAX_HOSTS, ReconcilerProjection,
 };
 
 use crate::directory::Keys;
@@ -82,7 +82,8 @@ fn host(next: &HostEntry, prior: &HostEntry, out: &mut Vec<String>) {
     }
 }
 
-/// `phrases` always reports the version first, even when `next` and `prior` have the same version.
+/// `phrases` always reports the version first, even when `next` and `prior` have the same version, and the host
+/// count of `next` last, even when the two list the same hosts.
 pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     let ((next, next_keys), (prior, prior_keys)) = (next, prior);
     let mut out = vec![format!("version {} -> {}", prior.version(), next.version())];
@@ -135,6 +136,8 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
             out.push(format!("shard {} removed", entry.shard.get()));
         }
     }
+    let hosts = next.hosts().len();
+    out.push(format!("{hosts} of at most {MAX_HOSTS} hosts listed"));
     out
 }
 

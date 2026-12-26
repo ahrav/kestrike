@@ -94,7 +94,7 @@ fn formats() -> [String; 9] {
         version::both(Family::CoveragePage),
         version::reads(Family::HostRecord),
         version::both(Family::RecordHeader),
-        version::both(Family::RecoveryBlock),
+        "family=RecoveryBlock reads=32772-32773 writes=32772-32773".to_owned(),
         version::both(Family::Watermark),
         version::reads(Family::Assignment),
         version::writes(Family::ClockContract),

@@ -1365,7 +1365,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 360 bytes, and its 36 numbers the rest.
+    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1383,10 +1383,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let warm = report.warm;
     let _ = write!(
         line,
-        " installed {} omitted {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
+        " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
          suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
         warm.installed,
         warm.omitted,
+        warm.expired,
         warm.failed_units,
         warm.unread_units,
         warm.suffix_damage,

@@ -2435,7 +2435,8 @@ impl Host {
     /// The rule refuses part of what that premise sets aside. An entry
     /// whose lookup passes a [task's place link](place_link), one of three
     /// links of `proc` that lead to a held place, counts as covered, and so
-    /// does an entry whose own path spells such a link, present or not. So
+    /// does an entry whose own path spells such a link, or whose resolved
+    /// end names one, present or not. So
     /// does an entry whose walk hands on a place outside its base, under
     /// neither name the rule holds for the base: the end of a descent, an
     /// absent name or a link there, as [`lookups`] keeps them. The one
@@ -2552,7 +2553,8 @@ impl Host {
     }
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
-    /// table read now; `None` when a mount covers it or it cannot be read.
+    /// table read now; `None` when it counts as covered by the rules of
+    /// [`shown`](Self::shown) or cannot be read.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
     }
@@ -2610,7 +2612,7 @@ impl Host {
     /// an error of a kind other than `NotFound`: that of
     /// [`mount_table`](Self::mount_table) for a table that cannot be read,
     /// that of [`Mounts::of`] for a table it rejects, and that of
-    /// [`shown`](Self::shown) where a mount covers either attribute.
+    /// [`shown`](Self::shown) where either attribute counts as covered.
     pub(crate) fn function_attributes(&self, bdf: &str) -> io::Result<(PathBuf, PathBuf)> {
         let [config, reset] = self.function_entries(bdf, ["config", "reset"])?;
         Ok((config, reset))
@@ -2718,12 +2720,14 @@ impl Host {
     /// the entry as covered, under the whole mount as under the admitted
     /// bind. So does, below `proc`, a [task's place link](place_link)
     /// under either name, the canonical name first, and an entry whose own
-    /// path spells such a link, whether or not the link stands there when
-    /// the entry is walked. The link at the base's own spelling is no
-    /// place outside the base: where the base is a link, a lookup that
-    /// passes it came to the directory the walk starts at when the tie
-    /// above was read. That holds for that one link, directly below the
-    /// root as spelled or below the canonical root. Any other link the
+    /// path spells such a link, or whose resolved end names one, whether
+    /// or not the link stands there when the entry is walked. The link at
+    /// the base's own spelling is no place outside the base: where the
+    /// base is a link, a lookup that passes it came to the directory the
+    /// walk starts at when the tie above was read. That holds for the one
+    /// link whose place is the base's whole path below the root, taken
+    /// from the root as spelled and, where the base is not spelled below
+    /// it, from the canonical root. Any other link the
     /// spelling passes, and an absent name at that place, is judged as
     /// every other place is. The entry's own end counts under the
     /// canonical name alone: an entry that resolves to a place under the
@@ -2779,8 +2783,9 @@ impl Host {
         // `real` is a name the table keeps for its life and the walk below
         // starts there, while the read starts at `base` as spelled. A
         // judgment answers for the read only where the two are one
-        // directory now. A base that names another directory, and an
-        // identity the kernel does not report, count as covered.
+        // directory when this tie is read. A base that names another
+        // directory, and an identity the kernel does not report, count as
+        // covered.
         let Some((spelled, rooted)) = self.base_place(base) else {
             return true;
         };
@@ -2807,10 +2812,11 @@ impl Host {
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
-        // The entry's own names are judged as the walk's places are: a
-        // task's link that is absent at the walk can stand at the read.
-        let names_link = tasks
-            && (entry.strip_prefix(base)).is_ok_and(|below| below.ancestors().any(place_link));
+        // The entry's own names are judged as the walk's places are, and so
+        // are the names of the place its path resolves to: a task's link
+        // that is absent at the walk can stand at the read.
+        let spells = |path: &Path| path.ancestors().any(place_link);
+        let names_link = tasks && (entry.strip_prefix(base).is_ok_and(spells) || spells(inside));
         let spelled = (base.strip_prefix(&self.root))
             .or_else(|_| base.strip_prefix(root))
             .ok();
@@ -3847,9 +3853,10 @@ pub(super) fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<
 /// behind the link's text are no lookup's. The kernel's manual says so of
 /// `exe` and `root` (symlink(7), proc(5)); for `cwd` and for a thread's
 /// three it is this rule's reading. The cases pin the refusal on a
-/// fixture's links. [`Host::covered`] holds the entry's own path to the
-/// same test, so a link that is absent when the entry is walked is
-/// refused by its name as well.
+/// fixture's links. [`Host::covered`] holds the entry's own path and its
+/// resolved end to the same test, so a link that is absent when the entry
+/// is walked is refused by its name as well, also where the entry reaches
+/// it behind another link.
 fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
