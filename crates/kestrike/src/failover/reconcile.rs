@@ -2472,6 +2472,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`Reconciler::detachable`]; or when `timing.settle` is zero, the listings are not two, lie less than
     /// `timing.settle` apart, the earlier precedes `timing.requested + timing.settle`, or a listing contains the
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
+    /// While the takeover fence waits for the host, the reconciler leaves the volume record unchanged if the listing
+    /// taken after the record read shows a marked host's instance or an instance that no attach or ended entry binds.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads gone, when the

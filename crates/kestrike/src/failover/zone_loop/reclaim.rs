@@ -36,11 +36,12 @@
 //!   kept listing ([`ZoneLoop::none_listed`]). When a step reports `Unlisted` for a volume, the step drops that
 //!   volume's kept listings ([`ZoneLoop::unread`]). An unread answer can hold the instance, so an intervening
 //!   sighting or unread answer resets the two-listing count for release.
+//! - LAST-MARK: A listing within the last `detach_settle_us` blocks a mark or a fence-awaited gone write if it shows a
+//!   marked host's instance or an unbound instance. The volume record the write replaces determines marked hosts and
+//!   bindings.
 //! - ATTACH-OUTSIDE-DESIRED-STATE at the owner's release step: the mark's two listings hold only instances that an
 //!   attach or ended entry of the surveyed volume record binds, as `Reconciler::mark_deposed` asks of them, an
-//!   entry that binds none taking the instance the directory lists for its host. A survey listing or a listing
-//!   of the step's own call that shows any other instance drops the entry's kept listing and alarms `Foreign`,
-//!   as the loss flip's fence does, and the pair starts again once the instance is gone.
+//!   entry that binds none taking the instance the directory lists for its host.
 //! - FOREIGN-END: at the owner's fenced `End`, an unrecorded attachment raises `Reason::Foreign` before the
 //!   deposition check, and the owner's entry stays live.
 //!
@@ -313,6 +314,7 @@ fn waited(records: &ShardRecords, host: Host) -> bool {
     takes_mark(records, host) || fence_waits(&records.active, records.record.owner, host)
 }
 
+/// `volumes` tracks volumes whose records an in-flight write can still replace.
 #[derive(Debug, Default)]
 pub(crate) struct Doubts {
     pub(super) volumes: BTreeSet<VolumeId>,
@@ -1073,7 +1075,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// `owe_mark` adds `volume` to `doubts` at the loop's first read of `record`'s shard while a fence waits on the
-    /// volume, because an ended loop can have left the fence's last write in flight.
+    /// volume, because an ended loop can have left the fence's last write in flight. A read counts as the first one
+    /// only for a shard that the directory lists and for records that the loop may write.
     pub(super) fn owe_mark(&mut self, record: &ShardRecord, volume: &VolumeRecord) {
         let directory = self.directory.as_ref();
         let named = directory.is_some_and(|held| {

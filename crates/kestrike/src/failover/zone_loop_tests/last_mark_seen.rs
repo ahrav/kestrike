@@ -75,6 +75,17 @@ fn a_host_marked_behind_the_survey_holds_the_last_write_for_a_settle_time_from_e
             assert!(set.complete(), "{name}");
             let at = seen.last().unwrap().0;
             assert_eq!(at, from + tick_us + settle_us, "{name}: seen at {from}");
+            let verdicts = release_verdicts(&seen, last, from);
+            let (landed, waits) = verdicts.split_last().unwrap();
+            assert_eq!(*landed, Verdict::Advance, "{name}");
+            let settles = |verdict: &Verdict| {
+                let waits = [
+                    Verdict::Wait(Reason::Settling),
+                    Verdict::Alarm(Reason::Fence),
+                ];
+                waits.contains(verdict)
+            };
+            assert!(waits.iter().all(settles), "{name}: {waits:?}");
             set.cell.clean();
         }
     }
@@ -196,4 +207,32 @@ fn a_start_owes_no_write_back_for_a_shard_that_the_directory_omits_until_it_list
     survey.edit().plan.steps.clear();
     set.cell.actuate(&survey);
     assert_eq!(volume_commits(&set.cell), from + 1, "a listed shard");
+}
+
+#[test]
+fn a_host_marked_and_listed_again_in_one_call_alarms_there_and_holds_the_other_s_last_write() {
+    let mut set = Set::both_due(true);
+    let (first, last) = set.order(true);
+    let config = set.cell.bounds.config();
+    let due = set.cell.now_us + config.tick_us + config.detach_settle_us;
+    let clean = attachments(&mut set.cell).clone();
+    let mut rows = clean.clone();
+    rows.push(row(first));
+    let answers = &mut set.cell.fixture.world.faults.answers;
+    answers.insert(volume(1), [Ok(clean.clone()), Ok(clean), Ok(rows)].into());
+    let outcomes = set.tick();
+    let left = &set.cell.fixture.world.faults.answers[&volume(1)];
+    assert!(left.is_empty(), "{outcomes:?}");
+    let fenced = [first, last].map(|host| set.cell.volume(1).fenced(host));
+    assert_eq!(fenced, [true, false], "{outcomes:?}");
+    let alarms = outcomes
+        .iter()
+        .filter(|of| alarmed(first, Reason::Fence)(of));
+    assert_eq!(alarms.count(), 1, "{outcomes:?}");
+    let seen = run(&mut set.cell, Some(set.standby), TICKS, |cell| {
+        cell.volume(1).fenced(last)
+    });
+    assert_eq!(seen.last().unwrap().0, due);
+    assert!(set.complete());
+    set.cell.clean();
 }
