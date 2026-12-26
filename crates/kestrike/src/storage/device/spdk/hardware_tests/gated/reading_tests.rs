@@ -2465,9 +2465,11 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     );
     let last = body("\npub(crate) fn last_open(");
     assert_eq!(last.matches("last_start(dir)").count(), 1, "{last}");
-    let held = body("\npub(crate) fn checked_held<");
+    let held = body("\nfn checked_held_with<");
     let admitted = "state_held(&exercise.base.state, owner)";
     assert_eq!(held.matches(admitted).count(), 1, "{held}");
+    let plain = body("\npub(crate) fn checked_held<");
+    assert_eq!(plain.matches("checked_held_with(").count(), 1, "{plain}");
 }
 
 /// The bounds of a record's replay, and its empty edge. A record replays for a reader up to 64 starts on and
@@ -2724,6 +2726,7 @@ fn a_report_that_can_be_neither_cut_nor_removed_refuses_the_start_s_bind_step() 
             Cased(binder, Given::default()),
             Armed::Later(HELD, 1),
             Some(node),
+            super::clock::Provider::Scripted,
         );
         unbound_free(&worded, &manifest(&scratch))
     };
@@ -4504,6 +4507,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         prebind,
+        super::clock::Provider::Scripted,
     );
     unbound_free(&cased, &manifest(scratch))
 }
@@ -5288,6 +5292,7 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         Some(node),
+        super::clock::Provider::Scripted,
     );
     let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
     let refused = bound.expect_err("a scratch host binds nothing");
@@ -5305,7 +5310,12 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
     let lock = state.join(super::super::cell::exercise::OWNER_LOCK);
     let plain = || {
         let binder = Binder::new(host.clone(), state.clone());
-        let worded = Worded(Cased(binder, Given::default()), Armed::First(HELD), None);
+        let worded = Worded(
+            Cased(binder, Given::default()),
+            Armed::First(HELD),
+            None,
+            super::clock::Provider::Scripted,
+        );
         let bound = Steps::bind(&worded, SERIAL, &manifest_of(scratch.path()), false);
         bound.expect_err("a scratch host binds nothing").why
     };
@@ -5482,7 +5492,12 @@ fn admission_child(dir: &Path) {
         role => panic!("the role {role}"),
     };
     let binder = Binder::new(host.clone(), state.clone());
-    let worded = Worded(Cased(binder, Given::default()), armed, node);
+    let worded = Worded(
+        Cased(binder, Given::default()),
+        armed,
+        node,
+        super::clock::Provider::Scripted,
+    );
     let bound = Steps::bind(&worded, SERIAL, &manifest_of(dir), false);
     drop(cycle);
     let why = bound.expect_err("a scratch host binds nothing").why;
@@ -7960,7 +7975,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         // The scope the owner's command holds: the cell's owner entry opens with it, and the gated owner's
         // command runs its tenure through that entry.
         let cell = include_str!("../cell/commands.rs");
-        let owned = &cell[cell.find("\npub(crate) fn owned(").expect("the entry")..];
+        let owned = &cell[cell.find("\npub(crate) fn owned<").expect("the entry")..];
         let owned = &owned[..owned.find("\n}\n").unwrap()];
         let scope = "-> i32 {\n    let _said = super::said::Deferred::begin();\n";
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
@@ -7969,7 +7984,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
         );
-        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &cell[cell.find("\npub(crate) fn owner_held<").expect("the hold")..];
         let held = &held[..held.find("\n}\n").unwrap()];
         assert!(
             held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
@@ -8765,6 +8780,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             let records = Records {
                 host: stood.host,
                 metadata: stood.metadata,
+                successor: None,
             };
             assert_eq!(
                 LocalSource::local(&local_records(&setup.lock, &records)),

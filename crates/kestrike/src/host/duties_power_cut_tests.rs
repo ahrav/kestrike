@@ -283,6 +283,7 @@ struct Shape {
     least: usize,
     flush_ns: Option<u64>,
     window: Option<(usize, u64)>,
+    closing: bool,
 }
 
 impl Shape {
@@ -301,6 +302,7 @@ const PLAIN: Shape = Shape {
     least: 0,
     flush_ns: None,
     window: None,
+    closing: false,
 };
 
 const GROWN: Shape = Shape {
@@ -775,7 +777,11 @@ fn tenure(
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                    ended.set(!mutating && idle);
+                    let closed = !shape.closing
+                        || duties.roll_due()
+                        || published(&duties) > 0
+                            && (storage.with_suffix(|log| log.empty_from(record.cut))).unwrap_or(false);
+                    ended.set(!mutating && idle && closed);
                     exit
                 },
             );
@@ -1706,7 +1712,13 @@ fn sweep(
             }
             (base, held, Start::Owner)
         }
-        true => sealed_base(over, prior, shape, &mut choices, &mut reached.fills)?,
+        true => {
+            let ahead = Shape {
+                closing: false,
+                ..shape
+            };
+            sealed_base(over, prior, ahead, &mut choices, &mut reached.fills)?
+        }
     };
     let whole = tenure(
         from(&base),
@@ -3247,6 +3259,16 @@ const COVERING: Shape = Shape {
     ..PLAIN
 };
 
+const CLOSING: Shape = Shape {
+    closing: true,
+    ..PLAIN
+};
+
+const CLOSING_TWO_UNITS: Shape = Shape {
+    closing: true,
+    ..TWO_UNITS
+};
+
 struct SingleReach {
     plain: Swept,
     wide: Swept,
@@ -3262,10 +3284,10 @@ fn single_reach(kind: Kind, seed: u64) -> Result<SingleReach, String> {
             .map_err(|failure| format!("seed {seed} {name}: {failure}"))
     };
     Ok(SingleReach {
-        plain: swept("plain", 1, PLAIN, Base::Single(kind))?,
-        wide: swept("two-unit", 1, TWO_UNITS, Base::Single(kind))?,
+        plain: swept("plain", 1, CLOSING, Base::Single(kind))?,
+        wide: swept("two-unit", 1, CLOSING_TWO_UNITS, Base::Single(kind))?,
         covered: swept("covered", 0, COVERING, Base::Single(kind))?,
-        cold: swept("cold", 0, PLAIN, Base::Blank(kind))?,
+        cold: swept("cold", 0, CLOSING, Base::Blank(kind))?,
         chained: inline(|| chain(seed, 8, PLAIN, 40, Base::Single(kind))),
     })
 }
@@ -3377,11 +3399,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 27 short of the ledger and 20 over a durable floor;",
+        " 27 short of the ledger and 59 over a durable floor;",
         " 76 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
+        " 73 ahead of the first named checkpoint and 64 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 2cb8eeb08b50b768",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3396,11 +3418,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 12 over a durable floor;",
+        " 14 short of the ledger and 43 over a durable floor;",
         " 18 that changed payload bytes under a waiting two-unit write;",
         " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
+        " 46 ahead of the first named checkpoint and 47 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 5423ee5cea8c095a",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3653,6 +3675,109 @@ fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_n
     assert!(cuts.cold.rows.iter().any(|row| emptied(&row)), "premise");
     let line = cuts.line(20).map(|(line, _)| line);
     assert!(line.is_ok(), "{line:?}");
+}
+
+#[test]
+fn a_tenure_cut_past_two_to_the_32_less_one_restarts_and_is_taken_over_with_each_acknowledged_removal()
+ {
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let shape = Shape {
+        cover: true,
+        ..PLAIN
+    };
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let last_end = |record: &ShardRecord| {
+        let last = record.ancestry.as_slice().last();
+        last.map(|suffix| suffix.end)
+    };
+    let ran = crate::host::serve::tests::inline(|| -> Result<(usize, usize), String> {
+        let (store, media, _) =
+            crate::host::serve::tests::warm_volume_at(NARROW_END - 2, (0, 1), |replace, _| {
+                vec![replace]
+            });
+        let base = (store, media);
+        let before = stored_record(&base.0);
+        assert_eq!(
+            (before.version(), last_end(&before)),
+            (3, Some(NARROW_END - 1)),
+            "premise: the record's chain ends one LSN below 2^32 - 1 under format 3"
+        );
+        let held = warm_objects();
+        let choices = Choices::of(1);
+        let own = Start::Owner;
+        let run = |cut| {
+            let mut drawn = Choices(choices.0);
+            tenure(from(&base), &held, &mut drawn, &mut 0, shape, &own, cut)
+        };
+        let whole = run(None)?;
+        let (mut past, mut removals) = (0, 0);
+        for round in whole.window..=whole.rounds {
+            let left = run(Some((round - whole.first, 0)))
+                .map_err(|failure| format!("round {round}: {failure}"))?;
+            if !left.cut {
+                return Err(format!(
+                    "round {round}: the tenure ended {:?} ahead of its cut",
+                    left.ended
+                ));
+            }
+            let crossed = (left.own).is_some_and(|(_, durable)| durable > NARROW_END + 1);
+            if crossed {
+                past += 1;
+                removals += left.covers_acked.len();
+            } else if left.record.version() != 6 {
+                continue;
+            }
+            if left.record.version() != 6 || last_end(&left.record) <= Some(NARROW_END) {
+                return Err(format!(
+                    "round {round}: the cut's record reads format {} and ends at {:?}",
+                    left.record.version(),
+                    last_end(&left.record)
+                ));
+            }
+            damage(&left);
+            let again = reopened(&left.store, &left.media, (shape.wide(), &own));
+            let Opened::Live { served, .. } = again.opened else {
+                return Err(format!(
+                    "round {round}: the owner's restart ended short of Live{}",
+                    again.text
+                ));
+            };
+            let (_, marks) = prefix_and_marks(&left.ledger(), &held, &served);
+            if !marks.is_empty() || !again.marks.is_empty() {
+                return Err(format!(
+                    "round {round}: the owner's restart: {marks:?} {:?}",
+                    again.marks
+                ));
+            }
+            let Opened::Live { served: second, .. } = taken_over(&left.store, &left.media) else {
+                return Err(format!(
+                    "round {round}: the standby's tenure ended short of Live"
+                ));
+            };
+            let (_, marks) = prefix_and_marks(&left.ledger(), &held, &second);
+            if !marks.is_empty() || second != served {
+                return Err(format!(
+                    "round {round}: the standby serves {second:?} behind {served:?}: {marks:?}"
+                ));
+            }
+            let taken = stored_record(&left.store);
+            let named = (taken.owner, taken.standby, taken.version());
+            let c = crate::failover::takeover::tests::c_host();
+            if named != (c, None, 5) || last_end(&taken) <= Some(NARROW_END) {
+                return Err(format!(
+                    "round {round}: the takeover left {named:?} ending at {:?}",
+                    last_end(&taken)
+                ));
+            }
+        }
+        Ok((past, removals))
+    });
+    let (past, removals) = ran.unwrap_or_else(|failure| panic!("{failure}"));
+    assert!(past > 0, "a cut behind a durable block past 2^32 - 1");
+    assert!(
+        removals > 0,
+        "an acknowledged covered INVALIDATE ahead of such a cut"
+    );
 }
 
 #[path = "duties_replacement_tests.rs"]

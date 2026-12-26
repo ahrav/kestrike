@@ -177,7 +177,7 @@ fn opens(world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome) -> (u
         step: BLOCKS,
         ..suffix_bounds()
     };
-    let opened = c.open_suffix_over(&world.records, bounds, &[]);
+    let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &[]);
     assert!(opened, "premise: C's suffix opens");
     assert!(c.fill(world, BELOW), "premise: C publishes its first fill");
     seals(c, END);
@@ -336,7 +336,7 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_over(&world.records, bounds, &ends);
+            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds, &ends);
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
@@ -377,6 +377,21 @@ fn judged_start(world: &mut World, path: Path, (at, state): (u64, State), buffer
     MAINTENANCE_LEN.with(|len| len.set(buffer));
     let start = (taken, Source::Named);
     let shown = serve_reading(world, start, (at, state), |world, serving, outcome| {
+        let reads = serving.control.capture().events.into_iter();
+        let widest = reads.filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some(device.byte_len()),
+            _ => None,
+        });
+        let asked = buffer.max(IO_UNIT as u32);
+        assert_eq!(
+            widest.max(),
+            Some(asked),
+            "premise: the start's widest read"
+        );
         let wrote = (
             serving.control.accepted(Operation::Write),
             restart_tests::writes(&world.records) - requests,
@@ -551,6 +566,8 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
+/// Maintenance buffers of two units put D's blocks 4 and 5 in one command. A closed suffix's run ends at its
+/// certified end, so the start reads C's block 0 alone.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.
