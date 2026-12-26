@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -131,10 +131,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   deadline keeps the process parked with no exit status and with the custody its owner thread holds where it
   stops, which can be the device lock and the attached controller. The watchdog thread writes its notice at the
   expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not
-  return, so a notice does not show the device lock free. A parked thread makes at most one attempt at a notice on
-  standard error, a line that ends `custody stays held until the host is contained` (`hold` in
-  `storage/device/spdk/connect.rs`), and a standard error that refuses the notice drops it, so a missing notice
-  shows no exit. While the process behind a printed record has not exited, read the device as held by that
+  return, so a notice does not show the device lock free. A parked thread attempts its notice on standard error
+  at once and again each 60 seconds for as long as its process lives, a line that ends
+  `custody stays held until the host is contained` (`hold` in
+  `storage/device/spdk/connect.rs`), and a standard error that refuses an attempt drops that attempt, so a
+  missing notice shows no exit. While the process behind a printed record has not exited, read the device as
+  held by that
   process: what ends a parked process reads `TBD - BLOCKS EXECUTION`, since no step names the host's containment;
   escalate to `{escalation_owner}` with the record, the notice where one was read and the process's state.
   The mode's standard output is one report of that attach
