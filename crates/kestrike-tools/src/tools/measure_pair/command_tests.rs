@@ -627,7 +627,10 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
     let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
     let three = uncounted(&failed(under + 1));
-    assert!(three.ends_with(": 799 planned misses, 0 refused, 3 failed"), "{three}");
+    assert!(
+        three.ends_with(": 799 planned misses, 0 refused, 3 failed"),
+        "{three}"
+    );
     let notes: Vec<String> = [three].into_iter().chain(hits).collect();
     assert_eq!(noted(&ended), notes);
 
