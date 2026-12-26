@@ -546,6 +546,13 @@ impl ReportMemory {
         }
     }
 
+    /// `unmeasured` clears `gap_us` for `host`'s held report and preserves the host's answered window.
+    pub fn unmeasured(&mut self, host: Host) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.gap_us = None;
+        }
+    }
+
     /// For a tracked `host`, `restart` sets `now_us` as a lower bound on the start of the answered window. The held
     /// report keeps its [`ReportMemory::gap_us`], and the host's next advance measures its gap.
     pub fn restart(&mut self, host: Host, now_us: u64) {

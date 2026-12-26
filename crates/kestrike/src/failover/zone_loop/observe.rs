@@ -735,6 +735,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
                     self.reports.answered(host, now_us);
+                    self.reports.unmeasured(host);
                     continue;
                 }
                 Err(Unreachable) => {
@@ -767,6 +768,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(error) => {
                     self.telemetry.refused(host, &bytes, error);
+                    self.reports.unmeasured(host);
                     dropped += 1;
                 }
             }
