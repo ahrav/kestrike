@@ -46,7 +46,7 @@ use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, OneBlock, Unit};
 use crate::storage::warm_sim::ReplayPlant;
-use crate::storage::{IO_UNIT, SECTOR};
+use crate::storage::{IO_UNIT, LoadRefusal, OpenReason, SECTOR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mutation {
@@ -1248,16 +1248,17 @@ fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Fell {
-    refusal: String,
+    refusal: Option<OpenReason>,
     attempt: usize,
     answer: Fallback,
 }
 
 impl std::fmt::Display for Fell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let refusal = (self.refusal.as_ref()).map_or("no owner".to_owned(), OpenReason::to_string);
         match &self.answer {
-            Fallback::Dropped(_) => write!(f, "Dropped after {}", self.refusal),
-            other => write!(f, "{other:?} after {}", self.refusal),
+            Fallback::Dropped(_) => write!(f, "Dropped after {refusal}"),
+            other => write!(f, "{other:?} after {refusal}"),
         }
     }
 }
@@ -1297,8 +1298,8 @@ fn restart_falling(
     REFUSED.with(|observer| {
         observer.replace(Some(Box::new(move |unbrought, given| {
             let refusal = match &unbrought.custody {
-                Custody::Owner(owner) => owner.open_reason().to_string(),
-                Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
+                Custody::Owner(owner) => Some(owner.open_reason()),
+                Custody::Driver { .. } | Custody::Volume { .. } => None,
             };
             let mut client = crate::storage::store_tests::client(&falling);
             let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
@@ -1316,10 +1317,13 @@ fn restart_falling(
     (opened, fell.take())
 }
 
+/// `refusal` is `Fell::refusal` of the first restart: `Owner::open_reason` of a bring-up that returned
+/// `Opened::Short` with an owner in custody, and `None` otherwise.
 struct Reopened {
     opened: Opened,
     refused: bool,
     dropped: bool,
+    refusal: Option<OpenReason>,
     text: String,
     marks: Vec<String>,
 }
@@ -1331,11 +1335,13 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
             opened: first,
             refused: false,
             dropped: false,
+            refusal: None,
             text: String::new(),
             marks: Vec::new(),
         };
     };
     let dropped = matches!(&fell, Some(fell) if matches!(fell.answer, Fallback::Dropped(_)));
+    let refusal = fell.as_ref().and_then(|fell| fell.refusal.clone());
     let answer = fell.map_or("none".to_owned(), |fell| fell.to_string());
     let text = format!(" -> Short {exit} {outcome}; fallback {answer};");
     if !dropped {
@@ -1348,6 +1354,7 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
             opened: first,
             refused: true,
             dropped: false,
+            refusal,
             text,
             marks,
         };
@@ -1366,6 +1373,7 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
         opened: next,
         refused: true,
         dropped: true,
+        refusal,
         text,
         marks,
     }
@@ -1481,7 +1489,8 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart.
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
     draw: u64,
@@ -1496,8 +1505,10 @@ struct Row {
     queued: (usize, usize),
     shown: usize,
     durable: usize,
+    certified: usize,
     cut: bool,
     dropped: bool,
+    refusal: Option<OpenReason>,
     marks: Vec<String>,
 }
 
@@ -1793,7 +1804,7 @@ fn sweep(
             let mut marks = Vec::new();
             let mut served_prefix = None;
             let mut shown = 0;
-            let mut dropped = false;
+            let (mut dropped, mut refusal) = (false, None);
             let again = match &acquire {
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
@@ -1805,7 +1816,7 @@ fn sweep(
                 (false, false) => {
                     let again = reopened(&left.store, &left.media, (shape.wide(), &again));
                     line.push_str(&again.text);
-                    dropped = again.dropped;
+                    (dropped, refusal) = (again.dropped, again.refusal);
                     if again.refused {
                         marks.push("OPENS: the restart ended short of Live".to_owned());
                     }
@@ -1869,8 +1880,10 @@ fn sweep(
                 queued: (left.covers.len(), left.queued),
                 shown,
                 durable: left.durable,
+                certified: left.certified,
                 cut: true,
                 dropped,
+                refusal,
                 marks,
             });
         }
@@ -2126,15 +2139,11 @@ fn sweep_open(
                 waits: left.waiting,
                 changed: left.landed,
                 named: record.checkpoint.is_some(),
-                ledger: 0,
-                prefix: None,
-                covered: 0,
-                queued: (0, 0),
-                shown: 0,
-                durable: 0,
                 cut: true,
                 dropped,
+                refusal: again.refusal,
                 marks,
+                ..Row::default()
             });
         }
         if ended {
@@ -2207,20 +2216,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                 rows.push(Row {
                     round,
                     draw: cut_seed,
-                    waits: Vec::new(),
-                    changed: Vec::new(),
-                    waiting: String::new(),
-                    landed: String::new(),
-                    named: false,
-                    ledger: 0,
-                    prefix: None,
-                    covered: 0,
-                    queued: (0, 0),
-                    shown: 0,
-                    durable: 0,
                     cut: true,
-                    dropped: false,
                     marks: vec![format!("ENDED: {failure}")],
+                    ..Row::default()
                 });
                 break;
             }
@@ -2247,7 +2245,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
         let probe = (copied_store(&left.store), copied_media(&left.media));
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let waits = left.waiting.clone();
-        let (was_cut, floor) = (left.cut, left.durable);
+        let (was_cut, floor, certified) = (left.cut, left.durable, left.certified);
         let mut served_prefix = None;
         let again = reopened(&probe.0, &probe.1, (shape.wide(), &acquire));
         line.push_str(&again.text);
@@ -2305,19 +2303,17 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             round,
             draw: cut_seed,
             waits,
-            changed: Vec::new(),
             waiting,
-            landed: String::new(),
             named: record.checkpoint.is_some(),
             ledger,
             prefix: served_prefix,
-            covered: 0,
-            queued: (0, 0),
-            shown: 0,
             durable: floor,
+            certified,
             cut: was_cut,
             dropped,
+            refusal: again.refusal,
             marks,
+            ..Row::default()
         });
     }
     Swept {
@@ -2428,19 +2424,16 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                 round: at as u64,
                 draw: gap as u64,
                 waits: newer.waiting.clone(),
-                changed: Vec::new(),
                 waiting: regions(&newer.waiting),
-                landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
-                covered: 0,
-                queued: (0, 0),
-                shown: 0,
-                durable: 0,
+                certified: newer.certified,
                 cut: true,
                 dropped,
+                refusal: again.refusal,
                 marks,
+                ..Row::default()
             });
         }
     }
@@ -2576,19 +2569,16 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                 round: offset,
                 draw: back as u64,
                 waits: newer.waiting.clone(),
-                changed: Vec::new(),
                 waiting: regions(&newer.waiting),
-                landed: String::new(),
                 named: newer.record.checkpoint.is_some(),
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
-                covered: 0,
-                queued: (0, 0),
-                shown: 0,
-                durable: 0,
+                certified: newer.certified,
                 cut: true,
                 dropped,
+                refusal: again.refusal,
                 marks,
+                ..Row::default()
             });
         }
     }
@@ -2858,18 +2848,11 @@ fn control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_
         draw,
         waits: vec![(block, 1), (payload, 1)],
         changed: changed.to_vec(),
-        waiting: String::new(),
-        landed: String::new(),
         named: true,
         ledger: 12,
         prefix: Some(prefix),
-        covered: 0,
-        queued: (0, 0),
-        shown: 0,
-        durable: 0,
         cut: true,
-        dropped: false,
-        marks: Vec::new(),
+        ..Row::default()
     };
     let both = [row(5, 0, &[block, payload], 9), row(5, 1, &[payload], 4)];
     assert_eq!(block_pairs(&both).map(|pairs| pairs.len()), Ok(1));
@@ -3141,6 +3124,28 @@ fn older_image(seed: u64, prior: usize) -> Swept {
         .unwrap_or_else(|failure| panic!("seed {seed} prior {prior}: {failure}"))
 }
 
+/// `stale_drops` returns the drop count when every dropped row records `LoadRefusal::StaleWrite`.
+fn stale_drops(rows: &[Row]) -> Result<usize, String> {
+    let dropped: Vec<&Row> = rows.iter().filter(|row| row.dropped).collect();
+    for row in &dropped {
+        let stale = matches!(
+            row.refusal,
+            Some(
+                OpenReason::Load(LoadRefusal::StaleWrite)
+                    | OpenReason::Caused(LoadRefusal::StaleWrite, _)
+                    | OpenReason::Clocked(LoadRefusal::StaleWrite, _)
+            )
+        );
+        if !stale {
+            return Err(format!(
+                "round {} draw {}: the fallback dropped behind {:?}, which is no load refused as StaleWrite",
+                row.round, row.draw, row.refusal
+            ));
+        }
+    }
+    Ok(dropped.len())
+}
+
 #[test]
 fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
  {
@@ -3148,39 +3153,69 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
     for (seed, prior) in [(1, 0), (2, 1)] {
         let swept = older_image(seed, prior);
         unmarked("older image", &swept);
-        let warm = |line: &&String| !line.contains("Short") && line.contains("-> Live");
-        let dropped = |line: &&String| {
-            line.contains("fallback Dropped after LoadRefusal::StaleWrite")
-                && line.contains("installed 0")
-        };
-        assert!(
-            swept.lines.iter().any(|line| warm(&line)),
-            "seed {seed}: no warm open"
-        );
-        let refused: Vec<&String> = (swept.lines.iter())
-            .filter(|line| line.contains("-> Short"))
-            .collect();
-        assert!(!refused.is_empty(), "seed {seed}: no refused restart");
+        let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
+            swept.rows.iter().partition(|row| row.dropped);
+        assert!(!opened.is_empty(), "seed {seed}: no warm open");
+        assert!(!dropped.is_empty(), "seed {seed}: no refused restart");
         assert_eq!(
-            refused.iter().filter(|line| dropped(line)).count(),
-            refused.len(),
-            "seed {seed}: a refused restart without a drop behind StaleWrite and a cold open: {refused:#?}"
+            stale_drops(&swept.rows),
+            Ok(dropped.len()),
+            "seed {seed}: a drop behind another refusal than StaleWrite"
         );
-        let floor = |line: &&String| -> Option<usize> {
-            let number = line.split(" certified ").nth(1)?.split(' ').next()?;
-            number.parse().ok()
-        };
-        assert!(
-            swept.lines.iter().all(|line| floor(&line).is_some()),
-            "each line states its certified prefix"
+        let cold = |line: &&String| line.contains("-> Short") && line.contains("installed 0");
+        assert_eq!(
+            swept.lines.iter().filter(cold).count(),
+            dropped.len(),
+            "seed {seed}: a refused restart without a cold open behind its drop: {:#?}",
+            swept.lines
         );
-        let certified = |line: &&String| warm(line) && floor(line).is_some_and(|floor| floor > 0);
-        floors += swept.lines.iter().filter(certified).count();
+        floors += opened.iter().filter(|row| row.certified > 0).count();
     }
     assert!(
         floors > 0,
         "no warm open over a certified prefix above zero"
     );
+}
+
+#[test]
+fn control_a_drop_behind_another_refusal_than_a_stale_write_fails_the_judgment_of_the_stale_sweeps()
+{
+    use crate::storage::LoadCause;
+    let row = |draw, refusal: Option<OpenReason>| Row {
+        round: 7,
+        draw,
+        dropped: true,
+        refusal,
+        ..Row::default()
+    };
+    let stale = || {
+        Some(OpenReason::Caused(
+            LoadRefusal::StaleWrite,
+            LoadCause::Saved,
+        ))
+    };
+    let opened = Row {
+        round: 7,
+        ..Row::default()
+    };
+    assert_eq!(stale_drops(&[opened, row(1, stale())]), Ok(1));
+    for other in [
+        Some(OpenReason::Caused(
+            LoadRefusal::Unreadable,
+            LoadCause::Saved,
+        )),
+        Some(OpenReason::OpenedCold),
+        None,
+    ] {
+        let failure = stale_drops(&[row(1, stale()), row(2, other.clone())])
+            .expect_err("the second row dropped behind another refusal");
+        assert_eq!(
+            failure,
+            format!(
+                "round 7 draw 2: the fallback dropped behind {other:?}, which is no load refused as StaleWrite"
+            )
+        );
+    }
 }
 
 #[test]
@@ -3222,18 +3257,26 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
     let swept = crate::host::serve::tests::inline(|| sweep_stale_tenures(1, 2))
         .unwrap_or_else(|failure| panic!("{failure}"));
     unmarked("earlier tenure's image", &swept);
-    let earlier: Vec<&String> = (swept.lines.iter())
-        .filter(|line| !line.contains("image of 0 tenures back"))
-        .collect();
+    let earlier: Vec<&Row> = swept.rows.iter().filter(|row| row.draw > 0).collect();
     assert!(!earlier.is_empty());
-    let dropped = |line: &&&String| {
-        line.contains("fallback Dropped after LoadRefusal::StaleWrite")
-            && line.contains("installed 0")
-    };
+    let kept: Vec<&&Row> = earlier.iter().filter(|row| !row.dropped).collect();
+    assert!(
+        kept.is_empty(),
+        "a restart over an earlier tenure's image without a drop: {kept:#?}"
+    );
+    let own = swept.rows.len() - earlier.len();
+    let drops = stale_drops(&swept.rows);
+    assert!(
+        matches!(drops, Ok(dropped) if dropped > earlier.len() && dropped < earlier.len() + own),
+        "{drops:?} of {} pairs over an earlier tenure's image and {own} over the cut tenure's",
+        earlier.len()
+    );
+    let cold = |line: &&String| line.contains("-> Short") && line.contains("installed 0");
     assert_eq!(
-        earlier.iter().filter(dropped).count(),
-        earlier.len(),
-        "{earlier:#?}"
+        swept.lines.iter().filter(cold).count(),
+        drops.unwrap_or(0),
+        "{:#?}",
+        swept.lines
     );
 }
 
