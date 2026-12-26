@@ -83,6 +83,8 @@ const ZERO: libc::c_long = 0;
 static ADOPTED: AtomicBool = AtomicBool::new(false);
 
 /// The caller passes the arguments after `hold` and uses the return value as the exit code.
+/// When `checked` succeeds, `hold` adopts the descriptor named by `STATUS`, so the caller passes
+/// sole ownership of that descriptor with the call.
 pub fn hold(args: &[OsString]) -> u8 {
     let (group, [stop, status], program, arguments) = match checked(args, &say) {
         Ok(words) => words,
@@ -1174,6 +1176,7 @@ struct Ticker {
 
 impl Ticker {
     fn started(status: Arc<File>) -> io::Result<Self> {
+        nonblocking(status.as_raw_fd())?;
         unread(&status)?;
         let (taken, read) = io::pipe()?;
         let (done, ended) = mpsc::channel();
