@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
-use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
     private_canonical_outside_proc, shell_word,
@@ -16,7 +16,9 @@ use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
+use crate::native::{
+    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+};
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
@@ -370,6 +372,19 @@ pub fn startup_notice(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, STARTUP_PATIENCE);
 }
 
+/// On success or error, `started` attempts to write any nonempty native log to standard error. The write
+/// attempt uses [`STARTUP_PATIENCE`] as its timeout.
+pub(super) fn started(
+    initialize: impl FnOnce(&mut String) -> Result<Environment, EnvError>,
+) -> Result<Environment, EnvError> {
+    let mut log = String::new();
+    let env = initialize(&mut log);
+    if !log.is_empty() {
+        startup_notice(log.trim_end_matches('\n'));
+    }
+    env
+}
+
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
 /// The hardware cases reach the soak's bounded line writer through this entry.
 ///
@@ -620,11 +635,17 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 /// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
-pub fn soak_bound<W: Write>(
+///
+/// ```compile_fail,E0308
+/// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
+/// let mappings = std::path::Path::new("state/mappings");
+/// let _ = soak_bound(mappings, SMOKE, SMOKE_BOUND, |_| Ok(Vec::<u8>::new()));
+/// ```
+pub fn soak_bound(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<Receipt, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     if !file_size_signal_blocked() {
         return Err(
@@ -639,7 +660,20 @@ pub fn soak_bound<W: Write>(
     let (receipt, host, opened) = receipted(&Host::system(), &mut lock, receipt)?;
     let (nvme, reach, store, _) = &opened;
     let reach = *reach;
-    let line = run_line(&config, bound.run, &host, nvme, reach, store.session.get());
+    // A host clock reading before UNIX_EPOCH yields None for started.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|since| since.as_secs());
+    let line = run_line(
+        &config,
+        bound.run,
+        &host,
+        nvme,
+        reach,
+        store.session.get(),
+        started,
+    );
     let receipt = Begun {
         receipt,
         begun: false,
@@ -653,7 +687,7 @@ pub fn soak_bound<W: Write>(
 }
 
 /// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
-pub(super) fn guarded<W: Write>(
+pub(super) fn guarded<W: Concluding>(
     mut receipt: Begun<W>,
     patience: Duration,
     run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
@@ -674,6 +708,7 @@ fn bound_run<W: Write>(
     receipt: (&str, W),
     guard: &mut Option<Serving>,
 ) -> Outcome {
+    parks_behind(&Ok(None));
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
         session,
@@ -707,11 +742,16 @@ fn bound_run<W: Write>(
         native: std::marker::PhantomData,
     };
     let (first_shape, mut storage, arena) = first_build(&mut steps)?;
-    let env = match Environment::initialize(&EnvConfig {
-        core,
-        hugepage_dir: Path::new("/dev/hugepages"),
-        allowed: &allowed,
-    }) {
+    let mut reservation = Environment::reserve();
+    let initialized = started(|log| {
+        let config = EnvConfig {
+            core,
+            hugepage_dir: Path::new("/dev/hugepages"),
+            allowed: &allowed,
+        };
+        Environment::initialize_reserved(&config, &mut reservation, Some(log))
+    });
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(early_exit(
@@ -754,7 +794,7 @@ impl<W: Write> Write for Begun<W> {
     }
 }
 
-pub(super) fn concluded<W: Write>(
+pub(super) fn concluded<W: Concluding>(
     mut receipt: Begun<W>,
     outcome: Outcome,
     patience: Duration,
@@ -763,7 +803,7 @@ pub(super) fn concluded<W: Write>(
         return outcome;
     }
     let line = concluded_line(&outcome);
-    match (written(&mut receipt.receipt, &line, patience), outcome) {
+    match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
@@ -771,24 +811,25 @@ pub(super) fn concluded<W: Write>(
                 withdrawn: None,
             }))
         }
-        (_, outcome) => outcome,
+        (Err(error), outcome) => {
+            if !matches!(outcome, Ok(Some(SoakFailure::Receipt { .. }))) {
+                complain(unconfirmed_line(&error));
+            }
+            outcome
+        }
+        (Ok(()), outcome) => outcome,
     }
 }
 
-fn written<W: Write>(receipt: &mut W, line: &str, patience: Duration) -> std::io::Result<()> {
-    writeln!(receipt, "{line}")?;
-    let begun = Instant::now();
-    loop {
-        match receipt.flush() {
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if begun.elapsed() > patience {
-                    return Err(std::io::ErrorKind::TimedOut.into());
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            flushed => return flushed,
-        }
-    }
+/// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
+fn unconfirmed_line(error: &std::io::Error) -> String {
+    format!(
+        "kestrike-soak: this run's receipt is not confirmed as its whole receipt: {error}. The lines this run wrote stand in the file of the receipt's name with .partial behind it where this run made that file, and the receipt's name then holds what stood before the run. A receipt that took its lines in place, or whose rename had begun, holds them itself"
+    )
+}
+
+pub(super) trait Concluding: Write {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()>;
 }
 
 pub(super) trait Attaching<'l, P: Platform, N: Native> {
@@ -1067,8 +1108,12 @@ pub fn soak_status(
         Ok(Some((failure, reach))) => {
             let lines = failure_lines(&failure, failure.remedy(reach));
             let diagnostic = match failure {
+                SoakFailure::Receipt { error, .. } if error.exists() => format!(
+                    "{lines}\nkestrike-soak: the receipt {} holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds",
+                    receipt.display()
+                ),
                 SoakFailure::Receipt { .. } => format!(
-                    "{lines}\nkestrike-soak: the receipt {} lacks lines of this run, and where this run could not empty the file it still holds an earlier run's",
+                    "{lines}\nkestrike-soak: the receipt {} is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself",
                     receipt.display()
                 ),
                 _ => lines,
@@ -1082,6 +1127,12 @@ pub fn soak_status(
 fn failure_lines(failure: &SoakFailure, act: &str) -> String {
     format!(
         "kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\nkestrike-soak: remedy: {act}"
+    )
+}
+
+pub(super) fn replaced_line(replaced: &SoakFailure) -> String {
+    format!(
+        "kestrike-soak: replaced: {replaced:?}: {replaced}. The close then met the failure this run ends with, whose act comes ahead of a rerun"
     )
 }
 
@@ -1476,6 +1527,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
         ),
         Err(error) => (Err(error), disk),
     };
+    parks_behind(&outcome);
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
@@ -1647,7 +1699,16 @@ pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
     }
 }
 
+pub(super) fn parks_behind(outcome: &Outcome) {
+    let lines = match outcome {
+        Ok(failure) => park_lines(*failure),
+        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {PARK_ACT}"),
+    };
+    connect::ahead_of_a_park(Some(lines));
+}
+
 fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+    connect::ahead_of_a_park(None);
     complain(park_lines(failure));
     hold(why)
 }

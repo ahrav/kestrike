@@ -818,6 +818,44 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
     }
 }
 
+#[test]
+fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
+    use std::os::unix::process::CommandExt;
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let closed = |word: &str, descriptor: libc::c_int| {
+        let mut command = command(&[word.as_ref()]);
+        // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+        unsafe {
+            command.pre_exec(move || match libc::close(descriptor) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        command.output().unwrap()
+    };
+    let help = closed("--help", 1);
+    assert_eq!(
+        (help.status.code(), help.stderr.as_slice()),
+        (Some(0), &[][..]),
+        "help with standard output closed at the start"
+    );
+    let help = closed("--help", 2);
+    assert_eq!(help.status.code(), Some(0), "{:?}", help.status);
+    assert_eq!(first_difference(&help.stdout, &text), None);
+    for descriptor in [1, 2] {
+        let usage = closed("--bogus", descriptor);
+        assert_eq!(
+            (usage.status.code(), usage.stdout.as_slice()),
+            (Some(2), &[][..]),
+            "a usage refusal with descriptor {descriptor} closed at the start"
+        );
+    }
+}
+
 /// `--release` accepts `--other-state-dir`: the request passes argument
 /// validation and stops at a later check, the privilege check or the state
 /// directory's trust check, with status 1 rather than usage status 2.

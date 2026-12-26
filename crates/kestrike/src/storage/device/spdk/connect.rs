@@ -580,11 +580,23 @@ pub(crate) fn file_size_signal_blocked() -> bool {
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
+static AHEAD_OF_A_PARK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
+    let mut ahead = AHEAD_OF_A_PARK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *ahead, lines)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+/// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
+/// attempts to write them before the notice.
+///
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
 /// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
 /// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
@@ -601,8 +613,13 @@ pub(crate) fn hold(why: &str) -> ! {
             && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
     };
     if blocked {
+        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
+        let mut error = std::io::stderr().lock();
+        if let Some(lines) = ahead {
+            let _ = writeln!(error, "{lines}");
+        }
         let _ = writeln!(
-            std::io::stderr().lock(),
+            error,
             "kestrike: {why}; custody stays held until the host is contained"
         );
     }
