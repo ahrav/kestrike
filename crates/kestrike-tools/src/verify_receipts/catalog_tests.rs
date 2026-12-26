@@ -54,6 +54,7 @@ const RUNNERS: &str = concat!(
     "  sweep:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  loom:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  kani:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  qemu:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  nightly:\n    runs-on: [self-hosted, linux, x64, ",
     "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
 );
@@ -3649,11 +3650,13 @@ fn the_library_lanes_crate_is_the_one_the_lane_script_s_commands_select() {
 }
 
 /// An inventory whose lanes each cite the tests of one library: the lanes that run it under
-/// Miri, the `loom` module, the `asan` entry, a qualified lane whose entry names no `arch`,
-/// one that names `aarch64` and one that names an architecture no lane host has.
+/// Miri, the `loom` module, the `asan` entry, the `qemu` entry, a qualified lane whose entry
+/// names no `arch`, one that names `aarch64` and one that names an architecture no lane host
+/// has.
 const ARCHED: &str = r#"{"baseline": "b1",
   "miri": {"crate": "kestrike", "tests": ["m::arm", "m::intel"], "ignored": []},
   "miri_sweep": {"tests": ["m::arm", "m::intel"]},
+  "qemu": {"crate": "kestrike", "target": "kestrike", "tests": ["m::arm", "m::intel"]},
   "loom": {"model": {"target": "kestrike", "ignored": [], "tests": ["m::arm", "m::intel"]}},
   "asan": {"targets": ["kestrike"], "ignored": {},
            "required": {"kestrike": {"modules": ["m"],
@@ -3705,9 +3708,11 @@ const ARCHED_SOURCES: [(&str, &str); 3] = [
 ];
 
 /// A lane whose command compiles one build is read for that build on the architecture of its
-/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `asan` and `kani` run
-/// on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64 build
-/// holds are refused, with their controls, and the ones the x86-64 build holds are admitted.
+/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `qemu`, `asan` and
+/// `kani` run on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64
+/// build holds are refused, with their controls, and the ones the x86-64 build holds are
+/// admitted. The `qemu` lane's command runs the workspace lane's plain test build on its
+/// runner alone.
 /// The sanitizer's test is admitted under the sanitizer's `cfg`, which the plain build does
 /// not set. A qualified lane is read on its runner's architecture, or on the one its entry
 /// names. Where nothing establishes the architecture, a job with no runner of a known
@@ -3729,7 +3734,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         let text = format!("'{violation}' is absent from the attributes and body of {test}");
         vec![name.clone(), name, ("missing-violation".to_owned(), text)]
     };
-    for job in ["miri", "sweep", "loom"] {
+    for job in ["miri", "sweep", "loom", "qemu"] {
         let refused = absent("m::arm", "assert!(arm_only())", "library");
         assert_eq!(
             judged(job, "m::arm", "assert!(arm_only())"),
@@ -3799,7 +3804,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     };
     assert_eq!(text("m::arm_harness"), "");
     assert!(text("m::intel_harness").contains("assert!(intel_proof())"));
-    for lane in ["miri", "sweep", "loom", "asan", "kani"] {
+    for lane in ["miri", "sweep", "loom", "qemu", "asan", "kani"] {
         assert_eq!(judge.builds_of(lane, None), Builds::Unread, "{lane}");
     }
 }
