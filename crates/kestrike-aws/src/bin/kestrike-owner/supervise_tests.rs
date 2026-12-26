@@ -1,16 +1,18 @@
 //! The cases of the words `supervise` and `status`: the label and the next start each status of `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
-//! refusals ahead of the record, the read of a record, and the two duties of the calling process that a
-//! process shows: a record write at the file size limit that fails as a write, and a standard error that
-//! nobody reads.
+//! refusals ahead of the record, the read of a record, a supervision over stub children that end with
+//! statuses of `run`, and the two duties of the calling process that a process shows: a record write at the
+//! file size limit that fails as a write, and a standard error that nobody reads.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The two
-//! process cases run the word in a fresh process of this test executable, which is then the executable the
-//! supervisor starts as its child: it answers the words of `run` as libtest answers an option it does not
-//! know, with one line on standard error and a status that is no end of `run`.
+//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The three
+//! process cases run the word in a fresh process of this test executable. One gives the word a stub script
+//! as its program. In the other two the test executable is the executable the supervisor starts as its
+//! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
+//! standard error and a status that is no end of `run`.
 
 use std::io;
 use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -297,6 +299,90 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
 const LIMIT_CASE: &str = "supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor";
 /// The case whose child supervises with a standard error nobody reads.
 const UNREAD_CASE: &str = "supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request";
+/// The case whose child supervises stub children that end with statuses of `run`.
+const TABLE_CASE: &str = "supervise_tests::the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end";
+
+/// The volume the lab host's mappings name.
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// A stub of the owner in `files`: a script that appends its words as one line to the file `words` beside
+/// it and ends its nth start with the nth status of `statuses`.
+fn stub(files: &Path, name: &str, statuses: &str) -> PathBuf {
+    let program = files.join(name);
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> \"$0.words\"\nset -- {statuses}\n\
+         shift $(($(wc -l < \"$0.words\") - 1))\nexit \"$1\"\n"
+    );
+    std::fs::write(&program, script).expect("the stub");
+    let mode = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&program, mode).expect("the stub's mode");
+    program
+}
+
+/// The word over stub children, in a process that runs this case alone. The first supervision's child ends
+/// with status 4, a hold, and its next with status 2, a refusal: the word starts the second child with the
+/// first one's label, starts none behind the refusal and ends with status 2 and the line that says so. A
+/// second supervision's child ends with status 9, the end of a store cycle: the word starts none behind it
+/// and ends with status 9. Each child's words are `run`, the configuration's path, the incarnation of its
+/// `start` line in the record, and the label of the end ahead of it, `none` for a supervision's first. Each
+/// `start` line names the volume of the mappings.
+fn tabled() {
+    let (files, state, config) = lab_host("supervise-table", None);
+    let loaded = Config::load(&config).expect("the configuration");
+    let supervised = |name: &str, statuses: &str| {
+        let program = stub(&files, name, statuses);
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &program,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(&config, &loaded);
+        let written = format!("{}.words", program.display());
+        let written = std::fs::read_to_string(written).expect("the stub's words");
+        (
+            ended,
+            String::from_utf8(err).expect("a line of text"),
+            written,
+        )
+    };
+    let held_then_refused = supervised("held-then-refused", "4 2");
+    let cycle = supervised("cycle", "9");
+    let record = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    let opens = format!("start volume={VOLUME} incarnation=");
+    let starts = record.lines().filter(|line| line.starts_with("start "));
+    let started: Vec<&str> = starts
+        .map(|line| line.strip_prefix(&opens).expect("the mappings' volume"))
+        .map(|rest| rest.split(' ').next().expect("an incarnation"))
+        .collect();
+    let [first, second, third] = started[..] else {
+        panic!("three starts: {record}");
+    };
+    let run = format!("run --config {} --incarnation", config.display());
+    let refused = "kestrike-owner: supervise: the child ended with status 2, a refusal";
+    let (ended, said, written) = held_then_refused;
+    assert!(ended == 2 && said.starts_with(refused), "{ended}: {said}");
+    let words = format!("{run} {first} --ended none\n{run} {second} --ended held\n");
+    assert_eq!(written, words);
+    let ending =
+        "kestrike-owner: supervise: the child ended with status 9, the end of its store cycle";
+    let (ended, said, written) = cycle;
+    assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
+    assert_eq!(written, format!("{run} {third} --ended none\n"));
+    removed([files, state]);
+}
+
+/// The word starts each child with the label of the end ahead of it and ends behind a refusal or the end of
+/// a store cycle ([`tabled`]): it hands the shell the table of the statuses of `run` and the words of a
+/// start. A word that handed the shell a table that names no label and no last end would start a third
+/// child behind the refusal and run into the child's deadline, which runs from its start; one whose words
+/// left the label out would start the second child with `none`.
+#[test]
+fn the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end()
+{
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, TABLE_CASE, deadline, tabled);
+}
 
 /// Sends this process its stop request once the record at `record` holds `bytes` bytes: the part of its
 /// first line that the file size limit lets the supervisor write. That write stands behind the launch of the
