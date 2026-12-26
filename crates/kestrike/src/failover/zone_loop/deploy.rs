@@ -74,7 +74,9 @@
 //!   For a watched transfer, the gate uses the view's blocker to detect the owner's unsent hold.
 //! - WATCHED-SHARDS: the gate answers one way whether the view names the owner's hold on every shard or on the
 //!   shards of [`Gate::watchable`] alone, every other shard carrying the survey's blocker. It reads the three
-//!   labels of an owner's hold on the shard of a watched action alone (`Gate::halt_input`). The other label it
+//!   labels of an owner's hold on the shard of a watched action alone (`Gate::halt_input`), and there alone it
+//!   reads `VolumeNamedElsewhere`, the survey's label of an active volume whose record names another shard, with
+//!   the same halt. The other label it
 //!   reads from a blocker is the correlated hold, on every shard, and the survey names that one only beside the
 //!   state `ReplacementHeld`, which the gate reads by itself. A `Handoff` that the tick admits is watched from its
 //!   admission and needs no reading of its own: the gate admits it only for a shard the survey reads `Protected`

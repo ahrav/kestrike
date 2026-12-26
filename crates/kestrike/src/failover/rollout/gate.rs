@@ -2753,7 +2753,8 @@ impl Gate {
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
-    /// explains, a held restart, a hold or a retirement request on a shard of a watched action, the store client's
+    /// explains, a held restart, a hold, a retirement request or an active volume whose record names another shard
+    /// on a shard of a watched action, the store client's
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
