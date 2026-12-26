@@ -72,6 +72,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     ];
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
+        "[--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]",
         "kestrike-bind --release [--state-dir /run/kestrike]",
         "kestrike-bind --help\n",
         "kestrike-bind --version\n",
@@ -126,6 +127,12 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
         "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
+        "The record is the bind's one licence: the bind runs only where the record names this instance, a boot ID other than this boot's, and the devices of the command, which are the volume under its `--kind`, with the `--serial` where the command gives one, and the ENI, each by its ID, with no volume and no ENI on one side alone.",
+        "Ahead of every lock of a device and with the record kept, it refuses with `Mappings(Io(..))` of kind `NotFound` where the directory holds no record, as ahead of a first bind and behind a release, with `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and with `EarlierRecord(Devices)` where the record names other devices.",
+        "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
+        "A bind that refuses behind that step removes its own record once its devices are restored, as every bind does, and the tool then writes the record of the earlier boot again from the fields it read, so the next run with the option meets such a record again.",
+        "between the removal of a refused bind's record and the write of the earlier one a cut leaves no record, and the next run with the option refuses as in an empty directory.",
+        "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -437,11 +444,15 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
-    let cases: [(&[&str], &str); 4] = [
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let cases: [(&[&str], &str); 5] = [
         (
             &["--release", "--peer", "10.0.0.1"],
             "--release came with --peer, an option of a bind",
+        ),
+        (
+            &["--release", "--earlier-boot"],
+            "--release came with --earlier-boot, an option of a bind",
         ),
         (
             &["--wc-manifest", "m"],
@@ -1207,6 +1218,17 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             state.as_os_str(),
         ],
         vec![
+            "--earlier-boot".as_ref(),
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--kind".as_ref(),
+            "ebs".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
             "--volume".as_ref(),
@@ -1274,5 +1296,53 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             assert!(!state.exists());
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_line() {
+    let unit = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/kestrike-bind.service"
+    ))
+    .unwrap();
+    let kept: Vec<&str> = (unit.lines())
+        .filter_map(|line| line.strip_prefix("RestartPreventExitStatus="))
+        .collect();
+    let [kept] = kept[..] else {
+        panic!(
+            "the unit holds {} RestartPreventExitStatus= lines",
+            kept.len()
+        );
+    };
+    let kept: i32 = kept.parse().expect("one exit status");
+    let dir = scratch("unit-exit");
+    let state = dir.join("state");
+    let manifest = dir.join("absent-manifest");
+    let words = |volume: &'static str| -> Vec<&OsStr> {
+        vec![
+            "--earlier-boot".as_ref(),
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+            "--volume".as_ref(),
+            volume.as_ref(),
+            "--kind".as_ref(),
+            "ebs".as_ref(),
+        ]
+    };
+    let unset = bind(&words(""));
+    let stderr = String::from_utf8_lossy(&unset.stderr);
+    assert_eq!(unset.status.code(), Some(kept), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-bind: --volume needs a volume ID; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert!(!state.exists(), "the refused command line had an effect");
+    let refused = bind(&words("vol-0123456789abcdef0"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert_ne!(kept, 1);
     let _ = fs::remove_dir_all(&dir);
 }

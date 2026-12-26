@@ -3,7 +3,7 @@ both to `vfio-pci` for Kestrike, or releases them back to their
 kernel drivers.
 
 ```text
-kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
@@ -112,6 +112,11 @@ on a host with a guest IOMMU it refuses with `Posture` where that parameter
 is `Y`, with the option or without it. The option states the deployment's
 approval of no-IOMMU operation for this host; the bind reads the parameter
 and leaves its value as the host set it.
+
+`--earlier-boot` is an option of a bind: the bind takes the place of the
+state directory's record of an earlier boot, and runs only over such a
+record that names its devices, as stated below for a bind behind a
+reboot.
 
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -880,6 +885,10 @@ these codes:
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
+- `EarlierRecord(<unmet>)`: at a bind with `--earlier-boot`, the record
+  is none the option binds over, and it stays in place. `ThisBoot`: the
+  record holds this boot's ID. `Devices`: the record names other devices
+  than the command.
 - `Network(<device>)`: the ENI's device did not return under its MAC
   behind a release, so its network state was not restored.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
@@ -938,6 +947,42 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
+
+A bind with `--earlier-boot` binds again, behind a reboot, the devices
+that the record of an earlier boot names. The record is the bind's one
+licence: the bind runs only where the record names this instance, a boot
+ID other than this boot's, and the devices of the command, which are the
+volume under its `--kind`, with the `--serial` where the command gives
+one, and the ENI, each by its ID, with no volume and no ENI on one side
+alone. Ahead of every lock of a device and with the record kept, it
+refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
+holds no record, as ahead of a first bind and behind a release, with
+`EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
+with `EarlierRecord(Devices)` where the record names other devices.
+Under one hold of the state directory's lock the tool then holds the
+record to the conditions under which the release above clears one, with
+the release's refusals, and binds as a bind without the option does,
+with every check. A bind with the option reads the record as a release
+does, so each refusal of that read and of those conditions carries the
+two lines a release prints for it, and `EarlierRecord` carries two of
+its own. The record of the earlier boot stands until the bind's own
+record takes its name at the bind's `mappings` step, ahead of the first
+driver write, so a bind that refuses ahead of that step leaves it byte
+for byte. A bind that refuses behind that step removes its own record
+once its devices are restored, as every bind does, and the tool then
+writes the record of the earlier boot again from the fields it read, so
+the next run with the option meets such a record again. A refused bind
+that kept a record of its own, as `Unrestored` does, keeps it. Where
+the look at the record's name or that write fails, the tool prints
+`mappings failed: <error>; device now <device>` in the place of the
+bind's refusal. A run that a signal or a power cut ends leaves the
+record of the earlier boot or the record of its own bind, which the next
+boot reads as one of an earlier boot, but for one moment: between the
+removal of a refused bind's record and the write of the earlier one a
+cut leaves no record, and the next run with the option refuses as in an
+empty directory. A bind that completes prints
+`cleared the record of the earlier boot <boot>` and then its `bound`
+line on standard output.
 
 Beside the bind's record the state directory holds three files that
 `kestrike-bind` neither reads nor writes. An owner's fresh attach of the

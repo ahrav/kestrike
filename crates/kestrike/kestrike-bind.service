@@ -1,0 +1,42 @@
+# At each boot this unit binds the cache devices that the record of the earlier boot in the state directory
+# names, by one run of kestrike-bind --earlier-boot. That run binds only over such a record, so a host whose
+# state directory holds no record, a record of this boot or a record of other devices binds nothing here.
+#
+# The environment file names the bind. KESTRIKE_BIND_STATE_DIR and KESTRIKE_BIND_WC_MANIFEST each hold one
+# path. KESTRIKE_BIND_VOLUME holds the volume ID and KESTRIKE_BIND_KIND one of ebs, nvme and hdd.
+# KESTRIKE_BIND_SERIAL is empty or "--serial <text>". KESTRIKE_BIND_ENI is empty or "--eni <id>" with one
+# "--peer <ipv4>" for each peer. KESTRIKE_BIND_OPTIONS is empty or holds "--other-state-dir <dir>" for each
+# other owner's state directory and "--allow-no-iommu".
+#
+# RequiresMountsFor= names the directories that hold the state directory, the manifest and the environment
+# file. A host that keeps one of them elsewhere adds that directory in a drop-in.
+#
+# An owner's unit names this unit in Requisite= and After=, and its [Install] section holds
+# WantedBy=kestrike-bind.service. The owner then starts only behind a run that exited 0, and each start of
+# this unit, a start behind a refusal among them, queues the owner's start again.
+
+[Unit]
+Description=Kestrike bind of the cache devices that the record of the earlier boot names
+Wants=network-online.target
+After=network-online.target systemd-modules-load.service
+RequiresMountsFor=/var/lib/kestrike /etc/kestrike
+# Four starts in all. The interval exceeds four runs of TimeoutStartSec= with RestartSec= behind each.
+StartLimitIntervalSec=7500
+StartLimitBurst=4
+# A stop or a restart of this unit by hand stops every unit that requires it.
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/kestrike/bind.env
+ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_BIND_WC_MANIFEST} --state-dir ${KESTRIKE_BIND_STATE_DIR} --volume ${KESTRIKE_BIND_VOLUME} --kind ${KESTRIKE_BIND_KIND} $KESTRIKE_BIND_SERIAL $KESTRIKE_BIND_ENI $KESTRIKE_BIND_OPTIONS
+# kestrike-bind exits 1 for every refusal of a bind, so each of them starts the unit again inside the start
+# limit. Exit 2 is a command line the tool refuses, which the environment file's author corrects.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=60
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target
