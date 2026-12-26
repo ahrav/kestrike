@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -110,11 +110,30 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the count reads zero, on a record whose store read was incomplete the row's guard on `zones.flags.store`
   leaves the alarm's series as it stood (`failover/report/alarms.json`). A record that counts a lost volume
   fires the row whatever `complete.store` reads. The count carries a volume whose last judgement read lost through a
-  tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
-  still shows state `error` and reads impaired or has no health (LOST-CARRIED in
-  `failover/report/status/build.rs`), so a volume that stays in state `error` keeps one firing across a run of
-  failed listings and the one complete listing behind it. A failed listing right behind that complete listing
-  finds no kept volume, counts none lost, and the row can fire again for the same volume. A volume that left state `error` counts by that listing's judgement at once. The row reads the
+  tick whose `complete.volumes` reads false, and through each complete listing that shows the volume in state
+  `error` while it reads impaired or has no health (LOST-CARRIED in
+  `failover/report/status/build.rs`): the listing behind a failed one, a listing outside the listing gap and a
+  late listing each start the volume's error run anew. So a volume that stays in state `error` keeps one firing
+  across failed listings, across a loop that stood still, and across a tick that read neither the volume's
+  shard nor the volume listing. A tick whose directory file the loop refuses reads no
+  shard: its status counts none lost beside `complete.store` false, which the row's guard skips, and each
+  complete listing behind it counts the kept volume lost while it shows the volume in state `error`. A tick
+  that could not read the volume's shard while it read others keeps the volume the same way, and drops it where
+  that tick's complete listing shows the volume out of state `error`. The count alone is carried: on such a
+  tick the shard row reads `VolumeImpaired`, and the loop starts no replacement on a carried count. A loss
+  that begins while every tick starts the error run anew, as under a standstill behind each tick, is counted
+  by no tick: the row stays quiet, the shard reads `VolumeImpaired` and `shard-blocked` fires. A loss that
+  begins while its shard is unread is counted from the first tick that reads the shard where the listings
+  went on meanwhile, and one tick behind it where they failed as well; `store-unread` fires from the sixth
+  such status. A new run of the
+  reconciler keeps no volume from the run before it and counts the `error` observations from its own first
+  complete listing: it counts none lost until its `loss_ticks`-th complete listing in a row, the second by
+  default, which counts the volume lost again. A restart resets the loop's observations and leaves the alarm's
+  firing as it stands: the row fires again only where the evaluator accepts one of those statuses that counts
+  none lost beside `complete.store` true ahead of one that counts the volume lost. So one volume that stays
+  lost can page once for each start of the service. A run that starts while
+  `complete.volumes` reads false counts none lost until its `loss_ticks`-th complete listing in a row. A count
+  of 0 early in a run is the run's own, and no evidence that the volume returned. A volume that left state `error` counts by that listing's judgement at once. The row reads the
   zone's count: a loss that begins while another volume counts as lost raises no page of its own. A firing of the row stops at a status that counts no lost
   volume, and the row fires again at the next status that counts one (`again` of the row, one clear report). The plan reads a retirement request and a receipt's state first,
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a
