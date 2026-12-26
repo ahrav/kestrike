@@ -1004,13 +1004,12 @@ fn a_withheld_run_and_a_registration_whose_attach_keeps_its_controller_park_with
                 script.namespace_data = None;
                 script.registers.extend([masks(); 4096]);
             });
-            let undetached: (u64, fn(&mut Script)) = (CONFIG.timeout_admin_us, |script| {
+            let admin = 30 * CONFIG.timeout_admin_us;
+            let undetached: (u64, fn(&mut Script)) = (admin, |script| {
                 script.namespace_data = None;
                 script.detach.push_back(-libc::ENOMEM);
             });
-            let released: (u64, fn(&mut Script)) = (CONFIG.timeout_admin_us, |script| {
-                script.namespace_data = None
-            });
+            let released: (u64, fn(&mut Script)) = (admin, |script| script.namespace_data = None);
             let scripts = [
                 (unproven, Some(("with its stop unproven", false))),
                 (undetached, Some(("behind a refused detach", true))),

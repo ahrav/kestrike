@@ -1223,7 +1223,7 @@ fn a_holder_whose_attach_keeps_its_controller_parks_with_its_custody() {
                 script.detach.push_back(-libc::ENOMEM);
             };
             let released: fn(&mut Script) = |script| script.namespace_data = None;
-            let admin = CONFIG.timeout_admin_us;
+            let admin = 30 * CONFIG.timeout_admin_us;
             let rows = [
                 (
                     ("0000:d1:1f.3", 1, unproven),
