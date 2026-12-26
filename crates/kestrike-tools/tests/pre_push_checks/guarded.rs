@@ -4,8 +4,8 @@
 use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
-use super::push::{Fixture, ZERO, finished, top};
-use super::sent::{PROJECT, pushed_to, tracks_an_unrelated_root};
+use super::push::{BINARY, Fixture, ZERO, finished, spawn_with_input, top};
+use super::sent::{PROJECT, tracks_an_unrelated_root};
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
@@ -208,6 +208,8 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
 /// For a new branch pushed by the project's URL, the guard reads the tip's whole history and refuses a
 /// record with an absolute path in a commit that `refs/remotes/origin/main` reaches. For the same
 /// branch pushed to `origin` by name, that ref bounds the history and the push passes.
+/// For a push by URL, Git passes the URL to the pre-push hook as both the remote name and the remote
+/// location.
 #[test]
 fn a_new_branch_is_refused_by_a_url_for_a_record_main_holds_and_passes_by_the_remote_s_name() {
     let fx = Fixture::new();
@@ -217,7 +219,11 @@ fn a_new_branch_is_refused_by_a_url_for_a_record_main_holds_and_passes_by_the_re
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
     fx.git(&["config", "remote.origin.url", PROJECT]);
     let head = fx.commit(&[("crates/plain.rs", "a new branch\n")]);
-    let by_url = pushed_to(&fx, &format!("{PROJECT}.git"), &[(&head, ZERO)]);
+    let url = format!("{PROJECT}.git");
+    let mut tool = fx.command(BINARY);
+    tool.arg(&fx.top).args(["pre-push-checks", &url, &url]);
+    let lines = Fixture::input(&[(&head, ZERO)]);
+    let by_url = finished(spawn_with_input(&mut tool, lines));
     assert_eq!(by_url.code, Some(1), "{}", by_url.stderr);
     let line = failed("chaos/runs/old/run.json", &main, HOSTED);
     assert!(by_url.stderr.contains(&line), "{line}: {}", by_url.stderr);

@@ -107,7 +107,7 @@ fn failed(commit: &str) -> String {
 }
 
 /// `pushed_to` starts the tool with the destination `to`, where [`Fixture::push`] names `origin`.
-pub(crate) fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
+fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
     let mut command = fx.command(BINARY);
     command.arg(&fx.top).args(["pre-push-checks", to, "url"]);
     finished(spawn_with_input(&mut command, Fixture::input(pairs)))
