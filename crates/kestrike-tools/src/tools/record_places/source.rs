@@ -120,7 +120,7 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 ///
 /// `resolved` propagates the error of `output` when the look-up fails, and names both ids when
 /// the look-up names another object.
-pub(super) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
+pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
     let place = format!("{commit}:{path}");
     let args = ["rev-parse", "--verify", "--end-of-options", &place];
     let reply = output(start, &args)?;
