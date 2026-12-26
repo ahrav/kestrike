@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 and 126 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -35,12 +35,15 @@
   store client and 4 on a refused state directory. The unit restarts it after 75 s on every exit but 2, 3, 4 and 126
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
-  (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU lacks a feature that the executable's
-  native install requires, the check prints one line on standard error and the process exits 126:
-  `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`.
+  (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU lacks a feature that the check
+  compares for the executable's native install, the check prints one line on standard error and the process exits 126:
+  `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
   The features stand under the kernel's names for them in the `Features` line of `/proc/cpuinfo`, and the
   core is the one the executable was built for. The same file on the same host is refused at every start,
-  so the unit leaves a run that exits 126 to an operator.
+  so the unit leaves a run that exits 126 to an operator. The tree holds AArch64 install records for the
+  cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone; a build for another core that the
+  check has a rule for, `neoverse-n1` (Graviton2), first writes its own record
+  (`crates/spdk-sys/regenerate.sh`).
 - The service manager names an ended run's exit in the journal:
   `Main process exited, code=exited, status=2/INVALIDARGUMENT`, `status=3/NOTIMPLEMENTED`,
   `status=4/NOPERMISSION` or `status=126/n/a`. The words are its names for the numbers 2, 3 and 4, it has none
@@ -60,7 +63,8 @@
   ([the reconciler guide](../../agents/reconciler.md#credential-read)).
 - The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
   nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or
-  configuration and 1 on a boot clock that fails to read; a run that exits 2 or 1 prints no line on standard
+  configuration and 1 on a boot clock that fails to read; the CPU check ends it at 126 ahead of any read, as
+  it ends the service; a run that exits 2, 1 or 126 prints no line on standard
   output and names its cause on standard error, and a run that exits 5 names there the first failure of a
   listing that failed
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
@@ -78,7 +82,8 @@
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. Where the
-  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` or `status=4/NOPERMISSION` and
+  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT`, `status=4/NOPERMISSION` or
+  `status=126/n/a` and
   no status line of a later run stands behind it (`journalctl -u kestrike-reconciler -n 50`), make no read
   of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
   Verification row, whatever the program's line ahead of that exit reads. Read that line and go to step 3's
@@ -88,8 +93,8 @@
   file. `init` and `run` print `configuration field "directory": its file stands in the state directory ...`,
   the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where
   the load passed every earlier check, the state directory opened under its lock and the comparison ran. A
-  start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, or 4
-  on the state directory, compared nothing: it prints no such line, also where an input file stands in
+  start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, 4
+  on the state directory, or 126 on the CPU check, compared nothing: it prints no such line, also where an input file stands in
   `{state_dir}`. The shared read of `status.json` follows a symbolic link, and
   where the directory file stands under that name, or a link to it does, the read prints the report key and
   the planned-request key of every listed host. The rule ends at a status line of a later run: that run
@@ -306,7 +311,10 @@
   its line, a third,
   `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '; echo $?`, tells by a 0 a first line that is not
   the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing: a line of `sudo` can stand
-  ahead of the program's own, which may be a refused `{config}`. Show the file (`cat <capture>`)
+  ahead of the program's own, which may be a refused `{config}`. Behind an exit 126,
+  `grep -q -x -E "kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \([a-z0-9-]+\); start it on a host whose CPU has them, or start a build made for this host's CPU" <capture>; echo $?`
+  tells by a 0 the CPU check's line, a line this step reads whole: it holds the kernel's names of CPU
+  features and a core's name, and no word of `{config}`. Show the file (`cat <capture>`)
   only where one of these reads names a line this step reads whole; a capture that none of them names is an
   unclassified diagnostic and stays unread. Ahead of every run, the one permitted retry included, read
   `date -u +%s` on `{reconciler_host}`
@@ -346,7 +354,11 @@
   the line goes. Where the unit's own journal or documents show that its loop refuses the directory file,
   step 1's directory branch and step 3's repair for a running unit apply, with their approval and target proof
   as they stand, beside the routing of the run's line. An exit 1 whose line reads
-  `kestrike-reconciler: the boot clock: ...` is a boot clock that failed to read. `sudo` exits 1 as well where it
+  `kestrike-reconciler: the boot clock: ...` is a boot clock that failed to read. An exit 126 whose line the
+  read above names is the CPU check's refusal of the file at that path on this host, ahead of any read of
+  `{config}` and of the provider: it shows nothing of the control plane, and the unit's next start of that
+  file ends at the same line. Record the line, leave a running unit as it is and escalate to
+  `{escalation_owner}` with step 3's branch for exit 126. `sudo` exits 1 as well where it
   refuses the command or cannot start it, with a line of its own: that run did not start. Behind a complete
   first line each listed volume has a line
   `volume=<id> state=<state> status=<status> verdict=<verdict>`, the verdict being the loop's for that volume at
@@ -742,10 +754,10 @@
       repair nothing, and escalate to `{escalation_owner}`.
     - `failed`, behind exit 2, 3, 4 or 126, which the unit does not restart
       (`RestartPreventExitStatus=2 3 4 126`), or
-      `inactive (dead)` on an enabled unit, behind a stop: the `Main PID` line names the exit, as
-      `status=2/INVALIDARGUMENT`, `status=3/NOTIMPLEMENTED`, `status=4/NOPERMISSION`, `status=126` or
-      `status=0/SUCCESS`.
-      Those words name the number and no cause: read the cause from the program's line, as each branch below
+      `inactive (dead)` on an enabled unit, behind a stop: the `Main PID` line gives the exit as a number,
+      `status=2`, `status=3`, `status=4` or `status=126`, and a stop as `status=0/SUCCESS`; the journal's
+      `Main process exited` line adds the service manager's name to 2, 3 and 4.
+      The number and the name state no cause: read the cause from the program's line, as each branch below
       does.
     - `activating (auto-restart)`: the unit is between two runs, behind exit 1, another status outside 2 to 4 and 126 or
       a signal. `sudo systemctl start` on a unit in this state waits for the scheduled restart, and its own exit
@@ -1145,10 +1157,19 @@
     unit's `ExecStart=` path was built for a CPU with features that this host's CPU lacks, and every start of
     that file on this host ends at the same line. This step has no repair for it and issues no start: keep the
     unit stopped, record the line, the status and the `Features` line of `/proc/cpuinfo` on
-    `{reconciler_host}`, and escalate to `{escalation_owner}`. The remedy is an executable built on a host of
-    this host's CPU line, installed in the order that
+    `{reconciler_host}`, and escalate to `{escalation_owner}`. Where the unit reads
+    `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of
+    `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit
+    (`sudo systemctl stop kestrike-reconciler`) ahead of the record. The remedy that needs no build is the
+    service on a host whose CPU has the features the line names. The other is an executable built for
+    this host's CPU, installed in the order that
     [the reconciler guide](../../agents/reconciler.md#deployment) gives for another file at that path, with the
-    status reader entry ahead of the install; this step installs nothing. The line belongs to the run that
+    status reader entry ahead of the install; this step installs nothing. The tree holds AArch64 install
+    records for the cores `neoverse-v1` and `neoverse-v2` alone, so a build for another core, as the
+    `neoverse-n1` of Graviton2, first writes its own record (`crates/spdk-sys/regenerate.sh`). Where this
+    host's CPU model implements a feature the line names and the `Features` line lacks it, the kernel or the
+    hypervisor hides the feature, and no build made on this host helps: it names the same core and is
+    refused as well. The line belongs to the run that
     printed it: match it to that run by the `Started` line ahead of it and the `Main process exited` line
     behind it, as the state reading above takes the line of the run behind the last `Started` line alone.
     Where a later run of the unit is active, a refusal of an earlier run calls for no repair and no start:
@@ -1381,7 +1402,7 @@ directory and the host disagree on, after a key change on one side, or a report 
   no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
 - **Action:** first read the unit's state and journal as step 1's Action does, ahead of any read of
   `status.json` in this step and in step F2: where that Action allows no read of `status.json`, as behind an
-  exit 2 or 4 of the unit's last run with no status line of a later run, make none,
+  exit 2, 4 or 126 of the unit's last run with no status line of a later run, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a

@@ -488,7 +488,7 @@ names a value in the form of the field it reads.
 
 Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2 or 4 and no status line of a later
+does. Where the unit's last run exited 2, 4 or 126 and no status line of a later
 run stands behind that exit, make no read of `status.json` or of any other
 name in `{state_dir}`, whatever the program's line ahead of that exit reads,
 and go by
@@ -498,8 +498,8 @@ The reads below follow a symbolic link, and a directory file that stands at
 the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
-opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+opened: a start that exits 2 on an earlier check, 4 on the state
+directory, or 126 on the CPU check, compared nothing and prints no line on it. The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 

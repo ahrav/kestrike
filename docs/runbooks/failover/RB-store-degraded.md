@@ -203,7 +203,8 @@
       failed before any request to the store, which no store outage gives. Exit 126 with the line
       `kestrike-reconciler: refused: this host's CPU lacks ...` is another: the executable was built for a CPU
       with features that this host's CPU lacks, the run ended ahead of any request to the store, and the
-      remedy is an executable built on a host of this host's CPU line. Follow
+      remedy is the service on a host whose CPU has those features, or an executable built for this host's
+      CPU. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 only where the hosts' entries or the provider's check show an outage.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the

@@ -73,6 +73,39 @@ fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
     shipped::program(library, "load", name, &mut compile, mode)
 }
 
+/// The preloaded `getauxval` clears `HWCAP_ATOMICS` from `AT_HWCAP`, so the probe's process reads
+/// a capability mask that reports FEAT_LSE as absent.
+#[cfg(target_arch = "aarch64")]
+fn probe_without_atomics(
+    library: &Path,
+    name: &str,
+    mode: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+    compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
+    let (own, binary) = shipped::compiled(library, "load", name, &mut compile, mode);
+    let preload = own.join("hwcap.so");
+    let hwcap = shipped::crate_dir().join("../spdk-sys/src/cpu_tests/hwcap.c");
+    output(
+        Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-shared"])
+            .args(["-fPIC", "-DHIDDEN=HWCAP_ATOMICS"])
+            .arg(hwcap)
+            .arg("-o")
+            .args([preload.as_os_str(), "-ldl".as_ref()]),
+    );
+    let run = Command::new(&binary)
+        .env_clear()
+        .env("LD_PRELOAD", &preload)
+        .output()
+        .expect("the probe starts");
+    std::fs::remove_dir_all(&own).expect("the program's directory is removed");
+    let [stdout, stderr] =
+        [run.stdout, run.stderr].map(|stream| String::from_utf8_lossy(&stream).into_owned());
+    (run.status.code(), stdout, stderr)
+}
+
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
 /// no library with the native layer inside holds: a text relocation, as an
 /// entry or as a flag, and a needed library that is a shared SPDK or DPDK
@@ -219,5 +252,34 @@ mod library {
             "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
             library
         ));
+    }
+
+    /// The loader runs the library's CPU check when it maps the library, at program start for
+    /// the linked probe and inside `dlopen` for the other.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_load_on_a_cpu_without_atomics_ends_the_probe_at_126_with_the_cpu_check_s_line() {
+        let library = shipped::library();
+        for (name, mode) in [
+            ("probe-linked", &["-lkestrike_c"][..]),
+            ("probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]),
+        ] {
+            let (code, stdout, stderr) = super::probe_without_atomics(library, name, mode);
+            let opening = format!(
+                "{name}: refused: this host's CPU lacks atomics, which the native install in \
+                 this process is compiled for ("
+            );
+            let core = stderr.strip_prefix(&opening).and_then(|rest| {
+                rest.strip_suffix(
+                    "); start it on a host whose CPU has them, or start a build made for this \
+                     host's CPU\n",
+                )
+            });
+            assert!(
+                core.is_some_and(|core| !core.is_empty() && !core.contains([')', '\n'])),
+                "{name} printed {stderr:?}"
+            );
+            assert_eq!((code, stdout.as_str()), (Some(126), ""), "{name}");
+        }
     }
 }

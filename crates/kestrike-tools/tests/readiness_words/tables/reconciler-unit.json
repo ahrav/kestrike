@@ -71,7 +71,7 @@
     "\n#define SPDK_SYS_CPU_REFUSED 126\n",
     "\": refused: this host's CPU lacks \"",
     "\", which the native install in this process is compiled for (\" RTE_MACHINE",
-    "\"); start a build made on a host of this host's CPU\\n\""
+    "\"); start it on a host whose CPU has them, or start a build made for this host's CPU\\n\""
    ]
   },
   {
@@ -80,8 +80,20 @@
    "region": [{"section": "## What the code does"}],
    "in": [
     "the check prints one line on standard error and the process exits 126",
-    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`",
+    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
+    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2, 1 or 126 prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "2", "field": "Action"}],
+   "in": [
+    "Behind an exit 126, `grep -q -x -E \"kestrike-reconciler: refused: this host's CPU lacks [a-z0-9, ]+, which the native install in this process is compiled for \\([a-z0-9-]+\\); start it on a host whose CPU has them, or start a build made for this host's CPU\" <capture>; echo $?` tells by a 0 the CPU check's line, a line this step reads whole",
+    "it shows nothing of the control plane, and the unit's next start of that file ends at the same line",
+    "Record the line, leave a running unit as it is and escalate to `{escalation_owner}` with step 3's branch for exit 126"
    ]
   },
   {
@@ -92,7 +104,10 @@
     "`failed`, behind exit 2, 3, 4 or 126, which the unit does not restart (`RestartPreventExitStatus=2 3 4 126`)",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
-    "The remedy is an executable built on a host of this host's CPU line",
+    "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record",
+    "The remedy that needs no build is the service on a host whose CPU has the features the line names. The other is an executable built for this host's CPU",
+    "The tree holds AArch64 install records for the cores `neoverse-v1` and `neoverse-v2` alone",
+    "the kernel or the hypervisor hides the feature, and no build made on this host helps",
     "this step gives a running unit no start, and a hold of step R1 stands as the Action reads it"
    ]
   },
@@ -103,7 +118,7 @@
    "in": [
     "it reads `failed` after exit 2, 4 or 126",
     "Exit 126 with the line `kestrike-reconciler: refused: this host's CPU lacks ...` is another",
-    "the remedy is an executable built on a host of this host's CPU line"
+    "the remedy is the service on a host whose CPU has those features, or an executable built for this host's CPU"
    ]
   },
   {
@@ -112,16 +127,9 @@
    "region": [{"section": "## Exit codes"}],
    "in": [
     "On a host whose CPU lacks one, the process prints one line on standard error and exits 126",
-    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`",
+    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
+    "The remedy is the service on a host whose CPU has those features, or an executable built for that host's CPU",
     "it has none for 126, whose line reads `status=126/n/a`"
-   ]
-  },
-  {
-   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
-   "document": "docs/agents/reconciler.md",
-   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
-   "in": [
-    "The unit restarts the service after every exit except 2, 3, 4 and 126, which need an operator"
    ]
   },
   {

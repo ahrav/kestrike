@@ -4,6 +4,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <sys/auxv.h>
@@ -16,11 +17,14 @@
 #else
 #define BASE_ARCHITECTURE 1
 #endif
-_Static_assert(BASE_ARCHITECTURE, "native/cpu.c compiles for the base architecture: append "
-				  "-mcpu=generic to the install's flags");
+_Static_assert(BASE_ARCHITECTURE, "native/cpu.c compiles for the base architecture: the install's "
+				  "flags with -mcpu=generic behind them select CRC32, LSE or SVE");
 
 /* 126 is the shell's status for a command that is found and fails to execute. */
 #define SPDK_SYS_CPU_REFUSED 126
+
+/* The gate waits up to this many milliseconds for standard error to become writable. */
+#define SPDK_SYS_CPU_PATIENCE_MS 2000
 
 /*
  * rte_build_config.h defines RTE_COMPILE_TIME_CPUFLAGS as a list of DPDK names from this enum.
@@ -54,12 +58,18 @@ static const struct {
 };
 
 #define CORE_IS(core) (__builtin_strcmp(RTE_MACHINE, core) == 0)
-_Static_assert(CORE_IS("neoverse-v1") || CORE_IS("neoverse-v2"),
-	       "RTE_MACHINE names a core with no rule here: REQUIRED adds FEAT_LSE and FEAT_LRCPC2 "
-	       "for a core of Armv8.4-A or later");
+#define CORE_HAS_LRCPC2 (CORE_IS("neoverse-v1") || CORE_IS("neoverse-v2"))
+_Static_assert(CORE_IS("neoverse-n1") || CORE_HAS_LRCPC2,
+	       "RTE_MACHINE names a core with no rule here: CORE_ATOMICS holds the atomic features "
+	       "the compiler emits for a core");
 
-static const enum feature_id REQUIRED[] = {RTE_COMPILE_TIME_CPUFLAGS, RTE_CPUFLAG_ATOMICS,
-					   FEATURE_LRCPC2};
+/*
+ * CORE_ATOMICS is the AT_HWCAP mask of FEAT_LSE, and of FEAT_LRCPC2 for neoverse-v1 and
+ * neoverse-v2.
+ */
+#define CORE_ATOMICS (HWCAP_ATOMICS | (CORE_HAS_LRCPC2 ? HWCAP_ILRCPC : 0UL))
+
+static const enum feature_id LISTED[] = {RTE_COMPILE_TIME_CPUFLAGS};
 
 /* append() stores the bytes of `text` that fit below `capacity` and adds the full length of `text` to `*used`. */
 static void append(char *line, size_t capacity, size_t *used, const char *text)
@@ -74,17 +84,17 @@ static void append(char *line, size_t capacity, size_t *used, const char *text)
 /*
  * spdk_sys_cpu_refusal() writes the refusal for a CPU whose AT_HWCAP word is `hwcap` into `line`,
  * up to `capacity` bytes, and returns the refusal's full length. A return above `capacity` marks a
- * cut line. When `hwcap` contains every feature bit indexed by REQUIRED, spdk_sys_cpu_refusal()
- * returns 0 and leaves `line` untouched.
+ * cut line. When `hwcap` contains each bit of CORE_ATOMICS and each feature bit indexed by LISTED,
+ * spdk_sys_cpu_refusal() returns 0 and leaves `line` untouched.
  */
 size_t spdk_sys_cpu_refusal(unsigned long hwcap, const char *program, char *line, size_t capacity)
 {
-	unsigned long lacking = 0;
+	unsigned long lacking = CORE_ATOMICS & ~hwcap;
 	const char *separator = "";
 	size_t used = 0;
 
-	for (size_t at = 0; at < sizeof(REQUIRED) / sizeof(REQUIRED[0]); at++) {
-		lacking |= FEATURES[REQUIRED[at]].bit & ~hwcap;
+	for (size_t at = 0; at < sizeof(LISTED) / sizeof(LISTED[0]); at++) {
+		lacking |= FEATURES[LISTED[at]].bit & ~hwcap;
 	}
 	if (lacking == 0) {
 		return 0;
@@ -100,18 +110,19 @@ size_t spdk_sys_cpu_refusal(unsigned long hwcap, const char *program, char *line
 	}
 	append(line, capacity, &used,
 	       ", which the native install in this process is compiled for (" RTE_MACHINE
-	       "); start a build made on a host of this host's CPU\n");
+	       "); start it on a host whose CPU has them, or start a build made for this host's CPU\n");
 	return used;
 }
 
 /*
  * spdk_sys_cpu_gate() returns when `hwcap` is zero, which getauxval() returns on failure, or
- * contains every feature bit indexed by REQUIRED. If nonzero `hwcap` lacks a required bit, the gate
- * attempts one write of up to 512 refusal bytes to standard error and exits with
- * SPDK_SYS_CPU_REFUSED regardless of the result.
+ * when spdk_sys_cpu_refusal() returns 0 for it. Otherwise the gate polls standard error for up to
+ * SPDK_SYS_CPU_PATIENCE_MS, attempts one write of up to 512 refusal bytes if poll() reports an
+ * event, and exits with SPDK_SYS_CPU_REFUSED regardless of the result.
  */
 void spdk_sys_cpu_gate(unsigned long hwcap, const char *program)
 {
+	struct pollfd stream = {.fd = STDERR_FILENO, .events = POLLOUT};
 	char line[512];
 	size_t length;
 	ssize_t written;
@@ -128,12 +139,18 @@ void spdk_sys_cpu_gate(unsigned long hwcap, const char *program)
 	}
 	/*
 	 * With SIGPIPE and SIGXFSZ ignored, write fails with EPIPE on a pipe with no readers or EFBIG
-	 * when the write starts at or beyond the file size limit.
+	 * when the write starts at or beyond the file size limit. With SIGTTOU ignored, a write from
+	 * a background process group to a terminal with TOSTOP set proceeds. poll() returns 0 after
+	 * SPDK_SYS_CPU_PATIENCE_MS while a full pipe has an idle reader, and the gate then skips the
+	 * write.
 	 */
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGXFSZ, SIG_IGN);
-	written = write(STDERR_FILENO, line, length);
-	(void)written;
+	signal(SIGTTOU, SIG_IGN);
+	if (poll(&stream, 1, SPDK_SYS_CPU_PATIENCE_MS) > 0) {
+		written = write(STDERR_FILENO, line, length);
+		(void)written;
+	}
 	_exit(SPDK_SYS_CPU_REFUSED);
 }
 
