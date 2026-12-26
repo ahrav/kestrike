@@ -3725,7 +3725,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = observed.phase.volume().ok_or(ReconcileError::Stale)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        single(record.value())?;
+        marks(observed, record.value())?;
         self.retire_single(&read, &record, Some(observed))
     }
 

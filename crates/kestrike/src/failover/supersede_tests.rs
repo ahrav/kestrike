@@ -1534,6 +1534,9 @@ fn stays(store: &Shared, disk: Disk, case: &str) {
     assert_eq!(attached, Err(ReconcileError::Stale), "{case}");
     let moved = steps.supersede(&gate, shard());
     assert_eq!(moved, Err(ReconcileError::Stale), "{case}");
+    let receipt = receipt_at(store, shard()).unwrap();
+    let left = steps.retire_created(&gate, &receipt);
+    assert_eq!(left, Err(ReconcileError::Stale), "{case}");
     assert_eq!(
         (shard_at(store, shard()), all_commits(store)),
         before,
