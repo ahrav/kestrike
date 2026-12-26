@@ -353,7 +353,7 @@ fn steady_state_upload_calls_allocate_nothing() {
     });
 }
 
-const SESSION: Admitted = Admitted {
+pub(super) const SESSION: Admitted = Admitted {
     peer: PeerId(0),
     epoch: 1,
     caps: Caps {
