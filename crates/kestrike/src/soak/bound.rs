@@ -1713,7 +1713,8 @@ fn owner_clock(wait: Duration) -> Result<SegmentV2, String> {
 }
 
 pub fn owner_clock_reading() -> Result<(u8, String), String> {
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let mut clock = owner_clock(SMOKE_BOUND.clock_wait)?;
     let sample = LinuxPlatform.now_ticks();
     let reading = clock.read();

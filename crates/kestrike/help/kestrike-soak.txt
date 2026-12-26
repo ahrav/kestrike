@@ -479,7 +479,8 @@ Exit status, each with what stands behind it:
      the record stands on standard output. For --version or -V, the build
      recorded no revision or standard output refused the answer. For
      `clock-reading`, the reading's line stands on standard output and a
-     warm load would withhold that reading.
+     warm load that may hold a present expiry pair is refused under that
+     reading.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
