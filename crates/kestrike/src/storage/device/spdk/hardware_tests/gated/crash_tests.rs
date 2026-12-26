@@ -11450,77 +11450,103 @@ fn a_refill_that_ends_unsent_is_a_stated_cut_behind_the_relayed_instant_and_exit
 }
 
 /// A fill relays no record that its watcher first sees behind the limit of the wait for its relay, also where the
-/// fill's own thread has yet to close the word. The limit here is one second and the record stands from the start.
-/// The second reading of the fill's clock ends the wait: it lets the watcher to its first turn once that second has
-/// passed on the host's clock, and returns behind the watcher's end.
+/// fill's own thread has yet to close the word, and it relays one that the watcher first sees inside that limit,
+/// also where the fill came to its wait later than the limit's length behind its own start: the limit counts from
+/// the start of the wait. The record stands from the start. The second reading of the fill's clock ends the wait:
+/// it lets the watcher to its first turn, at once or once the limit has passed on the host's clock, and returns
+/// behind the watcher's end. In the arm that relays, the fill's connection waits out the limit's two seconds
+/// before it dials, so a limit that counted from the fill's start has passed when the wait begins.
 #[test]
-fn a_fill_whose_watcher_first_sees_the_record_behind_the_limit_of_its_wait_prints_no_line_and_exits_1()
+fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wait_and_none_first_seen_behind_it()
  {
     let instant = Instant::PayloadWrite;
-    let (held, unheld) = (
-        Given {
-            instant: Some(instant),
-            ..Given::default()
-        },
-        Given::default(),
-    );
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let mut brief = exercise.clone();
-    brief.base.limit_s = 1;
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (exit, out, readings, open), parks) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-            assert_eq!(super::commands::armed(exercise, &held), 0);
-            let mut record = held_record(instant.word(), (1, 0), &[]);
-            record.session = connected(exercise);
-            let name = record_name("instant", 1);
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            let passes = Arc::new(AtomicU64::new(u64::MAX));
-            let ended = Arc::new(AtomicBool::new(false));
-            let (passed, over) = (Arc::clone(&passes), Arc::clone(&ended));
-            let turn = move || {
-                at_end(&over);
-                clock_us().unwrap() >= passed.load(Ordering::Acquire)
-            };
-            let (mut readings, mut open) = (0, false);
-            let mut clock = || {
-                readings += 1;
-                if readings == 2 {
-                    passes.store(clock_us().unwrap() + 1_000_000, Ordering::Release);
-                    let begun = Reading::now();
-                    while !ended.load(Ordering::Acquire) && begun.elapsed() < SPAN {
-                        std::thread::sleep(Duration::from_millis(1));
+    for late in [true, false] {
+        let (held, unheld) = (
+            Given {
+                instant: Some(instant),
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let mut brief = exercise.clone();
+        brief.base.limit_s = if late { 1 } else { 2 };
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (exit, out, readings, open), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                assert_eq!(super::commands::armed(exercise, &held), 0);
+                let mut record = held_record(instant.word(), (1, 0), &[]);
+                record.session = connected(exercise);
+                let name = record_name("instant", 1);
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                let passes = Arc::new(AtomicU64::new(u64::MAX));
+                let ended = Arc::new(AtomicBool::new(false));
+                let (passed, over) = (Arc::clone(&passes), Arc::clone(&ended));
+                let turn = move || {
+                    at_end(&over);
+                    clock_us().unwrap() >= passed.load(Ordering::Acquire)
+                };
+                let (mut readings, mut open) = (0, false);
+                let mut clock = || {
+                    readings += 1;
+                    if readings == 2 {
+                        let wait = if late { 1_000_000 } else { 0 };
+                        passes.store(clock_us().unwrap() + wait, Ordering::Release);
+                        let begun = Reading::now();
+                        while !ended.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        open = ended.load(Ordering::Acquire);
                     }
-                    open = ended.load(Ordering::Acquire);
-                }
-                Some(readings * 200_000_000)
-            };
-            // The connection keeps the exercise's own limit: the second bounds the wait for the relay alone.
-            let connect = |brief: &Exercise, acts: &Acts, opening: &Opening| {
-                let mut whole = brief.clone();
-                whole.base.limit_s = exercise.base.limit_s;
-                commands::remote(&whole, acts, opening)
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
-            let exit = filling_behind(&brief, &held, connect, timing, &mut out, turn);
-            kill.store(true, Ordering::Release);
-            (exit, String::from_utf8(out).unwrap(), readings, open)
-        });
-    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-    assert_eq!(
-        (cycle.ledger().lines.len(), readings, open),
-        (cycle.acts.steps().count(), 2, true),
-        "the fill sent every act, and its watcher ended ahead of the reading that ends the wait"
-    );
-    assert_eq!(
-        (exit, out.as_str()),
-        (1, ""),
-        "a record of the fill's own start, instant and session, first seen behind the limit"
-    );
+                    Some(readings * 200_000_000)
+                };
+                // The connection keeps the exercise's own limit: `brief`'s bounds the wait for the relay alone.
+                let connect = |brief: &Exercise, acts: &Acts, opening: &Opening| {
+                    if !late {
+                        std::thread::sleep(Duration::from_millis(2_100));
+                    }
+                    let mut whole = brief.clone();
+                    whole.base.limit_s = exercise.base.limit_s;
+                    commands::remote(&whole, acts, opening)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling_behind(&brief, &held, connect, timing, &mut out, turn);
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), readings, open)
+            });
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        assert_eq!(
+            (cycle.ledger().lines.len(), readings, open),
+            (cycle.acts.steps().count(), 2, true),
+            "late {late}: the fill sent every act, and its watcher ended ahead of the reading that ends the wait"
+        );
+        if late {
+            assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "a record of the fill's own start, instant and session, first seen behind the limit"
+            );
+            continue;
+        }
+        let record = cycle.record(1).expect("the record that stood");
+        let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(
+            exit, 0,
+            "a record first seen inside the limit of the wait: {out}"
+        );
+        assert_eq!(
+            lines,
+            [
+                format!("HELD {}", line(&record).trim_end()),
+                format!("INSTANT {}", instant.word())
+            ],
+            "the same record, first seen as the wait begins, two seconds and more behind the fill's start"
+        );
+    }
 }
 
 /// A fill ends also at an act that failed though its call returned a reply, and it prints no line for a record that
@@ -11697,38 +11723,47 @@ fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relay
 }
 
 /// The watcher relays a record that it read inside the limit of the fill's wait and none that it read at the limit
-/// or behind it, and a clock that gives no reading reads as behind it. The limit stands from the start here, and
-/// the clock gives the one reading that the watcher takes behind the record.
+/// or behind it, and a clock that gives no reading reads as behind it: for a held instant's record and for the
+/// answer to a streaming fill's ask alike. The limit stands from the start here, and the clock gives the one
+/// reading that the watcher takes behind the record.
 #[test]
 fn a_watcher_relays_a_record_read_a_microsecond_inside_the_limit_of_the_fill_s_wait_and_none_read_at_that_limit()
  {
     const LIMIT: u64 = 1_000_000;
-    for (reading, relays) in [
+    let readings = [
         (Some(LIMIT - 1), true),
         (Some(LIMIT), false),
         (Some(LIMIT + 1), false),
         (None, false),
-    ] {
-        let cycle = Cycle::new();
-        let (instant, dir) = (Instant::PayloadWrite, cycle.dir());
-        let record = held_record(instant.word(), (1, 0), &[]);
-        state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
-        let (asked, raised) = (AtomicU64::new(0), AtomicBool::new(true));
-        let (word, limit) = (std::sync::OnceLock::new(), std::sync::OnceLock::from(LIMIT));
-        let mut out = Vec::new();
-        let relayed = watched(
-            (dir, cycle.base(), 1),
-            (instant, Some(SESSION)),
-            (&asked, &raised),
-            (&raised, &word),
-            (&limit, &mut || reading),
-            &mut out,
-        );
-        assert_eq!(
-            (relayed, out.is_empty(), word.get().is_none()),
-            (Ok(relays), !relays, !relays),
-            "{reading:?}: the clock's reading behind the record, against a limit of {LIMIT}"
-        );
+    ];
+    for instant in [Instant::PayloadWrite, Instant::Streaming] {
+        for (reading, relays) in readings {
+            let cycle = Cycle::new();
+            let dir = cycle.dir();
+            // A held instant's record names its word, and the record beside `streaming` answers ask 1.
+            let mut record = match instant.held() {
+                true => held_record(instant.word(), (1, 0), &[]),
+                false => held_record(super::instants::ASKED, (0, 0), &[]),
+            };
+            record.ask = (!instant.held()).then_some(1);
+            state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+            let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+            let (word, limit) = (std::sync::OnceLock::new(), std::sync::OnceLock::from(LIMIT));
+            let mut out = Vec::new();
+            let relayed = watched(
+                (dir, cycle.base(), 1),
+                (instant, Some(SESSION)),
+                (&asked, &raised),
+                (&raised, &word),
+                (&limit, &mut || reading),
+                &mut out,
+            );
+            assert_eq!(
+                (relayed, out.is_empty(), word.get().is_none()),
+                (Ok(relays), !relays, !relays),
+                "{instant:?}, {reading:?}: the clock's reading behind the record, against a limit of {LIMIT}"
+            );
+        }
     }
 }
 
