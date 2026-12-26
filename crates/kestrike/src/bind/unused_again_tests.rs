@@ -1258,17 +1258,13 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
             if volume { (1, 2 * ROUNDS) } else { (0, 0) },
             "premise: {name}: (checks made again, rounds that listed a new process)"
         );
-        assert_eq!(
-            sessions.ended.load(Ordering::SeqCst),
-            refuses,
-            "premise: {name}: the session in hand ended, and only a new one stands"
-        );
         let moved = refusal.is_none();
         let driver = |kernel: &str| Some(if moved { "vfio-pci" } else { kernel }.to_owned());
         assert_eq!(
             (
                 answer,
                 sessions.opened.load(Ordering::SeqCst),
+                sessions.ended.load(Ordering::SeqCst),
                 untouched(&binder),
                 mappings_path(&fixture.state_dir()).exists(),
                 volume.then(|| observed(&fixture, BDF).0),
@@ -1277,13 +1273,14 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
             (
                 refusal.map_or(Ok(()), |refusal| Err(format!("{refusal:?}"))),
                 opened,
+                refuses,
                 !moved,
                 moved,
                 volume.then(|| driver("nvme")),
                 driver("ena"),
             ),
-            "{name}: (the bind, sessions opened, no driver write, the record, the controller's \
-             driver, the ENI's driver)"
+            "{name}: (the bind, sessions opened, the session in hand has ended, no driver write, \
+             the record, the controller's driver, the ENI's driver)"
         );
     }
 }

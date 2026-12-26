@@ -1997,6 +1997,14 @@ impl Kernel for FakeKernel {
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        let named;
+        let path = match path.parent() {
+            Some(held) if held.starts_with("/proc/thread-self/fd") => {
+                named = self.named(held)?.join(path.file_name().unwrap());
+                &named
+            }
+            _ => path,
+        };
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
         // a `bind` or `unbind` write names it in the written value.
@@ -2021,6 +2029,14 @@ impl Kernel for FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
+    fn named(&self, held: &Path) -> io::Result<PathBuf> {
+        let left = || io::Error::from_raw_os_error(libc::ENOENT);
+        let sys = fs::canonicalize(&self.host.sys)?;
+        let below = fs::canonicalize(held)?;
+        let below = below.strip_prefix(sys).map_err(|_| left())?;
+        Ok(self.host.sys.join(below))
+    }
+
     /// The kernel's handling of one driver write.
     fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
         let relative = path

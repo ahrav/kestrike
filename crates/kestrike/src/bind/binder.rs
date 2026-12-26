@@ -1032,7 +1032,7 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         closing: bool,
         asked: &RefCell<Vec<&'static str>>,
-    ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
+    ) -> Result<(Controller, DeviceState, File, Box<Path>, HeldDirectory), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
         let pause = |span| {
             let ends = self.kernel.now().checked_add(span);
@@ -1043,6 +1043,10 @@ impl<K: Kernel> Binder<K> {
             .host
             .check_unused_through(&controller.namespace, closing, asked, &pause)
             .map_err(BindError::Identity)?;
+        let function = self.host.pci(&controller.bdf);
+        let function = (self.host.kernel(&function))
+            .and_then(HeldDirectory::open)
+            .map_err(|_| BindError::Identity(IdentityError::Attribute("device")))?;
         // A device event can fall inside a granted check, so the request
         // must still resolve to the same controller while the claim is held.
         if self.host.resolve(device).map_err(BindError::Identity)? != controller {
@@ -1057,7 +1061,7 @@ impl<K: Kernel> Binder<K> {
         if original.driver.as_deref() != Some(KERNEL_DRIVER) {
             return Err(BindError::Changed);
         }
-        Ok((controller, original, claim, node))
+        Ok((controller, original, claim, node, function))
     }
 
     /// Callers run ENI checks early and repeat them with the first `Sighting`
@@ -1337,7 +1341,7 @@ impl<K: Kernel> Binder<K> {
                     .device
                     .map(|device| {
                         self.preflight(&device, request.posture, false, asked).map(
-                            |(controller, original, claim, _)| {
+                            |(controller, original, claim, ..)| {
                                 (device, controller, original, claim)
                             },
                         )
@@ -1488,7 +1492,7 @@ impl<K: Kernel> Binder<K> {
         let session = eni.as_ref().map(|(eni, _)| eni);
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
-            let (again, state, claim, node) =
+            let (again, state, claim, node, function) =
                 checkpoint::step("secondCapture", &controller.bdf, || {
                     self.preflight(&device, request.posture, true, asked)
                 })?;
@@ -1513,7 +1517,7 @@ impl<K: Kernel> Binder<K> {
                 return Err(BindError::Changed);
             }
             moved.push(controller.bdf.clone());
-            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
+            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some((claim, function)))?;
         } else {
             self.cover_session(session)?;
         }
@@ -1629,17 +1633,28 @@ impl<K: Kernel> Binder<K> {
     /// own [unbind file](Host::unbind_file), which the kernel refuses with
     /// `ENODEV` when another driver holds the device as the write arrives,
     /// so a device moved before then gets no unbind.
-    fn move_to_vfio(&self, bdf: &str, driver: &str, claim: Option<File>) -> Result<(), BindError> {
-        self.write(
-            "override",
-            bdf,
-            self.host.pci(bdf).join("driver_override"),
-            VFIO,
-        )?;
+    fn move_to_vfio(
+        &self,
+        bdf: &str,
+        driver: &str,
+        held: Option<(File, HeldDirectory)>,
+    ) -> Result<(), BindError> {
+        let (claim, function) = held.unzip();
+        let address = self.host.pci(bdf);
+        let directory = function.as_ref().map(HeldDirectory::anchored);
+        let attribute = directory.as_deref().unwrap_or(&address);
+        self.write("override", bdf, attribute.join("driver_override"), VFIO)?;
         self.write("unbind", bdf, self.host.unbind_file(driver), bdf)?;
         drop(claim);
         self.write("bind", bdf, self.host.bind_file(VFIO), bdf)?;
-        self.expect("bind", bdf, VFIO, Some(VFIO))
+        self.expect("bind", bdf, VFIO, Some(VFIO))?;
+        let named = |function: &HeldDirectory| {
+            fs::metadata(&address).is_ok_and(|now| function.is(&now).unwrap_or(false))
+        };
+        match function {
+            Some(function) if !named(&function) => Err(BindError::Changed),
+            _ => Ok(()),
+        }
     }
 
     /// Restores the recorded devices whose address is in `moved`, under the

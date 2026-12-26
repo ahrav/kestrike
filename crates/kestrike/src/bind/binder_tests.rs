@@ -8187,3 +8187,114 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
         );
     }
 }
+
+fn exchanged(root: &Path, host: &Host, stated: &str) {
+    let address = host.pci(BDF);
+    fs::rename(&address, root.join("left")).unwrap();
+    fs::create_dir(&address).unwrap();
+    fs::write(address.join("vendor"), "0x1d0f\n").unwrap();
+    fs::write(address.join("device"), "0x8061\n").unwrap();
+    fs::write(address.join("driver_override"), format!("{stated}\n")).unwrap();
+    symlink(
+        host.sys.join("bus/pci/drivers/nvme"),
+        address.join("driver"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_controller_exchanged_at_its_address_behind_the_last_resolution_is_not_moved_in_its_place() {
+    type Exchange = fn(&Binder<FakeKernel>, Box<dyn FnOnce()>);
+    let rows: [(&str, Option<(Exchange, &str)>); 3] = [
+        ("no exchange", None),
+        (
+            "ahead of the override write",
+            Some((
+                |binder, act| {
+                    binder.kernel.disk.before_call.replace(Some((0, act)));
+                },
+                "(null)",
+            )),
+        ),
+        (
+            "between the override write and the unbind, by a function whose override names \
+             vfio-pci",
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("nvme/unbind", act)));
+                },
+                "vfio-pci",
+            )),
+        ),
+    ];
+    let own = format!("bus/pci/devices/{BDF}/driver_override");
+    let written = |file: &str, value: &str| (file.to_owned(), value.to_owned());
+    for (name, exchange) in rows {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let left = fixture.root.join("left");
+        if let Some((at, stated)) = exchange {
+            let (root, host) = (fixture.root.clone(), fixture.host.clone());
+            at(&binder, Box::new(move || exchanged(&root, &host, stated)));
+        }
+        let bound = bind_volume(&binder, VOLUME, ALLOWLISTED);
+        let writes = binder.kernel.writes.borrow().clone();
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let marked = fs::read_to_string(left.join("driver_override")).ok();
+        match exchange {
+            None => {
+                bound.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+                assert_eq!(
+                    writes,
+                    [
+                        written(&own, "vfio-pci"),
+                        written("bus/pci/drivers/nvme/unbind", BDF),
+                        written("bus/pci/drivers/vfio-pci/bind", BDF),
+                    ],
+                    "{name}: the driver writes, each at the function's own files"
+                );
+                assert_eq!((recorded, marked), (true, None), "{name}");
+            }
+            Some((_, "(null)")) => {
+                let refusal = bound.unwrap_err();
+                assert!(
+                    matches!(
+                        &refusal,
+                        BindError::Step { step: "override", error: Some(error), .. }
+                            if error.kind() == io::ErrorKind::NotFound
+                    ),
+                    "{name}: {refusal}"
+                );
+                assert_eq!(
+                    writes,
+                    [written(&own, "\n")],
+                    "{name}: the rollback's override write alone reaches the address"
+                );
+                assert_eq!(
+                    (recorded, marked.as_deref()),
+                    (false, Some("(null)\n")),
+                    "{name}: (the record, the override of the function that left)"
+                );
+            }
+            Some(_) => {
+                let refusal = bound.unwrap_err();
+                assert!(matches!(refusal, BindError::Changed), "{name}: {refusal}");
+                assert_eq!(
+                    (recorded, marked.as_deref()),
+                    (false, Some("vfio-pci\n")),
+                    "{name}: (the record, the override of the function that left)"
+                );
+            }
+        }
+        if exchange.is_some() {
+            assert_eq!(
+                observed(&fixture, BDF),
+                (Some("nvme".to_owned()), None),
+                "{name}: the function at the address is on its kernel driver"
+            );
+        }
+    }
+}
