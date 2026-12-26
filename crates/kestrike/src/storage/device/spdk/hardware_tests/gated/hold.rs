@@ -34,9 +34,9 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records, only behind that start's tenure record, so one of them that stands
-//!   with no tenure record is of a tenure whose record is gone, and counts as an entered tenure too
-//!   ([`ran`]). With no record behind an earlier entered tenure, that
+//!   open, ready, took and end records and an armed gated owner's endings record, only behind that start's
+//!   tenure record, so one of them that stands with no tenure record is of a tenure whose record is gone, and
+//!   counts as an entered tenure too ([`ran`]). With no record behind an earlier entered tenure, that
 //!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
 //!   no reading replays a record whose writer stands behind an earlier entered tenure.
 //! - ONE-HOLD: An armed record ([`Writes::arm`]) holds the first write of its tenure that the record's
