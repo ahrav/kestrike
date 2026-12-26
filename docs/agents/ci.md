@@ -6619,7 +6619,8 @@ does not give and an answer of `git merge-base` for
 (the tool's
 text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
-installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
+installed and a terminal as standard input, each named by a
+`pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. The presence test of a line's remote commit,
 `git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this
@@ -6706,7 +6707,12 @@ too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
-pipe or a terminal on standard input waits for that input to end. Each Git
+pipe on standard input waits for that input to end. A terminal there would
+hold the tool with no line past each of the four signals, until its user
+typed the end of the input, so the tool refuses it ahead of the read, behind
+the scratch directory's check: it exits 2 with
+`pre-push-checks: standard input is a terminal: ...`, a line that states the
+form of a ref line and that no commit was checked. Each Git
 read of a refused row's selecting paths (one `git ls-tree` of the tip, which
 the links cases' row leaves out, and then one `git diff` for each comparison
 base read) runs to its end as well: the tool reads the record ahead of each

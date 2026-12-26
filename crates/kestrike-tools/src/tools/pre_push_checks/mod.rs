@@ -5,7 +5,10 @@
 //! reads standard input it refuses a scratch directory, `TMPDIR` or `/tmp`, that a user other than its
 //! real user and root owns, or where the group or other users can write it or a directory its path is
 //! reached through while that directory has no sticky bit, or whose path passes through a link that such a
-//! user owns in a directory its group or other users can write. It then reads
+//! user owns in a directory its group or other users can write. It then refuses a terminal as its
+//! standard input, ahead of the read, with a line that states the form of a ref line: the read ends
+//! where the input ends, a signal the tool records ends no read, and so a start at a terminal would wait
+//! with no line, past each signal it records, for the key that ends the input. It then reads
 //! standard input whole, decodes it as UTF-8 with each other byte kept as a surrogate, and splits it into
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
 //! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
@@ -61,8 +64,9 @@
 //! rules below, and to the rule above for `git remote get-url origin`), Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
 //! and a `git worktree add` that exits nonzero, which exits 1
-//! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
-//! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
+//! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed, a
+//! checkout's top that cannot be made absolute and a terminal as standard input, each named by a
+//! `pre-push-checks: ` line.
 //! The presence test of a line's remote commit, `git cat-file -e`, reads a nonzero exit as a commit
 //! this clone lacks. The tool then compares the
 //! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory and the
@@ -129,7 +133,7 @@ pub(crate) use cancel::tests::serial as unsignalled;
 pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -272,13 +276,23 @@ fn formed(lines: &[Text], mut probe: impl FnMut() -> Result<(), Exit>) -> Result
     Ok(())
 }
 
-/// `push` checks the scratch directory, reads the ref lines from standard input, checks the form of every
+/// The line of a start whose standard input is a terminal.
+const TERMINAL: &str = "standard input is a terminal: the tool reads there, to its end, the ref lines that \
+                        Git gives its pre-push hook, one line of \
+                        `<local ref> <local id> <remote ref> <remote id>` for each ref of a push; give them \
+                        through a pipe or from a file. No commit was checked";
+
+/// `push` checks the scratch directory, refuses a terminal as standard input, reads the ref lines from
+/// standard input, checks the form of every
 /// line, plans them, and runs the scans, the guard and the checks
 /// in that order. It returns the exit code, through `Err` where the push ends early.
 /// A recorded signal takes precedence over the refusal of a malformed ref line.
 fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let mut input = Vec::new();
     worktree::scratch()?;
+    if io::stdin().is_terminal() {
+        return Err(fail(&format!("{NAME}: {TERMINAL}"), 2));
+    }
     let read = io::stdin().lock().read_to_end(&mut input);
     cancel::check()?;
     if let Err(error) = read {

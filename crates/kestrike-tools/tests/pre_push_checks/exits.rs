@@ -1,19 +1,22 @@
 //! The hook's cases of where and how a check starts and of the tool's own failures, started through the
 //! tool: a check runs in a worktree of mode 0700 under `TMPDIR`, else `/tmp`, with the push's environment
 //! and the tool's standard output, a `TMPDIR` that its group or other users can write and that has no
-//! sticky bit is refused before the tool reads its input, and each failure of the tool's own steps exits
-//! with its code after the worktree is removed.
+//! sticky bit is refused before the tool reads its input, a terminal as standard input is refused ahead
+//! of the read, and each failure of the tool's own steps exits with its code after the worktree is
+//! removed.
 
 use std::fs::{self, DirBuilder, File};
+use std::io;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
-    Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
-    spawn_with_input, which,
+    BINARY, Fixture, SELECTED, STUB, Tool, VALIDATOR, VERUS_PACKAGE, directory, executable,
+    finished, fresh, probe, probed_root, spawn_with_input, which,
 };
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -1805,4 +1808,63 @@ fn a_git_that_cannot_start_for_the_add_exits_1() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
+fn a_terminal_as_standard_input_exits_2_with_one_line_and_a_pipe_that_gives_no_line_exits_0() {
+    let root = probed_root();
+    let (mut controller, mut terminal) = (-1, -1);
+    // SAFETY: `controller` and `terminal` each provide writable storage for one descriptor, and
+    // `openpty` accepts null pointers for its three optional arguments.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `openpty` returned 0, so each is an open descriptor that this call alone owns.
+    let (controller, terminal) = unsafe {
+        (
+            OwnedFd::from_raw_fd(controller),
+            OwnedFd::from_raw_fd(terminal),
+        )
+    };
+
+    // The start is `probe`'s, with the terminal in the place of its pipe. The case holds the
+    // terminal's controller open and writes nothing to it, so a read of the terminal has no end.
+    let scratch = fresh(root, "terminal-");
+    let mut tool = Command::new(BINARY);
+    tool.arg(&scratch)
+        .args(["pre-push-checks", "", "url"])
+        .env("TMPDIR", &scratch)
+        .env("PATH", &scratch)
+        .current_dir(&scratch)
+        .stdin(Stdio::from(terminal))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let ran = finished(Tool::from(tool.spawn().expect("the tool starts")));
+    drop(controller);
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(2),
+            "",
+            "pre-push-checks: standard input is a terminal: the tool reads there, to its end, the ref \
+             lines that Git gives its pre-push hook, one line of \
+             `<local ref> <local id> <remote ref> <remote id>` for each ref of a push; give them \
+             through a pipe or from a file. No commit was checked\n"
+        )
+    );
+
+    let piped = probe(root);
+    assert_eq!(
+        (piped.code, piped.stdout.as_str(), piped.stderr.as_str()),
+        (Some(0), "", ""),
+        "control: the same start over a pipe that gives no line"
+    );
 }
