@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -287,14 +287,20 @@
   enrolled pair the record holds only once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`;
   `TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
-- **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
-  `Directory`): apply the README's rule for a refusal. Only where that rule restored the previous content,
+- **Deviation:** The directory edit is refused (a document that counts reads `refused` under
+  `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
+  README's rule for a refused file. Only where that rule restored the previous content, and a later document
+  that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
-  which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
+  which the reversible stop allows, and enter this step again. Hold `{directory_lock}` from the restore through
+  that start, in place of the release of part 6: where the lock was released or its shell is gone, take it
+  again and read the host's `state` in `{directory_file}` afresh, and start nothing where it reads `retired`.
+  The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
-  outcome of the rule the new directory file stands: keep the processes stopped, and wait or escalate as the rule
-  states. While they stay
+  outcome of the rule keep the processes stopped, and wait or escalate as the rule states: with no restore
+  made, the new directory file stands; with a restore renamed and no such document, the restored file is on
+  disk and its admission is not shown, so escalate with the `version` on disk. While they stay
   stopped, each shard that names the host standby runs without a standby that can act, and so it does once the host
   reads `retired`: its takeovers refuse `Unfenced` where the owner's latest entry on the active volume record is a
   live attach with no ended entry and no mark, until the loop enrolls another standby, and behind an ended entry or a
@@ -589,15 +595,13 @@ For the shard of each role, the named host:
    reads at least `debt_max_us` and that the running reconciler published. A document from before a restart
    stays in place until the new loop's first tick, and neither `started_us` nor `tick` tells one run from
    another: each run counts both from its own start.
-   Tell a run by its start on the wall clock, `observed_at_us - observed_us`: within one run that difference
-   moves only as the wall clock is adjusted, and a restart moves it forward by the time between the two starts,
-   on a wall clock that is not set back between them.
-   So take a document only where a later one, read behind it, gives the same difference within 1 s and a higher
-   `tick`. Where the wall clock stepped by more inside one run the two read as two runs: read a third. A changed
-   difference alone shows no restart. Read a
+   Tell a run by `run.invocation`: take a document only where that member equals the `InvocationID` of an
+   `active` reply read ahead of it and of one read behind it, and order two documents of that run by their
+   `tick`. A document whose `run.invocation` reads `null` or another value, as a document below format 8
+   does, counts for nothing. Read a
    run's start from a document's own pair: `started_us` and `observed_us` count on that run's clock, so
    `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
-   clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
+   clock that was set back. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
    the first document's read take the unit's state and `InvocationID` from one reply
@@ -638,27 +642,25 @@ For the shard of each role, the named host:
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
    alone. At the hold's first document record the unit's `InvocationID`, from one reply with the unit's state
    as this item's check takes it
-   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), beside the
-   shard, that document's `tick` and `observed_us`, and the `debt_max_us` that the running unit loaded, all in
-   `{evidence_store}`: the person who closes the hold, the same one or another behind a
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), taken ahead of
+   the document's read and again behind it. Keep the opening document whole and both replies as printed in
+   `{evidence_store}`, beside the shard: the person who closes the hold, the same one or another behind a
    hand-over, takes there the record that names this shard and this hold, and a record of another hold shows
-   no restart. Each reading of the `InvocationID` for the hold, the first and each closing one, is one reply
+   no restart. The record holds the document whole and no single values copied from it, so a value that was
+   copied wrongly is found at the close. Each reading of the `InvocationID` for the hold, the first and each
+   closing one, is one reply
    of that command with the unit's state, and a reply that lacks one of the two is a reading that failed.
-   `debt_max_us` is, here and wherever this item names it, the value that the running unit loaded at its
-   start, by which the loop charges: the `debt_max_us` of `{config}` or, where `{config}` holds none, the
-   larger of 900000000 and three times the `detach_settle_us` in force
-   ([the reconciler guide](../../agents/reconciler.md#configuration-file)), and `{config}` shows it only where
-   that file has not changed
-   since the unit's start, by the comparison that
-   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-   makes. Take the unit's state, `InvocationID` and start in one reply first, as that step takes them, read
-   the value behind it, the two change times of `{config}` behind the value, and the same reply again last,
-   and take no earlier reading of the value or of the times: a change of `{config}` between a reading of the
-   times and the read of the value passes the comparison, and so does a change with a restart between the
-   read of the value and the first reading of the start, and a lower `debt_max_us` then ends the hold early.
-   The value is that of the invocation whose `InvocationID` both replies carry, and it counts for the hold's
-   record only where that is the one recorded at the hold's first document. The comparison counts only with the
-   resolution of the path of `{config}` shown unchanged, as that step asks. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   `debt_max_us` is, here and wherever this item names it, `run.debt_max_us` of a document that counts, read
+   at the start of each pass through this item, with a hold or with none:
+   the bound as the running loop uses it, with every default applied
+   ([the reconciler guide](../../agents/reconciler.md#status-output)). A hold takes its deadline from the
+   bound of its own opening document. The value is the running unit's only
+   where that document counts: both replies read `active` and print one `InvocationID`, and the document's
+   `run.invocation` equals it, as
+   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   compares them. This item reads no `{config}` for the value. Behind a restart read it again, from a document
+   of the new run that counts. Where the document does not count, or prints `null` for
+   `run.debt_max_us`, as a document below format 8 does, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
    deadline is
@@ -671,11 +673,14 @@ For the shard of each role, the named host:
    the run's start and gives no time of day, and `debt_max_us` counts microseconds as well:
    `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
    reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
-   on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
-   The hold has run once two documents of one run, told as this item states, each read a run age of at least
+   on, whatever a clock reads.
+   The hold has run once two documents that count for the recorded `InvocationID`, each by its own
+   `run.invocation` between two replies as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
    `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
-   fresh document that omits the shard. Read the hold's end from these tick times and not from the
+   fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no
+   `InvocationID`, is such a reading; where the unit's reply fails again at the new beginning, stop the
+   capacity proof and escalate to `{escalation_owner}`. Read the hold's end from these tick times and not from the
    time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
    shows nothing of the hold's end. A host with room for one
    more attach takes one role of the list. A host with a live attach there that this item counts a debt against
