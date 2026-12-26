@@ -342,9 +342,9 @@ fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Cu
 }
 
 /// Creates the shard and the volume record of a tenure's start, each by the file store's create, and returns the reach
-/// the shard record states. The
-/// tenure acknowledges no invalidation, so it writes no coverage entry, and one page suffices for any population:
-/// each page more is one more fence write at the open. The page's cap takes the intervals of one key.
+/// the shard record states. The tenure acknowledges no invalidation, so it writes no coverage entry, and one page
+/// suffices for any population: each page more is one more fence write at the open. The page's cap takes the intervals
+/// of one key.
 fn seed<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     (shard, holder, namespace): (Shard, &Holder, Namespace),

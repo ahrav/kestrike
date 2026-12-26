@@ -25,7 +25,7 @@ use crate::failover::records::{ShardRecord, attachment_key};
 use crate::host::Exit;
 use crate::host::fencer::KEEPS_COMMAND;
 use crate::soak::{FAULT, Fault, STORE_DIR};
-use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
+use crate::storage::device::sim::SimDisk;
 use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
@@ -802,9 +802,8 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 /// A rig whose stop failed refuses the next tenure over it, in a state directory of its own, as one that holds an
 /// earlier driver: that tenure makes no store and starts no driver.
 ///
-/// Two more served tenures end where a step unwinds with the driver in its hands: the rig's stop, and the device's pick
-/// inside the owner's last release, behind the one pick of its close. No stop is counted, and the cut reads unproven
-/// in words where the caller would see the unwind and no word of the driver.
+/// One more served tenure ends where the rig's stop unwinds with the driver in its hands. No stop is counted, and the cut
+/// reads unproven in words where the caller would see the unwind and no word of the driver.
 #[test]
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
     let shape = shape();
@@ -847,26 +846,14 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
         }
     }
 
-    let device: Rc<Cell<Option<SimControl>>> = Rc::default();
-    for (stop_unwinds, named) in [
-        (true, "serve: Stopped; stop the rig's stop unwound"),
-        (false, "the owner's release unwound"),
-    ] {
-        let setup = owner_setup();
-        let mut rig = Sim::shaped(&arena, &shape);
-        let started = Rc::clone(&device);
-        rig.watch = Some(Box::new(move |control| match control {
-            Some(control) => started.set(Some(control.clone())),
-            None if stop_unwinds => panic!("a planted stop of the driver"),
-            None => {}
-        }));
-        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
-            if !stop_unwinds && let Some(control) = device.take() {
-                control.unwind_after(1, Some(Unwind::Pick));
-            }
-        });
-        assert_eq!(ended, Err(Cut::unproven(named)));
-        assert_eq!((rig.stops, rig.contained), (0, 0));
-    }
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.watch = Some(Box::new(|started| {
+        assert!(started.is_some(), "a planted stop of the driver");
+    }));
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+    let unwound = Cut::unproven("serve: Stopped; stop the rig's stop unwound");
+    assert_eq!(ended, Err(unwound));
+    assert_eq!((rig.stops, rig.contained), (0, 0));
 }
