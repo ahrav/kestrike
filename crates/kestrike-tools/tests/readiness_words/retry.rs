@@ -26,7 +26,6 @@ const RULE_MARKS: [(&str, &str); 5] = [
     ),
 ];
 
-/// The walk fails when a rollback word table case lacks its expected send-rule excerpt.
 #[test]
 fn the_send_rule_of_the_walk_stands_in_the_word_rows() {
     let rollback = table("RB-rollback").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
