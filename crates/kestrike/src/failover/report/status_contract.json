@@ -804,7 +804,8 @@
    "host-move",
    "owns",
    "inventory",
-   "operator-hold"
+   "operator-hold",
+   "host-unhealthy"
   ],
   "gate.state": [
    "absent",

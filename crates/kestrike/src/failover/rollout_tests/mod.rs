@@ -9,9 +9,9 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata,
-    RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry,
-    Withdrawal, WriterId,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, Health, HostReport, HostState,
+    Metadata, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention,
+    VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -43,6 +43,7 @@ mod reopen;
 mod rules;
 mod send;
 mod succession;
+mod unhealthy;
 mod unknown_build;
 mod wait;
 mod ways_on;
@@ -175,6 +176,8 @@ pub(crate) struct World {
     pub(crate) unreported: Vec<Shard>,
     /// The directory revision the view carries.
     pub(crate) directory: u64,
+    /// Hosts whose report states the health bit `Unhealthy`.
+    pub(crate) unhealthy: Vec<Host>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -291,6 +294,7 @@ impl World {
             retired: Vec::new(),
             unreported: Vec::new(),
             directory: 1,
+            unhealthy: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -345,7 +349,10 @@ impl World {
             },
             sequence: hosted.sequence,
             sealed_at_us: self.now_us,
-            host: unobserved(build, headroom),
+            host: HostState {
+                health: (self.unhealthy.contains(&number)).then_some(Health::Unhealthy),
+                ..unobserved(build, headroom)
+            },
             entries,
         }
     }
