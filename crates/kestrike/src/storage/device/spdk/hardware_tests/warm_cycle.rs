@@ -39,6 +39,8 @@ use crate::storage::{
     BufferArena, EngineBudget, Quiesced, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
+mod bootstrap_deadline;
+
 const CHILD: &str = "storage::device::spdk::hardware_tests::warm_cycle::the_killed_owners_child_writes_its_checkpoint";
 /// Bounds the parent's wait for the child's checkpoint and the child's park before it aborts.
 const CHILD_DEADLINE: Duration = Duration::from_secs(600);
