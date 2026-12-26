@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
-use std::{ffi::CString, os::fd::AsRawFd, thread};
+use std::{ffi::CString, os::fd::AsRawFd, os::unix::ffi::OsStrExt, thread};
 
 use super::*;
 use crate::json::{Object, Value};
@@ -13,6 +13,7 @@ use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, count, fields, object, text};
 use crate::quint_check::keyops::tests::bound;
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
+use crate::quint_check::sweep_tests::source_text;
 use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, names_tests, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -773,6 +774,21 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
     assert_eq!(steps, 369);
 }
 
+/// A trace's recorded limit is the one its case text binds, also where a run's settings name it twice: the last value
+/// stands in both.
+#[test]
+fn a_trace_records_the_uncertified_limit_that_its_case_text_binds() {
+    let limit = |value: u64| Value::Integer(Integer::from(value));
+    let twice = settings(3, &[("UNCERTIFIED", "3"), ("UNCERTIFIED", "2")]);
+    let text = case_text(&twice, "", &["seal"]);
+    assert!(
+        text.contains("suffix(BOUND = 3, UNCERTIFIED = 2)"),
+        "{text}"
+    );
+    assert_eq!(uncertified(&twice), limit(2));
+    assert_eq!(uncertified(&settings(3, &[])), limit(4));
+}
+
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     bound(&replay(), ("tombLost", FAMILY, super::MODEL));
@@ -794,8 +810,7 @@ fn drives(name: &str, declared: &Integer, taken: &[String]) -> Result<(), String
 
 /// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
 fn taken(name: &str) -> Vec<String> {
-    let file = source().join("..").join(FIXTURES);
-    let written = fs::read_to_string(file.join(format!("{name}.itf.json"))).unwrap();
+    let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
     let trace = crate::json::parse(&written).unwrap();
     let states = array(object(&trace).get("states").unwrap());
     let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();

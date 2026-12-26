@@ -257,8 +257,8 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
 pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &str, &str)) {
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
     let committed = top().join(declared.directory());
-    let leaf = committed.file_name().unwrap().to_str().unwrap();
-    let names = format!("{leaf}: fixture names differ from the declaration");
+    let own = committed.file_name().unwrap().to_str().unwrap();
+    let names = format!("{own}: fixture names differ from the declaration");
     let drifted = format!("{first}: fixture model, recipe or bounds drifted");
     let short = format!("{first}: fixture stopped before its final action");
     for (defect, refusal) in [
