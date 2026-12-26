@@ -1,7 +1,7 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
 //! next start until the recorded ranges are covered, and `check` judges the cycle. A fifth command stands here for
-//! the cycles that [`damage`] covers: the case `damage` enters that module, which holds its code and its rule.
+//! the cycles that [`super::damage`] covers: the case `damage` enters that module, which holds its code and its rule.
 //!
 //! Invariants:
 //!
