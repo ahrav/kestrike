@@ -2131,6 +2131,40 @@ fn capturing_duties_refuse_a_storage_with_a_sequence_arena() {
     });
 }
 
+/// Duties built with a capture policy refuse a storage that holds no index: `capturing` returns the duties with no
+/// policy and the cause `NoIndex`, and the store's record names no checkpoint. The admission refuses `NoIndex`
+/// for a capture policy over such a storage whatever its budget, behind a sequence arena's refusal, and the same
+/// policy over an indexed storage passes.
+#[test]
+fn capturing_duties_refuse_a_storage_with_no_index_and_name_no_checkpoint() {
+    let storage = crate::storage::owner_fixture::unindexed(8);
+    assert_eq!(storage.index_key_pair(), None, "premise: no index");
+    assert!(!storage.has_sequence_arena(), "premise: no arena");
+    let store = fresh_store();
+    let client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let gates = (
+        &HostGate::qualified(),
+        crate::failover::reconcile::StandbyGate::qualified(),
+    );
+    let lane = Lane::inline(client, &storage);
+    let duties = Duties::new(gates, lane, records(), None, bounds(), periods());
+    let Err(refused) = duties.capturing(policy(), EngineBudget::unlimited()) else {
+        panic!("the duties admitted a storage with no index");
+    };
+    assert_eq!(refused.cause, CaptureRefusal::NoIndex);
+    assert!(
+        refused.duties.capture.is_none(),
+        "the duties keep no policy"
+    );
+    assert_eq!(shard_record(&store).checkpoint, None);
+
+    let budget = EngineBudget::unlimited;
+    let of = |arena, indexed| CaptureRefusal::of(&policy(), budget(), (arena, indexed));
+    assert_eq!(of(false, false), Some(CaptureRefusal::NoIndex));
+    assert_eq!(of(true, false), Some(CaptureRefusal::SequenceArena));
+    assert_eq!(of(false, true), None);
+}
+
 /// On a storage with no sequence arena, a FILL whose body passes `EXTENT_PAYLOAD` bytes refuses
 /// `Layout(MultipleExtents)` even under a body cap past it, and the capturing tenure publishes its other FILLs and
 /// restarts warm: the restart serves object 9.

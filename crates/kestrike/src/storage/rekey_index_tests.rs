@@ -16,8 +16,21 @@ fn two_shards() -> Storage<TestPlatform> {
     let storage = storage_from(&storage_config(8), &index, TestPlatform::heap(page));
     storage.platform.ticks(&[Some(1)]);
     assert_ne!(storage.index_key_pair(), Some(pair()), "premise");
-    assert_eq!(storage.capture_key_pair(), None, "premise");
+    assert_eq!(
+        storage.capture_key_pair(),
+        storage.index_key_pair(),
+        "premise"
+    );
+    assert_eq!(as_reader(&storage), None, "premise");
     storage
+}
+
+fn as_reader(storage: &Storage<TestPlatform>) -> Option<KeyPair> {
+    use super::owner::READER_CAPTURE;
+    READER_CAPTURE.set(true);
+    let stated = storage.capture_key_pair();
+    READER_CAPTURE.set(false);
+    stated
 }
 
 fn routes_under(storage: &Storage<TestPlatform>, pair: KeyPair) -> bool {
@@ -36,6 +49,7 @@ fn a_loading_storage_with_an_empty_index_routes_under_the_installed_pair() {
     assert_eq!(storage.rekey_index(pair()), Rekey::Installed);
     assert_eq!(storage.index_key_pair(), Some(pair()));
     assert_eq!(storage.capture_key_pair(), Some(pair()));
+    assert_eq!(as_reader(&storage), Some(pair()));
     assert!(routes_under(&storage, pair()));
     assert_eq!(storage.rekey_index(pair()), Rekey::Installed);
     let other = KeyPair::new(3, 4);
@@ -62,6 +76,8 @@ fn a_storage_outside_loading_keeps_the_pair_it_drew() {
         assert_eq!(storage.readiness.state(), state);
         assert_eq!(storage.rekey_index(pair()), Rekey::NotLoading, "{state:?}");
         assert_eq!(storage.index_key_pair(), Some(drawn), "{state:?}");
+        assert_eq!(storage.capture_key_pair(), Some(drawn), "{state:?}");
+        assert_eq!(as_reader(&storage), None, "{state:?}");
         assert!(routes_under(&storage, drawn), "{state:?}");
     }
 }

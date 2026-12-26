@@ -196,6 +196,8 @@ pub enum CaptureRefusal {
     /// The capture budget falls below [`Cut::turn_reserve`] for an empty copy. That reserve covers the first chunk
     /// and chunk list needed to copy one member. Below it, every walk that visits a member abandons its pass.
     Budget,
+    /// Capture requires indexed lane storage.
+    NoIndex,
 }
 
 impl CaptureRefusal {
@@ -213,7 +215,7 @@ impl CaptureRefusal {
     pub(in crate::host) fn of(
         policy: &CapturePolicy,
         mut budget: EngineBudget,
-        arena: bool,
+        (arena, indexed): (bool, bool),
     ) -> Option<Self> {
         #[cfg(test)]
         let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
@@ -221,6 +223,9 @@ impl CaptureRefusal {
         let admit_side_list = false;
         if let Some(refused) = Self::of_arena(arena) {
             return Some(refused);
+        }
+        if !indexed {
+            return Some(Self::NoIndex);
         }
         if !policy.covers_snapshot() && !admit_side_list {
             return Some(Self::SideList);
@@ -300,8 +305,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let refusal = match self.capture {
             Some(_) => None,
             None => {
-                let arena = self.lane.storage().has_sequence_arena();
-                CaptureRefusal::of(&policy, budget, arena)
+                let storage = self.lane.storage();
+                let indexed = storage.index_geometry().is_some();
+                CaptureRefusal::of(&policy, budget, (storage.has_sequence_arena(), indexed))
             }
         };
         if let Some(cause) = refusal {
