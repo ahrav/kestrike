@@ -71,10 +71,13 @@
 //!   a PUT RESULT in `Ready` or `Received` publishes on the owner's word,
 //!   whatever the count. A dropped frame leaves the upload's phase, base,
 //!   grant, slots, retry state and outcome as they were, so a later frame the
-//!   owner could send is taken. The count is an upper bound on the run of
+//!   owner could send is taken. Where each report of a frame left unsent is
+//!   accurate, the count is an upper bound on the run of
 //!   fragments from fragment 0 that the transport took: a frame a send took
 //!   that then failed to encode or led a failed transport call stays counted,
-//!   and its fragment goes out again at the next retry.
+//!   and its fragment goes out again at the next retry. A report that calls a
+//!   first send the transport made unsent takes that fragment out of the
+//!   count.
 //! - Time to live. The owner adds `ttl_ms` to its storage clock and keeps the
 //!   expiry in whole seconds, rounded down, so the object may expire up to a
 //!   second before `ttl_ms` alone would put it. `prepare` refuses a zero
@@ -132,7 +135,7 @@ use super::slot_index::{Marks, Timers};
 pub struct UploadConfig {
     /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
-    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before the timer pass acts on a silent owner: an upload no send call reached ends `NotStarted`; one whose PUT CANCEL went unanswered ends `Unknown`; one the owner cannot publish on what was sent enters the cancel state, whose PUT CANCEL has this many resends of its own; and one the owner can publish resends nothing more on its timer and waits for a reply or its deadline. A READY or ACK resets the count.
+    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before the timer pass acts on a silent owner: an upload no send call reached ends `NotStarted`; one whose PUT CANCEL went unanswered ends `Unknown`; one the owner cannot publish on what was sent enters the cancel state, whose PUT CANCEL has this many resends of its own; and one the owner can publish resends nothing more on its timer and waits for a reply or its deadline. A READY or ACK resets the count, but for the count of a give-up's PUT CANCEL, which a reply that crosses it leaves.
     pub attempts: u32,
 }
 
