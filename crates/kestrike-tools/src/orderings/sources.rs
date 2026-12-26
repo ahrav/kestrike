@@ -3100,7 +3100,9 @@ impl Classifier<'_> {
 /// lists them, classified by the declarations that load each one, relative to the checkout `root`.
 ///
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
-/// sources under `tree` whose text holds a path attribute. Each crate source is listed under `tree`
+/// sources under `tree` whose text holds a path attribute, a binary root whose stop [`walked`]
+/// lifted aside while the package includes neither that root nor a file reached from one: its
+/// declaration then names no file for the search by name. Each crate source is listed under `tree`
 /// and read through `read` by its path relative to `tree`, and each module file is read through
 /// `read`, both where [`confined`] finds the path under `root` and with the line ends `read` returns:
 /// the classifier reads each `\r\n` as `\n` itself. `scope_files` calls `read` for a path after
@@ -3181,8 +3183,32 @@ pub fn scope_files(
     if let Some(outside) = survey.outside {
         return Err(outside.into_error());
     }
-    classifier.scope.stop = survey.stop;
+    // Each source of the package outside it, with its path under the checkout or `None` outside
+    // the checkout. The paths are settled ahead of the search by name, which reads whether the
+    // package includes an exempt root or a file reached from one.
+    let located = |path: PathBuf| -> io::Result<Option<(PathBuf, Option<String>)>> {
+        let resolved = resolve(&path)?;
+        if resolved.starts_with(resolve(package)?) {
+            return Ok(None);
+        }
+        let relative = match resolved.strip_prefix(resolve(root)?) {
+            Ok(relative) => Some(pure(&text_of(relative)?)),
+            Err(_) => None,
+        };
+        Ok(Some((path, relative)))
+    };
+    let included = package_walk(package, root)
+        .map(|sources| sources.into_iter().map(located).collect::<Vec<_>>());
+    let exempt = !included.as_ref().is_ok_and(|files| {
+        files
+            .iter()
+            .any(|file| matches!(file, Ok(Some((_, Some(file)))) if survey.reached.contains(file)))
+    });
+    classifier.scope.stop = if exempt { survey.stop } else { survey.kept };
     for holder in survey.holders {
+        if exempt && survey.reached.contains(&holder) {
+            continue;
+        }
         if let Source::Text(text, _) = classifier.source(&holder)? {
             for name in declared_names(&text) {
                 let holders = classifier.pathed.entry(name).or_default();
@@ -3191,32 +3217,33 @@ pub fn scope_files(
             classifier.holders.push(holder);
         }
     }
-    let mut files = Vec::new();
-    for path in package_walk(package, root)? {
-        let resolved = resolve(&path)?;
-        if resolved.starts_with(resolve(package)?) {
+    for file in included? {
+        let Some((path, relative)) = file? else {
             continue;
-        }
-        let Ok(relative) = resolved.strip_prefix(resolve(root)?) else {
+        };
+        let Some(relative) = relative else {
             classifier.once(format!(
                 "the kernel package includes {}, outside the repository",
                 path.display()
             ));
             continue;
         };
-        let relative = pure(&text_of(relative)?);
-        if survey.reached.contains(&relative) {
-            classifier.scope.stop.clone_from(&survey.kept);
-        }
         classifier.included.clone_from(&relative);
         let ([bare, attributed], searched) = classifier.declared(&relative, false)?;
         match first(bare, attributed) {
-            Some(Standing::Production) => files.push((relative, false)),
+            Some(Standing::Production) => classifier.scope.included.push(relative),
             Some(Standing::Elsewhere) => classifier.once(format!(
                 "{relative} is declared only by a path attribute outside its module files and the \
                  crate root, in a file whose place in the crate the scope rule does not read"
             )),
-            Some(Standing::Excluded) => files.push((relative, true)),
+            Some(Standing::Excluded) => {
+                let listed = if classifier.scope.stop.is_some() {
+                    &mut classifier.scope.included
+                } else {
+                    &mut classifier.scope.excluded
+                };
+                listed.push(relative);
+            }
             Some(Standing::Unreadable) => {}
             None => {
                 let listed: Vec<String> = searched
@@ -3232,15 +3259,7 @@ pub fn scope_files(
             }
         }
     }
-    let mut scope = classifier.scope;
-    for (file, excluded) in files {
-        if excluded && scope.stop.is_none() {
-            scope.excluded.push(file);
-        } else {
-            scope.included.push(file);
-        }
-    }
-    Ok(scope)
+    Ok(classifier.scope)
 }
 
 /// Why [`references`] read no references.

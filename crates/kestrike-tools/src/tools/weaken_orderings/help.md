@@ -641,7 +641,9 @@ file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
-are those whose committed text holds one. A module file of the
+are those whose committed text holds one, a binary root aside while the
+exemption above holds for it: its attribute then names no file to
+search. A module file of the
 directory that the token reader refuses names no file to search; a path
 holder is read by the token reader where one of its names leads to a
 file the classification reads or to one outside the checkout, and a
