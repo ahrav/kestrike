@@ -434,7 +434,7 @@ where
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
     if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
         (&unbrought.exit, &unbrought.custody)
-        && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
+        && let OpenReason::Clocked(refusal, reason, _) = owner.open_reason()
     {
         let line = clock_line(&held, *target, refusal, reason);
         // A single `write` call limits the sink to one attempt even if it reports `Interrupted`. Dropping the

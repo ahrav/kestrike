@@ -36,7 +36,7 @@ pub enum OpenReason {
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
     /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
-    Clocked(LoadRefusal, ClockReason),
+    Clocked(LoadRefusal, ClockReason, Option<Unread>),
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
     /// of [`Unread`].
     Unread(LoadRefusal, Option<LoadCause>, Unread),
@@ -296,7 +296,9 @@ impl OpenReason {
         unread: Option<Unread>,
     ) -> Self {
         match (cause, reason, unread) {
-            (Some(LoadCause::Clock), Some(reason), _) => Self::Clocked(refusal, reason),
+            (Some(LoadCause::Clock), Some(reason), unread) => {
+                Self::Clocked(refusal, reason, unread)
+            }
             (cause, _, Some(unread)) => Self::Unread(refusal, cause, unread),
             (Some(cause), _, None) => Self::Caused(refusal, cause),
             (None, _, None) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
@@ -325,9 +327,10 @@ impl fmt::Display for OpenReason {
                 refusal.write_code(f)?;
                 write!(f, " cause={cause:?}")
             }
-            Self::Clocked(refusal, reason) => {
+            Self::Clocked(refusal, reason, unread) => {
                 refusal.write_code(f)?;
-                write!(f, " cause={:?} {reason}", LoadCause::Clock)
+                write!(f, " cause={:?} {reason}", LoadCause::Clock)?;
+                unread.map_or(Ok(()), |unread| write!(f, " {unread}"))
             }
             Self::Unread(refusal, cause, unread) => {
                 refusal.write_code(f)?;

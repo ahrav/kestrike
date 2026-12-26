@@ -466,3 +466,31 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         );
     }
 }
+
+#[test]
+fn a_clock_refusal_of_a_load_with_unread_units_prints_the_reason_then_the_unread_account() {
+    use super::super::recovery::checkpoint::{Damage, SlotLoad, UnitDamage};
+    use super::super::recovery::{LoadCause, LoadRefusal};
+    use super::open::Unread;
+    use crate::storage::portable::{ClockInput, ClockReason};
+
+    let mut load = SlotLoad::handed(Vec::new());
+    load.damage = Some(Damage {
+        first: UnitDamage::Unread { unit: 3 },
+        failed: Vec::new(),
+        unread: vec![4, 3],
+        other: false,
+    });
+    let mut recorder = Recorder::default();
+    recorder.warm_load(&load);
+    let clock = ClockReason::MissingInput(ClockInput::Segment);
+    recorder.warm_caused(Some(LoadCause::Clock), Some(clock));
+    let warm = recorder.report().warm;
+    let refusal = LoadRefusal::Unrestorable;
+    let reason = super::OpenReason::refused(refusal, warm.cause, warm.reason, Unread::of(&warm));
+    assert_eq!(
+        reason.to_string(),
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
+         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0"
+    );
+}
