@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::support_tests::POPULATION;
+use super::support_tests::{Case, POPULATION};
 use super::{Admission, Client, Decided, StandIn};
 use super::{client, content, samples, span_tests, tape};
 
@@ -47,12 +47,12 @@ mod driver;
 const LOADED: usize = POPULATION as usize;
 
 /// The stand-in behind a client that answers the first PUT behind the load `busy`, and records
-/// the key and the bytes of each PUT behind the load.
+/// the key, the metadata and the body of each PUT behind the load, the two parts apart.
 #[derive(Default)]
 struct Once {
     inner: StandIn,
     puts: usize,
-    offered: Vec<(u64, Vec<u8>)>,
+    offered: Vec<(u64, Vec<u8>, Vec<u8>)>,
 }
 
 impl Client for Once {
@@ -63,7 +63,7 @@ impl Client for Once {
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
         self.puts += 1;
         if self.puts > LOADED {
-            self.offered.push((key, [metadata, body].concat()));
+            self.offered.push((key, metadata.to_vec(), body.to_vec()));
         }
         if self.puts == LOADED + 1 {
             return Admission::Busy;
@@ -91,29 +91,27 @@ impl Client for Once {
 #[test]
 fn a_fill_answered_busy_is_offered_again_with_the_request_and_the_content_of_its_first_offer() {
     let tape = span_tests::tape();
-    let (first, second) = (tape.steady()[0].key, tape.steady()[1].key);
-    assert_ne!(first, second, "the selector's two answers name two keys");
+    // The first two steady requests, by the tape's rows as the cases' own reader takes them.
+    let steady = Case::new().steady;
+    let (first, second) = (steady[0], steady[1]);
+    assert_ne!(
+        first.key, second.key,
+        "the selector's two answers name two keys"
+    );
     let mut client = Once::default();
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &tape, false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
-    let [(busy, bytes), (admitted, again)] = client.offered.as_slice() else {
-        panic!("{} PUTs behind the load", client.offered.len());
-    };
-    assert_eq!((*busy, *admitted), (first, first), "the key of both offers");
-    let mut expected = Vec::new();
-    content::fill(&mut expected, first, bytes.len());
-    assert_eq!(
-        (bytes, again),
-        (&expected, &expected),
-        "the content of key {first}"
-    );
+    // Each offer is the PUT of the first request: its key, and the key's content cut into a
+    // metadata and a body of the sizes of the request's class.
+    let offer = first.put();
+    assert_eq!(client.offered, [offer.clone(), offer], "both offers");
     // The row of the fill names the request that was offered, not the selector's later answer.
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
     let mut rows = text
         .lines()
         .skip_while(|line| !line.starts_with("{\"phase\":\"steady\""));
     let row = rows.nth(1).expect("the planted phase holds a row");
-    let named = format!(",\"fill\",{first},");
+    let named = format!(",\"fill\",{},", first.key);
     assert!(row.contains(&named), "{row}");
 }

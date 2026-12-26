@@ -79,6 +79,17 @@ pub(super) struct Asked {
     pub(super) body: usize,
 }
 
+impl Asked {
+    /// The PUT of the row's object as a client is offered it: the key, and the metadata and the
+    /// body that the sizes of the row's class cut from the key's content, which the second copy
+    /// of the rule gives.
+    pub(super) fn put(&self) -> (u64, Vec<u8>, Vec<u8>) {
+        let stream = content(self.key, self.metadata + self.body);
+        let (metadata, body) = stream.split_at(self.metadata);
+        (self.key, metadata.to_vec(), body.to_vec())
+    }
+}
+
 pub(super) struct Case {
     pub(super) tape: Tape,
     /// The span in which the saturation phase sends, as the workload's `saturation_s` gives it.
