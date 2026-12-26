@@ -1617,7 +1617,7 @@ fn observed_turn<'m>(
 ///
 /// Geometry: one peer whose owner paces at 1 frame per second with a burst of 2 and a reply ring of 2, two GETs per peer and a PUT grant list that excludes the peer; a 1,000-byte object in one fragment; GET deadlines 20 ms after each GET and a PUT deadline 4 ms after its BEGIN; lossless links and 100 µs per turn, every frame a poll sends receivable at its receiver's next poll.
 ///
-/// Schedule: GET 1 stages START and DATA while the link holds no transmit slot, so the owner's first batch goes out as a one-frame prefix and the owner refunds the DATA's token; once the link has slots, the DATA spends the second token and the link withholds its reference. The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
+/// Schedule: GET 1 stages START and DATA while the link holds no transmit slot, so the owner's first batch goes out as a one-frame prefix and the owner refunds the DATA's token; once the link has slots, the DATA spends the second token and the link withholds its reference. The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, the PUT ends at its 4 ms deadline, and the client retires it. GET 2 then takes the peer's second request share and its read is held by the device. GET 1 ends at its deadline and the client retires it; the link's reference keeps its record draining at the owner. GET 3 then takes GET 1's wire slot and is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
 #[test]
 fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices() {
     use super::frame::Kind;
@@ -1752,48 +1752,79 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
         assert_custody();
         turn += 1;
     }
+    let _ = client.abandon(put);
+    assert!(client.retire(put), "the ended PUT releases");
     let second = client.get(key(1), 0, 1 << 20, turn * 100, WAIT_US).unwrap();
-    let third = client.get(key(1), 0, 1 << 20, turn * 100, WAIT_US).unwrap();
-    let third_wire = client.get_wire(third).unwrap();
-    let deadline = turn * 100 + WAIT_US;
-    let dropped = owner.serve_report().dropped_replies;
+    let second_deadline = turn * 100 + WAIT_US;
     let (kinds, read) = observed_turn(&mut client, &mut owner, &control, net, turn);
     let token = read.expect("GET 2's read was submitted");
     control.hold(token);
     toward_client(&mut seen);
     assert_custody();
     turn += 1;
-    assert_eq!(
-        kinds,
-        [Kind::Get, Kind::Get],
-        "only GET 2 and GET 3 reached this poll"
-    );
+    assert_eq!(kinds, [Kind::Get], "only GET 2 reached this poll");
     assert_eq!(
         owner.census().active,
         2,
         "GET 1 and GET 2 hold the peer's shares"
+    );
+    // Each of the three GETs times out at its deadline poll and retains that outcome until retirement.
+    let mut outcomes = [None; 3];
+    let mut note = |live: [(usize, Option<Outcome>); 2], now_us| {
+        for (request, now) in live {
+            match (outcomes[request], now) {
+                (Some((_, kept)), now) => {
+                    assert_eq!(now, Some(kept), "request {request} keeps its one outcome")
+                }
+                (None, Some(outcome)) => outcomes[request] = Some((now_us, outcome)),
+                (None, None) => {}
+            }
+        }
+    };
+    while client.outcome(first).is_none() {
+        assert!(turn * 100 <= first_deadline, "GET 1 ended by its deadline");
+        observed_turn(&mut client, &mut owner, &control, net, turn);
+        toward_client(&mut seen);
+        assert_custody();
+        let live = [(0, client.outcome(first)), (1, client.outcome(second))];
+        note(live, turn * 100);
+        turn += 1;
+    }
+    assert!(client.retire(first), "GET 1 releases");
+    assert!(!client.retire(first), "GET 1 releases once");
+    let third = client.get(key(1), 0, 1 << 20, turn * 100, WAIT_US).unwrap();
+    let third_wire = client.get_wire(third).unwrap();
+    let third_deadline = turn * 100 + WAIT_US;
+    let before = owner.serve_report();
+    let dropped = before.dropped_replies;
+    let (kinds, _) = observed_turn(&mut client, &mut owner, &control, net, turn);
+    toward_client(&mut seen);
+    assert_custody();
+    let live = [(1, client.outcome(second)), (2, client.outcome(third))];
+    note(live, turn * 100);
+    turn += 1;
+    assert_eq!(kinds, [Kind::Get], "only GET 3 reached this poll");
+    assert_eq!(
+        (owner.census().active, owner.census().draining),
+        (1, 1),
+        "GET 2 and the draining record of GET 1 hold the peer's shares"
+    );
+    assert_eq!(
+        owner.serve_report().refused_pressure.peer,
+        before.refused_pressure.peer + 1,
+        "the owner refused GET 3 for the peer's full share"
     );
     assert_eq!(
         owner.serve_report().dropped_replies,
         dropped + 1,
         "GET 3's refusal is the one reply the full ring dropped"
     );
-    // Each request keeps the one outcome it reaches, and GET 2 and GET 3 reach theirs at the poll of their deadline.
-    let ids = [first, second, third];
-    let mut outcomes = [None; 3];
-    while turn * 100 <= deadline + 1_000 {
+    while turn * 100 <= third_deadline + 1_000 {
         observed_turn(&mut client, &mut owner, &control, net, turn);
         toward_client(&mut seen);
         assert_custody();
-        for (request, id) in ids.into_iter().enumerate() {
-            match (outcomes[request], client.outcome(id)) {
-                (Some((_, kept)), now) => {
-                    assert_eq!(now, Some(kept), "request {request} keeps its one outcome")
-                }
-                (None, Some(outcome)) => outcomes[request] = Some((turn * 100, outcome)),
-                (None, None) => {}
-            }
-        }
+        let live = [(1, client.outcome(second)), (2, client.outcome(third))];
+        note(live, turn * 100);
         turn += 1;
     }
     let ended = outcomes.map(|outcome| outcome.expect("every GET ended"));
@@ -1804,12 +1835,12 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     );
     assert_eq!(
         ended[1],
-        (deadline, Outcome::Failed(Status::TimedOut)),
+        (second_deadline, Outcome::Failed(Status::TimedOut)),
         "GET 2 ended at the poll of its deadline"
     );
     assert_eq!(
         ended[2],
-        (deadline, Outcome::Failed(Status::TimedOut)),
+        (third_deadline, Outcome::Failed(Status::TimedOut)),
         "GET 3 ended at the poll of its deadline"
     );
     assert!(
@@ -1914,7 +1945,7 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
         "every buffer returned to the free stack"
     );
     // The client keeps each GET's one outcome through the replacement and releases each request once.
-    for (request, id) in ids.into_iter().enumerate() {
+    for (request, id) in [(1, second), (2, third)] {
         assert_eq!(client.outcome(id), Some(ended[request].1));
         assert!(client.retire(id), "request {request} releases");
         assert!(!client.retire(id), "request {request} releases once");
@@ -4048,7 +4079,10 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     let cases = [
         (
             OwnerConfig {
-                caps: Caps { slots: 0, ..CAPS },
+                caps: Caps {
+                    slots: 0,
+                    ..OWNER.caps
+                },
                 ..OWNER
             },
             &receive,
@@ -4058,7 +4092,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             OwnerConfig {
                 caps: Caps {
                     window: MAX_WINDOW + 1,
-                    ..CAPS
+                    ..OWNER.caps
                 },
                 ..OWNER
             },
@@ -4076,7 +4110,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         (
             OwnerConfig {
                 serve: ServeConfig {
-                    slots: CAPS.slots - 1,
+                    slots: OWNER.caps.slots - 1,
                     ..OWNER.serve
                 },
                 ..OWNER
@@ -5667,6 +5701,8 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     turn += 400;
     let later_lookups = owner.lookups() - lookups;
     let later_read = last_read(&control) != read;
+    let later_get_outcome = client.outcome(later_get);
+    let _ = client.retire(later_get);
     let begun = owner.put_report().begun;
     let later_put = client
         .put(key(3), CacheVersion(0), turn * 100, 30_000_000)
@@ -5712,7 +5748,7 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
         poisoned_at_once,
         poisoned_after_polls,
         answers,
-        later_get: client.outcome(later_get),
+        later_get: later_get_outcome,
         later_lookups,
         later_read,
         later_put: client.put_outcome(later_put),
@@ -6924,7 +6960,7 @@ fn edge_gets(seed: u64, metadata: usize, object: &[u8], gets: &[((usize, usize),
     for &(caps, completes) in gets {
         let at = format!("object ({metadata}, {body}) under caps {caps:?}");
         let free = client_pool.report().free;
-        let (outcome, bytes, named, reached) =
+        let (id, outcome, bytes, named, reached) =
             edge_get(&mut client, &mut owner, &control, &nets, turn, key(1), caps);
         turn = reached;
         if completes {
@@ -6936,6 +6972,7 @@ fn edge_gets(seed: u64, metadata: usize, object: &[u8], gets: &[((usize, usize),
             assert!(bytes.is_empty(), "{at}");
             assert_eq!(client_pool.report().free, free, "{at}");
         }
+        assert!(client.retire(id), "{at}");
     }
 }
 
@@ -7052,8 +7089,8 @@ fn served_data_body_crcs_are_payload_only() {
     assert_eq!(checked.len(), (metadata + body).div_ceil(EDGE_FRAGMENT));
 }
 
-/// What [`edge_get`] returns: the GET's outcome, the bytes of the fragments the client took in offset order, the `(metadata_len, body_len)` each fragment's manifest names, and the turn reached.
-type EdgeGet = (Option<Outcome>, Vec<u8>, Vec<(u32, u32)>, u64);
+/// What [`edge_get`] returns: the GET's handle, its outcome, the bytes of the fragments the client took in offset order, the `(metadata_len, body_len)` each fragment's manifest names, and the turn reached.
+type EdgeGet = (RequestId, Option<Outcome>, Vec<u8>, Vec<(u32, u32)>, u64);
 
 /// Runs one GET of `key` under the caps `(metadata, body)` to its end.
 fn edge_get<'m>(
@@ -7090,7 +7127,7 @@ fn edge_get<'m>(
         },
     );
     take(client);
-    (client.outcome(id), bytes, named, turn)
+    (id, client.outcome(id), bytes, named, turn)
 }
 
 #[test]
@@ -7119,7 +7156,10 @@ fn window_caps_start_at_n_minus_one_and_n_and_refuse_n_plus_one() {
             put: &PRINCIPALS[..1],
         };
         let config = OwnerConfig {
-            caps: Caps { window, ..CAPS },
+            caps: Caps {
+                window,
+                ..OWNER.caps
+            },
             ..OWNER
         };
         let ends = Mux::new(vec![network(4, 8384, 33, [Faults::default(); 2]).1]);
@@ -7910,6 +7950,7 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     assert_eq!(client.outcome(admitted), Some(Outcome::Complete));
     assert_eq!(bytes, object);
     assert_eq!(client.outcome(withheld), Some(Outcome::Missing));
+    assert!(client.retire(withheld), "the answered GET retires");
     let report = owner.authority_report();
     assert_eq!(
         (report.state, report.withdrawal, report.withheld),

@@ -108,6 +108,16 @@ fn witnessed(
                 acknowledged,
             });
             assert_eq!(agrees(witness.view(), op, outcome), Ok(()));
+            let mut retired = !acknowledged;
+            for _ in 0..turns {
+                retired = retired || scene.clients[0].retire(attempt.id);
+                if retired {
+                    break;
+                }
+                drive_then(scene, 1, &mut |_, _| {});
+                attempt.observe(scene, &mut rec);
+            }
+            assert!(retired, "the published upload retired");
             return (Some(outcome), rec.rows().to_vec(), tuple);
         }
     }

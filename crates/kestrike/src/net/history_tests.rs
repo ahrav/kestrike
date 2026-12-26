@@ -28,7 +28,7 @@ use super::adapters::{ID, clock, fills_written, served, share, shares};
 use super::client::{Client, GetRefused, SessionState};
 use super::fetch::{FragmentLease, Outcome as Fetched, Releases};
 use super::frame::Status;
-use super::link::{Faults, LinkEnd, Net, network};
+use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::oracle_endpoint_tests::{served_content, turn_both};
 use super::owner_tests::{TestOwner, client, collect, hold_next_read, key, open, pool, start};
 use super::requests::RequestId;
@@ -339,6 +339,7 @@ fn episode() -> (Vec<Row>, Script) {
     let healthy_turns = u32::try_from(turn - began).unwrap();
     assert_eq!(client_b.outcome(id), Some(Fetched::Complete));
     assert_eq!(bytes, served_object);
+    assert!(client_b.retire(id));
     served(&mut rec, &b_storage, (SERVED, A), bytes);
     drain(&mut owner_b, &control_b, &b_net, &mut turn);
     rec.release(share(1), Custodian::Storage);
@@ -425,10 +426,24 @@ fn episode() -> (Vec<Row>, Script) {
     rec.release(share(2), Custodian::Storage);
     rec.release(buffer(2), Custodian::Storage);
 
-    // Queue pressure: B holds a read for each request its peer may keep, and the owner answers the next GET with pressure while the session stays active.
+    // Queue pressure: withheld DATA references keep the first GET charged to the peer's request share after the client retires it. QUEUE - 1 device-held reads fill the remaining slots, so the owner answers the next GET with RequestPressure while the session stays active.
     script.act(Action::Pressure);
+    b_net.borrow_mut().set_tx_release(TxRelease::Withheld);
+    let id = get(&mut client_b, 2, turn);
+    rec.take(pressed(0), Custodian::Reader, None);
+    let bytes = fetch_whole(
+        &mut client_b,
+        id,
+        &mut owner_b,
+        &control_b,
+        &b_net,
+        &mut turn,
+    );
+    assert_eq!(bytes, served_object);
+    assert!(client_b.retire(id));
+    b_net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
     let mut pending = Vec::new();
-    for n in 0..QUEUE {
+    for n in 1..QUEUE {
         let id = get(&mut client_b, 2, turn);
         let (token, at) = hold_next_read(&mut client_b, &mut owner_b, &control_b, &b_net, turn);
         turn = at;
@@ -458,16 +473,39 @@ fn episode() -> (Vec<Row>, Script) {
     assert_eq!(
         owner_b.census().live(),
         QUEUE,
-        "the held reads keep every request"
+        "the draining record and the held reads keep every request"
+    );
+    assert_eq!(
+        owner_b.census().draining,
+        1,
+        "the link's references keep the first request's record"
     );
 
-    // Pool pressure: the device returns the held reads and the client keeps every fragment lease until its receive pool refuses a GET.
+    // Pool pressure: the link returns its references, the device returns the held reads and the client keeps every fragment lease until its receive pool refuses a GET.
     script.act(Action::Read);
+    let withheld = b_net.borrow().withheld();
+    for _ in 0..withheld {
+        b_net.borrow_mut().return_tx(0);
+    }
+    settle(
+        &mut client_b,
+        &mut owner_b,
+        &control_b,
+        &b_net,
+        20,
+        &mut turn,
+    );
+    assert_eq!(
+        owner_b.census().draining,
+        0,
+        "the returned references released the first request's record"
+    );
+    rec.release(pressed(0), Custodian::Reader);
     for &(_, token) in &pending {
         control_b.release(token);
     }
     let mut hoard = Vec::new();
-    for (n, &(id, _)) in pending.iter().enumerate() {
+    for (n, &(id, _)) in (1..).zip(&pending) {
         let (leases, bytes) = fetch_leased(
             &mut client_b,
             id,
@@ -478,7 +516,7 @@ fn episode() -> (Vec<Row>, Script) {
         );
         assert_eq!(bytes, served_object);
         assert!(client_b.retire(id));
-        rec.release(pressed(n as u32), Custodian::Reader);
+        rec.release(pressed(n), Custodian::Reader);
         hoard.extend(leases);
     }
     let refusal =

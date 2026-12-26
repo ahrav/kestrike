@@ -645,7 +645,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve

@@ -155,6 +155,9 @@ fn four_gets() -> Observed {
         },
     );
     completed.terminal = client.terminal(id);
+    if !client.retire(id) {
+        return Err("premise: the first GET retires once it is decided".to_owned());
+    }
 
     // The GET cancelled between two polls: admitted after the poll of turn `turn - 1`, polled once, cancelled,
     // polled again.
@@ -196,6 +199,11 @@ fn four_gets() -> Observed {
         between,
         after: client.terminal(id),
     };
+    if !client.retire(id) {
+        return Err(
+            "premise: the second GET retires after the poll that follows its cancel".to_owned(),
+        );
+    }
 
     // The GET whose wait passes: its deadline falls between the first and the second poll after its admission.
     let admitted_us = poll_us(turn - 1) + ADMIT_AFTER_POLL_US;
@@ -234,6 +242,11 @@ fn four_gets() -> Observed {
         deadline_poll_us,
         terminal: client.terminal(id),
     };
+    if !client.retire(id) {
+        return Err(
+            "premise: the third GET retires after the poll that passed its deadline".to_owned(),
+        );
+    }
 
     // The GET the owner refuses: no object is published under its key, so the owner answers with an ERROR.
     let admitted_us = poll_us(turn - 1) + ADMIT_AFTER_POLL_US;

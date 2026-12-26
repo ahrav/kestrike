@@ -312,16 +312,17 @@ fn the_client_closes_from_every_state() {
     }
 }
 
-/// The client's four request slots refuse a fifth GET while the owner's two-request share serves two of the four and refuses the rest, and once they end a GET is admitted and completes; its receive buffers, held by taken leases, refuse a GET whose window they cannot cover, and once the leases drop a GET completes.
+/// The smaller slot cap limits concurrent GETs per session; `OWNER.peer_requests` limits how many admitted GETs the owner serves. The client also requires enough free receive buffers for the GET window. Ending GETs frees slots; dropping leases frees buffers.
 #[test]
 fn the_clients_slots_and_boxes_recover_once_released() {
     scene(8, |mut scene| {
         scene.open();
-        let keys = [1, 2, 1, 2];
+        let slots = OWNER.caps.slots.min(client_config(0).caps.slots) as usize;
+        let keys = &[1, 2, 1, 2][..slots];
         let running: Vec<_> = keys.iter().map(|n| scene.issue(*n).unwrap()).collect();
         assert_eq!(scene.issue(1), Err(GetRefused::RequestPressure));
         let mut completed = 0;
-        for (id, n) in running.into_iter().zip(keys) {
+        for (id, &n) in running.into_iter().zip(keys) {
             let mut held = Vec::new();
             match scene.finish(id, &mut held) {
                 Some(Outcome::Complete) => {
@@ -332,8 +333,9 @@ fn the_clients_slots_and_boxes_recover_once_released() {
             }
         }
         assert_eq!(
-            completed, 2,
-            "the owner's two-request share served two of the four"
+            completed,
+            slots.min(OWNER.peer_requests as usize),
+            "the owner served as many of the session's GETs as the peer's share holds"
         );
         assert_eq!(scene.get(1), Some(Outcome::Complete), "a slot freed");
 
@@ -356,7 +358,7 @@ fn the_clients_slots_and_boxes_recover_once_released() {
     });
 }
 
-/// With the peer's two-request share held by two reads whose commands the device holds, a third GET ends `RequestPressure`; once the commands run, both reads complete and a further GET completes.
+/// The owner counts active and draining GETs against the peer's two-request share. After the client retires a cancelled GET, that GET's record retains its share until its device read finishes.
 #[test]
 fn the_peers_share_recovers_once_its_reads_finish() {
     scene(8, |mut scene| {
@@ -365,17 +367,34 @@ fn the_peers_share_recovers_once_its_reads_finish() {
         let one = scene.hold_read();
         let second = scene.issue(2).unwrap();
         let two = scene.hold_read();
+        scene.client.cancel(first);
+        let full = super::requests::PeerCensus {
+            active: 1,
+            draining: 1,
+        };
+        for _ in 0..200 {
+            if scene.owner.peer_census(PeerId(0)) == full {
+                break;
+            }
+            scene.turns(1);
+        }
+        assert_eq!(scene.owner.peer_census(PeerId(0)), full);
+        assert_eq!(
+            scene.client.outcome(first),
+            Some(Outcome::Failed(Status::Cancelled))
+        );
+        assert!(scene.client.retire(first), "the cancelled GET retires");
         assert_eq!(
             scene.get(1),
             Some(Outcome::Pressure(Status::RequestPressure))
         );
+        assert_eq!(scene.owner.peer_census(PeerId(0)), full);
         scene.control.release(one);
         scene.control.release(two);
-        for (id, n) in [(first, 1), (second, 2)] {
-            let mut held = Vec::new();
-            assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
-            assert_eq!(joined(&held), object(n));
-        }
+        let mut held = Vec::new();
+        assert_eq!(scene.finish(second, &mut held), Some(Outcome::Complete));
+        assert_eq!(joined(&held), object(2));
+        scene.settle();
         assert_eq!(scene.get(1), Some(Outcome::Complete), "the share freed");
         scene.shut_down();
     });
@@ -600,15 +619,15 @@ fn put_frames_naming_get_identities_move_only_counters() {
             "no PUT frame reached the volume"
         );
         // Admission recorded the sequences of the four PUT kinds a client sends, PUT BEGIN's among them; dispatch drops the kinds sent the wrong way, PUT AUTHORITY's among them, before admission sees their sequences.
-        let fresh = |slot: u64, sequence: u64| Header {
-            request: slot << 48 | 1,
+        let fresh = |generation: u64, sequence: u64| Header {
+            request: 1 << 48 | generation,
             sequence,
             // A key the owner never published, so each admitted GET ends at its lookup.
             key: key(9),
             ..get
         };
         let at_begin = sealed(&fresh(1, get.sequence + 1), &[]);
-        let at_authority = sealed(&fresh(2, get.sequence + 2), &[]);
+        let at_authority = sealed(&fresh(1, get.sequence + 2), &[]);
         scene.nets[0].borrow_mut().inject(1, &at_begin);
         scene.nets[0].borrow_mut().inject(1, &at_authority);
         assert_eq!(drain(&mut scene), (2, 1, 1));
@@ -632,7 +651,7 @@ fn put_frames_naming_get_identities_move_only_counters() {
         assert_eq!(drain(&mut scene), (1, 1, 0));
         scene.nets[0]
             .borrow_mut()
-            .inject(1, &sealed(&fresh(3, get.sequence + 10), &[]));
+            .inject(1, &sealed(&fresh(2, get.sequence + 10), &[]));
         assert_eq!(drain(&mut scene), (1, 0, 1), "the sequence stayed unseen");
         let mut held = Vec::new();
         assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));

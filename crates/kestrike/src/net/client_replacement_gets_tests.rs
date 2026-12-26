@@ -204,6 +204,7 @@ fn observe(replace: bool) -> Observed {
             |_| false,
         );
         owner_beside = Some((owner.census().active, owner.census().draining));
+        let _ = client.retire(second);
         let successor = client.get(key(1), 0, 1 << 20, turn * 100, 30_000_000);
         let mut bytes = Vec::new();
         if let Ok(successor) = successor {

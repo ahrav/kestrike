@@ -2278,8 +2278,9 @@ fn answer_in_flight(
     (id, report)
 }
 
-/// The refusals of a later `get`, `put` and `invalidate` on client 0's session, `None` for an admitted request. An
-/// admitted GET and PUT stay live together, inside the session's request slots.
+/// The tuple reports the refusals of a later `get`, `put` and `invalidate` on client 0's session, in that order;
+/// `None` means the client admitted the request. Client 0 cancels an admitted GET, polls and retires it before it
+/// attempts the PUT.
 fn later_requests(
     scene: &mut Scene<'_, '_>,
 ) -> (
@@ -2290,9 +2291,14 @@ fn later_requests(
     use crate::net::owner_tests::key;
     let now = scene.turn * 100;
     let client = &mut scene.clients[0];
-    let get = client.get(key(10), 0, 1 << 20, now, 30_000_000).err();
+    let get = client.get(key(10), 0, 1 << 20, now, 30_000_000);
+    if let Ok(id) = get {
+        client.cancel(id);
+        client.poll(now);
+        assert!(client.retire(id), "the cancelled GET retires");
+    }
     let put = client.put(key(11), CacheVersion(4), now, 30_000_000).err();
-    (get, put, client.invalidate(key(12), 3, 5).err())
+    (get.err(), put, client.invalidate(key(12), 3, 5).err())
 }
 
 /// A higher tenure that another session raised refuses the frames of a GET already answered and the session's later
