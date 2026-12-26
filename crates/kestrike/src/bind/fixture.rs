@@ -1554,6 +1554,9 @@ pub(super) struct FakeKernel {
     /// `run_cost` for each command line run.
     pub(super) clock: Cell<Instant>,
     pub(super) run_cost: Cell<Duration>,
+    /// When `settle_ends_early` is set, `settle` returns before advancing
+    /// `clock` or invoking `on_settle`.
+    pub(super) settle_ends_early: Cell<bool>,
     pub(super) solicit_fails: Cell<bool>,
     pub(super) fail: RefCell<Option<&'static str>>,
     pub(super) ignore: RefCell<Option<&'static str>>,
@@ -1706,6 +1709,7 @@ impl FakeKernel {
             on_settle: RefCell::new(Vec::new()),
             clock: Cell::new(Instant::now()),
             run_cost: Cell::new(Duration::ZERO),
+            settle_ends_early: Cell::new(false),
             solicit_fails: Cell::new(false),
             fail: RefCell::new(None),
             ignore: RefCell::new(None),
@@ -1939,6 +1943,9 @@ impl Kernel for FakeKernel {
     }
 
     fn settle(&self, interval: Duration) {
+        if self.settle_ends_early.get() {
+            return;
+        }
         self.clock.set(self.clock.get() + interval);
         let mut pending = self.on_settle.borrow_mut();
         if !pending.is_empty() {
@@ -2042,6 +2049,15 @@ impl Kernel for FakeKernel {
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        let held = (path.parent()).filter(|held| held.starts_with("/proc/thread-self/fd"));
+        let named;
+        let path = match held {
+            Some(held) => {
+                named = self.named(held)?.join(path.file_name().unwrap());
+                &named
+            }
+            None => path,
+        };
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
         // a `bind` or `unbind` write names it in the written value.
@@ -2056,7 +2072,7 @@ impl Kernel for FakeKernel {
             _ => value,
         };
         let stopped = replay_control::driver_before(device, file, value);
-        let written = self.apply(path, value);
+        let written = self.apply(path, value, held);
         if let Some(phase) = stopped {
             replay_control::after(phase, device, written.is_ok());
         }
@@ -2066,8 +2082,16 @@ impl Kernel for FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
+    fn named(&self, held: &Path) -> io::Result<PathBuf> {
+        let left = || io::Error::from_raw_os_error(libc::ENOENT);
+        let sys = fs::canonicalize(&self.host.sys)?;
+        let below = fs::canonicalize(held)?;
+        let below = below.strip_prefix(sys).map_err(|_| left())?;
+        Ok(self.host.sys.join(below))
+    }
+
     /// The kernel's handling of one driver write.
-    fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
+    fn apply(&self, path: &Path, value: &str, held: Option<&Path>) -> io::Result<()> {
         let relative = path
             .strip_prefix(&self.host.sys)
             .unwrap()
@@ -2096,6 +2120,14 @@ impl FakeKernel {
         if before && let Some((_, action)) = self.before_write.take() {
             action();
         }
+        let opened;
+        let path = match held {
+            Some(held) => {
+                opened = self.named(held)?.join(file);
+                &opened
+            }
+            None => path,
+        };
         if replay_control::write_refused() {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }

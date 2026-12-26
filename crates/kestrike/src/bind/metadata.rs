@@ -11,6 +11,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// The instance metadata service's IPv4 address and port.
@@ -53,13 +54,48 @@ pub trait Metadata: Sync {
     ///
     /// `NotFound` for a path the service does not have, or the I/O error of the request.
     fn get(&self, path: &str) -> io::Result<String>;
+
+    /// On success, [`get`](Self::get) can use the provider through
+    /// `until`. The default implementation covers every `until` for
+    /// stateless providers.
+    ///
+    /// # Errors
+    ///
+    /// A provider returns an error if it cannot establish coverage
+    /// through `until`.
+    fn cover(&self, _until: Instant) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Session {
+    token: String,
+    /// `ends` is the local deadline for token use.
+    ends: Instant,
+}
+
+impl Session {
+    fn open(endpoint: SocketAddr, limits: Limits, ttl_seconds: u32) -> io::Result<Self> {
+        let ends = Instant::now()
+            .checked_add(Duration::from_secs(ttl_seconds.into()))
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let token = request(
+            endpoint,
+            limits,
+            &format!(
+                "PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: {ttl_seconds}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            ),
+        )?;
+        Ok(Self { token, ends })
+    }
 }
 
 /// The running instance's metadata service, with one session token.
 pub struct Imds {
-    token: String,
+    session: RwLock<Session>,
     endpoint: SocketAddr,
     limits: Limits,
+    ttl_seconds: u32,
 }
 
 /// `Debug` output is limited to `endpoint` and `limits`.
@@ -98,17 +134,12 @@ impl Imds {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let token = request(
-            endpoint,
-            limits,
-            &format!(
-                "PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: {ttl_seconds}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-            ),
-        )?;
+        let session = Session::open(endpoint, limits, ttl_seconds)?;
         Ok(Self {
-            token,
+            session: RwLock::new(session),
             endpoint,
             limits,
+            ttl_seconds,
         })
     }
 }
@@ -121,14 +152,34 @@ impl Metadata for Imds {
     /// than its byte bound, `InvalidData` for a malformed response,
     /// `NotFound` for 404, or the connect or write error.
     fn get(&self, path: &str) -> io::Result<String> {
-        request(
-            self.endpoint,
-            self.limits,
-            &format!(
-                "GET /latest/meta-data/{path} HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token: {}\r\nConnection: close\r\n\r\n",
-                self.token
-            ),
-        )
+        let session = self.session.read().unwrap_or_else(PoisonError::into_inner);
+        let text = format!(
+            "GET /latest/meta-data/{path} HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token: {}\r\nConnection: close\r\n\r\n",
+            session.token
+        );
+        drop(session);
+        request(self.endpoint, self.limits, &text)
+    }
+
+    /// Opens a new session with the lifetime given to [`open`](Self::open)
+    /// when the current session ends before `until`. A failed request
+    /// leaves the current session in place.
+    ///
+    /// # Errors
+    ///
+    /// `cover` propagates errors from `Session::open` and returns
+    /// `InvalidInput` if the new session ends before `until`.
+    fn cover(&self, until: Instant) -> io::Result<()> {
+        let ends = (self.session.read().unwrap_or_else(PoisonError::into_inner)).ends;
+        if ends >= until {
+            return Ok(());
+        }
+        let opened = Session::open(self.endpoint, self.limits, self.ttl_seconds)?;
+        if opened.ends < until {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        *self.session.write().unwrap_or_else(PoisonError::into_inner) = opened;
+        Ok(())
     }
 }
 

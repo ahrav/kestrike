@@ -23,20 +23,18 @@ use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EarlierRecord,
     EniClass, EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
     KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Rebound, Released,
-    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError,
+    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
     prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
-/// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
-/// for the ENI a second time behind the volume's second check and its move, and that check is the longest
-/// part of a bind: three readings of the processes that each wait through up to 300 windows of one pass and
-/// 100 ms, 90 seconds of waiting with the time of 900 passes on top. The token outlasts that check while
-/// its passes average under 3.9 seconds.
+/// `TOKEN_TTL` specifies the metadata token lifetime in seconds.
 const TOKEN_TTL: u32 = 3600;
+
+const _: () = assert!(TOKEN_TTL as u64 >= SESSION_SPAN.as_secs());
 
 /// The usage and requirements `--help` prints.
 const HELP: &str = include_str!("../../help/kestrike-bind.md");
@@ -1763,10 +1761,7 @@ fn main() -> ExitCode {
                 explain(Some(slip));
                 return ExitCode::FAILURE;
             }
-            let metadata = match (arguments.eni.is_some())
-                .then(|| Imds::connect(TOKEN_TTL))
-                .transpose()
-            {
+            let metadata = match session(arguments.eni.as_deref(), || Imds::connect(TOKEN_TTL)) {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("kestrike-bind: instance metadata: {error}");
@@ -1807,6 +1802,10 @@ fn main() -> ExitCode {
     ExitCode::from(reported(
         result, report, asked, &arguments, approved, &classes,
     ))
+}
+
+fn session<S>(eni: Option<&str>, open: impl FnOnce() -> io::Result<S>) -> io::Result<Option<S>> {
+    eni.map(|_| open()).transpose()
 }
 
 fn reported(
@@ -1853,6 +1852,36 @@ mod tests {
     use kestrike::bind::{DeviceState, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
+
+    #[test]
+    fn a_bind_that_names_no_eni_opens_no_metadata_session() {
+        let opened = std::cell::Cell::new(0);
+        let open = || {
+            opened.set(opened.get() + 1);
+            Ok::<_, io::Error>("session")
+        };
+        assert_eq!(
+            (session(None, open).unwrap(), opened.get()),
+            (None, 0),
+            "a bind of a volume alone: (its session, sessions opened)"
+        );
+        assert_eq!(
+            (
+                session(Some("eni-0123456789abcdef0"), open).unwrap(),
+                opened.get()
+            ),
+            (Some("session"), 1),
+            "a bind that names an ENI: (its session, sessions opened)"
+        );
+        let refused = session(Some("eni-0123456789abcdef0"), || {
+            Err::<(), _>(io::ErrorKind::TimedOut.into())
+        });
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            io::ErrorKind::TimedOut,
+            "a refused session is the bind's refusal"
+        );
+    }
 
     #[test]
     fn the_parsed_request_carries_the_stated_kind_and_serial() {

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -41,11 +41,17 @@ block device or used by one of the kernel-side users that function lists. It the
 - the files registered with each io_uring instance that some task holds as a descriptor
   (`Host::registered_through` in `bind/rings.rs`). A registered file counts by the last part of its name.
 
-The check ends with an exclusive open of the namespace. From that open until the controller has left `nvme` the
-tool holds an exclusive open of the namespace, but for one instant: the count, below, closes the check's open
-and takes the exclusive open again. While it stands, an exclusive open keeps out a later mount, swap area or
-exclusive open. It does not keep out a plain open. In the instant between the two, nothing keeps out a mount, a
-swap area or an exclusive open.
+Each check ends with an exclusive open of the namespace. The tool keeps the first check's open while it takes
+its device locks and writes its record, and closes it as the second check begins (`Binder::move_recorded`).
+Through the second check's readings, each check it makes again and each wait between them, the tool holds no
+open of the namespace: its owner lock, the controller's device lock and its record stand, and nothing keeps out
+a mount, a swap area or an exclusive open. One that comes in there and still stands is found by the second
+check, which reads the mount table, the swap areas and the holders afresh in each check it makes and whose own
+exclusive open the kernel refuses beside it. From the second check's open until the controller has left `nvme`
+the tool holds an exclusive open of the namespace, but for one instant: the count, below, closes the check's
+open and takes the exclusive open again. While it stands, an exclusive open keeps out a later mount, swap area
+or exclusive open. It does not keep out a plain open. In the instant between the two, nothing keeps out a
+mount, a swap area or an exclusive open.
 
 Once the second check has answered, the tool has the kernel count the namespace's open files (`recount` in
 `bind/count.rs`, which `Binder::move_recorded` in `bind/binder.rs` calls). The kernel counts the open files of
@@ -74,6 +80,26 @@ Behind a count that read the size a first open sets the tool syncs the device, a
 controller's `driver_override` and the controller's address to the `unbind` file of `nvme`
 (`Binder::move_to_vfio` in `bind/binder.rs`). Nothing between the count's last open and that write reads a
 process or the count again.
+
+The tool compares the logical block size and the size that the count read with those the second check resolved,
+and refuses with `Changed` on a difference, ahead of every driver write. The comparison stands behind a count
+that ended: a count that refuses answers its own refusal. A size that grows behind the count's read is recorded
+as the count read it, and an attach under that record refuses it (the item on a grown volume in step 3's
+Deviation). From ahead of the second check's last
+resolution the tool holds the directory of the controller's PCI function open (`Binder::preflight`). It writes
+`driver_override` through that directory, so the write reaches the function that the check resolved or fails.
+Behind its bind to `vfio-pci`, and once more ahead of its return, it refuses with `Changed` unless the
+controller's address still names that directory. The rollback of a bind that fails writes to the controller
+only while its address names that directory: where the address names another function or none, the rollback
+writes nothing there, the tool prints `Unrestored` with `Changed` as its second code, and the record stays.
+One limit stands: the `unbind` and `bind` files of a driver take an address. A function that takes the
+controller's address between the tool's write of the override and its write of the unbind, two calls that
+follow each other, and that `nvme` holds by then, loses that driver to the tool's unbind. The tool then fails
+at its `bind` step, or refuses with `Changed` where that function's own override names `vfio-pci`. Its rollback
+writes nothing to that function, which stays off `nvme` until it is bound again. A bind that takes an ENI
+holds the ENI's function the same way, from ahead of the ENI's second check (`Binder::move_recorded`): it
+writes the ENI's `driver_override` through that directory, compares behind the ENI's bind and ahead of its
+return, and rolls the ENI back under the same rule.
 
 The count does not judge:
 
@@ -1983,7 +2009,8 @@ What the read does not see:
   a record it refuses as well: the lines judge, and the exit status alone judges nothing.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a new
   run of this step starts it again. Wait for the tool's last line: `bound`, or a refusal's first line. The tool
-  prints nothing while its readings wait, and it holds its owner lock, its device locks and its record that long. At
+  prints nothing while its readings wait. It holds its owner lock through both checks and their waits, and its
+  device locks and its record through the second check alone. At
   `{bind_wait}` with no return, and where the tool or its session ended with no line: leave the process as it is,
   press no key in its terminal, signal nothing, run no release and no second bind, and open no node of the
   namespace. From a second root shell, read the record and its devices with the inspector of the build that the bind
@@ -2064,7 +2091,9 @@ What the read does not see:
     `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the reading's
     300 windows. A window of the check is one pass and the wait behind it, so it lasts 100 ms and the pass's time,
     and the time the refused command ran, divided by the 300 windows of the reading that refused, is an upper bound
-    on a window's mean length. Note the time the refused command ran, in seconds. Then take a series of the host's
+    on a window's mean length. That time also holds the bind's first check and each check that the tool made again
+    ahead of the reading that refused, with their waits, so the bound is the looser by them; the `asked again`
+    lines ahead of the refusal count those checks. Note the time the refused command ran, in seconds. Then take a series of the host's
     starts, with no bind running and nothing else started on `{bind_host}` meanwhile, since a bind's own check
     starts tasks, which a series taken beside it counts: `kestrike-inspect bind-starts --ran <seconds>` with that
     time, the inspector of the build that the bind runs. The word takes a time from 30 seconds, the least that the
@@ -2101,12 +2130,19 @@ What the read does not see:
     bind's two checks (`UNUSED_TRIES`), whatever mix of these two causes and of the device event of the item on
     `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
     ended on a listing makes its other readings: where they find a use it ends as
-    `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
-    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
-    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    `kestrike-bind: identity: in-use device=`, and so it does where the reading that ended on the listing had
+    itself matched the volume in a round it finished; where a target's or a gadget's listing names another node
+    than the volume's it ends as `what=targets` or `what=gadgets` ahead of the use of an NVMe target passthrough
+    or of an open character node; and where one of the other readings has no answer for another cause it ends on
+    that cause's line, each with no check made again. The tool reads its clock behind each wait, and where the
+    wait ended ahead of its 10 seconds, as where the host refuses the tool's `poll`, it makes no further check
+    and ends on the listing's line. So one of these two lines stands behind a check whose last try ended on a
+    listing: behind four whole checks, or behind fewer where a wait ended early, and the `asked again` lines
+    ahead of it (the item on `what=loops`) name
     the cause that ended each earlier check: the host still started a process inside every listing of a reading,
-    the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
-    step again once the starts have stopped.
+    or its last task ID fell ahead of each listing of the descriptors, the check had no answer, the tool wrote no
+    driver attribute and removed its record where it had written one, and no later step follows it. Run step 2
+    and this step again once the starts have stopped.
   - `kestrike-bind: identity: unverifiable what=processes-threads` and
     `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through every
     listing of its threads the reading allows; run step 2 and this step again.
@@ -2163,7 +2199,9 @@ What the read does not see:
     and that found a use ends as `kestrike-bind: identity: in-use device=`, with no check made again; where a
     target's or a gadget's listing names another node than the volume's, such a check ends as `what=targets` or
     `what=gadgets` ahead of the use of an NVMe target passthrough or of an open character node, with no check
-    made again either. Behind the bind, ahead of
+    made again either. A check that read two counts and whose reading of the processes also ended on a listing
+    is made again as that listing, behind its wait of 10 seconds, and where it is the fourth it refuses under the
+    listing's label and not under `what=loops`. Behind the bind, ahead of
     a refusal's line and beside `bound`, the tool prints
     `kestrike-bind: identity: asked again what=<cause> count=<n>` on standard error once for each check it made
     again, where `<cause>` is `loops`, `rings-listing` or `processes-listing`, the cause that ended the check
@@ -2175,9 +2213,14 @@ What the read does not see:
     check made again for it where a read of the loop devices failed: the host's count of device
     events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
     loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
-    deleted or named no file that can back one, or the kernel's record of a loop device was unreadable or named
-    another node than that path. Under each cause the line is a refusal: the check had no
-    answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
+    deleted or named no file that can back one, the kernel's record of a loop device was unreadable or named
+    another node than that path, or the mount table, which the check reads a second time at its end, showed a
+    mount over an entry that a loop reading had read. A process needs no privilege to move the count of device
+    events on a host that lets it make a user namespace: the kernel sends an event for each device it adds, the
+    loopback device of a new network namespace among them, so this line can stand where no device of the cache
+    changed. Under each cause the line is a refusal: the check had no
+    answer, the tool wrote no driver attribute and removed its record where it had written one, and no later
+    step follows it. Run step 2 and this step again,
     and where the refusal stays escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
@@ -2197,11 +2240,14 @@ What the read does not see:
     488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
     reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
-    the fit of four checks and three waits for the largest table of its
-    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    the fit of the second check's four checks and three waits for the largest table of its
+    hosts, with the 30 s of the first check's three waits on top, since a shorter wait escalates a bind that can
+    still answer; the fit holds no reading of the first check, it is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
-    of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
-    on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
+    of processes, and the first number of `cat /proc/sys/fs/file-nr` the kernel's count of open files. That count
+    bounds the descriptors a ring pass reads on neither side: many descriptors can name one open file, and the
+    count holds files that no descriptor names, as a mapping's and the kernel's own. It is the nearest figure the
+    host prints, and the fit takes it as that. Leave it running, signal no
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
     `{escalation_owner}` with its output, the tool's output and the time waited. Where the tool returns behind the
     escalation, give its output and exit status to `{escalation_owner}`, who rules on the item that follows.
@@ -2741,7 +2787,10 @@ What the read does not see:
     this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
-    `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
+    `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path;
+    with `api/token` as the path, the tool asked the service for a new session ahead of its first driver write,
+    as it does where the session in hand would end within 300 seconds, the request failed, and no device was
+    moved. Run
     step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run
     step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs.
     In a bind that takes the volume too, `Eni(Metadata("<path>"))` can come from the ENI's second check behind the

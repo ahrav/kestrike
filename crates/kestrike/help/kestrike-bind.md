@@ -403,8 +403,9 @@ which the host has started no process or thread. A reading waits for
 such a window through 300 windows, so it can wait 30 seconds, with the
 time of its 300 passes on top, and the three readings together three
 times that: a bind of a volume on a host that keeps starting tasks can
-run more than 90 seconds before it answers, and it holds its owner
-lock, its device locks and its record that long. A check also reads
+run more than 90 seconds before it answers. It holds its owner lock
+through both checks and their waits, and its device locks and its
+record through the second check alone. A check also reads
 the host's count of device events ahead of its three readings and
 behind them. The tool makes the whole check again from its first
 reading where no reading found the volume in use and one of three
@@ -415,10 +416,13 @@ process (the two `listing` labels below). A check is made four times in
 all at the most, whatever mix of the three causes ended its tries, and
 the bind is then refused under the cause of the fourth. Ahead of a
 check made again behind a listing the tool waits 10 seconds, and behind
-a moved count it waits none. A check that waits longer leaves such an
+a moved count it waits none. It reads its clock behind that wait, and
+where the wait ended ahead of its 10 seconds the bind is refused under
+the listing's label with no further check. A check that waits longer leaves such an
 event more time to fall inside it, and a bind whose checks are made
-again holds its locks and its record for each of them and for each
-wait. Behind the bind, ahead of a refusal's line and beside a `bound`
+again holds its owner lock for each of them and for each wait, and its
+device locks and its record for those of its second check. Behind the
+bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
@@ -432,6 +436,9 @@ label of the reading's cause. The list of labels is closed, and of a
 check's three readings the first that has no answer names the label,
 but for a listing: a check whose reading ended on one makes its other
 readings, and a use they find or another label of theirs is its answer.
+A match of the volume that the reading itself made, in a round it
+finished ahead of the listing, is a use as well, and the check ends as
+`in-use` with no check made again.
 Ahead of the first
 reading each check tests the tool's capability and user namespace,
 and a tool without them prints the capability's label, whatever a
@@ -487,7 +494,34 @@ afresh during the bind's last calls is not counted, nor is an open file
 beside which another process sets the device's block size between the
 bind's two claims, and the count reads neither of the namespace's two
 character devices. So nothing may start on the volume, or set its
-block size, while a bind of it runs.
+block size, while a bind of it runs. Where the count reads another
+logical block size or another size of the namespace than the second
+check resolved, the bind refuses with `Changed` before any driver
+write. That comparison stands behind a count that ended: a count that
+refuses answers its own refusal. A size that grows behind the count's
+read is recorded as the count read it, and an attach under that record
+refuses it.
+
+From ahead of the second check's last resolution a bind holds the
+directory of the controller's PCI function open, and from ahead of the
+ENI's second check the directory of the ENI's function. It writes each
+function's driver override through its directory, so the write
+reaches the function that was resolved or fails with
+`override failed`. Behind a device's `bind` step, and once more ahead
+of its return, the bind refuses with `Changed` unless the device's
+address still names that directory. The rollback of a bind writes to a
+device only while its address names that directory. Where the address
+names another function or none, the rollback writes nothing there, the
+bind answers `Unrestored` with `Changed` as its second code, and the
+record stays for a release. One limit stands. A driver's `unbind` and
+`bind` files take an address, so a function that takes a device's
+address between the bind's write of the override and its write of the
+unbind, two calls that follow each other, and that the device's kernel
+driver holds by then, loses that driver to the bind's unbind. The bind
+then fails at its `bind` step, or answers `Changed` where that
+function's own override names `vfio-pci`. Its rollback writes nothing
+to that function, which stays off its kernel driver until it is bound
+again.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -891,12 +925,16 @@ these codes:
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.
 - `Eni(<code>)`. `Management` is stated above. `NotFound`: the instance
-  metadata lists no interface of that ID, or no network device of this
-  host carries its MAC. `Primary`: the ENI is the instance's primary
+  metadata lists no interface of that ID, no network device of this
+  host carries its MAC, or the ENI's PCI function is gone from its
+  address ahead of the ENI's second check. `Primary`: the ENI is the instance's primary
   interface. `NextHop(<ip>)`: that next hop toward a peer stayed
   unresolved through the bind's rounds of solicitation.
   `Metadata("<path>")`: the instance metadata service
-  gave no answer for that path. `Duplicate`: more than one interface of
+  gave no answer for that path. `api/token` stands for a new session:
+  ahead of its first driver write a bind of an ENI asks the service for
+  one where its session would end within 300 seconds, and a request
+  that fails refuses the bind with no device moved. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
   `Attribute("<name>")`: the metadata's `mac`, `device-number`,
   `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the
@@ -913,13 +951,25 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: at a bind, the request named another controller once a
+- `Changed`: at a bind, as the second code of `Unrestored`, a
+  device's address names another function than the one the bind
+  held, or none, and the rollback wrote nothing there. At a bind, the
+  request named another controller, or the same controller with another
+  block size or size of its namespace, once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its
-  driver or its override differs between the two checks; or the ENI,
-  its driver or its network configuration differs from its first check.
+  driver or its override differs between the two checks; the count
+  behind the second check read another logical block size or another
+  size of the namespace than that check resolved; a device's
+  address named another function behind the bind's driver writes, or
+  ahead of the bind's return, than the one its second check resolved;
+  or the ENI,
+  its driver, its driver override or its network configuration differs
+  from its first check.
   At a release, the device sits on a driver that a release does not
-  unbind, or its driver could not be read.
+  unbind, its driver could not be read, or another hand bound it again
+  behind the release's unbind, to `vfio-pci` or to any driver but its
+  recorded one.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state

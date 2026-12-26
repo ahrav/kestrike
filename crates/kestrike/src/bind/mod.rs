@@ -498,6 +498,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
+pub use binder::SESSION_SPAN;
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
