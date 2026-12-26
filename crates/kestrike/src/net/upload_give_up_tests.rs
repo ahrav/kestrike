@@ -279,7 +279,10 @@ fn a_cancel_that_draws_no_reply_ends_unknown_at_the_earlier_of_its_ladder_s_end_
             let mut put = Episode::begin(&mut scene, 6, wait_us);
             put.silence = Silence::On;
             if wait_us == SECOND_US {
-                while put.decided.is_none() && put.cancels().len() < 2 {
+                while put.decided.is_none()
+                    && put.cancels().len() < 2
+                    && scene.turn * 100 <= put.start_us + SECOND_US
+                {
                     put.turn(&mut scene, None);
                 }
                 put.turn(&mut scene, None);
