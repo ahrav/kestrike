@@ -1402,9 +1402,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// cause is that exit, and `opened` is told of it once, behind the open's line. Where the drop of `opened`
 /// unwinds, the incarnation ends the same way with no line offered and nothing told: that closure is gone.
 /// LENT-DROPS in [`super`] lists
-/// these drops with their paths; every other value the caller lends drops outside those boundaries, as these
-/// five closures do on every other end, the end of a role that waits whose unused clock or connect unwound as
-/// [`recover`] dropped it among them, and
+/// these drops with their paths; every other value the caller lends drops outside those boundaries, as each
+/// of these five closures does wherever another end left it unused, the end of a role that waits whose unused
+/// clock or connect unwound as [`recover`] dropped it among them, and
 /// without unwinding. An end that holds no custody runs no
 /// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table
 /// hands that custody to the caller's stop, and so does a standby's tenure, which such a drop ends ahead of
