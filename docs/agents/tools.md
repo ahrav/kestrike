@@ -1034,7 +1034,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
-| `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy, hold a record to that parse, so each record a writer takes names the output `recorded` reads from it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
+| `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. It reads the record as bytes and decodes the digits of that one line alone, so bytes outside UTF-8 on another line pass it. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy and the record it assembled, hold a record to that parse, so each record a writer takes names the output `recorded` reads from it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
 | `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
@@ -3453,7 +3453,8 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
-| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An evidence file the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one. A socket at a text file of the evidence or at a file of the checkout, a FIFO or a device there whose open fails, and a link loop at a file of the checkout end as the program's own read failures do, behind the lines printed, and so do a pattern outside the grammar, a search past its step bound and a refused Loom module name. Where another process holds a write lease on a file, the nonblocking open fails: a text file of the evidence or a file of the checkout then ends the summary here, and a JSON document reads as no document | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file the tool refuses by a rule the program did not have, as the differences below state: a symbolic link at an evidence file, a FIFO or a device whose open passes, a socket or another special entry at one of the five JSON documents whose open fails, a file of more than 1,073,741,824 bytes, or a read buffer that finds no room | An empty standard output, the lines printed ahead of the read included, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 101 | On a host that starts a command through `fork`, a start whose forked child reports an error where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored: the standard library's wait for that child panics | No summary on standard output, and the panic's message on standard error with no `lane-summary:` line |
 | 120 | A write to standard output or standard error fails | What the stream took |
@@ -3472,17 +3473,22 @@ name, and an `EVIDENCE` that names no directory ends the summary with exit 1, wh
 the summary of a lane with no failure. The tool reads each other file of the evidence that the
 lane's summary reads through that open as well, up to 1,073,741,824 bytes, the receipt verifier's
 `READ_LIMIT`; a file the lane's lines do not read is not opened. A `pins.txt`, a
-`controls.txt` or a `run.txt` that is a symbolic link, a FIFO, a device or a directory, or that holds
-more bytes, ends the summary with exit 1 behind the lines it printed, where the program printed a
-link's target, read a dangling link as no file, waited on a FIFO and read a file of any length. A
+`controls.txt` or a `run.txt` that is a symbolic link, a FIFO or a device whose open passes, or that holds
+more bytes, ends the summary with exit 1 and an empty standard output, where the program printed a
+link's target, read a dangling link as no file, waited on a FIFO and read a file of any length; one
+that is a directory ends it with exit 1 behind the lines it printed, as the program ended. A
 `report.json`, `selection.json`, `fuzz.json`, `qualified.json` or `guest.json` that is a symbolic
-link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1, where the
+link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1 and an
+empty standard output, where the
 program read a link's target, waited on a FIFO and read a dangling link or an empty device as no
 document; a document that is absent, a directory, a regular file whose open or read fails, bytes
 outside UTF-8 or no JSON reads as no document, as under the program. The Loom sources and
 `verification/genmc/expected.json` are files of the checkout: the tool reads each through the same
-open with a link followed, up to the same limit, so a FIFO or a device at such a name ends the
-summary with exit 1, where the program waited on the FIFO. A witness or bound pattern is read by the test selection's
+open with a link followed, up to the same limit, so a FIFO or a device whose open passes at such a name ends the
+summary with exit 1 and an empty standard output, where the program waited on the FIFO. A summary
+that one of these refusals ends prints no heading: the lane script appends the tool's standard output
+to the step summary, and a heading printed ahead of the refused read would stand there with no
+refusal beside it. A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
@@ -4315,8 +4321,8 @@ and one that fails or has not returned at the bound gives 125 with
 `LIMIT` is one or more digits, an optional `.` with zero or more digits behind it, and at most one of
 `s`, `m`, `h` and `d`; without a unit it counts seconds. A fraction counts in the unit of its number, so
 `1.5m` is 90 seconds, and a part below a nanosecond rounds up to one. Every form that `seconds_of` of
-the lane script admits is such a limit. The limit counts on the monotonic clock from the return of the
-command's start.
+the lane script admits is such a limit. The limit counts on the monotonic clock from the reading the
+tool takes once its wait for the command's start has found the start returned.
 
 The ends:
 
@@ -4366,7 +4372,8 @@ The ends:
 - The launch is cut. The tool starts the command on a thread of its own and waits for the start's
   return up to 60 seconds (`LAUNCH`) or a recorded SIGTERM, SIGINT or SIGHUP. The start returns once
   the kernel has closed the child's close-on-exec descriptors inside `execve`, so the bound covers the
-  child up to that point, and the time `execve` takes behind it counts under the command's limit and
+  child up to that point, and the time `execve` takes behind it counts under the command's limit only
+  from the reading the tool takes once its wait has found the start returned, and
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
@@ -4481,8 +4488,9 @@ leaves one case open: the whole line `exit 124` beside 124, or `exit 125` beside
 the status the reap read, and it stands behind a command's own exit of that number and behind the
 tool's own code alike. With an end file the tool gives 124 for a stop at the limit only where the reap
 read a status and the write and the close of the file passed, and that status can itself be
-`exit 124`. It gives 125 beside the line `exit 125` behind a drain or a stop that did not complete, or
-behind a close that failed behind the write, where the reap read that status and the write passed.
+`exit 124`. The line `exit 125` beside 125 shows only that the reap read that status and the write
+passed: the tool gives its own 125 behind such a write for more causes than one, a drain or a stop
+that did not complete and a close that failed behind the write among them.
 In such a file, beside 124 every other whole line, and beside 125 every other whole line or no whole
 line, shows the tool's own code.
 
@@ -4810,8 +4818,8 @@ removes nothing:
 
 - `installs` and `outputs` are directories and no links.
 - Each entry of `installs`, a dot name among them, is a regular file and no link. The word opens
-  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor, at
-  most 1 MiB of them: a longer entry is the refusal of a failed read, with
+  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor. The
+  largest record it accepts holds 1 MiB: a longer entry is the refusal of a failed read, with
   `it holds more than 1048576 bytes` as its error. It
   holds one line that opens with `Output: `, with 16 lowercase hexadecimal digits behind it, and
   a carriage return only directly ahead of a line feed. The word counts the lines and reads
@@ -4842,7 +4850,8 @@ programs that take it.
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``
 at a file of another form, with `native-install: RECORD is no regular file` at a link or an entry
 of another type, and with `native-install: reading RECORD failed: <error>` at a failed open or
-read and at a record of more than 1 MiB. `record` gives it the copy it took of the install record.
+read and at a record of more than 1 MiB. `record` gives it the copy it took of the install record
+and, in a second start ahead of the lock and the rename, the record it assembled.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
@@ -5000,6 +5009,9 @@ where the record differs from the copy it read ahead of the lock. It takes that 
 its first read of the record's target line and header digest, and it gives the copy to the word
 `named-output`: where the word refuses the copy, `record` stops with
 `install.sh: RECORD is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record PREFIX`.
+It gives the word the record it assembled as well, ahead of the lock and the rename: where the
+lineage takes a record past the word's 1 MiB, `record` stops with
+`install.sh: RECORD with the lineage of PREFIX is no install record, so it stays as it is`.
 So `record` writes a lineage only to a record the sweep takes, and a record that holds a carriage
 return ahead of another byte than a line feed, or as its last byte, stays as it is. Both of its
 renames and the sweep's removal take `-f`, so a writer asks nothing at a terminal while it holds

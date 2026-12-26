@@ -1037,6 +1037,7 @@ impl Agent {
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
     /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
     /// set another.
+    /// `healthy` applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1084,6 +1085,7 @@ impl Agent {
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
     /// while it is still fresh.
+    /// [`Agent::healthy`] applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;

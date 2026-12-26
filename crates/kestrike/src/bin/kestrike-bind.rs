@@ -354,7 +354,13 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
             ),
             named,
         ),
-        (_, io::ErrorKind::IsADirectory) => Slip::of(format!("{file} is a directory"), named),
+        (ManifestStep::Open, io::ErrorKind::InvalidData) => Slip::of(
+            format!(
+                "{file} is a directory or another entry that is no regular file, or the reopen of \
+                 its pin through /proc/thread-self/fd reached another file"
+            ),
+            named,
+        ),
         (_, io::ErrorKind::NotADirectory) => Slip::of(
             format!(
                 "an entry above {file}, or {file} named with a trailing separator, is no directory"
@@ -2141,7 +2147,7 @@ mod tests {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 6] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 7] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2158,15 +2164,23 @@ mod tests {
                 &[named],
             ),
             (
-                file(ManifestStep::Read, io::ErrorKind::IsADirectory),
+                WcManifest::read(Path::new("/")).expect_err("premise: / is a directory"),
                 "file",
-                &["/etc/kestrike/wc.manifest is a directory"],
+                &[
+                    "/etc/kestrike/wc.manifest is a directory or another entry that is no regular file",
+                ],
                 &[named],
             ),
             (
                 file(ManifestStep::Open, io::ErrorKind::PermissionDenied),
                 "file",
                 &["the open of /etc/kestrike/wc.manifest was denied"],
+                &[named],
+            ),
+            (
+                file(ManifestStep::Fstatfs, io::ErrorKind::PermissionDenied),
+                "file",
+                &["the fstatfs of /etc/kestrike/wc.manifest was denied"],
                 &[named],
             ),
             (
@@ -2271,13 +2285,22 @@ mod tests {
                 "the remedy names the manifest to correct: {lines:#?}"
             );
         }
-        let interrupted = file(ManifestStep::Read, io::ErrorKind::Interrupted);
-        assert_eq!(
-            manifest_lines(&interrupted),
-            [format!(
-                "kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"file\")"
-            )]
-        );
+        let alone = [
+            (file(ManifestStep::Read, io::ErrorKind::Interrupted), "file"),
+            (
+                file(ManifestStep::Fstatfs, io::ErrorKind::Interrupted),
+                "file",
+            ),
+            (WcError::Manifest("file system"), "file system"),
+        ];
+        for (error, code) in alone {
+            assert_eq!(
+                manifest_lines(&error),
+                [format!(
+                    "kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")"
+                )]
+            );
+        }
     }
 
     #[test]
