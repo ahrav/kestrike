@@ -15,6 +15,13 @@
 //!   [`Rerun::TimeNamespace`](super::exit::Rerun::TimeNamespace) with the refusal as their cause.
 //! - OWN-READING: each call of [`check`] reads `thread-self/ns`, the calling thread's directory, so a child process
 //!   and a re-executed role each take a fresh reading.
+//! - LISTED-SINGLE: after a `time` lookup returns `NotFound`, [`check`] reads the directory's listing to its end
+//!   and passes only a listing with `mnt` and without `time` and `time_for_children`. A thread that cannot open
+//!   its directory for reading is [`Refused::Unverified`].
+//! - MOUNT-VIEW: [`check`] resolves `thread-self/ns` in the calling thread's mount view and requires a `proc` file
+//!   system there. For [`check`] to judge the calling thread, `thread-self/ns` must resolve to that thread's
+//!   namespace directory: a mount that shows another task's `ns` directory at that path is a `proc` directory,
+//!   and [`check`] judges that task's namespace.
 
 use std::fmt;
 use std::io;
@@ -133,29 +140,40 @@ fn identity(root: &Path, procfs: bool) -> io::Result<Identity> {
     if procfs && crate::bind::local_fs::type_of(ns.as_fd())? != libc::PROC_SUPER_MAGIC {
         return Err(ErrorKind::Unsupported.into());
     }
-    match entry(&ns, c"time", true) {
+    match entry(&ns, c"time") {
         Ok(inode) => return Ok(Identity::Inode(inode)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for listed in [c"time", c"time_for_children"] {
-        match entry(&ns, listed, false) {
-            Ok(_) => return Err(ErrorKind::InvalidData.into()),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    // A `time` lookup can return `NotFound` even when the directory lists `time`.
+    let listed = crate::bind::HeldDirectory::duplicate(ns.as_fd())?.names()?;
+    let lists = |name: &str| listed.iter().any(|entry| entry == name);
+    if lists("time") || lists("time_for_children") {
+        return Err(ErrorKind::InvalidData.into());
     }
-    entry(&ns, c"mnt", false).map(|_| Identity::Single)
+    match lists("mnt") {
+        true => Ok(Identity::Single),
+        false => Err(ErrorKind::NotFound.into()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While set, the calling thread's lookup of `time` answers `ENOENT`.
+    static UNFOUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(not(kani))]
-fn entry(ns: &std::fs::File, name: &std::ffi::CStr, follow: bool) -> io::Result<u64> {
+fn entry(ns: &std::fs::File, name: &std::ffi::CStr) -> io::Result<u64> {
     use std::os::fd::AsRawFd;
-    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+    #[cfg(test)]
+    if UNFOUND.get() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
     let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
     // SAFETY: the borrow keeps `ns` open through the call, `name` ends in a NUL byte, and `found` is writable for
     // one `stat` record.
-    if unsafe { libc::fstatat(ns.as_raw_fd(), name.as_ptr(), found.as_mut_ptr(), flags) } != 0 {
+    if unsafe { libc::fstatat(ns.as_raw_fd(), name.as_ptr(), found.as_mut_ptr(), 0) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `fstatat` returned zero, so `found` contains an initialized `stat` record.

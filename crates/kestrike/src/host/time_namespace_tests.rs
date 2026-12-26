@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{PROC_TIME_INIT_INO, Refused, Source, check};
+use super::{PROC_TIME_INIT_INO, Refused, Source, UNFOUND, check};
 use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
 use crate::host::config::tests::Scratch;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, Core, PUBLISH_TRIES, Policy, Terms};
@@ -63,12 +63,43 @@ fn a_tree_is_judged_by_the_time_entry_of_its_thread_s_directory() {
     let inode = fs::metadata(ns.join("time")).unwrap().ino();
     assert_ne!(inode, PROC_TIME_INIT_INO);
     assert_eq!(judged(), Err(Refused::Other { inode }), "a file's inode");
-    fs::set_permissions(&ns, fs::Permissions::from_mode(0o000)).unwrap();
-    let closed = judged();
-    fs::set_permissions(&ns, fs::Permissions::from_mode(0o700)).unwrap();
-    // SAFETY: `geteuid` reads the caller's effective user ID and has no precondition.
-    if unsafe { libc::geteuid() } != 0 {
-        assert_eq!(closed, unverified(ErrorKind::PermissionDenied));
+    if let Some(holder) = reads_past_the_mode() {
+        let reason = format!("{holder}, so the directory's mode holds no lookup or listing back");
+        return crate::bind::fixture::not_run(&reason);
+    }
+    let under = |mode: u32| {
+        fs::set_permissions(&ns, fs::Permissions::from_mode(mode)).unwrap();
+        let judged = judged();
+        fs::set_permissions(&ns, fs::Permissions::from_mode(0o700)).unwrap();
+        judged
+    };
+    let denied = unverified(ErrorKind::PermissionDenied);
+    assert_eq!(under(0o111), Err(Refused::Other { inode }), "search alone");
+    assert_eq!(under(0o000), denied, "no permission");
+    fs::remove_file(ns.join("time")).unwrap();
+    assert_eq!(under(0o111), denied, "search alone and no time entry");
+}
+
+/// When the calling thread's `time` lookup returns `NotFound`, `check` judges by the directory's listing: a
+/// directory that lists `time` is unverified, and one that lists `mnt` alone passes.
+#[test]
+fn a_listed_time_entry_refuses_a_thread_whose_lookup_finds_none() {
+    let scratch = Scratch::new("time-namespace");
+    let root = scratch.path("proc");
+    let ns = ns_of(&root, "thread-self");
+    fs::write(ns.join("mnt"), "").unwrap();
+    let unfound = |source: &Source<'_>| {
+        UNFOUND.set(true);
+        let judged = check(source);
+        UNFOUND.set(false);
+        judged
+    };
+    assert_eq!(unfound(&Source::tree(&root)), Ok(()), "mnt alone");
+    fs::write(ns.join("time"), "").unwrap();
+    let listed = unverified(ErrorKind::InvalidData);
+    assert_eq!(unfound(&Source::tree(&root)), listed, "time listed");
+    if fs::symlink_metadata("/proc/thread-self/ns/time").is_ok() {
+        assert_eq!(unfound(&Source::host()), listed, "the host's listing");
     }
 }
 
@@ -163,8 +194,12 @@ fn a_process_that_is_not_dumpable_is_judged_as_a_dumpable_one() {
     }
     crate::bind::fixture::run_body(ID, Duration::from_secs(60), || {
         let dumpable = by_link_text();
+        let zero: libc::c_ulong = 0;
         // SAFETY: `prctl(PR_SET_DUMPABLE)` takes no memory arguments.
-        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        assert_eq!(
+            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, zero, zero, zero, zero) },
+            0
+        );
         let ns = fs::metadata("/proc/thread-self/ns").unwrap();
         assert_eq!(
             (ns.uid(), ns.mode() & 0o777),
