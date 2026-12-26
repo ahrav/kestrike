@@ -298,7 +298,7 @@ impl WcManifest {
     /// # Errors
     ///
     /// `ManifestFile` with the step and the error kind for a failed open,
-    /// `fstat` or read, including an open failure on a final-component
+    /// `fstatfs`, `fstat` or read, including an open failure on a final-component
     /// symbolic link; `Manifest` naming `file system` for a file system type
     /// that `local_fs::local` rejects, `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
