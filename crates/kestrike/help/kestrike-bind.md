@@ -218,7 +218,8 @@ name a policy rule selects by and a link's alias as they stand, so the
 words behind a newline in one print on a line of their own. A bind and
 a release ask each `ip` program for its route listings first and read a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, and
+behind that one that no index opens refuses a bind with `text`, as an
+indexed line behind the ENI's own link line does, and
 fails a release at its `network` step before any route command, with
 the mappings file kept. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -289,8 +290,9 @@ hold:
   a label, a device name or an alias with a newline. `ip` prints each
   as it stands, so the words behind the newline print on a line of
   their own, an alias's with the alternative names of its device.
-  Where no index opens that line, a bind refuses with `text`, and a
-  release counts the line in the listing ahead of its first command as
+  Where no index opens that line, or where one opens it behind the
+  ENI's own link line, a bind refuses with `text`. Where no index
+  opens it, a release counts the line in the listing ahead of its first command as
   holding the word: it fails at its `network` step before any command,
   with the mappings file kept, while the alias stands, whether or not
   that device holds the word. A line behind the newline that is blank
@@ -723,11 +725,13 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, a FIFO, a socket or a device, below an entry that is
-no directory or named with a trailing separator, denied permission at its open, `fstat` or read, not
-UTF-8, owned by another user than root or writable by others, or whose line
-the parser refuses, while another error of its open, `fstat` or read
-prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
+follows, a directory, a FIFO, a socket or a device, below an entry that is no
+directory or named with a trailing separator, denied permission at its
+open, file system type read, `fstat` or read, not UTF-8, owned by another
+user than root or writable by others, or whose line the parser refuses,
+while another error of its open, file system type read, `fstat` or read
+prints `Manifest("file")` alone and a manifest on a file system type
+outside the list prints `Manifest("file system")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Request` for more
@@ -786,7 +790,8 @@ lines:
   state directory the tool could not create prints the error of its
   creation.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
-  could not be opened or read (`file`), grants its group or other users
+  could not be opened or read (`file`), stands on a file system type
+  outside the list above (`file system`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
   a line with no `=` (`line`) or a key other than the four (`key`), holds
   a `kernel`, `config_sha256` or `patch` line that is absent, repeated,
@@ -984,9 +989,13 @@ reaches this far for each kind a bind takes:
   Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
-- `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
-  S4 refuses for want of a mechanism in every shipped build, so no
-  attach of these kinds reads `accepted`.
+- `nvme`: it judges S1, S2 and, of S3, `shared_namespace=`, and S4
+  reads the label at open in every build. A verdict of `accepted`
+  states that the four supplies judged the device. It does not state
+  that a build serves it: no shipped build serves the kind.
+- `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`. S4 refuses
+  for want of a mechanism in every shipped build, so no attach of this
+  kind reads `accepted`.
 
 On no kind does the verdict judge the shape of a workload's run, its
 queue depth and its largest transfer.

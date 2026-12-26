@@ -9,7 +9,7 @@ pub use gate::{
     ABANDONED_MAX, Abandoned, Action, ActionKind, Authorization, Bounds, BoundsError, Canary,
     Command, Decision, Detail, Flight, Gate, GateReading, Handover, HostFact, Inputs, Installed,
     Kept, MAX_KEPT, Member, Members, MoveId, Moving, Observation, Reason, RebuildError, Release,
-    ShardFact, State, TickOutcome, Wave, published, room,
+    ShardFact, State, TickOutcome, Wave, cancel_identity, published, room,
 };
 pub use grade::{Grade, grade};
 

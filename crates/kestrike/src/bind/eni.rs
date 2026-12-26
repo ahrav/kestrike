@@ -562,8 +562,8 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 
 fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
     (link.windows(3).enumerate())
-        .filter(|(_, field)| field[0].ends_with('\\') && field[1] == "altname")
-        .map(|(at, field)| altname(field[2], at + 3 < link.len()))
+        .filter(|(_, words)| words[0].ends_with('\\') && words[1] == "altname")
+        .map(|(at, words)| altname(words[2], at + 3 < link.len()))
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
@@ -2122,10 +2122,12 @@ fn ipv6_state<'o>(
         // route lines print them as flags.
         if line.split_whitespace().next().is_some_and(priority) {
             ended = true;
-            if !link_line(line, netdev) {
-                rules.push(line);
-            } else if link.replace(line).is_some() {
-                return Err(EniError::Unverifiable("ip"));
+            let shown = link.is_some();
+            match (link_line(line, netdev), shown) {
+                (true, true) => return Err(EniError::Unverifiable("ip")),
+                (true, false) => link = Some(line),
+                (false, true) => return Err(EniError::Unverifiable("text")),
+                (false, false) => rules.push(line),
             }
             continue;
         }
@@ -2425,13 +2427,13 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     Some((u32::from(address) & mask(length), length))
 }
 
-/// The bits of an address that a prefix of `length` bits holds, for a
-/// `length` of at most 32.
 fn prefix_length(text: &str) -> Option<u8> {
     let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
     (length.to_string() == text).then_some(length)
 }
 
+/// The bits of an address that a prefix of `length` bits holds, for a
+/// `length` of at most 32.
 fn mask(length: u32) -> u32 {
     u32::MAX.checked_shl(32 - length).unwrap_or(0)
 }

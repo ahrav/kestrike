@@ -1362,7 +1362,7 @@ fn keep_tls(
             }
             request.push(byte[0]);
         }
-        let mut records = Vec::new();
+        let (mut records, mut closed) = (Vec::new(), false);
         for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
             .iter()
             .enumerate()
@@ -1374,12 +1374,21 @@ fn keep_tls(
                 records.clear();
                 thread::sleep(gap);
             }
-            session.writer().write_all(message).unwrap();
+            if message.is_empty() {
+                session.send_close_notify();
+                closed = true;
+            } else {
+                session.writer().write_all(message).unwrap();
+            }
             while session.wants_write() {
                 session.write_tls(&mut records).unwrap();
             }
         }
         if stream.write_all(&records).is_err() {
+            return;
+        }
+        if closed {
+            let _ = stream.read_to_end(&mut Vec::new());
             return;
         }
     }
@@ -1422,12 +1431,8 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
         [head.as_bytes(), body].concat()
     };
-    let trusting = || {
-        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
-        Https::build(true, Lookup::default(), anchor)
-    };
     let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
-    let wire = trusting();
+    let wire = anchored();
     for _ in 0..2 {
         assert_eq!(clean.send(&wire), b"{}");
     }
@@ -1437,7 +1442,7 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
             0 => vec![framed(&vec![b'x'; length]), framed(&[b'u'; 3000])],
             _ => vec![framed(b"{\"own\":2}")],
         });
-        let wire = trusting();
+        let wire = anchored();
         assert_eq!(server.send(&wire), vec![b'x'; length], "{length}");
         let second = String::from_utf8(server.send(&wire)).unwrap();
         assert_eq!(second, "{\"own\":2}", "{length}");
@@ -1445,67 +1450,141 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
     }
 }
 
-const INTERIMS: [&str; 3] = [
-    "HTTP/1.1 100 Continue\r\n\r\n",
-    "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
-    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n",
-];
+fn anchored() -> Https {
+    let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+    Https::build(true, Lookup::default(), anchor)
+}
 
-fn behind_an_interim(interim: &'static str, nth: usize) -> Vec<Vec<u8>> {
-    let body = if nth == 0 {
-        "{\"own\":1}"
-    } else {
-        "{\"own\":2}"
-    };
-    let own = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    match nth {
-        0 => vec![interim.as_bytes().to_vec(), own.into_bytes()],
-        _ => vec![own.into_bytes()],
+fn chunked_with_a_trailer_line_of(last_chunk: &str, bytes: usize) -> Vec<u8> {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n";
+    let mut reply = format!("{head}{last_chunk}\r\nX-T: ").into_bytes();
+    reply.resize(reply.len() - 5 + bytes, b'a');
+    reply.extend_from_slice(b"\r\n\r\n");
+    reply
+}
+
+#[test]
+fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
+    const TAIL: usize = 100;
+    let unasked: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"unasked\":1}";
+    let own: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"own\":2}";
+    let input = anchored().agent.config().input_buffer_size();
+    let rows = [
+        ("0", input - 4, unasked, (2, 2)),
+        ("0", input - 5, unasked, (2, 2)),
+        ("0;x=aaaaaaaaaaaaaa", input - 4, unasked, (2, 2)),
+        ("0", input - 4, &b""[..], (1, 2)),
+        ("0", input - 5, &b""[..], (1, 2)),
+    ];
+    for (last_chunk, line, behind, counts) in rows {
+        let row = format!(
+            "a last chunk {last_chunk}, a trailer line of {line} bytes, {} behind",
+            behind.len()
+        );
+        let first = chunked_with_a_trailer_line_of(last_chunk, line);
+        let server = kept_tls(Duration::ZERO, move |nth| match nth {
+            0 => {
+                let (front, tail) = first.split_at(first.len() - TAIL);
+                let mut records: Vec<Vec<u8>> = front.chunks(8192).map(<[u8]>::to_vec).collect();
+                records.push([tail, behind].concat());
+                records
+            }
+            _ => vec![own.to_vec()],
+        });
+        let wire = anchored();
+        assert_eq!(server.send(&wire), b"{}", "{row}");
+        let second = String::from_utf8(server.send(&wire)).unwrap();
+        assert_eq!(second, "{\"own\":2}", "{row}");
+        assert_eq!(server.counts(), counts, "{row}");
     }
 }
 
-fn reads_its_own(interim: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
-    let [first, second] = sends;
+#[test]
+fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send() {
+    let own = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        (head + body).into_bytes()
+    };
+    let alert = Vec::new();
+    let server = kept_tls(Duration::ZERO, move |nth| match nth {
+        0 => vec![own("{\"own\":1}"), alert.clone()],
+        _ => vec![own("{\"own\":2}")],
+    });
+    let wire = anchored();
+    let sends = [server.try_send(&wire), server.try_send(&wire)];
+    let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
+    let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
+    assert_eq!(bodies, expected);
+    assert_eq!(server.counts(), (2, 2));
+}
+
+const SWITCHING: &str =
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n";
+
+/// Each row pairs an interim response with whether the server writes the
+/// first request's `200` behind it or keeps the socket quiet.
+const INTERIMS: [(&str, bool); 4] = [
+    ("HTTP/1.1 100 Continue\r\n\r\n", true),
+    (
+        "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
+        true,
+    ),
+    (SWITCHING, true),
+    (SWITCHING, false),
+];
+
+fn behind_an_interim(interim: &'static str, followed: bool, nth: usize) -> Vec<Vec<u8>> {
+    let own = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        (head + body).into_bytes()
+    };
+    match (nth, followed) {
+        (0, true) => vec![interim.as_bytes().to_vec(), own("{\"own\":1}")],
+        (0, false) => vec![interim.as_bytes().to_vec()],
+        _ => vec![own("{\"own\":2}")],
+    }
+}
+
+fn reads_its_own(row: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
     let own = |body: &[u8]| Reply {
         status: 200,
         body: body.to_vec(),
     };
-    let switched = Reply {
-        status: 101,
-        body: Vec::new(),
+    let (first, expected) = if row.starts_with(SWITCHING) {
+        let switched = Reply {
+            status: 101,
+            body: Vec::new(),
+        };
+        (switched, 2)
+    } else {
+        (own(b"{\"own\":1}"), 1)
     };
-    match &first {
-        Ok(reply) if *reply == own(b"{\"own\":1}") => {}
-        Ok(reply) if interim.starts_with("HTTP/1.1 101") => {
-            assert_eq!((reply, connections), (&switched, 2), "{interim}");
-        }
-        Ok(reply) => panic!("{interim}: the first send read {reply:?}"),
-        Err(lost) => assert_eq!((lost.at, connections), (LostAt::Exchange, 2), "{interim}"),
-    }
-    assert_eq!(second, Ok(own(b"{\"own\":2}")), "{interim}");
+    assert_eq!(sends, [Ok(first), Ok(own(b"{\"own\":2}"))], "{row}");
+    assert_eq!(connections, expected, "{row}");
 }
 
+/// After `100` or `103` the first send returns its request's `200`, and
+/// both sends use one connection. The first send returns `101` whether
+/// the server follows it with that `200` or keeps the socket quiet, and
+/// the second send reads its own reply on a second connection.
 #[test]
 fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
     const GAP: Duration = Duration::from_millis(50);
-    for interim in INTERIMS {
+    for (interim, followed) in INTERIMS {
+        let row = format!("{interim}followed by the 200: {followed}");
         let count = AtomicUsize::new(0);
         let server = serve(move |_| {
             let nth = count.fetch_add(1, Ordering::SeqCst);
-            Answer::Apart(behind_an_interim(interim, nth), GAP)
+            Answer::Apart(behind_an_interim(interim, followed, nth), GAP)
         });
         let wire = Https::plain();
         let send = || send_to(&wire, &server.host(), Duration::from_secs(1)).0;
         let sends = [send(), send()];
-        reads_its_own(interim, sends, server.served.connections());
+        reads_its_own(&row, sends, server.served.connections());
 
-        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, nth));
-        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
-        let wire = Https::build(true, Lookup::default(), anchor);
+        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, followed, nth));
+        let wire = anchored();
         let sends = [server.try_send(&wire), server.try_send(&wire)];
-        reads_its_own(interim, sends, server.counts().0);
+        reads_its_own(&row, sends, server.counts().0);
     }
 }
