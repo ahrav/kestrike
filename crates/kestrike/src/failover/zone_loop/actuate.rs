@@ -429,8 +429,7 @@ pub enum Reclaim {
     DetachUnknown,
     /// `Reconciler::release_attach` recorded the ended entry gone.
     Gone,
-    /// `Reconciler::record_standby` succeeded on a volume record the survey read with `MAX_EVENTS` entries and no
-    /// live entry of the host, so the write removed a gone entry to make room for the new one.
+    /// The step's write succeeded on a volume record the survey read with `MAX_EVENTS` entries.
     Removed,
 }
 
