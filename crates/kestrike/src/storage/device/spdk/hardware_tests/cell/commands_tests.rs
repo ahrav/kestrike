@@ -9355,7 +9355,7 @@ fn loaded_digest() -> String {
     super::tools::sha256_of(include_bytes!("fixtures/workload.json"))
 }
 
-fn opened(open: Opened) -> OpenRecord {
+pub(crate) fn opened(open: Opened) -> OpenRecord {
     let (warm, accepted) = (open == Opened::Warm, open != Opened::Refused);
     OpenRecord {
         open,
