@@ -20,7 +20,13 @@
 //!   entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory, by a create that refuses a taken name, directly ahead of the
 //!   client's open, and its watermark log, its shard and its volume record in it. An entry at the store's name refuses
-//!   the tenure, whatever it holds, so every tenure starts fresh and opens cold.
+//!   the tenure, whatever it holds, so every tenure starts fresh and opens cold. The caller owes the tenure the store to
+//!   itself: no other code of this process opens a client over that directory until the tenure has returned, which is
+//!   behind the lane's end. This module's cases that open one keep to that by the order of their calls. No lock refuses
+//!   such a client over the same lock value, and its open can write an older watermark over a newer one. The owner lock
+//!   that the caller holds keeps out the processes that take it. One that does not and that enters the directory between
+//!   the tenure's create and the seed's can put a log or a record there between the look for that name and the rename
+//!   that publishes it, and the rename replaces what stands at the name.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
