@@ -102,7 +102,7 @@ pub(crate) fn bounds_with(
         100,
         clock_error,
     )
-    .expect("a window above the Report period, the deadline and the clock error")
+    .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
 }
 
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
@@ -452,6 +452,7 @@ pub(crate) struct Registry {
     pub(crate) lost_queries: usize,
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
+    pub(crate) unrung: bool,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -553,6 +554,7 @@ impl Default for Registry {
             lost_queries: 0,
             lost_unwinds_at: None,
             held: 0,
+            unrung: false,
         }
     }
 }
@@ -724,6 +726,12 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
+    fn mark_unrung(&mut self, token: CommandToken) {
+        if self.registry.borrow().unrung {
+            self.inner.leave_unrung(token);
+        }
+    }
+
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -805,7 +813,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_read(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_read(token, device, memory) };
+        if accepted.is_ok() {
+            self.mark_unrung(token);
+        }
+        accepted
     }
 
     unsafe fn submit_write(
@@ -816,7 +828,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_write(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_write(token, device, memory) };
+        if accepted.is_ok() {
+            self.mark_unrung(token);
+        }
+        accepted
     }
 
     fn admit_medium(&mut self, _gate: &super::Fenced) {
@@ -940,6 +956,7 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
+        self.inner.ring();
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
             PICK_EVENTS

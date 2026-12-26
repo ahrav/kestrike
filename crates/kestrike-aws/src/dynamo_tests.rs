@@ -24,16 +24,16 @@ use kestrike::storage::store::{
 };
 use serde_json::{Value, json};
 
-use super::{OpenError, Table};
+use super::{CallFaults, Faults, OpenError, Table};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
 use crate::fake_table::{FakeTable, ITEM_BYTES, Plant, TABLE_ID};
 use crate::loopback::{
-    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, metadata,
-    origin, reply, serve, service, settled, silent, warmed,
+    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, greet,
+    metadata, origin, refused, reply, serve, service, settled, silent, warmed,
 };
-use crate::wire::{Https, Lost, Reply, Request, Wire};
+use crate::wire::{Https, Lost, LostAt, Reply, Request, Wire};
 
 const NAME: &str = "kestrike-store";
 const NONCE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -68,6 +68,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
         writes: 0,
+        faults: Faults::default(),
     }
 }
 
@@ -281,6 +282,18 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
         OpenError::Code("Bad\nCode".into()).to_string(),
         r#"DescribeTable returned "Bad\nCode""#
     );
+}
+
+#[test]
+fn an_open_that_ends_at_its_lookup_prints_the_step_in_its_line() {
+    fn unreachable(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Err(std::io::ErrorKind::HostUnreachable.into())
+    }
+    let client = store_client(Https::resolving(unreachable), "absent.invalid:80", DEADLINE);
+    let line = Table::open(client, NAME).unwrap_err().to_string();
+    let head = "DescribeTable call failed: Fault { action: \"DescribeTable\", stage: Connect, \
+                step: lookup, kind: HostUnreachable, elapsed: ";
+    assert!(line.starts_with(head), "{line}");
 }
 
 #[test]
@@ -1672,6 +1685,7 @@ fn coded_server_fault() -> Scripted {
         tls: false,
         requests: 1,
         expect: Expect::Reply(500, body),
+        step: None,
     }
 }
 
@@ -1722,6 +1736,96 @@ fn every_scripted_fault_sends_at_most_one_request_and_maps_to_its_fault() {
         }
         assert_eq!(settled(&scripted), Ok(()), "write={write}");
     }
+}
+
+fn late_lookup(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    thread::sleep(Duration::from_millis(600));
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// The 600 ms sleep makes the 300 ms call deadline expire during the
+/// lookup, before `late_lookup` returns `NotFound`.
+#[test]
+fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_names_the_step() {
+    let deadline = Duration::from_millis(300);
+    let plain_reply = greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let reset = serve(|_| Answer::Reset(Vec::new()));
+    type Case = (fn() -> Https, String, &'static str, Fault);
+    let cases: [Case; 4] = [
+        (
+            || Https::resolving(late_lookup),
+            "store.invalid:443".to_owned(),
+            "stage: Connect, step: lookup, kind: TimedOut",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            refused().to_string(),
+            "stage: Connect, step: connect, kind: ConnectionRefused",
+            Fault::Unsent,
+        ),
+        (
+            Https::new,
+            plain_reply.host(),
+            "stage: Connect, step: handshake, kind: InvalidData",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            reset.host(),
+            "stage: Exchange, kind: ConnectionReset",
+            Fault::Transport,
+        ),
+    ];
+    for (wire, host, named, class) in cases {
+        let mut table = table_at(wire(), &host, deadline);
+        let faults = table.faults();
+        assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
+        let create = Write::Create(Vec::new());
+        let written = table.write("shard#7", &create);
+        assert_eq!(written, Err(class.clone()), "{named}");
+        let counted = faults.take().unwrap();
+        assert_eq!(counted.count, 2, "{named}");
+        let text = counted.to_string();
+        let head = format!(
+            "store calls that ended before a complete reply: 2; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
+        );
+        assert!(text.starts_with(&head), "{text}");
+        assert_eq!(faults.take(), None, "{named}");
+        let keys = ["shard#7".to_owned(), "shard#8".to_owned()];
+        let lost = [Err(class.clone()), Err(class.clone())];
+        assert_eq!(table.get_all(&keys), lost, "{named}: a call of two reads");
+        let writes = keys.map(|key| (key, &create));
+        let lost = [Err(class.clone()), Err(class)];
+        assert_eq!(
+            table.write_all(&writes),
+            lost,
+            "{named}: a call of two writes"
+        );
+        let text = faults.take().unwrap().to_string();
+        let head = format!(
+            "store calls that ended before a complete reply: 4; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
+        );
+        assert!(
+            text.starts_with(&head),
+            "each request of the two calls: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_coded_reply_and_an_answered_read_count_no_call_fault() {
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    let faults = table.faults();
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 500,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError"}"#.into(),
+    });
+    assert_eq!(table.get("shard#7"), Err(Fault::Transport));
+    assert_eq!(table.get("shard#7"), Ok(None));
+    assert_eq!(faults.take(), None::<CallFaults>);
 }
 
 /// A `Stage::Connect` fault ends the call before the service receives `PutItem`.
@@ -1793,6 +1897,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             namespace: Namespace::new([0x5a; 16]).unwrap(),
             nonce: NONCE,
             writes: 0,
+            faults: Faults::default(),
         };
         (table, sends)
     };
@@ -1987,4 +2092,165 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+}
+
+#[test]
+fn a_create_behind_a_read_with_a_second_reply_reads_its_own_refusal() {
+    let count = Mutex::new(0);
+    let server = serve(move |_| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        match *count {
+            1 => {
+                let absent = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                Answer::Keep([absent.as_slice(), absent.as_slice()].concat())
+            }
+            _ => {
+                let body = format!("{{\"__type\":\"{CONDITION_FAILED}\"}}");
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                Answer::Keep([head.into_bytes(), body.into_bytes()].concat())
+            }
+        }
+    });
+    let mut store = Dynamo(table_at(Https::plain(), &server.host(), DEADLINE));
+    let key = Key::Shard(Shard::new(7).unwrap());
+    assert_eq!(store.read(&key), Ok(None));
+    assert_eq!(
+        store.write(&key, &Write::Create(vec![1])),
+        Outcome::NotCommitted(Refusal::Condition)
+    );
+    assert_eq!(
+        (server.served.connections(), server.served.requests()),
+        (2, 2)
+    );
+}
+
+/// A batch of two page writes sends two `PutItem` requests, each with its own write ID, and returns each
+/// request's outcome at its own position: the table applies both writes and the sender loses the first reply, so
+/// page 0 reads unknown and page 1 reads its committed version. A `write_all` that pairs replies with the writes
+/// that returned one gives page 0 the reply of page 1, and one that takes one write ID a call repeats it.
+#[test]
+fn a_batch_pairs_each_outcome_with_its_own_write() {
+    let fake = seeded();
+    let mut owner = over(&fake);
+    let pages = [0, 1].map(|at| Key::Page(shard(), at));
+    let reads = pages.map(|page| owner.read::<CoveragePage>(page).unwrap());
+    let next = |read: &kestrike::storage::store::Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let (sent, committed) = (fake.requests().len(), fake.commits().len());
+    fake.plant(Plant::Lose { apply: true });
+    let results: Vec<Result<Version, StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(|read| read.version()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            Err(StoreError::Unknown),
+            reads[1].version().next().ok_or(StoreError::Unknown)
+        ]
+    );
+    assert_eq!(
+        fake.requests().len(),
+        sent + 2,
+        "one request for each write"
+    );
+    let commits = fake.commits().split_off(committed);
+    let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
+    assert_eq!(keys, ["page#7#0", "page#7#1"]);
+    assert_ne!(commits[0].wid, commits[1].wid);
+}
+
+/// A wire that records the size of each `send_all` call it receives.
+struct Groups(FakeTable, Arc<Mutex<Vec<usize>>>);
+
+impl Wire for Groups {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.0.send(request, deadline)
+    }
+
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        self.1.lock().unwrap().push(requests.len());
+        self.0.send_all(requests, deadline)
+    }
+}
+
+/// One `write_all` of twenty creates reaches the wire as a group of sixteen and a group of four, the bound on the
+/// requests the table has out together, and commits each create at the first version. A table that hands the wire
+/// the whole call at once records one group of twenty.
+/// `get_all` sends the 20 keys in batches of 16 and 4 and returns their values in input order.
+#[test]
+fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
+    let fake = FakeTable::new();
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let wire = Groups(fake.clone(), Arc::clone(&groups));
+    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    let creates: Vec<Write> = (0..20).map(|at| Write::Create(vec![at])).collect();
+    let keys: Vec<String> = (0..20).map(|at| format!("page#7#{at}")).collect();
+    let writes: Vec<(String, &Write)> = keys.iter().cloned().zip(&creates).collect();
+    let written = table.write_all(&writes);
+    assert_eq!(written, vec![Ok(Version::FIRST); 20]);
+    assert_eq!(*groups.lock().unwrap(), [16, 4]);
+    assert_eq!(fake.commits().len(), 20);
+    let sent = fake.requests().len();
+    let read = table.get_all(&keys);
+    let stored: Vec<_> = (0..20)
+        .map(|at| {
+            Ok(Some(Item {
+                version: Version::FIRST,
+                value: vec![at],
+            }))
+        })
+        .collect();
+    assert_eq!(read, stored);
+    assert_eq!(*groups.lock().unwrap(), [16, 4, 16, 4]);
+    assert_eq!(fake.requests().len(), sent + 20, "one request for each key");
+}
+
+struct Unsending(FakeTable);
+
+impl Wire for Unsending {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.0.send(request, deadline)
+    }
+
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        let unsent = Lost {
+            at: LostAt::Connect,
+            step: None,
+            kind: std::io::ErrorKind::WouldBlock,
+        };
+        let sent = requests.iter().enumerate().map(|(at, request)| match at {
+            1 => Err(unsent),
+            _ => self.0.send(request, deadline),
+        });
+        sent.collect()
+    }
+}
+
+#[test]
+fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_others() {
+    let fake = FakeTable::new();
+    let mut table = Table::open(
+        store_client(Unsending(fake.clone()), "fake", DEADLINE),
+        NAME,
+    )
+    .unwrap();
+    let create = Write::Create(vec![7]);
+    let writes: Vec<(String, &Write)> =
+        (0..3).map(|at| (format!("page#7#{at}"), &create)).collect();
+    let written = table.write_all(&writes);
+    assert_eq!(
+        written,
+        [Ok(Version::FIRST), Err(Fault::Unsent), Ok(Version::FIRST)]
+    );
+    let commits = fake.commits();
+    let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
+    assert_eq!(keys, ["page#7#0", "page#7#2"]);
 }

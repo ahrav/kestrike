@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-alarms-at-its-bound-across-a-restart",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-alarms-at-its-bound-across-a-restart states the fairness as weak fairness for the start and the rest of every survey, the bound, the clock and the standby's attach request and its effect, where it read both halves of every survey and the standby's attach; it states the restart's witness as a Wait behind a restart that raises Fence, where it read a loop restarted in the unconfirmed wait that raises Fence from its restaged fence; and it adds LIMITS: the property holds with no step ahead of the fence (Aheads = 0), and the alarm is a ghost of the whole run, so an alarm on an attempt the abandon ended answers for the next attempt. Its control's sentence names the lasso. The record's transition adds the abandon and the clock at tick 0.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-alarms-at-its-bound-across-a-restart",
+    "reason": "The model's survey now starts with Look and the binder's attach request is a step of its own (BSend), so FairSpec gives weak fairness to Look, to the rest of the survey and to BSend. The restated witness claims what LfNoRestartedAlarm reaches, and wait-without-restage's lasso carries the restage. loss-fence-live (43932 distinct states) passes AlarmAtBound under FairSpec at the settings LOSS_FENCE_LIVE, wait-without-restage violates AlarmAtBound by a lasso of 20 states, and LfNoRestartedAlarm reaches its Wait in 10 states."
+  }
+}

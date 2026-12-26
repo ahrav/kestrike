@@ -1,12 +1,12 @@
 {
-  "command": "python3 -I chaos/harness/reach.py token-scope workflow",
+  "command": "bash scripts/tool.sh chaos-reach-probe token-scope workflow",
   "exit_status": 1,
   "fence": "ks-no-workflow-file-push",
   "identity": {
-    "command": "python3 -I chaos/harness/reach.py identity",
-    "output": "unix user tsw; aws role bsw-ct1-worker-host; github login ahrav"
+    "command": "bash scripts/tool.sh chaos-reach-probe identity",
+    "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
-  "output": "the token lacks the scope workflow; its scopes are admin:public_key, gist, read:org, repo\n",
-  "ran": "2026-11-25T06:33:37Z",
+  "output": "the token may not write workflow files: github.com's answer to its making lists no permission workflows, and it lists contents=read, metadata=read\n",
+  "ran": "2026-12-25T01:06:57Z",
   "refused": true
 }

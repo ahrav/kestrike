@@ -171,6 +171,7 @@ fn held_by(load: &SlotLoad) -> bool {
         identity: true,
         covered: true,
         cold_root: true,
+        spent: false,
     });
     matches!(verdict, Verdict::Hold(_))
 }

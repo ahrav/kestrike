@@ -40,6 +40,20 @@ fn the_gated_result_is_the_cell_s_object_with_the_version_as_text_and_the_readin
             "{fact}"
         );
     }
+    let mut returned = passed.clone();
+    returned["order"] = json!("unshown");
+    assert_eq!(
+        resulted(&returned, None),
+        Some(texted(&returned)),
+        "a passed return that no fact fails keeps the cell's order"
+    );
+    for fact in [UNREAD, UNSTORED] {
+        assert_eq!(
+            resulted(&returned, Some(fact)),
+            Some(texted(&cell(false, fact))),
+            "{fact}: a result that the fact fails holds the six members and no order"
+        );
+    }
     let mut unversioned = passed.clone();
     for version in [json!(null), json!("32772"), json!(-1), json!(1.5)] {
         unversioned["format_version"] = version;
@@ -130,6 +144,36 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     }
     let refused = printed(&whole, Some(&read), &mut Full(reported.len() - 1)).unwrap_err();
     assert_eq!(refused, "standard output: BrokenPipe");
+}
+
+#[test]
+fn the_case_passes_on_each_invalidated_line_of_the_cell_s_check_behind_its_clock() {
+    let (result, clock) = (cell(true, "Warm").to_string(), "{\"source\":\"none\"}");
+    let stated = [
+        "{\"answer\":\"miss\",\"key\":3,\"version\":1}",
+        "{\"answer\":\"stale\",\"key\":5,\"version\":1}",
+    ];
+    let mut whole = printed_by(&[&result], &[clock]);
+    for line in stated {
+        tagged(&mut whole, "INVALIDATED", line).unwrap();
+    }
+    let texted = result.replace("32772", "\"32772\"");
+    let relayed = format!(
+        "\nRESULT {texted}\n\nCLOCK {clock}\n\nINVALIDATED {}\n\nINVALIDATED {}\n",
+        stated[0], stated[1]
+    );
+    let lines = |read: Option<&Read>| {
+        let mut out = Vec::new();
+        printed(&whole, read, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(lines(None), relayed);
+    let read = Read::Stands {
+        line: "{\"record\":\"cell-reading\"}\n".to_owned(),
+        fact: None,
+    };
+    let reported = format!("{relayed}\n{READING_TAG} {{\"record\":\"cell-reading\"}}\n");
+    assert_eq!(lines(Some(&read)), reported, "ahead of the reading's line");
 }
 
 /// A gated check reads no crash. Under the event arm, set or by default, it judges the reading of a cycle
@@ -246,7 +290,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     for call in [
-        "commands::check_as(",
+        "super::covered::checked(",
         "&mut clock_us, printed)",
         "check_under(var, caller.0, cell, &mut Printed)",
     ] {

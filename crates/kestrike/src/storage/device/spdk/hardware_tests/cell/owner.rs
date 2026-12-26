@@ -987,7 +987,7 @@ fn turned<'a, R: Rig<'a>, T>(
     }
 }
 
-fn label(outcome: &MetadataOutcome) -> String {
+pub(crate) fn label(outcome: &MetadataOutcome) -> String {
     format!("{:?}", crate::failover::report::Metadata::from(outcome))
 }
 
@@ -1098,9 +1098,11 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
-        if volume.metadata_outcome() == MetadataOutcome::Unformatted
-            && let Err(failure) = super::binding::format(&mut volume, rig.records())
-        {
+        let unformatted = volume.metadata_outcome() == MetadataOutcome::Unformatted;
+        if unformatted && !super::holds::formats() {
+            return Some(Err(label(&MetadataOutcome::Unformatted)));
+        }
+        if unformatted && let Err(failure) = super::binding::format(&mut volume, rig.records()) {
             return Some(Err(match failure {
                 crate::soak::SoakFailure::Metadata { outcome } => label(&outcome),
                 failure => format!("{failure:?}"),

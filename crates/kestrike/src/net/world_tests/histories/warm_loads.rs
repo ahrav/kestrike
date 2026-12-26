@@ -213,8 +213,9 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
+use crate::storage::checkpoint::tests::open_suffix;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
@@ -269,7 +270,7 @@ const BOUNDS: SuffixBounds = SuffixBounds {
         uncertified: 16,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The hypothesis the judgment's captured and activate rows cite: the warm

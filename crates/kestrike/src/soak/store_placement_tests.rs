@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::{staged, state};
+use super::tests::{first_marks_exchanged, staged, state};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -28,36 +28,30 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
     let unopened_parent: fn(std::ffi::OsString) -> Misplaced =
         |name| Misplaced::Unread(name, io::ErrorKind::NotFound.into());
     let seen = [
-        class(unopened(placed(Misplaced::OtherMount))),
-        class(unopened(placed(Misplaced::NoMountId))),
-        class(Unopened::unread(
-            "soak store",
-            &placed(Misplaced::OtherMount),
-        )),
-        class(Unopened::unread(
-            "soak store",
-            &placed(Misplaced::NoMountId),
-        )),
-        class(unopened(placed(unopened_parent))),
-        class(Unopened::unread("soak store", &placed(unopened_parent))),
+        class(unopened(placed(Misplaced::OtherMount), Path::new("store"))),
+        class(unopened(placed(Misplaced::NoMountId), Path::new("store"))),
+        class(Unopened::unread(&placed(Misplaced::OtherMount))),
+        class(Unopened::unread(&placed(Misplaced::NoMountId))),
+        class(unopened(placed(unopened_parent), Path::new("store"))),
+        class(Unopened::unread(&placed(unopened_parent))),
     ];
     assert_eq!(
         seen,
         [
-            ("other", format!("soak watermark: {other}")),
-            ("other", format!("soak watermark: {unread}")),
-            ("other", format!("soak store: {other}")),
-            ("other", format!("soak store: {unread}")),
-            ("other", format!("soak watermark: {failed}")),
-            ("other", format!("soak store: {failed}")),
+            ("other", format!("soak watermark: {other}; {UNPLACED}")),
+            ("other", format!("soak watermark: {unread}; {UNPLACED}")),
+            ("other", format!("soak store: {other}; {UNPLACED}")),
+            ("other", format!("soak store: {unread}; {UNPLACED}")),
+            ("other", format!("soak watermark: {failed}; {UNPLACED}")),
+            ("other", format!("soak store: {failed}; {UNPLACED}")),
         ],
         "(the reload's classifier, the load's classifier) over each placement cause"
     );
     let bytes = || io::Error::from(io::ErrorKind::InvalidData);
     assert_eq!(
         [
-            class(unopened(bytes())).0,
-            class(Unopened::unread("soak store", &bytes())).0
+            class(unopened(bytes(), Path::new("store"))).0,
+            class(Unopened::unread(&bytes())).0
         ],
         ["records", "records"],
         "control: `InvalidData` with no placement cause states the file's bytes"
@@ -73,8 +67,11 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
-    let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    staged(&directory.join("watermark.tmp"), stage);
+    let committed = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    staged(
+        &directory.join("watermark.tmp"),
+        &first_marks_exchanged(committed),
+    );
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
@@ -110,6 +107,47 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
         "(the look where the load's mount ID is unread names that cause, the look where the mount read \
          fails names that cause, the look whose pin fails names the entry as unread, the look where all \
          are read names the kept stage)"
+    );
+}
+
+#[test]
+fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison_fails() {
+    let root = state("look-stage-placement");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let unmarked = Watermark::default().encode().unwrap();
+    staged(&directory.join("watermark.tmp"), &unmarked);
+    let dir = HeldDir::open(&directory).unwrap();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(dir.clone(), owner).unwrap();
+    let file = |name: &str| {
+        let entry = fs::symlink_metadata(dir.at(name)).ok()?;
+        Some((entry.dev(), entry.ino()))
+    };
+    let names = dir.names().unwrap();
+    let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
+    let look = || unguarded(&store, None, (&names[..], &listed[..]), &[]);
+    crate::bind::UNREAD.set(Some(libc::EMFILE));
+    let uncompared = look();
+    let took = crate::bind::UNREAD.take().is_none();
+    let compared = look();
+    let stands = fs::read(directory.join("watermark.tmp")).unwrap() == unmarked;
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        (uncompared, took, compared, stands),
+        (
+            Err(format!(
+                "soak store: an entry of the store directory cannot be held to the directory's mount, and \
+                 nothing is removed: the mount of the file watermark.tmp or of its directory could not be read: \
+                 Too many open files (os error 24); {UNPLACED}"
+            )),
+            true,
+            Ok(()),
+            true
+        ),
+        "(the look where the stage's mount comparison fails with EMFILE, the stage's open took the fault, \
+         control: the look over the same store with no fault, the stage holds its bytes)"
     );
 }
 

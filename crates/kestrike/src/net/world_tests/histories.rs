@@ -8207,6 +8207,11 @@ mod tests {
                 "the old right ended without its version",
             ),
             (
+                "cr1-get-on-the-slot-of-a-cancelled-get-judged-after-a-send",
+                History,
+                "a cancelled GET's read end sent a frame or changed its successor",
+            ),
+            (
                 "ex1-get-below-judged-at-the-expiry",
                 History,
                 "a GET at its expiry sample served the version",

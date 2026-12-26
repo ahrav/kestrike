@@ -139,6 +139,26 @@ pub const ABOVE: &str =
     "stands above the tip's worktree, where the row's Cargo and rustup look for configuration";
 pub const DIFFERS: &str = "differs from the tip's; the row's build reads the working copy's configuration beside the tip's";
 
+/// `masked` replaces the ASCII digits in any line-ending `: <digits> s` with `N`.
+pub fn masked(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            let counted = body
+                .strip_suffix(" s")
+                .and_then(|rest| rest.rsplit_once(": "))
+                .filter(|(_, count)| {
+                    !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+                });
+            match counted {
+                Some((head, _)) => format!("{head}: N s{}", &line[body.len()..]),
+                None => line.to_owned(),
+            }
+        })
+        .collect()
+}
+
 pub fn last_announced(stderr: &str, announced: &str) -> bool {
     let mut kept = stderr;
     while let Some(body) = kept.strip_suffix('\n') {
@@ -292,6 +312,7 @@ if [ -n "${STUB_BUILT-}" ]; then
   while [ "$(ls "$STUB_LOG".unit.* 2>/dev/null | wc -l)" -lt 2 ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
   printf '%s %s\n' "$own" "$(cat "$STUB_BUILT")" >> "$STUB_LOG.units"
 fi
+if [ -f row-output ]; then n=0; while [ "$n" -lt "${STUB_PRINTS:-1}" ]; do cat row-output || exit 98; n=$((n + 1)); done; fi
 if [ "${STUB_HOLD-}" = fifo ]; then
   mkfifo "$STUB_LOG.fifo" && printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   read -r held < "$STUB_LOG.fifo"
@@ -464,6 +485,7 @@ impl Run {
     pub fn admissions(&self) -> Vec<&str> {
         self.stderr
             .lines()
+            .filter(|line| masked(line) == **line)
             .filter_map(|line| {
                 let (tip, command) = line.strip_prefix("pre-push: ")?.split_once(": ")?;
                 let named = tip.len() == 12 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -1217,6 +1239,25 @@ pub fn waited(mut ready: impl FnMut() -> bool) -> bool {
         pause = (pause * 2).min(Duration::from_millis(50));
     }
     true
+}
+
+/// `filled` writes zero bytes through `filler`, a nonblocking writing end of a pipe, until the pipe takes
+/// no further byte, and returns their count. A blocking write to the pipe then waits for a read.
+#[cfg(target_os = "linux")]
+pub fn filled(mut filler: &File) -> usize {
+    let mut filled = 0;
+    for size in [4096, 1] {
+        let chunk = vec![0u8; size];
+        loop {
+            match filler.write(&chunk) {
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+    }
+    filled
 }
 
 /// `process_id` waits for the file at `path`, which a stand-in publishes by a rename, and reads the process

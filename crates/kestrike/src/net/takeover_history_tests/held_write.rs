@@ -57,7 +57,7 @@ use crate::storage::UnitDone;
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::BlockWrite;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::warm_sim::{PREFIX, block_unit, layout};
+use crate::storage::warm_sim::{block_unit, layout, prefix};
 
 /// The fills the owner publishes in the journal history: keys of no object of A's cut.
 const FILLS: [u8; 3] = [5, 6, 7];
@@ -393,7 +393,7 @@ fn journal(
 }
 
 /// The durable prefix of `serving`'s suffix: every block below it is written.
-fn durable(serving: &Serving<'_>) -> u64 {
+pub(super) fn durable(serving: &Serving<'_>) -> u64 {
     let durable = serving.storage.with_suffix(|log| log.durable());
     durable.expect("premise: the capture mutex is free")
 }
@@ -525,7 +525,7 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
         Some(bytes.len()),
         "premise: the owner takes the fill"
     );
-    let unit = hold_to_the_kill(world, serving, PREFIX as u32..u32::MAX, arm);
+    let unit = hold_to_the_kill(world, serving, prefix() as u32..u32::MAX, arm);
     let ready = serving.owner.fill_progress(&fill).is_ready();
     assert!(
         !ready,
@@ -1227,3 +1227,5 @@ fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_li
     assert_eq!(picked, members, "the members of the inventory's row");
     assert_eq!(RUNS.get(), before, "the test starts no history");
 }
+
+mod late_landing;
