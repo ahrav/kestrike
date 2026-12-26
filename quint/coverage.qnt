@@ -190,7 +190,7 @@ module coverage {
   }
   /// A repeat of INVALIDATE(k, v) that the tenure answers with no store request. The page value the tenure holds is
   /// the value of its own coverage write whose success it learned from the reply, and that value blocks `(k, v)`.
-  /// The acknowledgment names that write.
+  /// The acknowledgment names that write. An answer with no such write names request 0, which no reply names.
   action repeat(t: int, k: int, v: int): bool = {
     val p = pageOf(k)
     val pg = known.get(t).get(p)
@@ -199,7 +199,8 @@ module coverage {
     val answers = blocked(p, pg).contains((k, v))
     all {
       live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,
-      acks' = acks.union(wrote.map(i => { t: t, k: k, v: v, id: i })),
+      acks' = acks.union(if (wrote == Set()) Set({ t: t, k: k, v: v, id: 0 })
+        else wrote.map(i => { t: t, k: k, v: v, id: i })),
       resident' = resident.exclude(Set((t, k, v))), refused' = refused,
       keepStore, pending' = pending, nextId' = nextId, keepCoverage, withdrawn' = withdrawn, keepRetries,
       adoptions' = adoptions, succeeded' = succeeded, timedOut' = timedOut,

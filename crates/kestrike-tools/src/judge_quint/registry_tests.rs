@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 14] = [
+const CITED: [(&str, &str, &str); 15] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -607,6 +607,11 @@ const CITED: [(&str, &str, &str); 14] = [
     (
         "coverage-fence-and-acknowledgment-model",
         "coverage-mutant-repeat-on-committed-timeout",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-repeat-without-acknowledged-write",
         "violation NoAckBeforeAuthoritative",
     ),
     (
@@ -698,7 +703,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
             let named = |record: &Value| text(get(record, "id")) == id;
             records.iter().position(named).expect("a cited record")
         };
-        let (starting, mint) = (at(CITED[0].0), at(CITED[7].0));
+        let (starting, mint) = (at(CITED[0].0), at(CITED[8].0));
         edit(records, starting, mint);
         planted
     };
@@ -717,13 +722,13 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         };
         record.insert("controls", Value::Array(placed));
     };
-    let cites = |control: &Value| text(get(control, "test")) == CITED[7].1;
+    let cites = |control: &Value| text(get(control, "test")) == CITED[8].1;
     let lost = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted([&CITED[..7], &CITED[8..]].concat());
+    let fewer = sorted([&CITED[..8], &CITED[9..]].concat());
     assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
