@@ -374,6 +374,16 @@ fn judge_without_a_revision_records_what_git_prints() {
     assert_eq!(revision_in(&evidence), Value::String(Text::from("given")));
     let (_, evidence, _scratch) = judged("printf ' \\n'", &[], limit);
     assert_eq!(revision_in(&evidence), Value::Null);
+    let record = evidence.join("commit.txt");
+    fs::write(record, "abc123\n").expect("the lane's record");
+    let scratch = Scratch::new("judge-tlc-unrevised");
+    let environ = git_on_path(&scratch, "printf ' \\n'");
+    let at = evidence.to_str().expect("the scratch path is UTF-8");
+    let words = ["judge", "--profile", "pr", "--evidence", at];
+    let ended = ran(&words, &environ, limit);
+    let unnamed = "commit.txt holds \"abc123\\n\", and the receipt's revision is null: ";
+    assert_eq!(ended.code, 2);
+    assert!(ended.err.contains(unnamed), "{}", ended.err);
 }
 
 #[test]

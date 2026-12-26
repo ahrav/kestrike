@@ -867,6 +867,18 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         );
         set("failure.txt", None);
     }
+    set("elsewhere", Some("0\n"));
+    for name in ["exit.txt", "failure.txt"] {
+        set("exit.txt", Some("0\n"));
+        set(name, None);
+        symlink("elsewhere", world.evidence().join(name)).unwrap();
+        let receipt = honest("tlc", r#""pr""#, "null");
+        let lane = ("tlc", Some("pr"));
+        let fault = judge(&world, lane, &receipt, None, &Cell::new(0)).unwrap_err();
+        let linked = format!("'{name}' is a symbolic link");
+        assert!(fault.to_string().contains(&linked), "{name}: {fault}");
+        set(name, None);
+    }
     let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
     set("run.txt", Some(ran));
     let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));

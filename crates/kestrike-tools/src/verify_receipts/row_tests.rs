@@ -183,6 +183,17 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
         held(job, Some(&spaced), Err(other(&format!(" {judged}\\n"))));
         held(job, Some(""), Err(other("")));
         held(job, Some(&format!("{judged}\n")), Ok(()));
+        let record = evidence.join("commit.txt");
+        fs::rename(&record, evidence.join("elsewhere")).expect("the record moves");
+        std::os::unix::fs::symlink("elsewhere", &record).expect("the record is a link");
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let linked = arm.expect("the lane's arm").bound(judged, evidence);
+        let linked = linked.expect_err("a linked record").to_string();
+        assert!(
+            linked.contains("'commit.txt' is a symbolic link"),
+            "{job}: {linked}"
+        );
+        fs::remove_file(&record).expect("the link leaves");
     }
 }
 
