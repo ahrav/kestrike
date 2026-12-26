@@ -436,7 +436,7 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let input_bytes = (8 * 4096).max(window).max(guard);
+    let input_bytes = (8 * 4096).max(guard.saturating_add(2 * window));
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,

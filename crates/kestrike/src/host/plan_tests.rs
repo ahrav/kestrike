@@ -547,12 +547,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let slots = "the warm load's guard for 600000002 object slots and ";
     let named = "fewer entries, from `keys_max` and `object_bytes`, lower the slots";
     assert!(words.starts_with(slots) && words.contains(named), "{words}");
-    // The guard rounds the slots and the payload units to words apart. Twelve slots take one word, so the
-    // payload's limit is 2^23 words less one, 2^29 less 64 units: that payload is admitted with the whole limit
-    // as the recovery's input, 67,108,864 bytes, and one unit more takes a word more and is refused. A guard
-    // rounded over the sum of the two counts would hold 2^23 words there and admit it.
     let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
-    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864));
+    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864 + 2 * 16_384));
     let past = guard((1 << 29) - 63).expect_err("a word past the limit");
     let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
         67108864 bytes";
@@ -1741,8 +1737,6 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 /// - The warm attach's estimate beside the decode: 136 bytes an entry, a reading of an estimate the storage
 ///   states to no caller, so the case would not see it grow; that estimate's terms beside the 136 bytes an
 ///   entry stand outside the sum.
-/// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
-///   held units.
 /// - The side list: the charge of the plan's own policy, an entry for each of those entries.
 #[test]
 fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_bounds() {
@@ -1788,8 +1782,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert_eq!(window.buffer_len, 16_384);
     let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
     let read = read.expect("an estimate inside its type");
-    // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
-    let warm = 1_835_008 * 136 + 2 * (1 << 26);
+    let warm = 1_835_008 * 136 + 2 * (1 << 26) + 2 * 16_384;
     let mut side = EngineBudget::new(BUDGET);
     // The side list is the plan's own policy, an entry for each of the layout's entries.
     let widest = plan.capture;
@@ -2103,4 +2096,14 @@ fn a_largest_object_of_two_extents_lays_out_two_entries_for_each_key_and_each_pu
     let volume = plan.storage.volume();
     let floor = volume.maintenance.map(|marks| marks.min_free_slots);
     assert_eq!((volume.slot_count, floor), (804, Some(404)));
+}
+
+#[test]
+fn the_recovery_s_input_holds_the_guard_beside_two_read_windows() {
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let limits = plan.storage.volume().recovery;
+    assert_eq!(limits.input_bytes, 32_768 + 2 * 16_384);
+    assert_eq!(limits.output_bytes, 2 * 16_384 * 24);
+    let small = super::recovery(cpus(), 12, 640).expect("a guard under the limit");
+    assert_eq!(small.input_bytes, 88 + 2 * 16_384);
 }
