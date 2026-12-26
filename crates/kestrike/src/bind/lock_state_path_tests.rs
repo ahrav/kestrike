@@ -636,9 +636,10 @@ fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
 }
 
 #[test]
-fn a_forked_copy_keeps_both_locks_of_a_share_behind_its_parent_s_drop_of_the_lock_and_the_share() {
+fn a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops()
+{
     exact_child::run(
-        "bind::lock_state_path_tests::a_forked_copy_keeps_both_locks_of_a_share_behind_its_parent_s_drop_of_the_lock_and_the_share",
+        "bind::lock_state_path_tests::a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops",
         CHILD_DEADLINE,
         || {
             let scene = Scene::new("forked-share");
@@ -660,14 +661,7 @@ fn a_forked_copy_keeps_both_locks_of_a_share_behind_its_parent_s_drop_of_the_loc
             fs::remove_dir_all(&scene.dir).unwrap();
             assert_eq!(
                 (forked, file, removed, beside, killed, behind),
-                (
-                    true,
-                    Entry::Locked,
-                    true,
-                    Err(io::ErrorKind::WouldBlock),
-                    true,
-                    Ok(())
-                ),
+                (true, Entry::Locked, true, Ok(()), true, Ok(())),
                 "(a copy was forked, the lock file behind the parent's drops, the lock file removed, an acquire \
                  beside the copy, the kill ended the copy, an acquire behind the copy's end)"
             );

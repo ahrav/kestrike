@@ -118,6 +118,27 @@ fn a_share_refuses_a_second_acquisition_behind_its_owner_lock_s_drop_and_its_loc
     );
 }
 
+/// The duplicate shares the open file description of the descriptor that carries the directory's byte lock,
+/// as a descriptor inherited across `fork` does.
+#[test]
+fn a_duplicate_of_the_directory_s_descriptor_refuses_no_acquisition_behind_the_owner_lock_s_drop() {
+    let dir = scratch("duplicate");
+    let _live = Live::enter();
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let copy = holder.held_copy();
+    drop(holder);
+    let later = kind(OwnerLock::acquire(&dir));
+    let copied = copy.is_ok();
+    drop(copy);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (copied, later),
+        (true, Ok(())),
+        "(a duplicate of the directory's descriptor was taken, an acquire behind the holder's drop while the \
+         duplicate stays open)"
+    );
+}
+
 #[test]
 fn a_directory_lock_held_through_another_descriptor_refuses_the_acquisition_with_would_block() {
     let dir = scratch("directory");

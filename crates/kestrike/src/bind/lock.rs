@@ -194,7 +194,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -380,6 +380,29 @@ pub(super) fn alone_on(held: &File, byte: libc::off_t) -> io::Result<bool> {
     Ok(libc::c_int::from(mark.l_type) == libc::F_UNLCK)
 }
 
+/// `DirectoryHold` owns the descriptor that carries an owner lock's read lock on [`DIRECTORY_BYTE`]. An
+/// [`OwnerLock`] and its [`OwnerLockShare`]s share one `DirectoryHold` through an `Arc`, and its `Drop` runs
+/// when the last of them drops.
+#[derive(Debug)]
+struct DirectoryHold(File);
+
+impl Drop for DirectoryHold {
+    fn drop(&mut self) {
+        let mark = libc::flock {
+            l_type: libc::F_UNLCK as libc::c_short,
+            l_whence: libc::SEEK_SET as libc::c_short,
+            l_start: DIRECTORY_BYTE,
+            l_len: 1,
+            l_pid: 0,
+        };
+        // A successful unlock releases the read lock on `DIRECTORY_BYTE` for every descriptor sharing the open
+        // file description, including copies inherited across `fork`. If the unlock fails, the kernel releases
+        // the lock when the last descriptor closes.
+        // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+        let _ = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_OFD_SETLK, &raw const mark) };
+    }
+}
+
 /// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits for it, up to `bound`, while another open file
 /// holds it. Ahead of the request it holds the entry to one name: a second name of the file can be the entry of a
 /// device lock this caller holds, and a request on that file would wait for the caller itself.
@@ -455,7 +478,7 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
-    _held: File,
+    _held: Arc<DirectoryHold>,
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
@@ -781,10 +804,10 @@ impl OwnerLock {
         Ok(named.then_some(canonical))
     }
 
-    fn held(directory: &HeldDirectory) -> io::Result<File> {
+    fn held(directory: &HeldDirectory) -> io::Result<Arc<DirectoryHold>> {
         let held = directory.readable()?;
         match alone_on(&held, DIRECTORY_BYTE)? {
-            true => Ok(held),
+            true => Ok(Arc::new(DirectoryHold(held))),
             false => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 DirectoryLockRefusal,
@@ -833,8 +856,15 @@ impl OwnerLock {
     pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
         Ok(OwnerLockShare {
             _file: self._file.try_clone()?,
-            _held: self._held.try_clone()?,
+            _held: Arc::clone(&self._held),
         })
+    }
+
+    /// `held_copy` duplicates the descriptor that carries the read lock on [`DIRECTORY_BYTE`]. The duplicate
+    /// shares that descriptor's open file description, as a copy inherited across `fork` does.
+    #[cfg(test)]
+    pub(super) fn held_copy(&self) -> io::Result<File> {
+        self._held.0.try_clone()
     }
 
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
@@ -895,7 +925,7 @@ impl OwnerLock {
 #[derive(Debug)]
 pub(crate) struct OwnerLockShare {
     _file: File,
-    _held: File,
+    _held: Arc<DirectoryHold>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
