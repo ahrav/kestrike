@@ -137,8 +137,9 @@ const LABEL_AT_OPEN: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::LabelAtO
 
 const fn unselected_loss(kind: DeviceKind) -> SupplyVerdict {
     match kind {
+        DeviceKind::Ebs => ACCEPTED[3],
         DeviceKind::Nvme => LABEL_AT_OPEN,
-        DeviceKind::Ebs | DeviceKind::Hdd => NO_MECHANISM,
+        DeviceKind::Hdd => NO_MECHANISM,
     }
 }
 
@@ -1058,7 +1059,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                     ebs[0],
                     ebs[1],
                     SupplyVerdict::Accepted(Mechanism::NvmeReservations),
-                    SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
+                    unselected_loss(kind),
                 ],
                 DeviceKind::Nvme | DeviceKind::Hdd => {
                     [local[0], local[1], SINGLE_REACH, unselected_loss(kind)]
@@ -1654,7 +1655,6 @@ fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
     }
 }
 
-#[test]
 /// Facts of `DeviceKind::Ebs` and of `DeviceKind::Hdd` can share `ReadShare::Kept` and the EBS model, so
 /// `hdd_on_ebs` tells them apart by `kind`.
 #[test]
@@ -1689,6 +1689,7 @@ fn hdd_on_ebs_reads_the_kind_beside_the_share_and_the_model() {
     );
 }
 
+#[test]
 fn the_nvme_row_and_the_st1_row_attach_under_the_sealed_verdict_with_no_selection_so_every_build_declares_the_sealed_root_s_write()
  {
     use crate::failover::rollout::{Family, FormatSet};
