@@ -867,3 +867,107 @@ fn an_open_exit_whose_owner_returns_ahead_of_the_create_pages_at_the_loss_stage_
     let late_us = bound_us + 2 * cell.bounds.config().tick_us;
     assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
 }
+
+fn zone_of(tick: &Tick) -> &crate::failover::zone_loop::observe::ZoneView {
+    tick.survey.observation().zone.as_ref().unwrap()
+}
+
+fn replace_step(tick: &Tick, number: u32) -> Option<Step> {
+    let steps = &tick.survey.plan().steps;
+    let of = |step: &&Step| matches!(step, Step::Replace { shard, .. } if shard.get() == number);
+    steps.iter().find(of).copied()
+}
+
+#[test]
+fn a_held_start_of_an_exit_runs_on_a_tick_whose_budgets_are_spent() {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    let mut free = None;
+    for _ in 0..60 {
+        let (tick, _) = round(&mut cell);
+        let due = read(&tick, 1).page_zero == Some(Ok(PageZero::Unfenced));
+        if due && read(&tick, 1).receipt == Some(receipt(&cell, 1).unwrap()) {
+            continue;
+        }
+        if due {
+            free = Some(cell.zone.free(zone_of(&tick), shard(1)));
+            break;
+        }
+    }
+    assert_eq!(free, Some(true), "the survey that plans the held start");
+    let held = pending(&cell, 1).expect("a held start");
+    assert_eq!((held.phase, held.held), (Phase::Open, true));
+}
+
+#[test]
+fn an_exit_keeps_a_call_for_its_create_its_attach_and_its_detach_behind_the_seal() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    let mut kept = Vec::new();
+    for _ in 0..FLIP_TICKS {
+        let (tick, _) = round(&mut cell);
+        if let Some(step) = replace_step(&tick, 1) {
+            let records = read(&tick, 1);
+            let phase = records.receipt.as_ref().map(|kept| kept.phase);
+            let spare = records.record.spare.is_some();
+            let calls = cell.zone.calls(zone_of(&tick), &step, &cell.fixture.world);
+            kept.push((phase, spare, records.page(), calls));
+        }
+        if cell.shard(1).generation > named.generation {
+            break;
+        }
+    }
+    let at = |open: bool, spare: bool, page: PageZero| {
+        let of = |row: &&(Option<Phase>, bool, Option<PageZero>, bool)| {
+            let phase = row.0.is_some_and(|phase| (phase == Phase::Open) == open);
+            phase && row.1 == spare && row.2 == Some(page)
+        };
+        let rows: Vec<bool> = kept.iter().filter(of).map(|row| row.3).collect();
+        assert!(!rows.is_empty(), "{open} {spare} {page:?}: {kept:?}");
+        rows
+    };
+    assert_eq!(at(true, false, PageZero::Unfenced), [true], "the create");
+    assert!(
+        at(false, false, PageZero::Unfenced).contains(&true),
+        "the attach"
+    );
+    assert!(
+        !at(false, true, PageZero::Unfenced).contains(&true),
+        "the seal"
+    );
+    assert!(
+        at(false, true, PageZero::Sealed).contains(&true),
+        "the detach"
+    );
+}
+
+#[test]
+fn an_exit_s_attach_its_naming_and_its_flip_designate_and_its_seal_does_not() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    let mut seen = Vec::new();
+    for _ in 0..FLIP_TICKS {
+        let (tick, outcomes) = round(&mut cell);
+        let designates = cell.zone.designates(&tick.survey);
+        for effect in effects(&outcomes) {
+            seen.push((kind(effect), designates));
+        }
+        if cell.shard(1).generation > named.generation {
+            break;
+        }
+    }
+    let of = |wanted: &str| {
+        let found = seen.iter().find(|(kind, _)| *kind == wanted);
+        found.unwrap_or_else(|| panic!("no {wanted}: {seen:?}")).1
+    };
+    assert_eq!(
+        (of("attach"), of("name"), of("seal"), of("flip")),
+        (true, true, false, true),
+        "{seen:?}"
+    );
+}

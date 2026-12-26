@@ -2964,6 +2964,14 @@ impl<'a> Zone<'a> {
         let mut inflight = read()
             .filter(|records| pending(records).is_some_and(unit))
             .count();
+        let parked = |records: &&ShardRecords| {
+            let judged = &records.judgement;
+            pending(records).is_some_and(|receipt| {
+                let exit = receipt.cause != Cause::Loss && !complete_loss(judged, needed);
+                unit(receipt) && exit && !exit_admits(self.bounds, self.view, records)
+            })
+        };
+        inflight -= read().filter(parked).count();
         let held = holds.operator || holds.zone_host;
         let mut picked: BTreeMap<Host, usize> = BTreeMap::new();
         for step in steps {
@@ -3016,6 +3024,7 @@ impl<'a> Zone<'a> {
                 receipt.phase == Phase::Open
                     && receipt.cause != Cause::Loss
                     && !complete_loss(judged, needed)
+                    && !hold_due(records, self.kept.contains(&shard.shard))
                     && receipt.attempt <= config.create_attempts_max
                     && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
                     && exit_admits(self.bounds, self.view, records)
@@ -3496,7 +3505,8 @@ pub(crate) fn unfenced_exit(
     let mut owners = view.shards.iter().filter_map(owner);
     let beside =
         owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
-    let hold = judged.others > 0 || beside;
+    let repeat = (records.receipt.as_ref()).is_some_and(|made| made.cause.run() > 0);
+    let hold = judged.others > 0 || beside || repeat;
     if !hold && !judged.complete {
         return Decision::Retain;
     }

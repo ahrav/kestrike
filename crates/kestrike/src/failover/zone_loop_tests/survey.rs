@@ -8765,6 +8765,133 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
     );
 }
 
+fn exit_scene(
+    owner: HostEvidence,
+    page: crate::failover::reconcile::PageZero,
+    phase: crate::failover::loss::Phase,
+) -> Scene {
+    use crate::failover::loss::{Cause, Receipt};
+    let mut scene = Scene::standby_needs(2);
+    scene.verdicts.insert(OWNER, owner);
+    let cause = Cause::OwnerLostUnfenced {
+        owner: host(OWNER),
+        attempts: scene.shards[0].record.attempts,
+        run: 1,
+    };
+    scene.shards[0].receipt = Some(Receipt {
+        phase,
+        cause,
+        ..receipt()
+    });
+    scene.shards[0].page_zero = Some(Ok(page));
+    scene
+}
+
+fn exit_bounds() -> (ZoneBounds, crate::failover::loss::WriterHeld) {
+    use crate::failover::loss::{RECEIPT_CAUSE_VERSION, WriterHeld};
+    let raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let bounds = bounds_with(|config| {
+        config.replacements_inflight_max = 1;
+        config.unfenced_exit = Some(crate::failover::reconcile::OperatorRelease::diagnosed());
+    });
+    (bounds, raised)
+}
+
+#[test]
+fn an_exit_the_survey_does_not_admit_keeps_its_step_and_leaves_the_zone_s_unit() {
+    use crate::failover::loss::Phase;
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let lost = |scene: &mut Scene| scene.shards[1].judgement.health = Some(Health::Lost);
+    for phase in [Phase::Issued, Phase::Created(made)] {
+        let mut parked = exit_scene(HostEvidence::Live, PageZero::Unfenced, phase);
+        lost(&mut parked);
+        assert_eq!(
+            replaced_shards(&parked.plan_under(&bounds)),
+            [1, 2],
+            "{phase:?}"
+        );
+        let mut going = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        lost(&mut going);
+        assert_eq!(
+            replaced_shards(&going.plan_under(&bounds)),
+            [1],
+            "{phase:?}"
+        );
+        let mut sealed = exit_scene(HostEvidence::Live, PageZero::Sealed, phase);
+        lost(&mut sealed);
+        assert_eq!(
+            replaced_shards(&sealed.plan_under(&bounds)),
+            [1],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_exit_in_a_row_plans_its_held_start_with_no_unit() {
+    use crate::failover::loss::{Cause, Phase, Receipt};
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |run: u32| {
+        let mut scene = Scene::standby_needs(2);
+        scene.verdicts.insert(OWNER, HostEvidence::Lost);
+        let first = &mut scene.shards[0];
+        first.active.shard = Some(first.record.shard);
+        let cause = match run {
+            0 => Cause::Loss,
+            run => Cause::OwnerLostUnfenced {
+                owner: host(OWNER + 1),
+                attempts: 0,
+                run,
+            },
+        };
+        let mut completed = receipt();
+        completed.request.generation = first.record.generation;
+        completed.phase = Phase::Created(first.record.active);
+        completed.cause = cause;
+        first.receipt = Some(completed);
+        first.page_zero = Some(Ok(PageZero::Unfenced));
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[1].receipt = Some(Receipt {
+            phase: Phase::Created(made),
+            ..receipt()
+        });
+        scene
+    };
+    let repeat = scene_of(1).plan_under(&bounds);
+    let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    assert_eq!(state_of(&repeat, 1), held);
+    assert_eq!(replaced_shards(&repeat), [1, 2]);
+    let first = scene_of(0).plan_under(&bounds);
+    let open = crate::failover::loss::Phase::Open;
+    assert_eq!(state_of(&first, 1).0, ShardState::Replacing { phase: open });
+    assert_eq!(replaced_shards(&first), [2]);
+}
+
+#[test]
+fn an_open_exit_s_hold_latch_keeps_its_step_while_another_receipt_holds_the_zone_s_unit() {
+    use crate::failover::loss::{Phase, Receipt};
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |others: usize| {
+        let mut scene = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Open);
+        let judged = &mut scene.shards[0].judgement;
+        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), false, others);
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[1].receipt = Some(Receipt {
+            phase: Phase::Created(made),
+            ..receipt()
+        });
+        scene
+    };
+    assert_eq!(replaced_shards(&scene_of(1).plan_under(&bounds)), [1, 2]);
+    assert_eq!(replaced_shards(&scene_of(0).plan_under(&bounds)), [2]);
+}
+
 #[test]
 fn a_wide_shard_s_issued_receipt_keeps_its_replacement_unit_and_takes_no_step() {
     let _narrow = crate::storage::store_tests::narrow_writer();
