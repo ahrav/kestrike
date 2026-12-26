@@ -290,10 +290,7 @@ fn damaged_as(laid: &mut Laid, (kind, row): (Kind, &str), ordinal: u64, path: &P
     let record = laid.record(ordinal).expect("the damage record");
     assert_eq!(out, format!("\nDAMAGE {}\n", line(&record).trim_end()));
     let behind = laid.bytes(path);
-    let units = |bytes: &[u8]| -> Vec<Vec<u8>> {
-        let units = bytes.chunks(IO_UNIT);
-        units.map(<[u8]>::to_vec).collect()
-    };
+    let units = |bytes: &[u8]| Vec::from_iter(bytes.chunks(IO_UNIT).map(<[u8]>::to_vec));
     let (was, is) = (units(&ahead), units(&behind));
     let changed: Vec<usize> = (0..was.len()).filter(|at| was[*at] != is[*at]).collect();
     let at = usize::try_from(record.offset).unwrap() / IO_UNIT;
@@ -308,11 +305,19 @@ fn damaged_as(laid: &mut Laid, (kind, row): (Kind, &str), ordinal: u64, path: &P
     }
     assert_eq!((record.kind, record.ahead.as_str()), (kind, "whole"));
     assert_eq!(record.behind, row);
+    let stored = shard_read(&laid.cycle.setup);
+    let (stored, read) = (stored.value(), record.suffix.unwrap());
+    let last = stored.ancestry.as_slice().last().unwrap();
+    let stated = [read.session, read.start, read.certified, read.end];
+    assert_eq!(stated, [last.session, last.start, last.certified, last.end]);
+    let of_slot = kind.word().starts_with("checkpoint");
+    let slot = of_slot.then(|| stored.checkpoint.unwrap().slot);
+    let placed = (record.slot, record.blocks.len(), record.cut);
+    assert_eq!(placed, (slot, usize::from(!of_slot), stored.cut));
     let on = keys_in(was, laid.cycle.exercise.keys);
     assert!(!on.is_empty(), "premise: the unit holds a key");
     assert_eq!(record.keys, Vec::from_iter(on), "{kind:?}");
-    let name = record_name("damage", ordinal);
-    std::fs::remove_file(laid.cycle.dir().join(name)).unwrap();
+    std::fs::remove_file(laid.cycle.dir().join(record_name("damage", ordinal))).unwrap();
     let again = laid.damage(path, (kind, MARKER), &mut idle());
     assert_eq!(again, none(), "{kind:?}: the unit fails its reader");
     assert!(laid.bytes(path) == behind && laid.record(ordinal).is_none());
@@ -396,8 +401,7 @@ fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
     let mut laid = Laid::small();
     let plain = Given::default();
     let exercise = laid.cycle.exercise.clone();
-    let (_, filled) = laid.start((1, &plain), |_| fill(&exercise, &plain));
-    assert_eq!(filled.0, 0);
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
     let refused = |laid: &mut Laid, last: &[u8], kind, units: &mut dyn Units, why: &str| {
         let path = laid.volume(last);
         let ahead = laid.bytes(&path);
@@ -540,22 +544,21 @@ impl Call for Stray {
 /// The eight keys' named checkpoint holds unit 0 and one data unit, whose loss leaves no entry to install, so the
 /// damage of either unit has the next open refused. Its account alone gives the cause, by the journal's count for
 /// a block and by the slot's for a data unit. It covers that start and the next accepted open, past a start between
-/// them that was refused with no account, and no later one.
+/// them that was refused and whose account gives no cause, and no later one.
 #[test]
 fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_it_and_the_next_accepted_one()
  {
     let unit = json!({"unit": 1, "row": "unit-chunk"});
     let cases = [
-        (Kind::BlockChunk, (0, 1), Value::Null),
-        (Kind::UnitChunk, (1, 0), unit),
+        (Kind::BlockChunk, 1, (0, 1), Value::Null),
+        (Kind::UnitChunk, 2, (1, 0), unit),
     ];
     let code = "LoadRefusal::StaleWrite cause=Saved";
-    for (kind, (failed, damaged), first) in cases {
+    for (kind, held, (failed, damaged), first) in cases {
         let mut laid = Laid::small();
         let given = given(kind);
         let exercise = laid.cycle.exercise.clone();
-        let (_, filled) = laid.start((1, &given), |_| fill(&exercise, &given));
-        assert_eq!(filled.0, 0);
+        assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
         let mut last = 1;
         if kind == Kind::UnitChunk {
             last = 2;
@@ -563,7 +566,7 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
         }
         laid.damaged(kind);
         let units = laid.record(last).unwrap().units;
-        assert_eq!(units, Some(last as u32), "unit 0 and the data units");
+        assert_eq!(units, Some(held), "unit 0 and the data units");
         let (refused, ()) = laid.start((last + 1, &given), |_| ());
         assert_eq!(refused.open, Opened::Refused, "{refused:?}");
         let account = laid.account(last + 1);
@@ -571,9 +574,8 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
         let read = (counts.installed, counts.failed_units, counts.suffix_damage);
         assert_eq!(read, (0, failed, damaged), "{kind:?}");
         assert_eq!(serde_json::to_value(&account.first).unwrap(), first);
-        let stated = [&account.refusal, &account.cause, &account.fallback];
-        let stated = stated.map(|text| text.as_deref().unwrap());
-        assert_eq!(stated, [code, "Saved", "dropped"]);
+        let stated = [&account.refusal, &account.cause, &account.fallback].map(Option::as_deref);
+        assert_eq!(stated, [code, "Saved", "dropped"].map(Some));
         ruled(check(&exercise), (true, "refused"), code);
         assert_eq!(laid.cycle.report(last + 1)["damage"]["open"], "refused");
         let stray = |_: &Exercise, _: &Acts, _: &Opening| Ok(Stray);
@@ -591,7 +593,7 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
         std::fs::write(&name, line(&undamaged)).unwrap();
         ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
         let lost = *laid.filled().first().unwrap();
-        for record in ["start", "tenure", "open"] {
+        for record in ["start", "tenure", "open", "account"] {
             let at = |ordinal| exercise.base.state.join(record_name(record, ordinal));
             let text = std::fs::read_to_string(at(last + 1)).unwrap();
             let [of, by] = [last + 1, last + 2].map(|ordinal| format!("\"ordinal\":{ordinal}"));

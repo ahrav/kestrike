@@ -14,8 +14,8 @@
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it.
 //! - ACCOUNT-AHEAD-OF-OPEN: the tenure of a start that was given a kind of damage writes its account ahead of the
-//!   start's open record, accepted or refused, and serves no turn ahead of it. A start that is refused ahead of its
-//!   tenure, at its binding for one, writes none.
+//!   start's open record, and serves no turn ahead of it. A refused open is recorded also where that write failed. A
+//!   start that is refused ahead of its tenure, at its binding for one, writes none.
 //! - NAMED-OR-ACCOUNTED: behind a damage record and a warm open a miss of a filled key passes only where the record
 //!   names the key and no later session filled it. Behind a refused open every miss passes only where that start's
 //!   account holds the refusal's code and a damage, and behind the first accepted open that follows it, a cold one,
@@ -723,7 +723,7 @@ pub(crate) fn damage_command(var: Var<'_>) -> i32 {
 /// pins, and prints `DAMAGE` with the record it published.
 ///
 /// It exits 2 for a state directory it cannot hold, and 1 for every other refusal and failure, each with its
-/// reason on the error stream, no line and no record.
+/// reason on the error stream and no line. A record stands behind a print that failed and behind no other of them.
 pub(super) fn damaging(
     exercise: &Exercise,
     owner: u32,
