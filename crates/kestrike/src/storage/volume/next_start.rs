@@ -396,7 +396,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map_err(|_| StartRefusal::Unwound)?;
         if next.shaped {
             let held = composed.shape_held(&pooled);
-            AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
+            let kind = driven.facts.map(|facts| facts.kind);
+            AttachShape::admit_granted_held(&held, driven.geometry, kind, next.depth)
                 .map_err(StartRefusal::Shape)?;
         }
         let planned = contain(|| {

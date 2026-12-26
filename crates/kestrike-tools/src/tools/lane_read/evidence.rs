@@ -5,11 +5,11 @@
 //! Invariant: every path `evidence` passes lies outside each repository's Git directory and
 //! common directory.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::sync::mpsc;
@@ -21,6 +21,7 @@ use crate::git::{caller_environ, git_spawned};
 use crate::judge_quint::own;
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::tools::json_field::document::Stop;
+use crate::verify_receipts::{open_followed, reopened};
 
 /// Each Git child has this long to exit and close both streams.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
@@ -294,11 +295,10 @@ const GIT_FILE: u64 = 1 << 20;
 /// `gitdir: ` path, resolved against `above`, is `found`. `names` opens the entry once, checks
 /// the opened file's type and reads through the same descriptor.
 fn names(above: &Path, found: &Path) -> bool {
-    let opened = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(above.join(".git"));
-    let Some((mut entry, kind)) = opened
+    let Ok(name) = CString::new(above.join(".git").into_os_string().into_vec()) else {
+        return false;
+    };
+    let Some((entry, kind)) = open_followed(None, &name, libc::O_PATH)
         .and_then(|entry| entry.metadata().map(|kind| (entry, kind)))
         .ok()
     else {
@@ -310,11 +310,11 @@ fn names(above: &Path, found: &Path) -> bool {
     }
     let mut line = Vec::new();
     let whole = kind.is_file()
-        && entry
-            .by_ref()
-            .take(GIT_FILE + 1)
-            .read_to_end(&mut line)
-            .is_ok_and(|read| u64::try_from(read).is_ok_and(|read| read <= GIT_FILE));
+        && reopened(&entry, &kind).is_ok_and(|file| {
+            file.take(GIT_FILE + 1)
+                .read_to_end(&mut line)
+                .is_ok_and(|read| u64::try_from(read).is_ok_and(|read| read <= GIT_FILE))
+        });
     let end = line
         .iter()
         .rposition(|byte| !matches!(byte, b'\n' | b'\r'))

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-planned-handoff-driver-transfers-or-restarts-once-the-next-start-s-admission",
+  "kind": "contract-change",
+  "changed": "The clause on an accepted restart request in the invariant of planned-handoff-driver-transfers-or-restarts-once in verification/obligations.json names one more end; no code, test, rule text, model or linked item changes. It said that an accepted restart request withdraws, issues no transfer and ends Rerun(Planned). Duties that hold the composition of the host's next start (Duties::composing) ask Owner::admit_restart whether that start is admitted, once ahead of the first drain stage (Duties::roll_start) and once more at the withdrawal (Duties::perform), both in crates/kestrike/src/host/duties_roll.rs. A refusal at either resumes the tenure in place with the reason store. A refusal ahead of the drain that waits on the next start's clock keeps the request accepted, and the duties check again until its deadline. Duties that hold no composition admit the restart unchecked.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause states what the code does: an accepted restart still ends in one restart or in place, and no property is added, removed or re-pointed. The record lists the two cases of crates/kestrike/src/host/duties_restart_admission_tests.rs that run the refusals: a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drain and a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal. No listed case holds the refusal that waits on the clock, which is a reading of Duties::roll_start."
+  }
+}

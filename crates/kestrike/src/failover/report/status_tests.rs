@@ -522,7 +522,7 @@ fn a_sealed_schema_3_status_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_5_reader_refuses_the_counts_of_beginnings_by_schema_and_a_schema_7_reader_reads_them() {
+fn a_schema_5_reader_refuses_the_counts_of_beginnings_by_schema_and_a_schema_8_reader_reads_them() {
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
     part.events.begun = [1, 2, 3];
@@ -539,7 +539,7 @@ fn a_schema_5_reader_refuses_the_counts_of_beginnings_by_schema_and_a_schema_7_r
     );
     assert_eq!(
         (five.err(), calls.get()),
-        (Some(ReportError::Schema { found: 7 }), 0)
+        (Some(ReportError::Schema { found: 8 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -774,7 +774,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 17_280);
+    assert_eq!(bytes.len(), 17_344);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -854,7 +854,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 8] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 9] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
