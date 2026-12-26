@@ -137,9 +137,10 @@ ignored at start): it attempts `abort.json` {cause, guardrail, time, detail}, th
 was sent, one was sent and answered, or one may have left with its outcome unknown and the call's failure, and ending
 with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text this run prints, and then
 `stopped.json` when the stop was shown, `abort.json` counts as written and no `stopped.json` of this run counts yet. The
-abort mark's `time` is the wall reading at the abort; once a stop request counts as sent it is the later of that
-reading and the time `stop.json` holds plus the monotonic seconds since that time's check, so a wall clock set back
-behind the stop call dates the mark no earlier than the call's start on the clock of `stop.json`'s time. While the
+abort mark's `time` is the wall reading at the abort; once the check whose time `stop.json` holds has passed, it is the
+later of that reading and that time plus the monotonic seconds since the check, so a wall clock set back behind that
+check dates the mark no earlier than `stop.json`'s time, and one set back behind the stop call no earlier than the
+call's start on the clock of `stop.json`'s time. While the
 wall clock reads before the mark's time, `restore` refuses a review as dated before the abort or after its own start. A
 write of either mark that fails is named on standard error, as unwritten, as standing with its durability unknown or as
 a mark that may stand, and the run still exits 1, so exit 1 alone does not say which

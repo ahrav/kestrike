@@ -111,6 +111,7 @@ fn after_an_abort_ahead_of_the_stop_request_an_older_launch_dates_the_restoratio
     assert!(detail.starts_with("no stop request was sent; "), "{detail}");
     let launched = case.plane.borrow().instances[TARGET].launched;
     assert!(launched + SKEW < time(&marks["stop"]), "{launched}");
+    case.plane.borrow_mut().t += 1.0;
     let path = case.scratch.0.join("reviewed.json");
     write_json(&path, &case.review());
     shorten_bounds(&mut case, 15);
@@ -137,6 +138,46 @@ fn after_an_abort_ahead_of_the_stop_request_an_older_launch_dates_the_restoratio
         !ops.iter().any(|op| CHANGES.contains(&op.as_str())),
         "{ops:?}"
     );
+}
+
+#[test]
+fn a_wall_clock_set_back_behind_the_stop_mark_dates_an_unsent_abort_behind_that_mark() {
+    let mut case = Case::new("restore-unsent-stepped");
+    case.plant(Box::new(|state, step| {
+        if links(step, "stop.json") {
+            state.step = -8.0;
+        }
+        None
+    }));
+    assert_eq!(case.run(), 1, "{}", case.output());
+    assert_eq!(names(&case), ["abort", "roles", "stop"]);
+    assert!(case.stops().is_empty());
+    let marks = case.marks();
+    assert_eq!(text_of(&marks["abort"], "cause"), "deadline");
+    let detail = text_of(&marks["abort"], "detail");
+    assert!(detail.starts_with("no stop request was sent; "), "{detail}");
+    let (checked, aborted) = (time(&marks["stop"]), time(&marks["abort"]));
+    let (stepped, unstepped) = {
+        let plane = case.plane.borrow();
+        (plane.wall(), plane.t)
+    };
+    assert!(
+        stepped < checked && checked < unstepped,
+        "premise: the wall reads before the stop mark's time at the abort: {stepped} {checked}"
+    );
+    assert!(
+        (aborted - unstepped).abs() < 1e-6,
+        "the abort mark is dated on the clock of the stop mark's time: {aborted} {unstepped}"
+    );
+    {
+        let mut plane = case.plane.borrow_mut();
+        plane.step = 0.0;
+        plane.t += 1.0;
+    }
+    let path = case.scratch.0.join("reviewed.json");
+    write_json(&path, &case.review());
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    assert_eq!(time(&case.marks()["restoration"]), aborted);
 }
 
 /// When the plane still holds a stop request whose reply was lost, `restore` leaves the stop

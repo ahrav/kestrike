@@ -761,11 +761,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     fn abort_time(&self) -> f64 {
         let wall = self.wall();
-        match (self.sent, self.requested) {
-            (true, Some((requested, checked_at))) => {
-                wall.max(requested + (self.monotonic() - checked_at))
-            }
-            _ => wall,
+        match self.requested {
+            Some((requested, checked_at)) => wall.max(requested + (self.monotonic() - checked_at)),
+            None => wall,
         }
     }
 
