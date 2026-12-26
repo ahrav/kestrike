@@ -3151,7 +3151,7 @@ struct Recovered {
     attempts: RecoveryStatus,
 }
 
-fn recovered_under(time: &Source<'_>, role: Role) -> Recovered {
+fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) -> Recovered {
     let (store, mut local) = owned(role == Role::Fresh);
     let (registry, pair) = match role {
         Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
@@ -3174,7 +3174,6 @@ fn recovered_under(time: &Source<'_>, role: Role) -> Recovered {
     };
     let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, clock);
     let (mut client, recorder) = traced_client(&store);
-    let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let recovery = recover(
         (&HostGate::qualified(), time),
         (role, reached_over(&store)),
@@ -3210,7 +3209,7 @@ fn recovered_under(time: &Source<'_>, role: Role) -> Recovered {
 fn a_recovery_in_the_initial_time_namespace_starts_its_attempt_and_acquires_its_tenure() {
     for role in [Role::Fresh, Role::Restart] {
         for time in [Source::INITIAL, Source::SINGLE] {
-            let recovered = recovered_under(&time, role);
+            let recovered = recovered_under(&time, role, RecoveryStatus::NO_ATTEMPT);
             assert_eq!(recovered.ended, None, "{role:?}");
             assert!(recovered.connected && !recovered.calls.is_empty());
             assert!(!recovered.commands.is_empty(), "{role:?}");
@@ -3235,16 +3234,19 @@ fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_s
             unread,
         ),
     ];
+    let mut earlier = RecoveryStatus::NO_ATTEMPT;
+    earlier.start(RecoveryKind::Restart, 3);
+    assert_ne!(earlier, RecoveryStatus::NO_ATTEMPT, "premise");
     for role in [Role::Fresh, Role::Restart] {
         for (time, refused) in sources {
-            let recovered = recovered_under(&time, role);
+            let recovered = recovered_under(&time, role, earlier);
             let exit = Exit::Rerun(Rerun::TimeNamespace);
             let cause = Some(Cause::TimeNamespace(refused));
             assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
             assert!(!recovered.connected, "{role:?}: no connect");
             assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
             assert!(recovered.commands.is_empty(), "{role:?}: no command");
-            assert_eq!(recovered.attempts, RecoveryStatus::NO_ATTEMPT, "{role:?}");
+            assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
         }
     }
 }
