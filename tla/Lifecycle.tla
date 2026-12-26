@@ -141,8 +141,10 @@ CCancel ==
        ELSE c' = [c EXCEPT !.outcome = "NotStarted"] /\ UNCHANGED net
     /\ ClientStep
 
-\* The deadline, exhausted resends, a refused send or a session replacement:
-\* Unknown once anything reached a send, otherwise NotStarted.
+\* The deadline, the exhausted resends of a CANCEL or of an upload that no
+\* send reached, a refused send or a session replacement: Unknown once
+\* anything reached a send, otherwise NotStarted. A sent upload whose own
+\* resends are exhausted cancels, as CCancel does, or waits for its deadline.
 CExpire ==
     /\ Deadlines /\ ~Decided
     /\ c' = Release([c EXCEPT !.outcome = IF c.handed THEN "Unknown" ELSE "NotStarted"])
