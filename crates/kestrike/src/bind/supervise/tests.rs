@@ -19,7 +19,10 @@
 //! core gave that start, and the stub writes a file to the status pipe in one write. It does so through
 //! `bash`, whose redirection takes a descriptor number of any length. A case that tells a hand-over from a
 //! status's publication when it came holds the cell, as its other side would, while the shell takes the
-//! child's frames, so the cell refuses each of those publications and takes the hand-over alone.
+//! child's frames, so the cell refuses each of those publications and takes the hand-over alone. The child
+//! of such a case waits, ahead of its first frame, for a file that the case makes once it holds the cell,
+//! and the case reads under its hold that the cell took none of the frames: a case whose thread came late
+//! would otherwise let the cell take a frame and pass a shell that hands nothing over.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -1552,10 +1555,12 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
                 frames.push(("final", closing(incarnation)));
                 frames
             };
-            let first = "f=starting,f=serving,f=withdrawn,f=final,b,w=go,x=5";
+            let first = "w=hold,f=starting,f=serving,f=withdrawn,f=final,b,w=go,x=5";
             let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
                 let held = cell.hold();
+                stage.make("hold");
                 stage.recorded("status ", " phase=Closing");
+                assert_eq!(*held, None, "the held cell refused each frame");
                 drop(held);
                 stage.make("go");
                 until("the second start", || stage.starts().get(1).cloned());
@@ -1611,11 +1616,13 @@ fn held_final(tag: &str, code: u8) -> ([Status; 3], (String, Status), Vec<String
         frames
     };
     let read = std::sync::OnceLock::new();
-    let first = format!("f=starting,f=serving,f=final,b,w=go,x={code}");
+    let first = format!("w=hold,f=starting,f=serving,f=final,b,w=go,x={code}");
     let acts = [first.as_str(), "t,b,w=announce,f=starting,i"];
     let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
         let other_side = cell.hold();
+        stage.make("hold");
         stage.recorded("status ", " phase=Held");
+        assert_eq!(*other_side, None, "the held cell refused each frame");
         drop(other_side);
         stage.make("go");
         let second = until("the second start", || stage.starts().get(1).cloned());
@@ -1810,10 +1817,12 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 frames
             };
             let kept = status(Incarnation::new(1).unwrap(), Phase::Standby, None);
-            let first = "f=starting,f=serving,f=final,b,w=go,x=0";
+            let first = "w=hold,f=starting,f=serving,f=final,b,w=go,x=0";
             let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
                 let other_side = cell.hold();
+                stage.make("hold");
                 stage.recorded("status ", " phase=Closing");
+                assert_eq!(*other_side, None, "the held cell refused each frame");
                 drop(other_side);
                 until("the cell's own status", || cell.publish(kept).then_some(()));
                 let began = until("the first start", || stage.starts().first().cloned());
@@ -1859,9 +1868,10 @@ fn a_hand_over_the_cell_refuses_on_each_try_is_abandoned_and_the_next_child_star
                 frames
             };
             let read = std::sync::OnceLock::new();
-            let first = "f=starting,f=serving,f=final,b,w=go,x=4";
+            let first = "w=hold,f=starting,f=serving,f=final,b,w=go,x=4";
             let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
                 let other_side = cell.hold();
+                stage.make("hold");
                 stage.recorded("status ", " phase=Held");
                 stage.make("go");
                 until("the second start", || stage.starts().get(1).cloned());
