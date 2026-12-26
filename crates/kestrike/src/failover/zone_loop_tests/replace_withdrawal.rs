@@ -816,3 +816,144 @@ fn an_attach_entry_planned_with_no_receipt_leaves_its_row_to_a_receipt_that_open
     assert_eq!(cell.volume(1).next, next, "no entry");
     assert_eq!(cell.volume(1).events.len(), full, "the row is free");
 }
+
+#[test]
+fn a_barrier_ends_no_entry_whose_looked_up_instance_another_entry_binds() {
+    use crate::failover::attachments::Peer as Row;
+    let gate = StandbyGate::qualified();
+    let (cell, lost, standby) = barrier_due();
+    let third = free_host(&cell, &[]);
+    plant_record(&cell, lost.active, |held| {
+        held.push(EventKind::Attach, third, ERA).unwrap();
+        assert_eq!(held.events.last().unwrap().instance, None);
+    });
+    let bound = instance(standby.get());
+    let rows = [Row {
+        host: third,
+        instance: bound,
+    }];
+    let record = cell.shard(1);
+    let (target, spare) = (Target::of(&record), record.spare.unwrap());
+    let mut loops = peer(&cell);
+    let witness = loops.displacement(&gate, shard(1), target, spare, &rows);
+    let barred = loops.bar(&gate, &witness.unwrap()).unwrap();
+    let held = cell.volume(1);
+    let refused = loops.end_named(&gate, &barred, &[bound]);
+    assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(cell.volume(1), held, "both entries stand");
+}
+
+#[test]
+fn a_batch_cut_at_the_tick_s_calls_ends_the_entry_of_each_host_it_detaches_and_of_no_other() {
+    let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    named(&mut cell);
+    let standby = lost.standby.unwrap();
+    let single = cell.bounds.clone().with_calls(1);
+    (cell.bounds, cell.zone.bounds) = (single.clone(), single);
+    let from = cell.fixture.world.events().len();
+    for sent in 1..=3 {
+        assert_eq!(turn(&mut cell).detaches.len(), 1);
+        let detached = detached_since(&cell, from);
+        assert_eq!(detached.len(), sent);
+        for host in [standby, third] {
+            let ended = latest(&cell.volume(1), host) == Some(EventKind::Ended);
+            assert_eq!(ended, detached.contains(&(lost.active, host)), "{host:?}");
+        }
+        assert!(cell.volume(1).live(lost.owner).is_some(), "the owner");
+    }
+}
+
+#[test]
+fn a_barrier_inside_a_withdrawal_s_reads_ends_no_entry_behind_it() {
+    let withdrawal_due = || {
+        let (mut cell, lost, standby) = barrier_due();
+        cell.restart();
+        cell.fixture.world.volume(lost.active, in_use());
+        (cell, lost, standby)
+    };
+    let (mut control, _, _) = withdrawal_due();
+    let (ticks, _) = ticks_to_the_next_attempt(&mut control);
+    let record = Key::Shard(shard(1));
+    let step_reads = {
+        let (mut cell, _, _) = withdrawal_due();
+        (0..ticks).for_each(|_| drop(turn(&mut cell)));
+        let survey = cell.survey();
+        let count = Rc::new(std::cell::Cell::new(0));
+        count_reads(&cell.faults, record, count.clone());
+        cell.actuate(&survey);
+        cell.faults.borrow_mut().before = None;
+        count.get()
+    };
+    assert!(step_reads > 0);
+    for read in 0..step_reads {
+        let (mut cell, lost, standby) = withdrawal_due();
+        (0..ticks).for_each(|_| drop(turn(&mut cell)));
+        let survey = cell.survey();
+        let barred = Rc::new(RefCell::new(None));
+        let (seen, store) = (barred.clone(), cell.store().clone());
+        let bars: Peer = Box::new(move || {
+            let gate = StandbyGate::qualified();
+            let mut other = Reconciler::new(reconciler_client(&store));
+            other.settle_mark(&gate, lost.active).unwrap();
+            let held: ShardRecord = stored(&store, record);
+            let (target, spare) = (Target::of(&held), held.spare);
+            let witness = spare.map(|spare| {
+                let read = other.displacement(&gate, shard(1), target, spare, &[]);
+                other.bar(&gate, &read.unwrap()).unwrap()
+            });
+            *seen.borrow_mut() = witness.map(|witness| (other, witness));
+        });
+        before_nth_read(&cell.faults, record, read, bars);
+        cell.actuate(&survey);
+        assert!(cell.faults.borrow().before.is_none(), "read {read}");
+        let withdrawn = cell.shard(1).spare.is_none();
+        let Some((mut other, witness)) = barred.borrow_mut().take() else {
+            continue;
+        };
+        let gate = StandbyGate::qualified();
+        let ended = other.end_named(&gate, &witness, &[instance(standby.get())]);
+        assert!(
+            !withdrawn || ended.is_err(),
+            "read {read}: an end behind it"
+        );
+    }
+}
+
+#[test]
+fn a_designation_waits_where_the_receipt_moved_behind_the_survey_that_planned_it() {
+    use crate::failover::zone_loop::plan::Step;
+    let designation_due = || {
+        let (mut cell, lost, standby) = barrier_due();
+        abandons(cell.store().clone())();
+        cell.fixture.world.volume(lost.active, in_use());
+        cell.lose(standby.get());
+        for _ in 0..ROUNDS {
+            let survey = cell.survey();
+            let due = survey.plan().steps.iter().find_map(|step| match *step {
+                Step::Designate {
+                    shard: of, host, ..
+                } if of == shard(1) => Some(host),
+                _ => None,
+            });
+            if let Some(host) = due {
+                return (cell, survey, host);
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+        }
+        panic!("no designation is due in {ROUNDS} ticks");
+    };
+    let (mut cell, survey, host) = designation_due();
+    cell.actuate(&survey);
+    assert_eq!(cell.shard(1).standby, Some(host), "with no move");
+    let (mut cell, survey, _) = designation_due();
+    let named = cell.shard(1).standby;
+    receipt_moves(cell.store().clone())();
+    cell.actuate(&survey);
+    assert_eq!(cell.shard(1).standby, named, "behind the moved receipt");
+    cell.after_actuate();
+    settles(&mut cell, "behind the moved receipt");
+}

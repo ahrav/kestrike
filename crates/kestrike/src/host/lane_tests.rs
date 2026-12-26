@@ -1358,21 +1358,37 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
         released: false,
         fence: None,
     };
+    let awaits = receipt(Phase::Created(spare));
+    let another = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let mut later = request;
+    later.generation =
+        crate::net::ownership::ShardGeneration::new(later.generation.get() + 1).unwrap();
+    let held = Receipt {
+        held: true,
+        ..awaits.clone()
+    };
+    let of_a_later_flip = Receipt {
+        request: later,
+        ..awaits.clone()
+    };
     let refused = Some(StoreError::Stale(Stale::Target));
     let rows = [
         (None, None, None),
-        (Some(Phase::Issued), None, None),
-        (Some(Phase::Created(spare)), None, refused),
+        (Some(receipt(Phase::Issued)), None, None),
+        (Some(receipt(Phase::Created(another))), None, None),
+        (Some(of_a_later_flip), None, None),
+        (Some(awaits), None, refused),
+        (Some(held), None, refused),
         (None, Some(Arm::Unavailable), Some(StoreError::Unavailable)),
     ];
-    for (phase, arm, expected) in rows {
+    for (stored, arm, expected) in rows {
         let shared = crate::failover::restart::tests::store(record, with_c());
-        if let Some(phase) = phase {
+        if let Some(stored) = &stored {
             let key = Key::Replacement(shard());
-            client(&shared).create(key, receipt(phase)).unwrap();
+            client(&shared).create(key, stored.clone()).unwrap();
         }
         let (transferred, keys, _) = transfer_with(&shared, arm.map(|arm| vec![Arm::Pass, arm]));
-        let case = format!("{phase:?} {arm:?}");
+        let case = format!("{stored:?} {arm:?}");
         assert_eq!(transferred.map(drop).err(), expected, "{case}");
         assert_eq!(keys[1], (false, Key::Replacement(shard())), "{case}");
         let wrote = keys.iter().any(|(write, _)| *write);
