@@ -40,7 +40,7 @@ use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -494,10 +494,7 @@ impl Trusted {
     /// file system of the directory that holds the link.
     fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(component)
+        let held = super::held_directory::path_descriptor(component, libc::O_NOFOLLOW)
             .map_err(|_| refused(PathFault::Unread))?;
         match file_system_type(held.as_fd()) {
             Ok(kind) if local_fs::local(kind) => {}

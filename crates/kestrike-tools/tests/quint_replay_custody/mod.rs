@@ -809,6 +809,7 @@ impl State {
         executable(&dir.join("bin/java"), JAVA);
         executable(&dir.join("bin/python3"), PYTHON3);
         executable(&dir.join("tree/scripts/tool.sh"), LAUNCHER);
+        crate::quint_check::pinned(&dir.join("tree"));
         let models = dir.join("tree/quint");
         let own = format!("{}.qnt", corpus.family);
         for entry in fs::read_dir(top().join("quint")).expect("the models list") {
@@ -885,6 +886,7 @@ impl State {
             .env("LC_ALL", "C.UTF-8")
             .env("PATH", format!("{state}/bin:/usr/bin:/bin"))
             .env("TMPDIR", at("tmp"))
+            .env("QUINT_HOME", at("tmp"))
             .env("HOME", &self.dir)
             .env("PROBE", row.probe)
             .env("REPORT", &reports)

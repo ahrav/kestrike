@@ -344,6 +344,21 @@ fn stalled(starter: u32, most: Duration) -> bool {
     false
 }
 
+#[test]
+fn a_stall_lasts_its_cap_under_the_real_parent_and_ends_at_once_for_another_id() {
+    let parent = std::os::unix::process::parent_id();
+    let cap = Duration::from_millis(200);
+    let began = Instant::now();
+    assert!(!stalled(parent, cap), "the parent of this process stands");
+    assert!(began.elapsed() >= cap, "{:?}", began.elapsed());
+    let began = Instant::now();
+    assert!(
+        stalled(parent ^ 1, CHILD_WAIT),
+        "another ID than the parent's"
+    );
+    assert!(began.elapsed() < CHILD_WAIT, "{:?}", began.elapsed());
+}
+
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     this_process_reaps();
@@ -932,9 +947,12 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
     let ran = super::units_tests::ran_within(NAME, starter, true, CHILD_WAIT);
     let said = error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
-    let both = printed.contains("test result: ok. 2 passed; 0 failed");
-    let ended = status.success() && both && printed.contains(ENDED);
-    assert!(ended, "{status:?}\n{printed}\n{said}");
+    let behind = printed.split_once("test result: ok. 2 passed; 0 failed");
+    let ended = behind.is_some_and(|(_, behind)| behind.contains(ENDED));
+    assert!(
+        status.success() && ended,
+        "the child reports behind the starter's summary of its two cases: {status:?}\n{printed}\n{said}"
+    );
     let said = scratch.path().join("shared");
     let mut shared = fresh(&said);
     shared.args(["--exact", NAME, BESIDE, "--test-threads=1"]);
@@ -1610,9 +1628,13 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let tests: Vec<_> = (tree.iter())
-        .filter(|(path, _)| path.ends_with("_tests.rs"))
+        .filter(|(path, _)| path.ends_with("_tests.rs") || path.contains("_tests/"))
         .collect();
     assert!(tests.len() > 20, "{}", tests.len());
+    for below in ["owner_tests/reach.rs", "binding_tests/stand_in.rs"] {
+        let read = tests.iter().any(|(path, _)| path == below);
+        assert!(read, "{below}: a file below a directory of test files");
+    }
     let unset: Vec<(&str, Vec<usize>)> = (tests.iter())
         .map(|(path, text)| (path.as_str(), unset_outputs(text)))
         .filter(|(_, lines)| !lines.is_empty())
