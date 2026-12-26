@@ -4497,7 +4497,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
     use Withdrawal::{
         ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
         LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
-        Report, RestartCheck, Unheld, Unverified,
+        Report, RestartCheck, Suspend, Unheld, Unverified,
     };
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
@@ -4530,6 +4530,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
         RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
         Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+        Suspend => false,
     };
     let every = [
         Report,
@@ -4550,6 +4551,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Regression,
         Unverified,
         HolderVolume,
+        Suspend,
     ];
     let past = [Withdrawn, Waiting, Exited];
     let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
@@ -4564,8 +4566,8 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // 15 named rows; 19 cause cases (18 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
-    assert_eq!(rows.len(), 15 + 19 * 3 + 3);
+    // 15 named rows; 20 cause cases (19 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
+    assert_eq!(rows.len(), 15 + 20 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {

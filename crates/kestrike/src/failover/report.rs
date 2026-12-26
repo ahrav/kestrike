@@ -356,13 +356,15 @@ labels! {
         /// judges the registrant against a later volume-record read.
         Unverified,
         HolderVolume,
+        /// The serving clock detected a host suspend. A `Suspend` withdrawal requires a clear `flip` bit.
+        Suspend,
     ]
 }
 
 impl Withdrawal {
     /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
     pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
-        matches!(self, Self::Unverified | Self::HolderVolume)
+        matches!(self, Self::Unverified | Self::HolderVolume | Self::Suspend)
     }
 }
 
