@@ -3670,8 +3670,9 @@ on the count of medium submissions the deposed tenure's driver keeps,
 admitted or refused, across its four steps there,
 so this history does not exercise it. END-self is an external premise of the
 preservation model's END; this history runs no in-tenure barrier and neither
-relies on nor establishes it. Test builds alone build the host's
-composition, so the duties that turn the pass run in no deployed binary.
+relies on nor establishes it. The rule HOST-GATE confines the host's
+composition to test builds and to builds under the lab cfg, so the duties
+that turn the pass run in no shipped build.
 END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
 and that deployment assumption are external assumptions, and
 neither the history nor its control establishes END.
@@ -3761,7 +3762,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
+| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | Each needs the owner's suffix and capture writer, which HOST-GATE confines to test builds and lab builds, as stated below; no witness of these runs is read from a tenure that runs it, and the saturation tests check slot and log limits at the library seams. `releaseReuse` and `journalWrap` also need the in-tenure barrier, which is absent on this base. The refusal of `replaceRefused`, a refill under a pending tombstone of its key, has no Rust counterpart. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. |
@@ -3776,24 +3777,44 @@ These suffix runs and mutant have no witness:
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
 | `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
 
-The other mutants have no witness: each varies a model rule (the barrier, the
+The other mutants have no witness: each varies the provider premise `END`, the
+model's own property, ghost or recipe guard, or a model rule (the barrier, the
 fence's registrant set, the release of named rows, the refusal steps, the
-journal replay) whose Rust counterpart either is checked by that module's own
-tests or is not run by the owner on this base. The tenure that writes the cut
+journal replay) whose Rust counterpart is checked by that module's own tests,
+is absent on this base, as the in-tenure barrier is, or belongs to the owner's
+suffix and capture writer, which HOST-GATE confines to test builds and lab
+builds, as stated below. No outcome of these is read here from a tenure that
+runs that writer. The tenure that writes the cut
 is driven from the test, and the earlier tenure's suffix block and the first
 record's chain are placed by the test. In every suffix case the owner the
 record names runs no volume: the test appends its removal records to a bare
 `SuffixLog`, takes the sealed blocks, marks them written with no device write
-and copies their bytes onto the media, so the durable-before-reuse rule never
-runs. An acknowledged INVALIDATE before the loss is a coverage page write by
+and, unless the case loses the removal, copies their bytes onto the media, so
+the durable-before-reuse rule never runs.
+An acknowledged INVALIDATE before the loss is a coverage page write by
 the store client. The successor of
 `control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail`
 opens its suffix through `checkpoint::open_suffix`, called from the test: a
-warm load requires the log, so the fill publishes only once it is open. These
-gaps wait on an owner turn that runs the capture, the checkpoint and the suffix
-writer: the suffix-writer change, which is on this base, gives `open_suffix` and
-`suffix_step` no production caller and adds no owner turn that starts a
-capture or stages a checkpoint.
+warm load requires the log, so the fill publishes only once it is open.
+
+The owner runs its suffix and capture writer through its lane and its duties,
+and its volume writes the suffix's blocks. The lane calls
+`checkpoint::open_suffix` in its Open job and `checkpoint::suffix_step` in its
+Step job (`crates/kestrike/src/host/lane.rs`), and the duties submit both jobs
+from a serving turn. The duties also start a capture, stage the writes of a
+checkpoint's units and submit a Publish
+(`crates/kestrike/src/host/duties_capture.rs`). The rule HOST-GATE of
+`crates/kestrike/src/host/mod.rs` confines that composition to test builds and
+to builds under the lab cfg, so no shipped build runs it. The test
+`host::duties::step_tests::two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix`,
+two seeds of two restart cycles each, reaches both calls through the owner's
+turn and witnesses no model run.
+
+The writer has a caller. The runs above that need it lack a witness: no outcome
+of these runs is read here from a tenure that runs those duties. In the table
+of witnessed cases, only the history of `run-deposedWrites` has such a tenure,
+the deposed one. In the other rows' histories the test drives or places the
+captures, checkpoints and suffix blocks.
 
 ### Handoff
 
@@ -4031,7 +4052,12 @@ a hole after a valid block are checked by the Rust tests of
 unit is held until its tombstone's block completes and is then reusable by
 the same tenure; the model has no quarantine for a stale payload attempt, so
 that rule rests on the preservation model's barrier and on the record format's
-identity check at the hit. Unlike the preservation model, journal blocks may
+identity check at the hit. The record
+`stale-attempt-on-a-reused-extent-serves-no-byte` holds that check in two
+simulated cases: once a stale header write has landed on a reused extent, the
+reads of the object that refilled the extent end in an identity refusal and
+serve no byte.
+Unlike the preservation model, journal blocks may
 be damaged here: a damaged certified tombstone resurrects its entry, which may
 sit on a unit a later fill of its own level took; that entry's checked bytes
 then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
