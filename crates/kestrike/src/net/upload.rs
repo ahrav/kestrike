@@ -1305,8 +1305,16 @@ impl<'a> UploadCore<'a> {
                         // The CANCEL's own resends are spent, or no send call reached a frame.
                         upload.decide(upload.uncertain());
                     } else if publishable {
-                        // The owner can publish on what was sent, so the upload resends nothing more on its timer and awaits the owner's RESULT or ERROR: its retry timer rests at its deadline.
+                        // The owner can publish on what was sent, so the upload resends nothing more on its timer and awaits the owner's RESULT or ERROR: its retry timer rests at its deadline, and the fragments its last retry made due are due no more. It keeps its slots and its count of sent fragments, and a later receipt marks what it names.
                         upload.retry_us = upload.deadline_us;
+                        let mut at = upload.first;
+                        while let Some(here) = at {
+                            let held = &mut self.slots[here as usize];
+                            held.due = false;
+                            at = held.next;
+                        }
+                        upload.cursor = None;
+                        self.data.remove(slot as u16);
                     } else {
                         // The owner cannot publish on what was sent, so the upload asks it to settle: the cancel state as `cancel` enters it, with `TimedOut` on its CANCEL.
                         upload.cancelled = true;
