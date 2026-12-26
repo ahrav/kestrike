@@ -229,6 +229,28 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
+Ahead of its first case the runner holds the program behind `--quint` and
+the `java` on `PATH` to `verification/quint/expected.json`, the registry
+where the lane's judge has its declared versions:
+
+- `--quint` names an executable regular file. An empty path, a path that
+  names nothing, a directory and a file without an execute bit are refused
+  with `Quint was not found at <path>`, which a host without Quint reads
+  where `"$(command -v quint)"` is empty.
+- `quint --version` prints the registry's `quint.version`. Another text is
+  refused with the version found and the one declared.
+- The text between `version "` and the next `"` of what `java -version`
+  writes, as in `version "21.0.12.1"`, opens with a number at or above the
+  first number of the registry's `java.version`. A lower number and a text
+  that opens with none are refused with the version found and the one
+  declared. What `java` writes without `version "` is taken as it stands.
+
+A refusal starts no case and writes no `results.json`. Where `QUINT_HOME`
+is unset, the runner says on standard error, ahead of the first case, that
+Quint keeps Apalache in `.quint` under the home directory and downloads it
+there where it is absent. `quint-check cases` starts neither program and
+makes none of these checks.
+
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
 pinned Rust toolchain. `quint-check cases` lists the 2,793 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`

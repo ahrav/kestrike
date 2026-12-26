@@ -23,8 +23,9 @@ fn shard(report: &Report, shard: u32) -> &ShardReport {
 
 /// Each tenure of `shard` that activated, in activation order: twice the attempt its record held, and its host.
 fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
-    let activated = self::shard(report, shard).activated.iter();
+    let activated = report.activated(self::shard(report, shard).placement.shard);
     activated
+        .iter()
         .map(|(tenure, host)| (tenure.a, host.get()))
         .collect()
 }
@@ -49,8 +50,8 @@ fn mark_then_takeover(report: &Report, shard: u32) -> Option<(u64, u64)> {
 }
 
 fn last_host(report: &Report, shard: u32) -> u64 {
-    let activated = self::shard(report, shard).activated.last();
-    activated.expect("an activated tenure").1.get()
+    let activated = report.activated(self::shard(report, shard).placement.shard);
+    activated.last().expect("an activated tenure").1.get()
 }
 
 /// On root 9, H1001 restarts s1 to s4 and holds on s2 after its bump commits with an unknown reply, which leaves the
@@ -387,8 +388,8 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     use super::supervised::starting_order;
     use crate::failover::report::Ended;
     // The last tenure the shard's owner activated, where the owner's host activated the shard's last tenure.
-    let last_own = |shard: &ShardReport| {
-        let &(tenure, host) = shard.activated.last()?;
+    let last_own = |report: &Report, shard: &ShardReport| {
+        let &(tenure, host) = report.activated(shard.placement.shard).last()?;
         (host == shard.owner).then_some(tenure)
     };
     for cell in [Cell::RecordReadFails, Cell::Outage] {
@@ -401,7 +402,8 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
         // The shards whose owner's entries for its last tenure all carry `Rerun`, with one entry at least.
         let labelled: Vec<u32> = (report.shards.iter())
             .filter(|shard| {
-                let served = last_own(shard).map(|tenure| served_entries(&entries, shard, tenure));
+                let served =
+                    last_own(&report, shard).map(|tenure| served_entries(&entries, shard, tenure));
                 let rerun = |entry: &SealedEntry| entry.ended == Some(Ended::Rerun);
                 served.is_some_and(|served| !served.is_empty() && served.iter().all(rerun))
             })
@@ -418,8 +420,10 @@ fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
     let entries = sealed_entries(&report);
     let shard = &report.shards[super::supervised::KILLED];
     let killed = shard.placement.shard.get();
-    assert_eq!(shard.activated.len(), 2, "{:?}", shard.activated);
-    let restart = last_own(shard).expect("the successor's tenure on the killed owner's host");
+    let activated = report.activated(shard.placement.shard);
+    assert_eq!(activated.len(), 2, "{activated:?}");
+    let restart =
+        last_own(&report, shard).expect("the successor's tenure on the killed owner's host");
     let successor = served_entries(&entries, shard, restart);
     assert!(
         !successor.is_empty(),
