@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -739,7 +739,9 @@
 - **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
   and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,
   or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard, so the
-  standby it names is another host wherever one has room. The gate refuses a handoff beside an unreleased action
+  standby it names is another host wherever one has room. Where the record names another host standby, no handoff
+  returns the shard to the former owner while that standby stays named, and the step rolls forward on the
+  target's service. The gate refuses a handoff beside an unreleased action
   on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
   withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
   handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
