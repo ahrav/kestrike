@@ -1444,6 +1444,62 @@ fn a_command_of_one_kind_is_rooted_among_the_targets_of_that_kind_alone() {
     assert_eq!(found, Ok(Rooting::Binary));
 }
 
+/// A command that names no kind builds a test executable for an example or a bench whose
+/// table sets `test = true`, under the table's key. Beside the integration target of that
+/// key it is a second test executable of the key, so a test cited under the key has no one
+/// target: the rooting names both. A `--test` command builds the integration target alone
+/// and is rooted there. An example or a bench whose tests are off, as Cargo has them where
+/// the table writes no `test` member, and one of another key build no test executable of
+/// the key. A `test` member that is no boolean is refused with its table.
+#[test]
+fn an_example_or_a_bench_whose_tests_are_on_is_a_second_test_executable_of_its_key() {
+    for (kind, directory) in [("example", "examples"), ("bench", "benches")] {
+        let file = format!("{directory}/probe.rs");
+        let files = ["tests/probe.rs", file.as_str()];
+        let tabled =
+            |name: &str, setting: &str| format!("{OPEN}\n[[{kind}]]\nname = \"{name}\"\n{setting}");
+        let on = tabled("probe", "test = true\n");
+        let clause = format!(
+            "declares the target probe more than once: the [[{kind}]] table probe and the \
+             inferred test tests/probe.rs"
+        );
+        let found = selected(&on, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+        let found = selected(&on, &files, "probe", Kind::Test);
+        assert_eq!(found, Ok(Rooting::Tests), "{kind}");
+        for setting in ["", "test = false\n"] {
+            let found = selected(&tabled("probe", setting), &files, "probe", Kind::Every);
+            assert_eq!(found, Ok(Rooting::Tests), "{kind} {setting:?}");
+        }
+        let hyphened = format!("{directory}/pro-be.rs");
+        let keyed = ["tests/pro_be.rs", hyphened.as_str()];
+        let found = selected(
+            &tabled("pro-be", "test = true\n"),
+            &keyed,
+            "pro_be",
+            Kind::Every,
+        );
+        let head = "declares the target pro_be more than once";
+        assert!(
+            matches!(&found, Ok(Rooting::Unread(clause)) if clause.starts_with(head)),
+            "{kind}: {found:?}"
+        );
+        let other = format!("{directory}/other.rs");
+        let apart = ["tests/probe.rs", other.as_str()];
+        let found = selected(
+            &tabled("other", "test = true\n"),
+            &apart,
+            "probe",
+            Kind::Every,
+        );
+        assert_eq!(found, Ok(Rooting::Tests), "{kind}");
+        let untyped = tabled("probe", "test = \"yes\"\n");
+        let clause = format!("gives the {kind} target probe a test member that is no boolean");
+        let found = selected(&untyped, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+    }
+}
+
 /// A binary runs its own harness by the `[[bin]]` table that roots it: with `harness = false`
 /// Cargo builds its test executable without libtest, and with the harness on, or with no
 /// `harness` member, libtest runs its `#[test]` functions. The setting is that table's
