@@ -160,12 +160,14 @@ shard, and hears nothing of it while its clock stands still.
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
   volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
   takeover over the volume, and no flip takes it as a spare.
-- **Expected invariant:** the pair stands. No create, no flip and no generation change of this tree makes it: a create
+- **Expected invariant:** the pair stands. No create, no flip and no generation change of this tree makes it over a
+  volume whose record stood first: a create
   names the shard of its own receipt, a flip names its own shard on the volume it displaces, `Reconciler::supersede`
   moves a single-reach shard only to a created volume whose record names that shard, and a volume record keeps the name
   it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). So the state is no move under way, and waiting ends
   nothing.
-  - The named shard's record names the volume active or spare: two shards claim one volume.
+  - The named shard's record names the volume active or spare: two shards claim one volume. A shard record that named
+    the volume ahead of the volume's own record leaves it free to a single-reach shard's create, which then names it.
   - It names the volume in neither place: the shard record was created over a volume that the named shard had left
     (`Reconciler::create_shard` takes the pair on its caller's word), or one of the two records is damaged.
 - **Timeout:** none.

@@ -882,14 +882,15 @@ read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`. The
-write-back of the shard record ahead of a retirement (`retire_single` in
-`failover/reconcile.rs`) has no step: it raises the store's version and
-changes no field, and each step of the model that raises the version
+resumes with no open is left out: every tenure starts at `Attach`. Two
+write-backs of a single-reach shard's record have no step: in
+`failover/reconcile.rs`, the one ahead of a retirement (`retire_single`) and
+the one ahead of a claim over a receipt that names the active volume (`claim`). Each raises the store's
+version and changes no field, and each step of the model that raises the version
 (`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
-The model check therefore covers no interleaving of that write with a
-decider, an owner's label write or a parked successor write; `A1` of
-`quint/succession.qnt` is that write.
+The model check therefore covers no interleaving of either write with a
+decider, an owner's label write or a parked successor write; `A1` and `W0` of
+`quint/succession.qnt` are those writes.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
