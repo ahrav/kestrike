@@ -1,6 +1,6 @@
 //! The levels of a bound entry's two sides under a verdict that passes only where every entry passes:
-//! [`pass_tail`] gives the upper side's level, and [`sided_bound`] reads each side of the order bound at
-//! a level of its own.
+//! [`pass_tail`] gives the upper side's level for the tolerance test, and [`sided_bound`] reads each
+//! side of the order bound at a level of its own.
 //!
 //! Invariant CONJUNCTION-LEVEL, for contrasts drawn independently block by block: where the median
 //! contrast of one entry lies above its tolerance, the chance that the upper side of every entry stands
@@ -11,8 +11,15 @@
 //! whole, the intersection-union test (Berger, *Multiparameter Hypothesis Testing and Acceptance
 //! Sampling*, Technometrics 24, 1982). A verdict of `UNACCEPTABLE_REGRESSION` needs the lower side of
 //! one entry alone, so the lower sides share the other half over every entry: the per-tail level of
-//! [`level`] over the strata and over a field's levels. A wrong pass and a wrong regression each keep
-//! to half of the familywise alpha, and a verdict wrong either way to the whole.
+//! [`level`] over the strata and over a field's levels.
+//!
+//! The pass side's level is the tolerance test's alone. The verdict's improvement test reads the rows
+//! of one target, which a campaign names beside its blocks and outside its id, so the target can be
+//! named once the blocks are read. Of eleven independent entries of median 0 at six blocks, one or more
+//! hold an upper side below 0 at the pass level with a chance of `1 - (63/64)^11`, about 0.16. That
+//! test takes the upper side of [`order_bound`] at the per-tail level, whose chances sum over the
+//! entries to at most half of alpha. With it, a wrong pass and a wrong regression each keep to half of
+//! the familywise alpha, and a verdict wrong either way to the whole.
 //!
 //! The report and the verdict read both sides of every entry, and the pilot floor sizes the upper side,
 //! at the per-tail level of [`level`], which the statistics record's `bounds` rule states.
@@ -26,8 +33,9 @@ use crate::json::Value;
 use crate::python::repr_float;
 use crate::text::{Text, text};
 
-/// The level of the upper side of every entry: half of the statistics record's
-/// `familywise_alpha.value`, the same for every family, count of strata and count of a field's levels.
+/// The level at which the tolerance test reads the upper side of every entry: half of the statistics
+/// record's `familywise_alpha.value`, the same for every family, count of strata and count of a
+/// field's levels.
 ///
 /// # Errors
 ///
@@ -48,9 +56,10 @@ pub fn pass_tail(statistics: &Value) -> Result<f64, Refusal> {
 
 /// The order bound of `intervals` with its lower side at the level `regress` and its upper side at the
 /// level `pass`: the lower side of [`order_bound`] at `regress` and the upper side of [`order_bound`]
-/// at `pass`. The upper side is at or below the upper side of the order bound at `regress`, and the
-/// lower side is at or below the upper, so an entry whose lower side is above its tolerance holds its
-/// upper side above it too.
+/// at `pass`, for the tolerance test of an entry. The upper side is at or below the upper side of the
+/// order bound at `regress`. For intervals whose low end is at or below their high end, the lower side
+/// is at or below the upper, so an entry whose lower side is above its tolerance holds its upper side
+/// above it too.
 ///
 /// # Errors
 ///
