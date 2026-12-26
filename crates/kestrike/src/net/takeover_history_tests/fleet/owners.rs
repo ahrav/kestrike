@@ -1017,6 +1017,7 @@ impl Fleet<'_> {
                     let opens = risen && !rising && !marked && !opened;
                     if !opens || self.opened(live, at) {
                         self.brought_up(at, tenure, super::BringUp::Fenced);
+                        self.cells[at].look(tenure);
                     }
                 }
                 self.rises.remove(index);

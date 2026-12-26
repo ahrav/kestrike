@@ -627,7 +627,7 @@ pub(crate) fn attach_crowds(
     candidate: (Host, Option<InstanceId>),
 ) -> bool {
     let new = candidate.0 != record.owner && volume.live(candidate.0).is_none();
-    let shed = || shed_of(volume, candidate, (record, false, &[]), Some(&[]));
+    let shed = || shed_of(volume, candidate, (record, false, &[]), Some(&[]), &[]);
     new && shed().is_ok_and(|shed| !shed.roomy)
 }
 

@@ -553,6 +553,7 @@ fn a_foreign_name_takes_the_place_of_a_cause_that_keeps_a_standby_out_and_of_no_
             protected: false,
             closed: Some(Closed::PairCap),
             unit: Unit::Absent,
+            limit: None,
         };
         plan.name_foreign(&records);
         let expected = match yields {

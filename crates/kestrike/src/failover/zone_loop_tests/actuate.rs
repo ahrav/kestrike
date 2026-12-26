@@ -777,7 +777,7 @@ impl Cell {
             crate::storage::store_tests::target_now(self.store(), shard(1)),
             &report,
             |_| None,
-            |_, host| lost(host),
+            |_, _, host| lost(host),
         );
         assert_eq!(slot.unwrap().host(), next);
         next
@@ -1648,7 +1648,7 @@ fn a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_repla
                 crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
-                |_, h| h == first,
+                |_, _, h| h == first,
             );
             assert_eq!(slot.unwrap().host(), next);
         }),
@@ -2777,7 +2777,7 @@ fn a_release_drops_the_owners_stale_slot_and_waits_on_a_retargeted_one() {
                 crate::storage::store_tests::target_now(cell.store(), shard(1)),
                 &report,
                 |_| None,
-                |_, _| false,
+                |_, _, _| false,
             );
             kept = Some(slot.unwrap().host());
         }
@@ -3019,7 +3019,7 @@ fn a_reservation_refused_by_a_full_or_taken_census_writes_nothing() {
             crate::storage::store_tests::target_now(cell.store(), at),
             &report,
             |_| None,
-            |_, _| false,
+            |_, _, _| false,
         );
         held.unwrap();
         let before = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
@@ -3315,7 +3315,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
             crate::storage::store_tests::target_now(cell.store(), shard(1)),
             &report,
             |_| None,
-            |_, _| false,
+            |_, _, _| false,
         );
         let slot = slot.unwrap();
         assert_eq!((slot.host(), slot.target()), (candidate, bumped));
@@ -3511,7 +3511,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
         crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &report,
         |_| None,
-        |_, _| false,
+        |_, _, _| false,
     );
     let reserved = slot.unwrap().target();
     if recorded {

@@ -1113,7 +1113,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn record_standby_over(", "digest": "9c74c7192283e0f6a1d80bafd11a40f0e132f9106930cca1d36f83cf69490e55"}
       ],
-      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry and the marks that the record owes would not all fit behind the new entry, with the named enrolled standby as the successor or with the attaching host as it (`attach_fits`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
+      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry, or a replacement receipt of a later generation is pending, and the marks that the record owes would not all fit behind the new entry, with the attaching host or any other enrolled live host as the successor (`shed_of`, which asks `attach_fits`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BBack",

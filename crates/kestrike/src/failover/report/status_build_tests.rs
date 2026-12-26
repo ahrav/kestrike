@@ -48,6 +48,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
         cap: 64,
         cap_below: None,
         inflight: Some(0),
+        holders: Some(Vec::new()),
         holds: Holds::default(),
         verdicts: Some(VerdictCounts::default()),
         complete: Completeness {
@@ -69,6 +70,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         shard: shard(number),
         state,
         blocker: None,
+        limit: None,
         target: None,
         closed: None,
         exposure_us,

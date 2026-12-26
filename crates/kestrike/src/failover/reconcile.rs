@@ -2764,7 +2764,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         target: Target,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
-        lost: impl Fn(&ShardRecord, Host) -> bool,
+        lost: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
     ) -> Result<Slot, ReconcileError> {
         let key = Key::Standbys(zone);
         let held = match self.client.read_census(key, &self.census) {
@@ -2795,7 +2795,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
         let lost = |host| {
-            lost(record.value(), host)
+            lost(record.value(), held_volume, host)
                 || standby_ended(record.value(), held_volume, host)
                 || own_entry_closed(held_volume, host)
         };
@@ -2834,7 +2834,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         zone: Zone,
         shard: Shard,
         held: Entry,
-        lost: impl Fn(&ShardRecord, Host) -> bool,
+        lost: impl Fn(&ShardRecord, &VolumeRecord, Host) -> bool,
     ) -> Result<bool, ReconcileError> {
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
             Err(StoreError::Absent) => return Ok(false),
@@ -2850,7 +2850,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
-        let live = |host| !lost(record.value(), host) && volume.value().live(host).is_some();
+        let live = |host| {
+            !lost(record.value(), volume.value(), host) && volume.value().live(host).is_some()
+        };
         let (kept, listed) = match census.value().released(record.value(), live) {
             Some(next) => (self.client.replace(&census, next)?, false),
             None => {
@@ -4474,7 +4476,7 @@ fn standby_successor(
     let filled = bind_stated(held, host, binding)?;
     let entry = (host, Some(binding.instance));
     let fence = (tenure, alone, binding.unbound);
-    let shed = shed_of(&filled, entry, fence, binding.listing)?;
+    let shed = shed_of(&filled, entry, fence, binding.listing, binding.stated)?;
     if !alone && !shed.roomy {
         return Err(CONFLICT);
     }
@@ -4530,15 +4532,16 @@ fn shed_rank(
     filled: &VolumeRecord,
     at: usize,
     (host, instance): (Host, Option<InstanceId>),
-    rows: &[Peer],
+    (rows, stated): (&[Peer], &[Peer]),
 ) -> (bool, bool, usize) {
     let gone = &filled.events[at];
     let mut older = filled.events[..at].iter().rev();
     let older = older.find(|event| event.host == gone.host);
     let kept =
         older.is_some_and(|event| event.kind == EventKind::Gone && event.instance == gone.instance);
-    let names =
-        || relist_ready(filled, gone.host, rows, &[], &[]).is_some_and(|(seq, _)| seq == gone.seq);
+    let names = || {
+        relist_ready(filled, gone.host, rows, stated, &[]).is_some_and(|(seq, _)| seq == gone.seq)
+    };
     let witness = gone.host != host && gone.instance != instance && !kept && names();
     (filled.shed_closes(at, Some(host)), witness, at)
 }
@@ -4578,6 +4581,7 @@ pub(crate) fn shed_of(
     entry: (Host, Option<InstanceId>),
     (tenure, alone, rows): (&ShardRecord, bool, &[Peer]),
     listing: Option<&[String]>,
+    stated: &[Peer],
 ) -> Result<Shed, ReconcileError> {
     let owner = tenure.owner;
     let least = usize::from(filled.events.len() >= MAX_EVENTS);
@@ -4615,7 +4619,7 @@ pub(crate) fn shed_of(
     };
     let ranked = |rest: &VolumeRecord| {
         let mut order: Vec<usize> = sheddable(rest, entry.0, listing).collect();
-        order.sort_by_key(|&at| shed_rank(rest, at, entry, rows));
+        order.sort_by_key(|&at| shed_rank(rest, at, entry, (rows, stated)));
         order
             .into_iter()
             .map(|at| rest.events[at].seq)
