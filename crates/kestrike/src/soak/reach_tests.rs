@@ -167,6 +167,7 @@ fn run_with(
         session,
         mut client,
         read,
+        ..
     } = open(lock, &nvme())?;
     let taken = read.read().value().attempts;
     let (storage, arena) = fixture();

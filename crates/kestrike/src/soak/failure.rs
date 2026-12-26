@@ -177,7 +177,7 @@ impl fmt::Display for SoakFailure {
                 }
             }
             Self::Label => f.write_str(
-                "the tenure's label could not be held to this run: the soak store holds no enrolled read of the tenure, its record names another tenure or another writer, a later attempt superseded this one, or its pending label names another format than the volume's",
+                "the tenure's label could not be held to this run: the soak store holds no enrolled read of the tenure, its record names another tenure or another writer, a later attempt superseded this one, its pending label names another format than the volume's, or the store's label record could not be written",
             ),
         }
     }
@@ -187,7 +187,9 @@ const KEEP: &str = "keep the receipt and the volume as they stand until someone 
 
 const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again";
 
-const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. A further run under this store is no remedy: a store that did not format the volume is refused at every run, whatever its session count. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+
+const OTHER_STORE: &str = "another store formatted this volume, and this run wrote nothing to it: a valid root slot carries another format ID than the label record of the soak store in the state directory's soak-store directory, or that record states that the store formatted no volume. A further run under this store is no remedy: its label refuses the volume at every run. Run the soak under the state directory whose soak store formatted the volume, or bind a replacement volume into a new state directory. A soak store that an earlier build made holds no label record: its first run under this build adopts the volume where its earlier sessions cover the volume's roots, and a store that is refused once is refused from then on. Where two state directories ever ran on one volume, the first to run under this build keeps it, so run the right one first and move the other aside";
 
 const HELD_BACK: &str = "this run wrote no byte to the volume. Its root slots hold no root of this cache and its first format was held back: a root slot holds bytes that are not this cache's, a Btrfs or ZFS signature stands in the volume's first 262144 bytes, or a read of those bytes failed. The volume can be another owner's, as a mistyped volume ID binds it, so compare the volume in the receipt's run line with the volume meant. Keep the receipt, the volume and its binding as they stand: start no run, release, bind, zeroing or reboot for this volume, and escalate with this failure's lines and the receipt. This is the one ending whose escalation can order a zeroing, for the volume meant alone and behind a read of its namespace under the kernel's nvme driver (lsblk -f, blkid -p; a read that finds no signature shows no empty volume): the volume's first 262144 bytes, and then a new bind. A store that stopped inside its own first format asks for none, since its record holds the format pending and its next run formats again. A next run at the same receipt path replaces the receipt at its first write";
 
@@ -236,6 +238,7 @@ impl SoakFailure {
                 }
                 MetadataOutcome::StaleSession => STALE_SESSION,
                 MetadataOutcome::Unformatted => HELD_BACK,
+                MetadataOutcome::OtherDevice if !single => OTHER_STORE,
                 MetadataOutcome::Bootstrapping
                 | MetadataOutcome::Open
                 | MetadataOutcome::SlotUnreadable { .. }

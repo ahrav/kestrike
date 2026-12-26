@@ -320,7 +320,7 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let class_of = |lock: &Held| {
             let (dir, owner) = store_dir(lock).unwrap();
             let volume = VolumeId::new("vol-0a").unwrap();
-            match open_typed(dir, owner, &volume, Reach::Shared) {
+            match open_typed(dir, owner, &volume, (Reach::Shared, false)) {
                 Err(Unopened::Records(_)) => "records",
                 Err(Unopened::Other(_)) => "other",
                 Ok(_) => "opened",
@@ -704,7 +704,7 @@ fn a_rolled_back_shard_record_refuses() {
     let volume = VolumeId::new("vol-0a").unwrap();
     assert!(
         matches!(
-            open_typed(dir, owner, &volume, Reach::Shared),
+            open_typed(dir, owner, &volume, (Reach::Shared, false)),
             Err(Unopened::Other(_))
         ),
         "a regressed record keeps the class of a refused store result"
@@ -950,7 +950,7 @@ fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_reco
         let path = state.join("soak-store").join(name);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let (dir, owner) = store_dir(&held).unwrap();
-        let refused = open_typed(dir, owner, &volume, Reach::Shared).err();
+        let refused = open_typed(dir, owner, &volume, (Reach::Shared, false)).err();
         let Some(Unopened::Records(text)) = refused else {
             panic!("{name}: the refusal is of another class");
         };
@@ -6451,4 +6451,32 @@ fn the_store_s_open_keeps_a_staged_slot_of_a_later_version_and_one_with_bytes_be
         left, planted,
         "the staged bytes, and no file where the create was removed"
     );
+}
+
+#[test]
+fn a_reset_removes_the_label_record_and_refuses_one_it_cannot_open_with_nothing_removed() {
+    let state = state("reset-label");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    Mappings::write_private(&store.join("label"), b"kestrike-soak-label 1\nnone ").unwrap();
+    let all = ["label", "page-1-0", "shard-1", "watermark"];
+    assert_eq!(names(&store), all);
+    let listed = fs::read(store.join("label")).unwrap();
+    fs::set_permissions(store.join("label"), fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        refused.contains("the label record") && refused.contains("nothing is removed"),
+        "{refused}"
+    );
+    assert_eq!(names(&store), all, "the refusal removed no entry");
+    assert_eq!(fs::read(store.join("label")).unwrap(), listed);
+    fs::set_permissions(store.join("label"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(emptied(&mut lock, &[]), Ok(4));
+    assert!(
+        names(&store).is_empty(),
+        "the reset removed the label record"
+    );
+    drop(lock);
+    remove(&state);
 }

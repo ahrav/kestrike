@@ -269,6 +269,7 @@ fn life(lock: &mut Held, reach: Reach) -> Result<(), String> {
         session,
         mut client,
         read,
+        ..
     } = open(lock, reach)?;
     if reach != Reach::Shared {
         let failed = |error: StoreError| format!("soak store: {error:?}");

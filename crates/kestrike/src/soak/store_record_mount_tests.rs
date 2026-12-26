@@ -898,3 +898,66 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
         },
     );
 }
+
+fn file_at_the_label_s_name(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let (store, other) = (root.join("store"), root.join("other"));
+    mount_code(
+        &other.join("label"),
+        &store.join("label"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let dir = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let told = |error: io::Error| error.to_string();
+    let read = VolumeLabel::read(&dir, owner()).map_err(told);
+    let mut label = VolumeLabel {
+        dir: dir.clone(),
+        owner: owner(),
+        kept: StoreLabel::Unrecorded,
+    };
+    let wrote = label.write(StoreLabel::Nothing).map_err(told);
+    let mut names = dir.names().map_err(|_| NO_STORE)?;
+    names.sort();
+    Ok(vec![
+        format!("read: {read:?}"),
+        format!("write: {wrote:?}"),
+        format!("entries: {names:?}"),
+    ])
+}
+
+#[test]
+fn a_file_mounted_at_the_label_s_name_is_refused_ahead_of_every_change() {
+    run_body(
+        "soak::store::tests::record_mount::a_file_mounted_at_the_label_s_name_is_refused_ahead_of_every_change",
+        DEADLINE,
+        || {
+            let root = stores("label-mount");
+            let labels = ["store", "other"].map(|dir| root.join(dir).join("label"));
+            let texts = [
+                StoreLabel::Nothing,
+                StoreLabel::Committed(FormatId([0x22; 16])),
+            ];
+            for (label, kept) in labels.iter().zip(texts) {
+                Mappings::write_private(label, label_text(kept).unwrap().as_bytes()).unwrap();
+            }
+            let before = labels.each_ref().map(|label| fs::read(label).unwrap());
+            let seen = rows_of(&root, file_at_the_label_s_name);
+            let after = labels.each_ref().map(|label| fs::read(label).unwrap());
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let refused = format!("Err(\"the file label {OTHER_MOUNT}\")");
+            assert_eq!(
+                seen,
+                [
+                    format!("read: {refused}"),
+                    format!("write: {refused}"),
+                    "entries: [\"label\", \"shard-1\", \"shard-2\", \"shard-3\"]".to_owned(),
+                ]
+            );
+            assert!(before == after, "each label record keeps its bytes");
+        },
+    );
+}

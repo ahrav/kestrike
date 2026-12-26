@@ -3928,7 +3928,7 @@ fn attached_from(
         (storage, arena),
         steps,
         PATIENT,
-        (serving(), crate::storage::next_session(), None),
+        (serving(), crate::storage::next_session(), None, None),
         &QUICK_BOUND,
         (super::bound::DRIVEN, Vec::new()),
     )

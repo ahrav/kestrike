@@ -5,17 +5,18 @@ use std::rc::Rc;
 use super::bound::{composed, tenure};
 use super::monitor_tests::fixture;
 use super::store::tests::{remove, state};
-use super::store::{Opened, open, reach};
+use super::store::{Opened, VolumeLabel, open, reach};
 use super::{SMOKE, Soak, SoakConfig, SoakFailure};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::records::Reach;
 use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{
-    Control, OwnerClock, Strategy, bounds_with, limits, own, registry, reserving_as,
+    Control, OwnerClock, Strategy, bounds_with, foreign, limits, own, registry, reserving_as,
 };
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
-use crate::storage::{EngineBudget, FormatId, Operation, Volume};
+use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, StoreLabel, Volume};
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -44,6 +45,10 @@ impl Run {
     }
 }
 
+pub(super) fn refused(outcome: MetadataOutcome) -> Option<SoakFailure> {
+    Some(SoakFailure::Metadata { outcome })
+}
+
 fn shared() -> NvmeBinding {
     let serial = crate::bind::serial_of("vol-0a").unwrap();
     super::bound_tests::binding(DeviceKind::Ebs, 0x8061, &serial)
@@ -57,6 +62,12 @@ pub(super) fn scratch(name: &str) -> (PathBuf, OwnerLock) {
 
 fn label_path(state: &Path) -> PathBuf {
     state.join("soak-store/label")
+}
+
+pub(super) fn label_text(word: &str, format: Option<FormatId>) -> String {
+    let id = format.map_or([0; 16], FormatId::bytes);
+    let digits: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("kestrike-soak-label 1\n{word} {digits}\n")
 }
 
 pub(super) fn run(lock: &mut OwnerLock, device: &Media, table: &Control) -> Run {
@@ -75,6 +86,7 @@ pub(super) fn run_as(
         session,
         mut client,
         read,
+        label,
     } = open(lock, &bound).unwrap();
     let attempts = read.read().value().attempts;
     let reservations = crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap();
@@ -98,7 +110,8 @@ pub(super) fn run_as(
         now: Rc::new(Cell::new(0)),
     };
     let bounds = bounds_with(limits(), 1 << 40, 0);
-    let authority = tenure(bounds, session, pair, Box::new(clock), None);
+    let kept = (label.as_ref()).map_or(StoreLabel::Unstated, VolumeLabel::kept);
+    let authority = tenure(bounds, session, pair, Box::new(clock), None).store_labeled(kept);
     let volume = Volume::attach(
         &storage,
         &arena,
@@ -114,6 +127,7 @@ pub(super) fn run_as(
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control.clone());
+    soak.label = label;
     for _ in 0..600 {
         let _ = soak.step();
         if soak.failure().is_some() {
@@ -140,12 +154,237 @@ pub(super) fn formatted(name: &str, runs: u32) -> (Media, Control, PathBuf, Owne
     assert_eq!(first.failure, None, "{first:?}");
     assert!(first.code("opened fresh"), "{first:?}");
     assert!(first.writes > 2, "fills wrote past the two roots");
+    assert_eq!(first.label, label_text("committed", first.format));
     for at in 1..runs {
         let again = run(&mut lock, &device, &table);
         assert_eq!(again.failure, None, "{again:?}");
         assert!(again.code("opened cold"), "{again:?}");
         assert_eq!((again.format, again.attempts), (first.format, at + 1));
+        assert_eq!(again.label, first.label);
     }
     let format = first.format.expect("the run's format");
     (device, table, state, lock, format)
+}
+
+fn refused_unchanged(
+    lock: &mut OwnerLock,
+    device: &Media,
+    table: &Control,
+    outcome: MetadataOutcome,
+) {
+    let before = device.borrow().clone();
+    let run = run(lock, device, table);
+    assert_eq!(run.failure, refused(outcome), "{run:?}");
+    assert_eq!(run.writes, 0, "{run:?}");
+    assert!(*device.borrow() == before, "a byte changed: {run:?}");
+}
+
+#[test]
+fn a_store_of_another_state_directory_ends_other_device_with_no_device_write() {
+    let (device, table, first_state, first, _) = formatted("shared-first", 2);
+    let (second_state, mut second) = scratch("shared-second");
+    refused_unchanged(&mut second, &device, &table, MetadataOutcome::OtherDevice);
+    let label = std::fs::read_to_string(label_path(&second_state)).unwrap();
+    assert_eq!(label, label_text("none", None));
+    drop((first, second));
+    remove(&first_state);
+    remove(&second_state);
+}
+
+#[test]
+fn a_crash_at_each_step_of_the_label_s_life_opens_or_formats_at_the_next_run() {
+    let (device, table, state, mut lock, format) = formatted("shared-label-life", 1);
+    let roots = device.borrow().clone();
+    let label = |word: &str, format: FormatId| {
+        std::fs::write(label_path(&state), label_text(word, Some(format))).unwrap();
+    };
+    let committed = label_text("committed", Some(format));
+    for landed in ["both roots", "slot A alone"] {
+        device.borrow_mut().copy_from_slice(&roots);
+        if landed == "slot A alone" {
+            device.borrow_mut()[4096..8192].fill(0);
+        }
+        label("pending", format);
+        let opened = run(&mut lock, &device, &table);
+        assert_eq!(opened.failure, None, "{landed}: {opened:?}");
+        assert!(opened.code("opened cold"), "{landed}: {opened:?}");
+        assert_eq!(opened.label, committed, "{landed}");
+    }
+    for garbage in [false, true] {
+        device.borrow_mut().fill(0);
+        device.borrow_mut()[..512].fill(if garbage { 0xA5 } else { 0 });
+        label("pending", format);
+        let again = run(&mut lock, &device, &table);
+        assert_eq!(again.failure, None, "garbage {garbage}: {again:?}");
+        assert!(again.code("opened fresh"), "garbage {garbage}: {again:?}");
+        assert_eq!(again.label, label_text("committed", again.format));
+        assert_ne!(again.format, Some(format), "a format of the run's own");
+    }
+    device.borrow_mut().fill(0);
+    device.borrow_mut()[..512].fill(0xA5);
+    std::fs::write(label_path(&state), label_text("none", None)).unwrap();
+    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::Unformatted);
+    device.borrow_mut().copy_from_slice(&roots);
+    label("pending", FormatId([9; 16]));
+    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);
+    label("committed", FormatId([9; 16]));
+    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_healthy_store_opens_behind_a_first_run_cut_short_and_behind_a_gate_refusal() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    for labelled in [false, true] {
+        let (device, table) = (media(MEDIA), registry());
+        let (state, mut lock) = scratch(&format!("shared-cut-short-{labelled}"));
+        let store = state.join("soak-store");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&store)
+            .unwrap();
+        if labelled {
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.write(true).create_new(true).mode(0o600);
+            let mut file = file.open(store.join("label")).unwrap();
+            std::io::Write::write_all(&mut file, label_text("none", None).as_bytes()).unwrap();
+        }
+        let first = run(&mut lock, &device, &table);
+        assert_eq!(first.failure, None, "{labelled}: {first:?}");
+        assert!(first.code("opened fresh"), "{labelled}: {first:?}");
+        drop(lock);
+        remove(&state);
+    }
+    let (device, table, state, mut lock, format) = formatted("shared-gate-refusal", 1);
+    let held = table.borrow().entries.clone();
+    for entry in &mut table.borrow_mut().entries {
+        entry.holder = false;
+    }
+    table
+        .borrow_mut()
+        .entries
+        .push(crate::failover::evidence::Registrant {
+            cntlid: 11,
+            holder: true,
+            pair: foreign(),
+        });
+    let gated = run(&mut lock, &device, &table);
+    assert!(
+        matches!(
+            gated.failure,
+            Some(SoakFailure::Metadata {
+                outcome: MetadataOutcome::Unfenced(_)
+            })
+        ),
+        "{gated:?}"
+    );
+    assert_eq!((gated.writes, gated.attempts), (0, 2), "{gated:?}");
+    table.borrow_mut().entries = held;
+    let opened = run(&mut lock, &device, &table);
+    assert_eq!(opened.failure, None, "{opened:?}");
+    assert!(opened.code("opened cold"), "{opened:?}");
+    assert_eq!((opened.format, opened.attempts), (Some(format), 3));
+    drop(lock);
+    remove(&state);
+}
+
+fn cut_at(
+    reached: &[(RecordStep, Option<Scripted>)],
+    step: RecordStep,
+) -> Vec<(RecordStep, Scripted)> {
+    let write = reached
+        .iter()
+        .rposition(|(at, _)| *at == RecordStep::Create);
+    let write = write.expect("premise: the run wrote a label record");
+    let passes = reached[..write]
+        .iter()
+        .filter(|(at, _)| *at == step)
+        .count();
+    let mut outcomes = vec![(step, Scripted::Pass); passes];
+    outcomes.push((step, Scripted::Errno(libc::EIO)));
+    outcomes
+}
+
+#[test]
+fn an_earlier_form_store_adopts_the_volume_it_formatted_behind_a_cut_at_each_step_of_the_adoption()
+{
+    let (device, table, state, mut lock, format) = formatted("shared-earlier-form", 2);
+    let committed = label_text("committed", Some(format));
+    let adopted = format!(
+        ", \"adopted_from_earlier_form\": \"{}\"",
+        &committed[32..64]
+    );
+    for step in [
+        RecordStep::Create,
+        RecordStep::FileSync,
+        RecordStep::Link,
+        RecordStep::Rename,
+        RecordStep::DirectorySync,
+    ] {
+        std::fs::remove_file(label_path(&state)).unwrap();
+        let (whole, reached) = scripted_run(&[], |_| {}, || run(&mut lock, &device, &table));
+        assert_eq!(whole.failure, None, "{step:?}: {whole:?}");
+        assert!(whole.code("opened cold"), "{step:?}: {whole:?}");
+        assert!(whole.line.contains(&adopted), "{step:?}: {whole:?}");
+        assert_eq!(whole.label, committed, "{step:?}");
+        std::fs::remove_file(label_path(&state)).unwrap();
+        let before = device.borrow().clone();
+        let outcomes = cut_at(&reached, step);
+        let (cut, _) = scripted_run(&outcomes, |_| {}, || run(&mut lock, &device, &table));
+        assert_eq!(cut.failure, Some(SoakFailure::Label), "{step:?}: {cut:?}");
+        assert_eq!(cut.writes, 0, "{step:?}: {cut:?}");
+        assert!(*device.borrow() == before, "{step:?}: a byte changed");
+        let next = run(&mut lock, &device, &table);
+        assert_eq!(next.failure, None, "{step:?}: {next:?}");
+        assert_eq!(next.label, committed, "{step:?}");
+        let renamed = matches!(step, RecordStep::DirectorySync);
+        assert_eq!(next.line.contains(&adopted), !renamed, "{step:?}: {next:?}");
+        let settled = run(&mut lock, &device, &table);
+        assert_eq!(settled.failure, None, "{step:?}: {settled:?}");
+        assert!(
+            !settled.line.contains("adopted_from"),
+            "{step:?}: {settled:?}"
+        );
+    }
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn an_earlier_form_store_refused_once_is_refused_at_every_later_run() {
+    let (device, table, first_state, mut first, format) = formatted("shared-earlier-first", 3);
+    let (second_state, mut second) = scratch("shared-earlier-second");
+    refused_unchanged(&mut second, &device, &table, MetadataOutcome::OtherDevice);
+    std::fs::remove_file(label_path(&second_state)).unwrap();
+    refused_unchanged(&mut second, &device, &table, MetadataOutcome::StaleSession);
+    let none = label_text("none", None);
+    assert_eq!(
+        std::fs::read_to_string(label_path(&second_state)).unwrap(),
+        none
+    );
+    for _ in 0..8 {
+        refused_unchanged(&mut second, &device, &table, MetadataOutcome::OtherDevice);
+    }
+    std::fs::remove_file(label_path(&second_state)).unwrap();
+    let taken = run(&mut second, &device, &table);
+    assert_eq!(taken.failure, None, "bumps past the roots adopt: {taken:?}");
+    assert!(
+        taken.line.contains("adopted_from_earlier_form"),
+        "{taken:?}"
+    );
+    assert_eq!(taken.label, label_text("committed", Some(format)));
+    refused_unchanged(&mut first, &device, &table, MetadataOutcome::StaleSession);
+    assert_eq!(
+        std::fs::read_to_string(label_path(&first_state)).unwrap(),
+        none
+    );
+    for _ in 0..4 {
+        refused_unchanged(&mut first, &device, &table, MetadataOutcome::OtherDevice);
+    }
+    let kept = run(&mut second, &device, &table);
+    assert_eq!(kept.failure, None, "{kept:?}");
+    drop((first, second));
+    remove(&first_state);
+    remove(&second_state);
 }

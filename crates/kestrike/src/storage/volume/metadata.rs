@@ -27,9 +27,9 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, Looked, MetadataOutcome,
-    Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide,
-    beside, candidates, decide, decide_under, elsewhere, encode_in, look, occupied, probe,
-    warm_gate_under,
+    Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot, StoreLabel, UNIT_BYTES, Undecodable,
+    Wide, beside, candidates, decide, decide_kept, decide_under, elsewhere, encode_in, look,
+    occupied, probe, warm_gate_kept, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -365,6 +365,11 @@ pub(super) enum Phase {
     Look {
         block: u64,
     },
+    Adopting {
+        first: Slot,
+        format: FormatId,
+        session: u64,
+    },
     /// Writing `slot`'s RESET root of `format` under the tenure's session `session`; `first` is the slot the RESET wrote first.
     Reset {
         slot: Slot,
@@ -469,6 +474,7 @@ impl<'a> Metadata<'a> {
                 | Phase::Warm
                 | Phase::Unformatted
                 | Phase::Look { .. }
+                | Phase::Adopting { .. }
                 | Phase::Reset { .. }
         )
     }
@@ -543,13 +549,37 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(crate) fn first_format_barred(&mut self) -> bool {
-        let pending = matches!(self.authority.label, Labeled::Pending(_));
+        let pending = matches!(self.authority.label, Labeled::Pending(_))
+            || matches!(self.authority.store_label, StoreLabel::Pending(_));
         let clear = self.metadata.looked == Some(Looked::Clear);
         let barred = !clear || (self.metadata.occupied && !pending);
         if barred && self.format_admitted() {
             self.end(MetadataOutcome::Unformatted);
         }
         barred
+    }
+
+    pub(crate) fn adoption(&self) -> Option<FormatId> {
+        match self.metadata.phase {
+            Phase::Adopting { format, .. } => Some(format),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn adopt(&mut self) {
+        if let Phase::Adopting {
+            first,
+            format,
+            session,
+        } = self.metadata.phase
+        {
+            self.metadata.phase = Phase::Reset {
+                slot: first,
+                first,
+                format,
+                session,
+            };
+        }
     }
 
     fn look_from(&mut self, after: Option<u64>) {
@@ -599,7 +629,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.deadline_due(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
-                Phase::Unformatted | Phase::Ended => false,
+                Phase::Unformatted | Phase::Adopting { .. } | Phase::Ended => false,
             }
     }
 
@@ -685,7 +715,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.warm_step();
             } else if self.metadata.commands[ROOT].is_none()
                 && !matches!(self.metadata.phase, Phase::Rooted)
-                && !matches!(self.metadata.phase, Phase::Unformatted)
+                && !matches!(
+                    self.metadata.phase,
+                    Phase::Unformatted | Phase::Adopting { .. }
+                )
             {
                 self.stage();
             }
@@ -1195,7 +1228,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skips = false;
         let checks = label != Labeled::Shared && !skips;
         if self.warm_rooting() && !self.metadata.cold_reads {
-            let gated = warm_gate_under(&a, &probed, label);
+            let gated = warm_gate_under(&a, &probed, label)
+                .or_else(|| warm_gate_kept(&a, &probed, session, self.authority.store_label));
             if checks && invalid(&a) && invalid(&probed) {
                 if let Some(wide) = self.metadata.held.take() {
                     let unit = wide.unit().map_or(0, u64::from);
@@ -1424,7 +1458,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
-        match decide_under(a, b, self.authority.session(), self.authority.label) {
+        let (session, kept) = (self.authority.session(), self.authority.store_label);
+        let decided = decide_under(a, b, session, self.authority.label);
+        match decide_kept(decided, (a, b), session, kept) {
             Decision::Reset {
                 format,
                 session,
@@ -1445,11 +1481,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 };
                 // The RESET writes first to the slot without the highest valid root, or to A when both hold the same root.
                 self.metadata.format = Some(format);
-                self.metadata.phase = Phase::Reset {
-                    slot: first,
-                    first,
-                    format,
-                    session,
+                self.metadata.phase = match kept {
+                    StoreLabel::Unrecorded => Phase::Adopting {
+                        first,
+                        format,
+                        session,
+                    },
+                    _ => Phase::Reset {
+                        slot: first,
+                        first,
+                        format,
+                        session,
+                    },
                 };
             }
             Decision::Unformatted if self.metadata.guarded => self.look_from(None),

@@ -1,7 +1,6 @@
-use super::SoakFailure;
-use super::shared_store_tests::{formatted, run, run_as, scratch};
+use super::shared_store_tests::{formatted, refused, run, run_as, scratch};
 use super::store::tests::remove;
-use crate::storage::MetadataOutcome::{OtherDevice, StaleSession};
+use crate::storage::MetadataOutcome;
 use crate::storage::gate_fixture::{Control, foreign, own};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,13 +38,7 @@ fn a_second_store_over_a_shared_volume_is_refused_at_every_run_with_no_device_wr
             for at in 0..4 * first_runs + 4 {
                 let run = run_as(&mut second, &device, &table, pair);
                 let case = format!("{scene:?} after {first_runs} runs, run {at}: {run:?}");
-                let refused = matches!(
-                    run.failure,
-                    Some(SoakFailure::Metadata {
-                        outcome: StaleSession | OtherDevice
-                    })
-                );
-                assert!(refused, "{case}");
+                assert_eq!(run.failure, refused(MetadataOutcome::OtherDevice), "{case}");
                 assert_eq!(run.writes, 0, "{case}");
             }
             assert!(*device.borrow() == before, "{scene:?} {first_runs}");

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
-use super::store::{Hold, Locked, Opened};
+use super::store::{Hold, Locked, Opened, VolumeLabel};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
@@ -27,7 +27,7 @@ use crate::storage::{
     CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
     Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
     Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -677,6 +677,7 @@ fn bound_run<W: Write>(
         session,
         mut client,
         read,
+        label,
     } = opened;
     let (mut records, limits) = composed(reach, &mut client, read, reservations);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
@@ -738,7 +739,7 @@ fn bound_run<W: Write>(
         (storage, arena),
         &mut steps,
         config,
-        (serving, session, records.as_mut()),
+        (serving, session, records.as_mut(), label),
         bound,
         receipt,
     )?;
@@ -895,7 +896,7 @@ pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     (mut storage, arena): (Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
     config: SoakConfig,
-    under: (Bounds, Session, Option<&mut Renewal<'_>>),
+    under: Under<'_, '_>,
     bound: &BoundConfig,
     receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
@@ -1091,6 +1092,13 @@ pub(super) fn composed<'c>(
     });
     (records, reservations.filter(|_| reach == Reach::Shared))
 }
+
+pub(super) type Under<'r, 'c> = (
+    Bounds,
+    Session,
+    Option<&'r mut Renewal<'c>>,
+    Option<VolumeLabel>,
+);
 
 pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 
@@ -1413,7 +1421,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog), String> {
-    let under = (serving, session, None);
+    let under = (serving, session, None, None);
     drive_under(
         storage,
         arena,
@@ -1450,12 +1458,14 @@ fn drive_under<N: Native, P: Platform, W: Write>(
     mut disk: SpdkDisk<'_, N>,
     (shape, admitted): (AttachShape, Result<(), String>),
     config: SoakConfig,
-    (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
+    (serving, session, records, label): Under<'_, '_>,
     bound: &BoundConfig,
     receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog), String> {
     let clock = Box::new(crate::storage::BootClock::default());
-    let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
+    let kept = (label.as_ref()).map_or(StoreLabel::Unstated, VolumeLabel::kept);
+    let authority =
+        tenure(serving, session, disk.own(), clock, records.as_deref()).store_labeled(kept);
     let (outcome, disk) = match admitted.and_then(|()| ready(&mut registration, &mut disk)) {
         Ok(()) => run(
             storage,
@@ -1463,7 +1473,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
             disk,
             &shape,
             config,
-            (authority, records),
+            (authority, records, label),
             (bound.run, bound.clock_wait),
             receipt,
         ),
@@ -1578,7 +1588,11 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     disk: SpdkDisk<'l, N>,
     shape: &AttachShape,
     config: SoakConfig,
-    (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
+    (authority, mut records, label): (
+        ServingAuthority,
+        Option<&mut Renewal<'_>>,
+        Option<VolumeLabel>,
+    ),
     (run, clock_wait): (Duration, Duration),
     (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
@@ -1614,6 +1628,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.label = label;
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
