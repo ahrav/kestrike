@@ -100,6 +100,9 @@ pub struct WarmReport {
     pub suffix_missed: u64,
     pub disputed_blocks: u64,
     pub disputed_units: u32,
+    pub second_reads: u32,
+    pub first_unread_unit: Option<u32>,
+    pub first_unread_lsn: Option<u64>,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
@@ -201,6 +204,9 @@ struct WarmRecord {
     suffix_unread: u64,
     disputed_blocks: u64,
     disputed_units: u32,
+    second_reads: u32,
+    first_unread_unit: Option<u32>,
+    first_unread_lsn: Option<u64>,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -272,6 +278,7 @@ impl Recorder {
         if let Some(damage) = &load.damage {
             warm.failed_units = damage.failed.len() as u32;
             warm.unread_units = damage.unread.len() as u32;
+            warm.first_unread_unit = damage.unread.iter().copied().min();
             warm.first_damage = Some(damage.first);
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
@@ -283,6 +290,7 @@ impl Recorder {
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
         warm.disputed_units = load.disputed_units;
+        warm.second_reads = load.second_reads;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
         self.report.suffix_missed = load.suffix.missed;
@@ -291,6 +299,10 @@ impl Recorder {
 
     pub(super) fn warm_rooted(&mut self, cold: bool) {
         self.report.cold_root = cold;
+    }
+
+    pub(super) fn warm_missed(&mut self, lowest: Option<u64>) {
+        self.report.warm.first_unread_lsn = lowest;
     }
 
     pub(super) fn warm_droppable(&self) -> bool {
@@ -360,6 +372,9 @@ impl Recorder {
                 suffix_missed,
                 disputed_blocks: warm.disputed_blocks,
                 disputed_units: warm.disputed_units,
+                second_reads: warm.second_reads,
+                first_unread_unit: warm.first_unread_unit,
+                first_unread_lsn: warm.first_unread_lsn,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
@@ -467,8 +482,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn open_reason(&self) -> super::OpenReason {
         match self.metadata_outcome() {
             super::super::MetadataOutcome::Unloadable(refusal) => {
-                let report = &self.recovery.report;
-                super::OpenReason::unloadable(refusal, report.cause, report.reason)
+                let report = self.recovery.report().warm;
+                match super::open::Unread::of(&report) {
+                    Some(unread) => super::OpenReason::Unread(refusal, report.cause, unread),
+                    None => super::OpenReason::unloadable(refusal, report.cause, report.reason),
+                }
             }
             outcome => super::OpenReason::Metadata(outcome),
         }

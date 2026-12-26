@@ -533,6 +533,7 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
@@ -689,6 +690,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
                 unbrought,
                 rounds,
                 given,
+                arena: &arena,
             }));
         }
     };
