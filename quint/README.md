@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,786 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,830 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -7849,6 +7849,152 @@ reject each: `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any
 and `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`
 among them. The Kani proof of the two judgments rejects the three changes
 to `belongs` and `nameable` at its comparison with the rule.
+
+## Unfenced generation model
+
+[unfenced.qnt](unfenced.qnt) models one more step of a reconciler over the
+[loss model](#volume-loss-model): the replacement of a generation that no
+session fenced, behind a lost owner. A flip names one host the owner of the
+new generation at `E = 0` with no standby, and only that host may take the
+first acquisition. Where it is lost ahead of its fence of coverage page 0,
+the step reads the shard record and page 0, writes page 0 by its exact
+version with a fence of the next generation and no epoch (the seal), asks
+for the detach of the generation's volume, takes two clean listings, reads
+the shard record again and flips it by its exact version. No code makes
+this step: the model and its cases decide whether the order it needs
+exists.
+
+Page 0 is another record than the shard record, so the flip's write reads
+no fence that lands on page 0 behind the step's read of it. The seal is the
+write that orders that read: it commits only where page 0 stands at the
+version the step read, and behind it every session `g * 2^32 + 2E` of the
+generation reads a fence above its own, at its first read of the page and
+at the read behind a refused fence write.
+
+The module imports the loss model whole and adds one state variable. Its
+actions leave the loss model's state as it is but for shard 1's record: a
+bump, a Confirm and a checkpoint's naming raise its version, and the step's
+flip writes the next generation onto a volume the provider made for the
+shard, whose receipt steps are the loss model's own. The model holds:
+
+- Coverage page 0 of shard 1: its fence, the INVALIDATEs its entries hold
+  and its version. A session is `8g + 2E` and the seal over generation `g`
+  is `8(g + 1)`, so sessions order by generation first and the seal stands
+  above every session of `g` and below every session of `g + 1`.
+- One owner for each of the generations 1 to 3, the host its generation's
+  flip names. Its acquisition makes the requests of `Fresh::run` in their
+  order, each as one action: the record read, the bump of `E`, the device
+  commands up to the fresh Report, the activation write, the Confirm, and
+  the read and the exact-version write of the fence. An acknowledged fence
+  adopts the page's entries as the coverage and starts the service. A
+  serving owner acknowledges one INVALIDATE by an exact-version write of
+  the page and names a checkpoint by an exact-version write of the shard
+  record. A write can commit with its reply lost, and a process can end
+  before its pending request. An owner whose attempt ended starts again at
+  the `E` the record holds, twice at most: its return.
+- Two reconcilers, each running the step. A step that reads a fence of the
+  record's generation ends with nothing written, and so does a step that
+  started beside a living owner. A step that reads the seal goes on to the
+  detach whatever it read of the owner, so a flip that failed behind the
+  seal is retried until it stands.
+- The provider's attachment of each generation's volume. A detach takes
+  effect in a step of its own, and a listing is clean behind it.
+
+Abstractions:
+
+- One page stands for the shard's `B` pages. `Fencing::coverage` answers
+  once every page is fenced, page 0 among them, so a session that page 0
+  refuses holds no coverage.
+- Every attempt bumps `E` ahead of its device commands. An attempt at
+  `E > 0` takes the restart sequence in the code, whose device commands
+  come ahead of its bump, so behind a detach the model makes one shard
+  write more than the code.
+- The second replacement's receipt, create, spare naming and loss fence
+  are the loss model's steps for the first and have no action here: the
+  step's flip names a volume the provider made. The settle period between
+  the detach and the listings, a relisting and an attach in flight are the
+  scope of `tla/LossFence.tla`.
+- The host loss is the loss model's `hostLoss`, read at the step's start.
+  The model's owner keeps running behind it, so each of its requests can
+  land behind every step of the reconciler.
+- One step replaces one generation: the instance ends at generation 3.
+
+`safety` conjoins the loss model's `safety` with four statements. Each
+refuses one wrong order:
+
+| Statement | Guarantee | The order it refuses | Reached by | Broken by |
+|---|---|---|---|---|
+| `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
+| `ServesOwnVolume` | No owner serves from a volume that is detached or displaced. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
+| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
+| `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
+
+`witnessExitOverActivation` reaches a flip over a volume that holds the
+first owner's activation record: the record stands behind the Report and
+ahead of the fence, under a generation that no session fenced, so the
+volume the step displaces holds no acknowledged INVALIDATE and no fill.
+
+### Cases
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
+lists the module's 37 cases behind the loss model's own. The module
+declares no constant, so a case's frame imports it whole and its `rooted`
+wrapper bounds the free turns. Nine roots search `safety`, each a fixed
+prefix and every free action behind it, with the root's stand checked at
+the prefix's last turn:
+
+| Root | The prefix ends with | Prefix | Free | Distinct states |
+|---|---|---|---|---|
+| `fresh` | shard 1 at its first generation, unfenced, its host lost | 1 | 12 | 3,234 |
+| `living` | generation 2 behind a completed replacement, its owner alive | 33 | 12 | 48,834 |
+| `replaced` | the same with the owner lost | 34 | 20 | 4,647,281 |
+| `fencing` | the first owner at its fence write, no step begun | 41 | 14 | 829,518 |
+| `raced` | the first owner at its fence write and a step at its seal, both on one read of the page | 44 | 14 | 951,367 |
+| `served` | the first owner serving | 42 | 12 | 81,871 |
+| `sealed` | the seal committed, the step at its detach | 38 | 16 | 426,814 |
+| `exited` | the flip committed | 44 | 14 | 24,439 |
+| `dueling` | both reconcilers at their flip writes | 50 | 12 | 62,817 |
+
+Fourteen witnesses are reached, each as the inverted invariant under the
+root the family names for it. Two directed runs are checked with their
+reach twins: `loss-unfenced-run-whole`, in which generation 1's owner
+acknowledges an INVALIDATE, the step seals, detaches and flips, and
+generation 3's owner fences over the seal, holds that INVALIDATE in its
+coverage and acknowledges one of its own; and
+`loss-unfenced-run-refused-flip-retried`, in which the first owner's bump
+lands between the step's second shard read and its flip, the flip is
+refused, and a second step finds the seal and flips.
+
+Nine mutations each break the statement the table names. Eight are found
+by the search of their root, from a state that meets the root's stand.
+`step-skips-seal` is the step without the seal: it goes from its read of
+page 0 to the detach. From the `fencing` root the first owner's fence then
+commits behind that read and the detach takes effect under a serving owner.
+`step-skips-seal-replaces-fenced` runs the same mutation along one recipe
+to the flip: the fence and an INVALIDATE that the owner acknowledges land
+between the step's read of page 0 and its flip, the two listings are
+clean, and the flip commits over a generation a session fenced.
+`seal-below-next-generation` writes a seal at the generation's own value:
+the first owner's fence write is refused on its version, its next read
+shows a fence below its session, and its second write commits.
+`step-ignores-fence` is the control of `HostLossCreatesNothing` for a host
+loss behind a fenced generation: from the `served` root the step seals and
+flips over a serving owner.
+
+The 37 cases took 423 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
+aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
+`loss-unfenced-safety-replaced` took 72 seconds of them. The string Quint
+hands Apalache holds 19.1 million characters for the case with the longest
+prefix, against the bound of 20,000,000 the loss model's section states,
+since each case carries both modules. These are finite checks at the
+stated bounds. They check the order of the step's requests against the
+owner's; the store's contract, the listing's settle period and the code of
+a step that does not exist are outside them. The cases of
+`crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
+over the simulated store with `Fresh::run`, the restart sequence and the
+coverage fence.
 
 ## Lookup model
 

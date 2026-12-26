@@ -174,6 +174,7 @@ fn replay_at(
         .cases()
         .iter()
         .filter(|case| case.fields().family == "loss")
+        .filter(|case| !crate::quint_check::names_tests::added(&case.fields().name))
         .collect();
     if lineup.len() != CASES {
         return Err(format!("expected {CASES} loss cases, got {}", lineup.len()));
