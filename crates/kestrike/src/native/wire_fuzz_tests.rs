@@ -71,7 +71,7 @@ const PEER: PeerId = PeerId(1);
 
 /// The pinned GET frame's principal and key epoch.
 fn pinned() -> (Vec<u8>, u32, u32) {
-    let bytes = include_bytes!("../../fuzz/corpus/frame/v3-get").to_vec();
+    let bytes = include_bytes!("../../fuzz/corpus/frame/v4-get").to_vec();
     let header = parse(Crc32c::detect(), &bytes, false)
         .expect("a canonical frame")
         .header();
