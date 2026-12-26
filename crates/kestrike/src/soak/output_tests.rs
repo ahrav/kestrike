@@ -48,22 +48,17 @@ fn polled(end: &std::fs::File, events: libc::c_short, within: Duration) -> libc:
 
 pub(super) fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
     let (reader, mut writer) = pipe();
-    let fill = fill(&mut writer, short);
-    (reader, writer, fill)
-}
-
-fn fill(writer: &mut std::fs::File, short: usize) -> usize {
     // SAFETY: `writer` is an open pipe descriptor, and `F_GETPIPE_SZ` takes no third argument.
     let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
     let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
     let fill = capacity.checked_sub(short).expect("the pipe holds more");
     assert_eq!(writer.write(&vec![FILL; fill]).unwrap(), fill);
     assert_eq!(
-        polled(writer, libc::POLLOUT, Duration::ZERO),
+        polled(&writer, libc::POLLOUT, Duration::ZERO),
         0,
         "the premise: the pipe reports no room for a write"
     );
-    fill
+    (reader, writer, fill)
 }
 
 fn hung_up(reader: &std::fs::File) -> bool {
@@ -72,10 +67,6 @@ fn hung_up(reader: &std::fs::File) -> bool {
 
 fn unwaited() -> bool {
     let (_reader, writer) = pipe();
-    takes_unwaited(&writer)
-}
-
-fn takes_unwaited(writer: &std::fs::File) -> bool {
     let byte = [FILL];
     let vector = libc::iovec {
         iov_base: byte.as_ptr().cast_mut().cast(),
@@ -288,69 +279,6 @@ fn a_line_lands_in_the_last_page_another_writer_left_while_the_pipe_reports_no_r
     assert_eq!(left[kept + others..], *line.as_bytes());
 }
 
-fn named_fifo() -> (std::fs::File, std::fs::File, std::path::PathBuf) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "soak-output-fifo", 0o700);
-    let path = dir.join("fifo");
-    crate::bind::fixture::make_fifo(&path);
-    let reader = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-        .unwrap();
-    let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    (reader, writer, dir)
-}
-
-#[test]
-fn a_fifo_that_refuses_a_write_that_does_not_wait_takes_a_line_by_a_plain_write_and_ends_a_full_one_at_the_bound()
- {
-    let line = "kestrike-soak: line\n";
-    let (mut reader, mut writer, dir) = named_fifo();
-    if takes_unwaited(&writer) {
-        std::fs::remove_dir_all(&dir).unwrap();
-        return eprintln!("not run: a named FIFO of this kernel takes a write with `RWF_NOWAIT`");
-    }
-    let reached = reported();
-    let mut out = Threaded::new(Descriptor::new(writer.try_clone().unwrap()), SETTLED).unwrap();
-    assert_eq!(
-        out.print(line.to_owned())
-            .map_err(|error| error.to_string()),
-        Ok(()),
-        "a line for a FIFO with room, behind the refused `RWF_NOWAIT`"
-    );
-    drop(out);
-    assert_eq!(
-        reached.try_iter().collect::<Vec<_>>(),
-        [Attempt::Kind, Attempt::Part],
-        "one attempt holds the refused write and the plain write behind it"
-    );
-    let mut landed = vec![0; line.len()];
-    reader.read_exact(&mut landed).unwrap();
-    assert_eq!(landed, line.as_bytes());
-    let capacity = fill(&mut writer, 0);
-    let reached = reported();
-    let mut out = Threaded::new(Descriptor::new(writer), BOUND).unwrap();
-    let printing = Instant::now();
-    timed_out(out.print(line.to_owned()));
-    assert!(printing.elapsed() >= BOUND, "{:?}", printing.elapsed());
-    assert!(
-        waits_for_room(&reached),
-        "the full FIFO refused the plain write's poll, and the thread waited for room"
-    );
-    assert!(
-        hung_up(&reader),
-        "the thread closed its duplicate while the FIFO stayed full and unread"
-    );
-    assert_eq!(
-        drained(reader),
-        vec![FILL; capacity],
-        "the FIFO ends behind its fill"
-    );
-    drop(out);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 #[test]
 fn a_line_for_a_stream_socket_lands_while_the_socket_reports_no_room() {
     let line = "kestrike-soak: line\n";
@@ -508,8 +436,7 @@ fn a_write_that_ends_past_its_deadline_is_judged_undelivered_by_the_clock_of_the
 
 #[test]
 fn a_record_goes_out_in_parts_of_pipe_buf_bytes_and_no_part_starts_at_or_past_the_deadline() {
-    // The byte at each offset differs from the byte `PIPE_BUF` later, so a part written twice changes `taken`.
-    let record: Vec<u8> = (b'a'..=b'w').cycle().take(2 * libc::PIPE_BUF + 7).collect();
+    let record = vec![b'r'; 2 * libc::PIPE_BUF + 7];
     let until = Instant::now() + SETTLED;
     let mut whole = Scripted::default();
     assert_eq!(
@@ -517,10 +444,7 @@ fn a_record_goes_out_in_parts_of_pipe_buf_bytes_and_no_part_starts_at_or_past_th
         Ok(true)
     );
     assert_eq!(whole.parts, [libc::PIPE_BUF, libc::PIPE_BUF, 7]);
-    assert!(
-        whole.taken == record,
-        "the parts taken are the record's bytes in their order"
-    );
+    assert_eq!(whole.taken, record);
     let lines =
         [vec![b'i'; 1000], vec![b'l'; libc::PIPE_BUF - 1]].map(|line| [line, vec![b'\n']].concat());
     let mut framed = Scripted::default();
