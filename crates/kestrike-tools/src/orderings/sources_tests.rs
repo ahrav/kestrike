@@ -10348,6 +10348,40 @@ fn a_reached_file_the_reader_refuses_keeps_the_binary_root_s_stop() {
     );
 }
 
+/// A bare declaration of the program's module file has `locked.rs` beside a directory `locked`.
+/// While that directory holds no `mod.rs`, `locked.rs` is the declaration's one file and the
+/// leaf is excluded. With `mod.rs` in it and every lookup inside it refused, the walk cannot
+/// tell that `locked.rs` is the one file, and the root's stop stands. A reader that takes a
+/// failed lookup for a missing file follows `locked.rs` alone and excludes the leaf. Under a
+/// user whose lookups pass a directory's mode the case returns behind its control.
+#[test]
+fn a_bare_declaration_whose_other_file_cannot_be_looked_up_keeps_the_binary_root_s_stop() {
+    use std::os::unix::fs::PermissionsExt;
+    let declared = format!("{PROGRAM}mod locked;\n");
+    let changes = [
+        (MODULE, declared.as_str()),
+        ("../program/locked.rs", ""),
+        ("../program/locked/keep", ""),
+    ];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
+    assert_eq!(
+        stopped(&root, LEAF),
+        (vec![], vec![LEAF.to_owned()], vec![], None)
+    );
+    let locked = Listable(root.join("crates/kestrike/program/locked"));
+    fs::write(locked.0.join("mod.rs"), "").expect("the file is written");
+    fs::set_permissions(&locked.0, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let refused = fs::symlink_metadata(locked.0.join("mod.rs"))
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    if !refused {
+        eprintln!("skipped: this user looks up an entry of a directory of mode 0000");
+        return;
+    }
+    let found = stopped(&root, LEAF);
+    drop(locked);
+    assert_eq!(found, leaf_under(SHIM_PLACE, super::BINARY));
+}
+
 /// The production files, the excluded files and the stop of the program's tree, with one more
 /// file under another crate's directory, whose kernel source includes the leaf and `beside`.
 fn program_scope(beside: &str) -> (Vec<String>, Vec<String>, Option<String>) {
