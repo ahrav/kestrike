@@ -186,3 +186,46 @@ fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
         assert_eq!(run.core.outcome(run.requests, run.id), unknown);
     });
 }
+
+#[test]
+fn a_receipt_of_an_upload_its_resends_ended_draws_its_put_cancel_at_and_above_the_sent_count() {
+    run(8, 2, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "fragment 0 is sent");
+        let mut now = RETRY_AT_US;
+        while run.core.outcome(run.requests, run.id).is_none() {
+            assert!(now < DEADLINE_US, "the resends end the upload");
+            run.core.tick(run.requests, now, &0);
+            run.core.poll(run.requests, now, 8, |_, _| true);
+            now += RETRY_US;
+        }
+        assert_eq!(
+            run.core.outcome(run.requests, run.id),
+            Some(UploadOutcome::Unknown)
+        );
+        let wire = run.requests.upload(run.id).unwrap().wire();
+        let before = run.core.snapshot(run.requests, run.id);
+        assert_eq!(run.requests.take_left(), None, "no PUT CANCEL is due yet");
+        for index in [1, 2] {
+            assert!(
+                !run.takes_receipt(index, now),
+                "the ended upload takes no receipt, index {index}"
+            );
+            assert_eq!(
+                run.requests.take_left().map(|left| left.wire),
+                Some(wire),
+                "a receipt of index {index} draws the ended upload's PUT CANCEL"
+            );
+            assert_eq!(
+                run.requests.take_left(),
+                None,
+                "one receipt, one PUT CANCEL"
+            );
+        }
+        assert_eq!(
+            run.core.snapshot(run.requests, run.id),
+            before,
+            "the receipts changed nothing of the ended upload"
+        );
+    });
+}
