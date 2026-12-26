@@ -104,7 +104,7 @@ fn a_page_of_thirty_six_entries_reads_the_near_cap_control_s_fault_gauge() {
 }
 
 #[test]
-fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_coverage_saturated_at_half_the_pages()
+fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_coverage_saturated_once_at_the_first()
  {
     let pages = NonZeroU16::new(8).unwrap();
     scene(&[], |mut scene| {
@@ -154,11 +154,11 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
             "pages 0 to 3"
         );
         let fired = |id: &str, reports: usize| fired_on_entries(id, &entries[..reports]);
-        assert_eq!(fired(NEAR, 107), 0, "two reports at nine tenths");
+        assert_eq!(fired(NEAR, 105), 0, "35 of page 0's 40 entries");
         assert_eq!(
-            fired(NEAR, 108),
+            fired(NEAR, 106),
             1,
-            "the third, with 38 of page 0's 40 entries"
+            "the first report at nine tenths, with 36 of page 0's 40 entries"
         );
         assert_eq!(
             fired(NEAR, 110),
@@ -171,15 +171,16 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
             "once ahead of each of the three saturated pages"
         );
         assert_eq!(fired(NEAR, 206), 4, "and of the fourth");
+        assert_eq!(fired(SATURATED, 110), 0, "no page saturated");
         assert_eq!(
-            fired(SATURATED, 205),
-            0,
-            "one to three of eight pages saturated, and two reports at four"
+            fired(SATURATED, 111),
+            1,
+            "the first report with a saturated page, one of eight"
         );
         assert_eq!(
             fired(SATURATED, 206),
             1,
-            "the third report at four of eight"
+            "no second firing as three more pages saturate"
         );
     });
 }
