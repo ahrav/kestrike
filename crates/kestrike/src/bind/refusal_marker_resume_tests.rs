@@ -133,13 +133,16 @@ fn an_exit_inside_the_resume_leaves_an_owner_at_the_third_start_unless_page_0_is
     let mut whole = RESUMED.to_vec();
     whole.push("device register");
     whole.extend(&EFFECTS[5..]);
-    for cleared in [false, true] {
+    let rows = ORIGINS
+        .into_iter()
+        .flat_map(|origin| [false, true].map(|cleared| (origin, cleared)));
+    for ((kind, shard_of), cleared) in rows {
         for inside in 1..=whole.len() {
             let name = format!(
-                "exit behind {} of the second start, table cleared {cleared}",
+                "{kind}, exit behind {} of the second start, table cleared {cleared}",
                 whole[inside - 1]
             );
-            let mut world = World::over(new_shard());
+            let mut world = World::over(shard_of());
             let behind_bump = Start {
                 exits: Some(3),
                 ..Start::default()
