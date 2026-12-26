@@ -27,7 +27,7 @@
 //! the record as rerun inputs, and Cargo reruns it for a named path whose
 //! modification time is newer than its last run: a record written, changed
 //! or removed is read at the next build, and so is one exchanged by a
-//! rename, which moves its directory's time. One that keeps an older time,
+//! rename in its own directory, which moves that directory's time. One that keeps an older time,
 //! written in place and set back to it or made unreadable, is read at the
 //! script's next rerun, which a new target directory
 //! brings. Where the install holds no such directory at
@@ -244,7 +244,7 @@ fn main() {
     // directory above `share` but the library directory, which it names below under either state;
     // with none stated it names `share` there as well. A record that keeps an older time is
     // read at the script's next rerun: one written in place and set back to its old time, and one
-    // made unreadable. One exchanged by a rename moves its directory's time and reruns the script.
+    // made unreadable. One exchanged by a rename in its own directory moves that directory's time and reruns the script.
     // The record is read in the one arm that names it as
     // a rerun input and nowhere else, behind the one check of its directory, so no digest comes from
     // a place Cargo was not told of.
