@@ -219,6 +219,7 @@ use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, Ser
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
+use crate::storage::page_coverage::loaded_within;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
@@ -329,6 +330,14 @@ pub const SPDK: SpdkConfig = SpdkConfig {
 };
 /// The bytes a start's stages, its volume's attach and its endpoint may charge.
 pub const BUDGET: usize = 1 << 30;
+/// A start reserves `BUDGET / COVERAGE_SHARE` bytes for its copy of the shard's coverage.
+const COVERAGE_SHARE: usize = 5;
+
+/// A start's coverage reservation limits how many shard coverage entries it can load.
+pub const fn coverage_ceiling() -> u64 {
+    const CEILING: usize = loaded_within(BUDGET / COVERAGE_SHARE);
+    CEILING as u64
+}
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 /// The bounds a tenure's mutation suffix runs under.

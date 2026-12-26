@@ -41,19 +41,19 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
 fn world() -> Shared {
     let store = Shared::new();
     Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
-        .create_shard(ShardRecord {
+        .create_shard_witnessed(ShardRecord {
             spare: None,
             ..record()
         })
         .unwrap();
     let mut reconciler = reconciler(&store);
-    reconciler.provision(record().active, layout()).unwrap();
+    reconciler
+        .provision(sid(), record().active, layout())
+        .unwrap();
     reconciler
         .record_attach(record().active, host(OWNER), ERA)
         .unwrap();
-    reconciler
-        .provision_for(sid(), displaced(), layout())
-        .unwrap();
+    reconciler.provision(sid(), displaced(), layout()).unwrap();
     store
 }
 

@@ -6088,6 +6088,52 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
 }
 
 #[test]
+fn a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads() {
+    use crate::failover::records::Reach;
+    use crate::storage::page_coverage::page_len;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    let paged = |pages: u16, entries: usize| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+        ..single_reach(Reach::Shared)
+    };
+    let ceiling = 7 * (1 << 19) - 1;
+    let rows = [
+        (paged(5, 734_003), None),
+        (paged(6, 734_003), Some(4_404_018)),
+        (paged(5, 734_004), Some(3_670_020)),
+        (paged(2_048, 1_792), Some(3_670_016)),
+    ];
+    for (record, over) in rows {
+        let (pages, cap) = (record.pages, record.page_cap);
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if over.is_some() {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let Some(entries) = over else {
+                let made = created.map(Read::into_value);
+                assert_eq!(made, Ok(record), "{pages} {cap} {at}");
+                continue;
+            };
+            let refusal = CodecError::Coverage { entries, ceiling };
+            assert_eq!(
+                created.map(drop),
+                Err(StoreError::Codec(refusal)),
+                "{pages} {cap} {at}"
+            );
+            unused_arm(&store);
+            assert_eq!(store.0.borrow().keys().count(), 0, "{pages} {cap} {at}");
+        }
+    }
+}
+
+#[test]
 fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
     use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
     use crate::failover::rollout::{Family, FormatSet};

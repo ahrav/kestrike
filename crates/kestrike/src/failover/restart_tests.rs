@@ -139,6 +139,23 @@ pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
+pub(crate) fn rename(store: &Shared, named: Option<Shard>) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Volume(volume_id());
+    let held = store.0.borrow().current(&key).cloned().unwrap();
+    let renamed = VolumeRecord {
+        shard: named,
+        ..VolumeRecord::decode(&held.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: renamed.encode(),
+    };
+    let written = store.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
 pub(crate) fn restart() -> Restart<'static> {
     restart_of(shard(), restart_holder())
 }
@@ -569,6 +586,14 @@ fn step_one_rows() -> Vec<Case> {
                 0,
                 Check::Volume(Trigger::VolumeState),
             )
+        },
+        Case {
+            volume: VolumeRecord {
+                shard: None,
+                ..volume_record()
+            },
+            flip: Flip::None,
+            ..case("the volume record names no shard", 0, Check::Deposed)
         },
         Case {
             shard: ShardRecord {

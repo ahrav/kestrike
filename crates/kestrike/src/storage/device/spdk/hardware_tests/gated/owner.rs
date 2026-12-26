@@ -65,7 +65,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -801,7 +801,7 @@ pub(super) fn records(
     };
     let volume = VolumeRecord {
         volume: holder.volume,
-        state: VolumeState::Active,
+        state: VolumeState::Fresh,
         source: CreationSource::Provisioned,
         lineage: Lineage::None,
         modification: None,
@@ -815,28 +815,45 @@ pub(super) fn records(
             kind: EventKind::Attach,
             host: holder.host,
             era: ERA,
-            instance: Some(holder.instance),
+            instance: None,
         }],
-        shard: None,
+        shard: Some(shard),
     };
     (record, volume)
 }
 
 fn seed<S: Store, L: WatermarkLog>(
-    client: &mut Client<S, L>,
-    (record, volume): (ShardRecord, VolumeRecord),
+    client: Client<S, L>,
+    record: ShardRecord,
+    layout: Layout,
 ) -> Result<Vec<String>, Ending> {
-    let refused = |error: StoreError| Ending::clean(store_code(&error));
     let shard = record.shard.get();
     let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
     let seeded = (pages.chain([format!("shard-{shard}")]))
-        .chain([format!("volume-{}", volume.volume.as_str())])
+        .chain([format!("volume-{}", record.active.as_str())])
         .collect();
-    client.create_shard(record).map_err(refused)?;
-    client
-        .create(Key::Volume(volume.volume), volume)
-        .map_err(refused)?;
-    Ok(seeded)
+    match Reconciler::new(client).create_first(record, layout, ERA) {
+        Ok(_) => Ok(seeded),
+        Err(ReconcileError::Store(error)) => Err(Ending::clean(store_code(&error))),
+        Err(error) => Err(Ending::clean(format!(
+            "ReconcileError::{}",
+            variant(&error)
+        ))),
+    }
+}
+
+fn bind<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    holder: &Holder,
+) -> Result<(), Ending> {
+    let refused = |error: StoreError| Ending::clean(store_code(&error));
+    let read = client.read::<VolumeRecord>(Key::Volume(holder.volume));
+    let read = read.map_err(refused)?;
+    let mut record = read.value().clone();
+    if let Some(attach) = record.events.first_mut() {
+        attach.instance = Some(holder.instance);
+    }
+    client.replace(&read, record).map(drop).map_err(refused)
 }
 
 pub(crate) fn tenure<'a, R, W>(rig: &mut R, inside: &mut W, gated: Gated<'_>) -> Tenured
@@ -1145,12 +1162,14 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let (record, volume) = records((shard, &holder, namespace), sized);
+            let (record, _) = records((shard, &holder, namespace), sized);
             if reach != Reach::Shared {
                 client.admit_single_reach_creates();
             }
-            let seeded = seed(&mut client, (ShardRecord { reach, ..record }, volume))?;
+            let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
             started(&seeded, false)?;
+            client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
+            bind(&mut client, &holder)?;
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),

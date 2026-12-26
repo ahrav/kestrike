@@ -445,6 +445,9 @@ fn judge(
             return Err(SingleReachCheck::AttachPending);
         }
         Some(Contradiction::Retire(trigger)) => return Err(SingleReachCheck::Volume(trigger)),
+        Some(Contradiction::Unnamed) => {
+            return Err(SingleReachCheck::Volume(Trigger::VolumeState));
+        }
         Some(Contradiction::Ended) => return Err(SingleReachCheck::Local(Local::Ended)),
     }
     exhausted(shard).map_err(SingleReachCheck::Exhausted)
