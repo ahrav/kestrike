@@ -4458,9 +4458,9 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
     (refused && acted(fact.shard)).then_some(Reason::RestartRefused)
 }
 
-/// An owner entry in present service ([`VolumeEntry::serves`]) with nothing withheld and no refusal.
+/// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
 fn usable(entry: &VolumeEntry) -> bool {
-    entry.serves() && !entry.withheld && entry.refusal.is_none()
+    entry.in_service() && !entry.withheld && entry.refusal.is_none()
 }
 
 /// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,

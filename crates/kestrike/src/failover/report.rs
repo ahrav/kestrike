@@ -683,6 +683,8 @@ pub struct VolumeEntry {
     pub volume_state: Option<VolumeState>,
     /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
     /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
+    /// Under the phase `Parked` the state is the one the ended tenure's last turn left, so a reader that asks for
+    /// present service reads [`VolumeEntry::in_service`] and not this field alone.
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -1485,12 +1487,12 @@ impl VolumeEntry {
     }
 
     /// Whether the entry states present service: the serving state `Serving` under no phase, or under a phase other
-    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `status::build` reads it for the
-    /// shard's class: a parked status keeps the entry of the tenure that ended, with the serving state that tenure's
-    /// last turn left, and a held process serves nothing whatever state its entry carries. An entry that reports no
-    /// phase reads by its serving state alone. The withheld flag, a refusal and every other field stay with the
-    /// caller.
-    pub fn serves(&self) -> bool {
+    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `entry_class` of `status::build`
+    /// reads it for the shard's class: a parked status keeps the entry of the tenure that ended, with the serving
+    /// state that tenure's last turn left, and a held process serves nothing whatever state its entry carries. An
+    /// entry that reports no phase reads by its serving state alone. The withheld flag, a refusal and every other
+    /// field stay with the caller.
+    pub fn in_service(&self) -> bool {
         !matches!(self.phase, Some(Phase::Held | Phase::Parked))
             && self.serving == Some(serving::State::Serving)
     }
