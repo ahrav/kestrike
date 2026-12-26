@@ -4749,7 +4749,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count and the retry clock, at the time of each: the START comes behind the resend's hand-over, and each later event 300 microseconds behind the retry that precedes it.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4798,14 +4798,18 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         "get-retry-unsend: the late hand-over of the resend leaves the next retry where the counted one put it"
     );
     let start = start_for(&get, 2 * 8192);
-    client.start(SESSION, &start, retry);
+    let started = retry + 900;
+    client.start(SESSION, &start, started);
     assert_eq!(
-        client.core.attempts(&client.requests, id),
-        Some(0),
-        "get-retry-progress-reset: START restarts the count"
+        (
+            client.core.attempts(&client.requests, id),
+            client.deadline()
+        ),
+        (Some(0), Some(started + 1_000)),
+        "get-retry-progress-reset: START restarts the count, and the next wait runs from the START"
     );
     let crc = Crc32c::detect();
-    for (event, now) in [("receipt", 2 * retry), ("release", 4 * retry)] {
+    for event in ["receipt", "release"] {
         let due = client.deadline().unwrap();
         client.tick(due);
         assert_eq!(
@@ -4814,6 +4818,7 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             "{event}"
         );
         client.poll(due, 4, |_| true);
+        let now = due + 300;
         if event == "receipt" {
             deliver_at(&mut client, &pool, crc, SESSION, &start, 0, now);
         } else {
@@ -4821,9 +4826,12 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             client.poll(now, 4, |_| true);
         }
         assert_eq!(
-            client.core.attempts(&client.requests, id),
-            Some(0),
-            "get-retry-progress-reset: a {event} restarts the count"
+            (
+                client.core.attempts(&client.requests, id),
+                client.deadline()
+            ),
+            (Some(0), Some(now + 1_000)),
+            "get-retry-progress-reset: a {event} restarts the count, and the next wait runs from it"
         );
     }
     client.check_timers();
