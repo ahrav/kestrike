@@ -2991,9 +2991,7 @@ impl<'w> Serving<'w> {
                 commands_step(steps, control, tenure, deposed);
                 withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
             }
-            if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
-                duties.owe_publication();
-            }
+            owe_when_due(duties, at);
             let named = duties.turn(owner, at);
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
@@ -3549,6 +3547,15 @@ impl Owing {
 impl Drop for Owing {
     fn drop(&mut self) {
         OWING.with(|owing| owing.set(self.0));
+    }
+}
+
+fn owe_when_due<S: Store, L: WatermarkLog>(
+    duties: &mut crate::host::Duties<'_, S, L, TestPlatform>,
+    at: u64,
+) {
+    if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
+        duties.owe_publication();
     }
 }
 

@@ -19,7 +19,9 @@
 //!   owner stages in the slot of the successor's named checkpoint refuses the next load `Unloadable(StaleWrite)`.
 //! - A moving clock withdraws the readmitted owner at its first Report, and its serving duties exit `Deposed` at
 //!   their first record view. Where those duties have run since the owner's start and the platform clock moves, the
-//!   volume's tick writes the owner's open block ahead of that view.
+//!   volume's tick writes the owner's open block ahead of that view. In a row with `owing: false`, the duties of an
+//!   owner that published once start a pass ahead of that view and stage it in the slot of the successor's first
+//!   checkpoint.
 //!
 //! The ownership monitor fails each history in which a command of the readmitted owner succeeded, under the rule
 //! [`DEPOSED`]: that verdict states the history's premise. The history rows' verdict is read apart from it
@@ -99,6 +101,9 @@ struct Row {
     /// Whether C runs its serving duties from its start. They publish a checkpoint of C's session ahead of C's
     /// fills and stay for [`Act::Turn`].
     long_lived: bool,
+    /// With `owing` set, each turn of a tenure's duties owes a publication when `capture_due` returns
+    /// `Some(true)`.
+    owing: bool,
 }
 
 impl Row {
@@ -113,6 +118,7 @@ impl Row {
             detached: false,
             moving: None,
             long_lived: false,
+            owing: true,
         }
     }
 }
@@ -270,12 +276,6 @@ fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> St
         }
     }
     panic!("premise: the duties publish a checkpoint of the tenure's session");
-}
-
-fn owe_when_due(duties: &mut StageDuties<'_>, now: u64) {
-    if duties.capture_due(now) == Some(true) {
-        duties.owe_publication();
-    }
 }
 
 /// Turns `duties` for at most `rounds` rounds of `serving`. Returns the turns taken and the exit that ended them.
@@ -624,6 +624,7 @@ pub(super) fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
 }
 
 fn run(row: Row) -> Shown {
+    let _owing = row.owing.then(Owing::set);
     let third = matches!(row.exit, Exit::Successor | Exit::SuccessorUnheld);
     let mut world = World::new(4, false);
     if let Some(strategy) = row.moving {
@@ -1354,6 +1355,43 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
         (shown.named.map(|named| named.0), moved(&name, &shown)),
         (Some(2), (Vec::new(), Vec::new())),
         "behind D's second checkpoint the staged slot holds a checkpoint the record left: {name}"
+    );
+}
+
+/// D takes over before C publishes a fill. C's duties publish one checkpoint, D's first pass publishes into the
+/// lowest slot C's set holds free, and C then publishes fill 9 and turns its duties under the platform clock.
+fn idle_owner() -> Row {
+    Row {
+        before: &[],
+        owing: false,
+        ..lived(true, &[F9, Act::Clocked(TURNS)])
+    }
+}
+
+#[test]
+fn an_idle_readmitted_owners_pass_stages_over_its_successors_checkpoint_and_the_next_load_refuses()
+{
+    let (name, shown) = seen(idle_owner());
+    let refused = (
+        "Unloadable(StaleWrite)".to_string(),
+        "Some(Saved)".to_string(),
+        2,
+        0,
+    );
+    assert_eq!(
+        (shown.known, shown.named.map(|named| named.0)),
+        (Some(1), Some(0)),
+        "premise: C published once into slot 1, and D into slot 0, the lowest slot C's set holds free: {name}"
+    );
+    assert_eq!(
+        (shown.changed, loads(&shown), &shown.history),
+        (
+            (2, 1, 1),
+            vec![refused.clone(), refused],
+            &Err(LOST.to_string())
+        ),
+        "{UNDETACHED}: the pass C's time ceiling starts ahead of its record view writes both units of its stage \
+         over D's checkpoint, and each recovery refuses its load: {name}"
     );
 }
 
