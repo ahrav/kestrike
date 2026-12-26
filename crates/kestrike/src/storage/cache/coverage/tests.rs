@@ -53,14 +53,13 @@ fn membership_over_intervals_hulls_and_saturation() {
     };
     for case in 0..512 {
         let mut coverage = Coverage::new(PAGES, limits);
-        let (covered, sibling) = loop {
+        let drawn = (0..4096).find_map(|_| {
             let covered = key(&mut rng, 0);
             let mut sibling = covered;
             sibling[31] ^= 1;
-            if page_of(&sibling, PAGES) == 0 {
-                break (covered, sibling);
-            }
-        };
+            (page_of(&sibling, PAGES) == 0).then_some((covered, sibling))
+        });
+        let (covered, sibling) = drawn.expect("a drawn key of page 0 has its twin on the page");
         let other = key(&mut rng, 1);
         assert_eq!(
             (

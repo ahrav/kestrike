@@ -106,13 +106,16 @@ fn history(case: u64) -> History {
         .map(|page| {
             // The first three keys each have a twin on the page: a key that shares their first 8 bytes, the word a
             // merge compares ahead of whole keys.
-            let mut keys: Vec<[u8; 32]> = Vec::new();
-            while keys.len() < 3 {
-                let key = key_among(&mut rng, pages, page);
-                if page_of(&twin_of(key), pages) == page {
-                    keys.push(key);
-                }
-            }
+            let mut keys: Vec<[u8; 32]> = (0..4096)
+                .map(|_| key_among(&mut rng, pages, page))
+                .filter(|&key| page_of(&twin_of(key), pages) == page)
+                .take(3)
+                .collect();
+            assert_eq!(
+                keys.len(),
+                3,
+                "three drawn keys of page {page} with a twin on it"
+            );
             keys.extend((0..4).map(|_| key_among(&mut rng, pages, page)));
             for at in 0..3 {
                 keys.push(twin_of(keys[at]));

@@ -2480,6 +2480,10 @@ fn create_shard_refuses_a_written_page() {
             entries: vec![1],
             ..CoveragePage::default()
         },
+        CoveragePage {
+            saturated: true,
+            ..CoveragePage::default()
+        },
     ];
     for found in written {
         let store = Shared::new();

@@ -54,9 +54,10 @@
 //!   page until every page of the shard is fenced or was read in that pass, and a fence write is the one write that
 //!   stores in format 2 a page the tenure read in format 1. So where a shard stored in format 1 holds a page the
 //!   table refuses, the tenure withdraws before it writes any page of the shard. That holds while no writer of
-//!   format 1 runs beside the tenure, which the rollout gate's refusal of such a build gives: a format-1 write
-//!   between a pass's read of a page and its fence write fails that page's write alone, and the next read of
-//!   the page can then refuse a shard whose other pages the pass stored in format 2.
+//!   format 1 runs beside the tenure, and the rollout gate refuses beside this build each build that reads
+//!   format 1 alone: a format-1 write between a pass's read of a page and its fence write fails that page's
+//!   write alone, and the next read of the page can then refuse a shard whose other pages the pass stored in
+//!   format 2.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
