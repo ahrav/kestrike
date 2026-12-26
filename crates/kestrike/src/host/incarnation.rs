@@ -1083,7 +1083,7 @@ type Building<'b, 'l, S, L, P> = (
 );
 
 fn handed_label(role: Role, ended: Option<Label>) -> Option<Label> {
-    ended.filter(|_| !matches!(role, Role::Standby { .. }))
+    ended.filter(|_| !matches!(role, Role::Standby { .. } | Role::Unnamed))
 }
 
 fn unserved(
@@ -1815,19 +1815,20 @@ where
             }
             at
         };
-        let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
-        let records = renewal.as_mut();
         let mut stated = budget.stating(side.unwrap_or(0));
-        let brought = bring_up(
-            (gate, time),
-            *tenure,
-            attachment,
-            endpoint,
-            &mut stated,
-            records,
-            rising,
-            handover,
-        );
+        let brought = {
+            let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
+            bring_up(
+                (gate, time),
+                *tenure,
+                attachment,
+                endpoint,
+                &mut stated,
+                renewal.as_mut(),
+                rising,
+                handover,
+            )
+        };
         *budget = stated.stating(0);
         let owner = match brought {
             Ok(owner) => owner,

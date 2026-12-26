@@ -330,7 +330,7 @@ impl State {
             return Err(StateError::Used);
         }
         let mut log = self.file_log()?;
-        log.record(&Watermark::default()).map_err(StateError::Io)
+        log.seed().map_err(StateError::Io)
     }
 
     /// The log of the recorded watermark, for `storage::store::Client::open`, which reloads and checks it. The
@@ -364,14 +364,20 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
-    /// link.
-    pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = self.log.entry().map_err(StateError::Io)?;
-        match entry.is_file() && entry.nlink() > 1 {
-            true => Err(StateError::Linked),
-            false => Ok(()),
-        }
+    pub fn looked(&self) -> Result<Watermark, StateError> {
+        let looked = self.log.looked().map_err(named);
+        let (mark, links) = looked.map_err(StateError::log)?;
+        linked(links).map(|()| mark)
+    }
+}
+
+fn linked(links: u64) -> Result<(), StateError> {
+    match links {
+        0 => Err(StateError::Io(io::Error::other(
+            "the watermark file lost its last name while the start read it",
+        ))),
+        1 => Ok(()),
+        _ => Err(StateError::Linked),
     }
 }
 

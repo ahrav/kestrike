@@ -70,8 +70,6 @@ pub struct NextStart<'c> {
     pub owner_bytes: usize,
     /// The bytes that the start's capture policy charges to `budget` for its side list.
     pub side_list_bytes: usize,
-    /// When `shaped` is true, restart admission returns `StartRefusal::Shape` if the serving driver's attach facts
-    /// report `DeviceKind::Nvme` or `DeviceKind::Hdd`, or if [`AttachShape::admit_granted_held`] fails.
     pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
@@ -402,7 +400,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if next.shaped {
             AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
             let held = composed.shape_held(&pooled);
-            AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
+            let kind = driven.facts.map(|facts| facts.kind);
+            AttachShape::admit_granted_held(&held, driven.geometry, kind, next.depth)
                 .map_err(StartRefusal::Shape)?;
         }
         let mut budget = next.budget;

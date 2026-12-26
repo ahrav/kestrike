@@ -884,6 +884,52 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
 }
 
 #[test]
+fn a_successor_that_never_waits_yields_its_slot_at_the_bound_beside_an_unhealthy_owner_that_serves()
+{
+    use crate::failover::zone_loop::config::OWNER_REPORT_US;
+    for serves in [true, false] {
+        let (mut cell, silent, first) = succeeding(9);
+        let owner = cell.shard(1).owner;
+        cell.fixture.stopped.insert((first.get(), 1));
+        cell.fixture.health.insert(owner.get(), UNHEALTHY);
+        let mut served = cell.fixture.serves(owner.get());
+        assert_eq!(served.len(), 1, "the owner's report holds shard 1 alone");
+        served[0].report_age_us = serves.then_some(OWNER_REPORT_US);
+        let (mut ended, mut second) = (None, None);
+        for at in 0..30 {
+            let survey = cell.survey_of(|number| match number == owner.get() {
+                true => served.clone(),
+                false => Vec::new(),
+            });
+            let _ = cell.actuate(&survey);
+            cell.after_actuate();
+            let named = cell.shard(1).standby;
+            let steps = kinds(&survey);
+            assert!(
+                !steps.contains(&("designate", first)),
+                "serves {serves}: tick {at}"
+            );
+            if steps.contains(&("end", first)) {
+                ended = ended.or(Some(at));
+            }
+            if named != Some(silent) {
+                second = named;
+                break;
+            }
+        }
+        assert_eq!(
+            ended,
+            serves.then_some(12),
+            "serves {serves}: beside an owner that reads unhealthy and whose report shows the shard served at \
+             the record's tenure, the survey that takes the first's slot is the one it is beside a healthy \
+             owner; beside an unhealthy owner whose report gives no Report age the slot stands"
+        );
+        assert_eq!(second.is_some(), serves, "serves {serves}: {second:?}");
+        assert_ne!(second, Some(first), "serves {serves}");
+    }
+}
+
+#[test]
 fn a_waiting_successor_whose_instance_the_listing_omits_yields_its_slot_at_the_attach_bound() {
     use super::world::AttachFault;
     let (mut cell, silent, first) = succeeding(9);
