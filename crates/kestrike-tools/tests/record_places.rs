@@ -827,10 +827,7 @@ fn pinned_has_no_verdict_for_a_tree_entry_whose_name_holds_a_slash() {
     assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
 }
 
-#[test]
-fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
-    let fixture = fixture("record-places-slash-behind");
-    let repo = &fixture.repo;
+fn named_below_a_directory(repo: &Repo) -> String {
     let first = repo.blob(AT_COMMIT.as_bytes());
     let second = repo.blob(b"fn two() {}\n");
     let source = repo.tree(&[("100644", b"a.rs", first.as_str())]);
@@ -839,7 +836,14 @@ fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
         ("100644", b"src/b.rs", second.as_str()),
     ];
     let root = repo.tree(&entries);
-    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    repo.git(&["commit-tree", "-m", "a tree", root.as_str()])
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
+    let fixture = fixture("record-places-slash-behind");
+    let repo = &fixture.repo;
+    let commit = named_below_a_directory(repo);
     for name in RECORDS {
         let text = record(&commit, "`src/b.rs`, `two`: \"fn two() {}\"\n");
         repo.write(name.as_bytes(), text.as_bytes());
@@ -848,6 +852,26 @@ fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     let opening = format!("{NAME}: git rev-parse --verify --default {commit}:src/b.rs: ");
     assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
+fn pinned_reads_a_commit_whose_root_entry_named_as_a_path_below_a_directory_no_row_cites() {
+    let fixture = fixture("record-places-slash-uncited");
+    let repo = &fixture.repo;
+    let commit = named_below_a_directory(repo);
+    let listed = repo.git(&["ls-tree", "-r", "--name-only", commit.as_str()]);
+    assert_eq!(
+        listed, "src/a.rs\nsrc/b.rs",
+        "Git lists the entry below src"
+    );
+    for name in RECORDS {
+        let text = record(&commit, OTHER_ROWS);
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    let stand = format!("1 of 1 quotations stand at commit {commit}");
+    assert_eq!(stdout.matches(&stand).count(), 2, "{stdout}");
 }
 
 #[test]
