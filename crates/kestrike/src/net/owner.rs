@@ -132,6 +132,10 @@ mod loss_grant_tests;
 #[path = "owner_kept_reply_tests.rs"]
 mod kept_reply_tests;
 
+#[cfg(test)]
+#[path = "owner_reply_round_tests.rs"]
+mod reply_round_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{OwnerConfig, PutConfig};
