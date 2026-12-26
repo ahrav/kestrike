@@ -529,7 +529,7 @@ impl LocalStore {
         let name = record_name(key);
         self.cleared(&name, item);
         let bytes = Mappings::read_opened(file, RECORD_LIMIT, |_| true)?;
-        let renewed = Mappings::renewed_in(&self.held, &name, &bytes, file);
+        let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
             self.unsynced.append(&mut self.unnamed);
@@ -2185,13 +2185,7 @@ fn reset_order(
 /// fails otherwise than by finding nothing. The entry is told by its device and inode alone: the look claims
 /// nothing of a directory's rule of equal names.
 ///
-/// The conversion of a watermark moves its file to one exact name as well, the watermark's displaced name,
-/// and refuses over any entry that name resolves to. So, where the watermark is one the next open converts,
-/// the look resolves that name through the held directory too, and any entry it resolves to refuses the
-/// plan, as a look that fails otherwise than by finding nothing does. The open converts a watermark that
-/// loads in another format than this build writes. A watermark whose load failed otherwise than by
-/// `InvalidData` leaves its format unread, and the look counts it as one the open converts. Over a watermark
-/// this build wrote, and over none, no open reads that name and the look reads none.
+/// An entry at `watermark.displaced` blocks a reset plan that would remove the entry.
 ///
 /// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
 /// no record. The page is judged through the open for reading and writing that the session's create makes
@@ -2340,7 +2334,7 @@ fn unguarded(
     let loaded = entry.as_ref().map(|(pinned, _, log)| {
         FileLog::user()
             .and_then(|owner| log.loaded(pinned, owner))
-            .map(|(mark, converted)| (mark.shard_mark(shard).is_some(), converted))
+            .map(|mark| mark.shard_mark(shard).is_some())
     });
     if let Some(Err(error)) = &loaded
         && Misplaced::of(error).is_some()
@@ -2352,7 +2346,7 @@ fn unguarded(
     let kept = loaded.as_ref().is_some_and(|loaded| {
         held.is_some_and(|held| held.nlink() > 1)
             || match loaded {
-                Ok((marked, _)) => *marked,
+                Ok(marked) => *marked,
                 Err(error) => {
                     error.kind() == io::ErrorKind::InvalidData && UnreadFormat::of(error).is_none()
                 }
@@ -2410,32 +2404,25 @@ fn unguarded(
             ));
         }
     }
-    // The watermark's displaced name, looked up as its staging name is. The next open converts a watermark of
-    // another format than this build writes, and that conversion refuses over an entry at the displaced name,
-    // which it leaves in place. An open over a watermark this build wrote, and one over no watermark, make no
-    // conversion and read no such entry. Where the load's error leaves the format unread, the look counts the
-    // watermark as one the open converts.
-    if !matches!(loaded, None | Some(Ok((_, false)))) {
-        let displaced = format!("watermark{DISPLACED_SUFFIX}");
-        match step(RecordStep::Probe, || {
-            store.held.link_metadata(OsStr::new(&displaced))
-        }) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Ok(_) => {
-                return Err(match unread {
-                    Some(cause) => format!(
-                        "soak store: watermark: {cause}; with no shard record the entry that the displaced name {displaced:?} of the watermark resolves to is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
-                    ),
-                    None => format!(
-                        "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the conversion of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
-                    ),
-                });
-            }
-            Err(error) => {
-                return Err(format!(
-                    "soak store: the displaced name {displaced:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
-                ));
-            }
+    let displaced = format!("watermark{DISPLACED_SUFFIX}");
+    match step(RecordStep::Probe, || {
+        store.held.link_metadata(OsStr::new(&displaced))
+    }) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(match unread {
+                Some(cause) => format!(
+                    "soak store: watermark: {cause}; with no shard record the entry that the displaced name {displaced:?} of the watermark resolves to is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
+                ),
+                None => format!(
+                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
+                ),
+            });
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the displaced name {displaced:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+            ));
         }
     }
     // A first run stages the shard record, which is absent here, and a first coverage page that is absent or empty at

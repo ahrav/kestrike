@@ -748,6 +748,19 @@ thread_local! {
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
+fn occupied(displaced: &OsStr) -> String {
+    format!(
+        "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
+             that entry stand as they stood. The entry can be an earlier write's own file, the file an \
+             earlier write replaced, a file another party put at the record's name, or a file that stood \
+             under this name before the name was reserved: with no owner started over the directory, \
+             compare it with the record, and move it aside, under a name that is no record's, no staging \
+             name and no displaced name, only once the record is shown to hold what its owner last wrote; \
+             where that is not shown, leave both as they stand and start no owner over the directory. Keep \
+             the moved entry, and remove it only where its own origin shows that nothing else needs it"
+    )
+}
+
 /// The record directory's file system must support `O_TMPFILE`.
 fn unnamed_refused(error: io::Error) -> io::Error {
     let cause = match error.raw_os_error() {
@@ -1277,11 +1290,8 @@ impl Mappings {
     /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
     /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
     /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
-    /// file at the staging name, as
-    /// behind any record write. No sweep, no opener and no write reads or removes an entry at the displaced
-    /// name, and no open is refused for one; the next write of this form refuses at step 2 while an entry
-    /// stands there, with a text that names it, and changes nothing, and every other write of the record runs.
-    /// So a file at the displaced name stands until an operator removes it. It is the write's own file (the
+    /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
+    /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party
     /// put at the record's name: there the record's name links the written file, and that party's file is
     /// kept at the displaced name and is not lost.
@@ -1465,7 +1475,7 @@ impl Mappings {
         read: Option<&File>,
         publication: Publication,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, name, bytes, private)?;
+        let (staging, file) = Self::staged_in(directory, (name, STAGING_SUFFIX), bytes, private)?;
         let renamed = match read {
             None => step(RecordStep::Rename, || {
                 publication(directory, &staging, name)
@@ -1488,11 +1498,11 @@ impl Mappings {
     /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
     pub(crate) fn renewed_in(
         directory: &HeldDirectory,
-        name: &OsStr,
+        (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         read: &File,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, name, bytes, true)?;
+        let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
         Self::settled(directory, Self::installed(directory, name, &file))?;
         Ok(file)
@@ -1509,14 +1519,14 @@ impl Mappings {
 
     fn staged_in(
         directory: &HeldDirectory,
-        name: &OsStr,
+        (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         private: bool,
     ) -> io::Result<(OsString, File)> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
-        staging.push(STAGING_SUFFIX);
+        staging.push(suffix);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
         // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
         // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
@@ -1585,17 +1595,7 @@ impl Mappings {
         match moved {
             Ok(()) => Ok(displaced),
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
-                let text = format!(
-                    "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
-                     that entry stand as they stood. The entry can be an earlier write's own file, the file an \
-                     earlier write replaced, a file another party put at the record's name, or a file that stood \
-                     under this name before the name was reserved: with no owner started over the directory, \
-                     compare it with the record, and move it aside, under a name that is no record's, no staging \
-                     name and no displaced name, only once the record is shown to hold what its owner last wrote; \
-                     where that is not shown, leave both as they stand and start no owner over the directory. Keep \
-                     the moved entry, and remove it only where its own origin shows that nothing else needs it"
-                );
-                Err(Precondition::error(text, taken))
+                Err(Precondition::error(occupied(&displaced), taken))
             }
             Err(error) => Err(unflagged(error)),
         }
@@ -1743,7 +1743,11 @@ impl Mappings {
         if directory.links(staging, file).is_ok_and(|own| own) {
             return Ok(());
         }
+        let displaced = staging
+            .as_encoded_bytes()
+            .ends_with(DISPLACED_SUFFIX.as_bytes());
         let text = match error.raw_os_error() {
+            Some(libc::EEXIST) if displaced => occupied(staging),
             Some(libc::EEXIST) => format!(
                 "the staging name {staging:?} holds an entry this write did not make; the write leaves that entry \
                  and the record as they stand"

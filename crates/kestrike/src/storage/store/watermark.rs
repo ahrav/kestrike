@@ -162,7 +162,6 @@ struct Mark {
     seen: Presence,
 }
 
-#[cfg(any(test, feature = "measure"))]
 impl Mark {
     fn order(&self) -> Option<(u64, u64, u32)> {
         let (generation, named) = self.adopted?;
@@ -457,7 +456,6 @@ impl Watermark {
         true
     }
 
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn covers(&self, other: &Self) -> bool {
         (other.marks.iter()).all(|(entry, mark)| {
             (self.marks.get(entry)).is_some_and(|held| {
@@ -925,9 +923,6 @@ impl Staged {
             return Self::Unmarked;
         }
         let ordered = indices.values().copied().eq(0..indices.len());
-        if version == FORMAT && !ordered {
-            return Self::Converted(staged, slots);
-        }
         if !ordered {
             return Self::Unproved;
         }
@@ -1174,23 +1169,19 @@ impl FileLog {
         owner()
     }
 
-    /// The log's load of `pinned`, the entry [`pinned`](Self::pinned) returned, with no sweep and no write:
-    /// the watermark the file holds, and whether the file is of another format than this build writes, which
-    /// a reload converts.
-    pub(crate) fn loaded(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, bool)> {
-        self.seen(pinned, owner)
-            .map(|(mark, converted, _)| (mark, converted))
+    /// `loaded` decodes the watermark in `pinned`, the entry [`pinned`](Self::pinned) returned.
+    pub(crate) fn loaded(&self, pinned: &File, owner: u32) -> io::Result<Watermark> {
+        self.seen(pinned, owner).map(|(mark, _)| mark)
     }
 
-    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, bool, u64)> {
+    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u64)> {
         let file = crate::bind::reopened_regular(&self.name, pinned, false)
             .map_err(|error| Unloaded::read(error, false))?;
         let bytes = own_bytes(&file, owner, sized)?;
-        let (mark, _, _, version) =
-            Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+        let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         let read = crate::bind::past_pin("metadata read of the opened log");
         let links = file.metadata().map_err(read)?.nlink();
-        Ok((mark, version != FORMAT, links))
+        Ok((mark, links))
     }
 
     /// `looked` returns the watermark of the log file and that file's hard-link count, both read through one
@@ -1198,7 +1189,6 @@ impl FileLog {
     pub fn looked(&self) -> io::Result<(Watermark, u64)> {
         let owner = Self::user()?;
         self.seen(&self.pinned()?, owner)
-            .map(|(mark, _, links)| (mark, links))
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1264,7 +1254,7 @@ impl WatermarkLog for FileLog {
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = Self::user()?;
-        self.loaded(&self.pinned()?, owner).map(|(mark, _)| mark)
+        self.loaded(&self.pinned()?, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1340,22 +1330,6 @@ impl WatermarkLog for FileLog {
     ///
     /// - The format 3 file at the path, alone or beside a whole staged file: the sweep removes the staged
     ///   file, and the reload converts the format 3 file.
-    /// - The format 3 file at the path and the converted file at the displaced name, behind a crash between
-    ///   the writer's move and its exchange: the sweep leaves the displaced name, and the reload's record finds
-    ///   it taken and refuses `AlreadyExists` with a text that names it, with nothing changed. Every later
-    ///   conversion refuses so until an operator removes that entry.
-    /// - The converted file at the path and the format 3 file at the displaced name, behind a crash between
-    ///   the exchange and the unlink: the reload loads the marks the conversion read, and the file at the
-    ///   displaced name stands, read by no open.
-    /// - The converted file at the path and another writer's file at the displaced name, behind a crash
-    ///   between the exchange and the swap back: the reload loads the path's file, with the marks the
-    ///   conversion read, and reads nothing at the displaced name, where the other writer's file is kept.
-    /// - Another writer's file at the path and the converted file at the displaced name, behind a crash
-    ///   between the swap back and the record's unlink of its own file: the reload reads the path's file as it
-    ///   stands, and where that file is of format 3 its record refuses as in the second image.
-    ///
-    /// No sweep and no open reads, removes or refuses over an entry at the displaced name, and a record of the
-    /// log, which hands the writer no file read, runs beside one.
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
     /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
@@ -1424,6 +1398,19 @@ impl FileLog {
         })
     }
 
+    fn cleared(&self, live: &Watermark, owner: u32) {
+        let mut displaced = self.name.clone();
+        displaced.push(crate::bind::DISPLACED_SUFFIX);
+        let met = (self.dir.regular_placed(&displaced, false)).and_then(|file| {
+            let bytes = own_bytes(&file, owner, || ())?;
+            let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+            Ok(file.metadata()?.nlink() == 1 && live.covers(&mark))
+        });
+        if met.is_ok_and(|met| met) {
+            let _ = step(RecordStep::Unlink, || self.dir.unlink(&displaced));
+        }
+    }
+
     pub(crate) fn finished(&mut self, read: Admitted) -> io::Result<Watermark> {
         self.table = None;
         let Admitted {
@@ -1435,10 +1422,12 @@ impl FileLog {
             version,
             owner,
         } = read;
+        self.cleared(&mark, owner);
         let table = match version == FORMAT {
             true => {
-                let renewed = Mappings::renewed_in(&self.dir, &self.name, &bytes, &file);
-                let file = renewed.map_err(unconverted)?;
+                let at = crate::bind::DISPLACED_SUFFIX;
+                let copied = Mappings::renewed_in(&self.dir, (&self.name, at), &bytes, &file);
+                let file = copied.map_err(unconverted)?;
                 owned(&file, owner)?;
                 Table {
                     file,
@@ -1447,9 +1436,6 @@ impl FileLog {
                 }
             }
             false => {
-                // The record reads the marks and the source's slot count alone. The file's bytes end here, with the
-                // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
-                // the encoding the record lays out.
                 drop((bytes, slots));
                 let over = Published::Over(&file);
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?

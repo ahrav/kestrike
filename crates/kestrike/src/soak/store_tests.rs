@@ -6617,17 +6617,6 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
     );
 }
 
-/// An entry at the watermark's displaced name beside a watermark of the other format that holds no mark: the
-/// image a stop between the move and the exchange of a conversion leaves ahead of the first shard's create,
-/// with the conversion's own file at the displaced name. The next open converts the watermark, the
-/// conversion refuses over the entry, and both opens refuse the store for that entry alone. The reset's
-/// order removes the entry ahead of the local records, so the reset refuses the plan with nothing removed
-/// and names the displaced name. Its line tells a move of the entry out of the store directory, to a place
-/// the reset does not empty: with the entry moved so, the reset completes, and the moved file holds the
-/// bytes that stood at the displaced name. Beside a watermark of the format this build writes, which no open
-/// converts, the same entry refuses no plan: the reset completes, and the next run is a first run. Where the
-/// look's load of that watermark fails at the lookup of the log's user, the look reads no format and refuses
-/// the plan over the entry, as over a watermark the open converts.
 #[test]
 fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_entry_a_conversion_of_the_watermark_refuses_over()
  {
@@ -6635,7 +6624,7 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
     let out = "move that entry out of the store directory, to a place this reset does not empty,";
-    let converted = Watermark::default().encode().unwrap();
+    let converted = include_bytes!("../storage/store/fixtures/watermark-v3.marks").to_vec();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
         fs::write(state.join("authority"), b"a local record").unwrap();
@@ -6678,10 +6667,17 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     );
     assert!(!removal, "the refused plan reached no removal");
     assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    let beside = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        beside.contains(displaced) && beside.contains(out),
+        "beside a watermark of the format this build writes: {beside}"
+    );
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    fs::remove_file(store.join("watermark.displaced")).unwrap();
     assert_eq!(
         emptied(&mut lock, &[]),
-        Ok(3),
-        "beside a watermark no open converts: the entry, the local record and the log"
+        Ok(2),
+        "with the entry gone: the local record and the log"
     );
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();
@@ -7780,14 +7776,8 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
-/// The store's open leaves the watermark's displaced name alone. A whole watermark file of the store's user with
-/// mode 0600 and one link stands under `watermark.displaced`, the name under which a converting record's
-/// exchange leaves the file it displaced, beside a watermark that loads. The file is of format 3, the format
-/// such a record converts. The next run's open takes its session, and the watermark's own open returns a log
-/// that loads: neither is refused for the entry. The sweep of the store's records keeps no entry, and the file
-/// keeps its bytes and its inode.
 #[test]
-fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_opens_beside_it() {
+fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_watermark_lacks() {
     const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let state = state("displaced-watermark");
     let mut lock = lock(&state);
@@ -7808,9 +7798,22 @@ fn the_store_s_open_leaves_a_whole_file_at_the_watermark_s_displaced_name_and_op
             .ok()
             .map(|meta| meta.ino() == stood),
     );
+    let bytes = fs::read(state.join("soak-store/watermark")).unwrap();
+    fs::write(&displaced, bytes).unwrap();
+    let covered = volume_session(&mut lock, "vol-0a").map(drop);
+    let cleared = !displaced.exists();
     drop(lock);
     remove(&state);
-    assert_eq!(opened, Ok(()), "the next run's open");
+    let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry";
+    assert!(
+        opened.as_ref().is_err_and(|line| line.starts_with(named)),
+        "the next run's open: {opened:?}"
+    );
+    assert_eq!(
+        (covered, cleared),
+        (Ok(()), true),
+        "a run over an entry there that holds the watermark's own marks: its open, and whether it removed the entry"
+    );
     assert_eq!(loaded, Ok(true), "the watermark's own open and its load");
     assert_eq!(
         kept,

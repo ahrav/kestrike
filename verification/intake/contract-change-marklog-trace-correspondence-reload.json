@@ -1,7 +1,7 @@
 {
   "id": "contract-change-marklog-trace-correspondence-reload",
   "kind": "contract-change",
-  "changed": "The invariant of the obligation record marklog-trace-correspondence states what the replayed code does at each open that the model has no step for. The clause on the reload now reads that the reload writes the file's bytes to a new file, exchanges it with the file read and syncs it and the directory, in place of a write of the bytes back over the file and a sync of the file and the directory. The bytes the replay reads back are the same, so no trace, no comparison and no test of the record changes, and the model text is unchanged.",
+  "changed": "The invariant of the obligation record marklog-trace-correspondence states what the replayed code does at each open that the model has no step for. The clause on the reload now reads that the reload writes the file's bytes to a new file and syncs that file, then links it at the log's displaced name, exchanges it with the file read and syncs the directory, in place of a write of the bytes back over the file and a sync of the file and the directory. The bytes the replay reads back are the same, so no trace, no comparison and no test of the record changes, and the model text is unchanged.",
   "property_action": {
     "action": "added",
     "place": "obligation",
