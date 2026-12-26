@@ -16,8 +16,9 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
 
-The comment at the head of each program's source file states what the program
-takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
+Each program states what it takes in the comment at the head of its source
+file, in its help text or in the usage it prints. `crates/kestrike/src/bin/`
+holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
@@ -78,7 +79,11 @@ Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
 so none of the commands above builds it; the command below does. Run with no
-subcommand, it names its subcommands.
+subcommand, it names its subcommands. It takes that one word, and a
+subcommand's inputs are environment variables: run with a subcommand and none
+of them set, it prints a line that names a variable it lacks and then the
+subcommand's usage, on the error stream, and exits 2. The head comment of its
+source file gives the form of the command line alone.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
