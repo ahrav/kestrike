@@ -1659,7 +1659,10 @@ A run goes through these steps:
    killed between a worker's failure and its intake leaves them, and
    passes over each directory that `last.refused` of `fuzz.json` names: a
    `wK` or `merge` whose handoff that run refused, or the whole run where
-   the list holds its number. It then
+   the list holds its number. A run stores a `wK` or `merge` there where
+   the name gave another entry than the directory it made, or none. A
+   handoff that a failed open or status query of the host ended is
+   stored nowhere, so this step files that directory. It then
    takes run number `N`, writes the worker's seeds into `runs/N/seeds/`
    and keeps the last 16 run directories.
 3. It runs the planted control: the `planted` target on the `upload` seed,

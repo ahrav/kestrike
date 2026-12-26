@@ -5453,8 +5453,88 @@ fn a_job_s_failure_stands_only_on_the_artifact_directory_the_run_made_whatever_i
     std::fs::create_dir(&named).unwrap();
     let refused = of();
     assert!(
-        matches!(&refused, Err(Error::Held(reason)) if reason.contains("w7 is another directory")),
+        matches!(&refused, Err(Unhanded::Another(Error::Held(reason))) if reason.contains("w7 is another directory")),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn a_handoff_that_a_host_fault_ends_is_filed_by_the_next_start_and_a_displaced_one_is_not() {
+    use crate::step::{Outcome, Script, Step};
+    use std::os::unix::process::ExitStatusExt;
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let run = session.held_run().unwrap();
+    let kept = |name: &str| {
+        let claim = format!("the claim of {name}\n");
+        let files = [
+            ("first-failure.input", name),
+            ("first-failure.claim", &claim),
+        ];
+        left(&session, name, &files)
+    };
+    let handed_off = |name: &str, fault: Option<Step>| {
+        let made = session.made(name).unwrap();
+        let artifacts = kept(name);
+        if fault.is_none() {
+            std::fs::rename(&artifacts, artifacts.with_extension("aside")).unwrap();
+            kept(name);
+        }
+        let output = format!("{name}.stderr");
+        std::fs::write(session.directory.join(&output), "").unwrap();
+        let log = run.opened(OsStr::new(&output)).unwrap().unwrap();
+        let job = Job {
+            arguments: Vec::new(),
+            log: session.directory.join(&output),
+            beside: &run,
+            artifacts: &made,
+            limit: Instant::now(),
+        };
+        let ended = Ended {
+            status: Some(std::process::ExitStatus::from_raw(1 << 8)),
+            killed: None,
+            out_of_memory: false,
+            counts: None,
+            output,
+            stopped: false,
+            filed: None,
+        };
+        let nth = fault.map(|step| (step, 0, Outcome::Errno(libc::EIO)));
+        crate::step::install(Some(Script {
+            nth,
+            ..Default::default()
+        }));
+        let failure = Failure::of("campaign", &run, OsStr::new(name), &job, &ended, &log);
+        crate::step::install(None);
+        let ended = failure.map(drop);
+        ended.map_err(|unhanded| session.unhanded(name.to_owned(), unhanded))
+    };
+    for (name, fault) in [
+        ("w0", Some(Step::Open)),
+        ("w1", Some(Step::Stat)),
+        ("w2", None),
+    ] {
+        let held = handed_off(name, fault);
+        assert!(matches!(&held, Err(Error::Held(_))), "{name}: {held:?}");
+    }
+    let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+    assert_eq!(last.refused, ["w2"]);
+    drop(run);
+    let directory = session.directory.clone();
+    drop(session);
+    let _next = started(&plan, &worker, PEN, &locked).unwrap();
+    let keys: Vec<Value> = findings(&plan.root)
+        .iter()
+        .map(|line| line["key"].clone())
+        .collect();
+    assert_eq!(keys, ["the claim of w0", "the claim of w1"]);
+    assert_eq!(
+        names(&directory.join("w2")),
+        ["first-failure.claim", "first-failure.input"]
     );
 }
 

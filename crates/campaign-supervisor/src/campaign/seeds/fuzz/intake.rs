@@ -164,20 +164,48 @@ fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
     }
 }
 
-fn created(artifacts: &HeldDir, name: &OsStr, made: &NewDir) -> Result<(), Error> {
-    if artifacts.identity().map_err(held)? == made.identity() {
-        return Ok(());
-    }
-    let name = name.to_string_lossy();
-    Err(Error::Held(format!(
-        "the artifact directory {name} is another directory than the one the run created"
-    )))
+#[derive(Debug)]
+pub(super) enum Unhanded {
+    /// `Another` covers a missing artifact entry, a `NotADirectory` or `ELOOP`
+    /// open error, or a directory identity mismatch.
+    Another(Error),
+    Fault(Error),
 }
 
-fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Error> {
-    let artifacts = entered(beside, name)?;
-    created(&artifacts, name, job.artifacts)?;
-    Ok(artifacts)
+impl From<Unhanded> for Error {
+    fn from(unhanded: Unhanded) -> Self {
+        match unhanded {
+            Unhanded::Another(error) | Unhanded::Fault(error) => error,
+        }
+    }
+}
+
+fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Unhanded> {
+    let artifacts = match beside.subdirectory(name) {
+        Ok(Some(artifacts)) => artifacts,
+        Ok(None) => {
+            let absent = unopened(name, io::ErrorKind::NotFound.into());
+            return Err(Unhanded::Another(absent));
+        }
+        Err(error) => {
+            let other = error.kind() == io::ErrorKind::NotADirectory
+                || error.raw_os_error() == Some(libc::ELOOP);
+            let refusal = unopened(name, error);
+            return Err(match other {
+                true => Unhanded::Another(refusal),
+                false => Unhanded::Fault(refusal),
+            });
+        }
+    };
+    let identity = artifacts.identity();
+    let identity = identity.map_err(|error| Unhanded::Fault(held(error)))?;
+    if identity == job.artifacts.identity() {
+        return Ok(artifacts);
+    }
+    let name = name.to_string_lossy();
+    Err(Unhanded::Another(Error::Held(format!(
+        "the artifact directory {name} is another directory than the one the run created"
+    ))))
 }
 
 impl<'a> Failure<'a> {
@@ -208,7 +236,7 @@ impl<'a> Failure<'a> {
         job: &'a Job,
         ended: &Ended,
         log: &'a Opened,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Unhanded> {
         Ok(Self {
             target,
             arguments: &job.arguments,

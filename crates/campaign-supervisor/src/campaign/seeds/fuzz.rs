@@ -63,7 +63,7 @@ use crate::store::{present_host, regular_files, remove_tree};
 
 mod intake;
 
-use intake::{Base, Failure, Filed, Origin, RERUN};
+use intake::{Base, Failure, Filed, Origin, RERUN, Unhanded};
 
 /// The ending of a run whose planted control was missed, for which the
 /// command exits 1.
@@ -1485,6 +1485,15 @@ impl Session<'_> {
         }
     }
 
+    /// For `Unhanded::Another`, a `last` record with `last.run == self.number`
+    /// gains `name` in `last.refused` only if the list lacks `name`.
+    fn unhanded(&self, name: String, unhanded: Unhanded) -> Error {
+        match unhanded {
+            Unhanded::Another(refusal) => self.refusing(name, refusal),
+            Unhanded::Fault(fault) => fault,
+        }
+    }
+
     /// Runs `work` for thread `index` in a new pen under `cgroup` and
     /// removes the pen.
     fn penned<T>(
@@ -1893,7 +1902,7 @@ impl Session<'_> {
                 .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
             let run_number = self.number.to_string();
             let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)
-                .map_err(|refusal| self.refusing(name.clone(), refusal))?
+                .map_err(|unhanded| self.unhanded(name.clone(), unhanded))?
                 .under(self.root, &["runs", &run_number]);
             let failed = one.failed();
             if failed {
@@ -1990,7 +1999,7 @@ impl Session<'_> {
                 .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
             let number = self.number.to_string();
             let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)
-                .map_err(|refusal| self.refusing("merge".into(), refusal))?
+                .map_err(|unhanded| self.unhanded("merge".into(), unhanded))?
                 .under(self.root, &["runs", &number]);
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some((ended, attempts(&log))))
