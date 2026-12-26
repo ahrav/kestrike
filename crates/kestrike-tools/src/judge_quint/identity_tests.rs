@@ -447,7 +447,7 @@ fn a_tool_that_cannot_start_ends_the_identity_behind_the_tools_ahead_of_it() {
     }
     let made = made();
     let node = made.at("node/bin/node");
-    fs::write(&node, "no program\n").expect("the file is written");
+    made.tool("node/bin/node", "no program\n");
     assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOEXEC)));
     if real_uid() != 0 {
         fs::set_permissions(node, fs::Permissions::from_mode(0o644)).expect("the mode is set");
