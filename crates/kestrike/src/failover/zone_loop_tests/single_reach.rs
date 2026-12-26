@@ -963,7 +963,10 @@ fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_i
         let writer_held = WriterHeld::judged();
         let (surveys, _) = run(&mut cell);
         drop(writer_held);
-        assert!(replaces(&surveys, 2), "{context}");
+        let seen = states(&surveys, 2);
+        let open = ShardState::Replacing { phase: Phase::Open };
+        assert!(seen.contains(&open), "{context}: {seen:?}");
+        assert!(cell.fixture.world.provider.calls > 0, "{context}");
         for (tick, survey) in surveys.iter().enumerate() {
             assert_no_plan(survey, &format!("{context} tick {tick}"));
         }
