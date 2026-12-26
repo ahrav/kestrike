@@ -236,8 +236,9 @@ fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due
     let file = case.closes(&mut rig);
     follows_the_tape(&case, &file);
     let last = *file.steady_gets().last().unwrap();
+    let admitted_us = offered_us + 3 * TURN_US;
     let stamps = (last.attempted_us, last.start_us, last.end_us);
-    let waited = (offered_us, offered_us + 3 * TURN_US, offered_us + 4 * TURN_US);
+    let waited = (offered_us, admitted_us, admitted_us + TURN_US);
     assert_eq!(stamps, waited, "{}", last.line);
     // Each turn of the busy span offers the request again, and nothing beside it.
     let turns = (0..3).map(|turn| (offered_us + turn * TURN_US, Call::Get, last.key));
