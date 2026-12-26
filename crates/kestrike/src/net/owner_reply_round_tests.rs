@@ -678,7 +678,7 @@ fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() 
     });
 }
 
-/// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, and whether peer 0's CHALLENGE waits whole.
+/// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, whether peer 0's CHALLENGE waits whole, whether peer 1's ownership reply waits whole, and the peer at which the next bootstrap round starts.
 #[derive(Debug, PartialEq, Eq)]
 struct BehindOwnership {
     readings: usize,
@@ -686,9 +686,11 @@ struct BehindOwnership {
     toward: Vec<Kind>,
     kept: usize,
     challenge: bool,
+    answer: bool,
+    start: u16,
 }
 
-/// At a batch of four, whose turn has two control credits, peer 0's CHALLENGE waits behind a link that takes no frame, and peer 1, whose link is open, holds the INVALIDATED X in its ring of one, Y with the owner, and the answer to its `question`: a WRONG OWNER bound to the serving tenure for a PROBE, a HOLDER bound to no tenure for WHO HOLDS. One batch runs, led by the ownership reply with `leads` and by the CHALLENGE without, under a clock that fails behind the first `stand` readings of the ownership reply.
+/// At a batch of four, whose turn has two control credits, peer 0's CHALLENGE waits behind a link that takes no frame, and peer 1, whose link is open, holds the INVALIDATED X in its ring of one, Y with the owner, and the answer to its `question`: a WRONG OWNER bound to the serving tenure for a PROBE, a HOLDER bound to no tenure for WHO HOLDS. One batch runs, led by the ownership reply with `leads` and by the CHALLENGE without, under a clock whose first `stand` readings of the batch stand and that fails from the next.
 fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> BehindOwnership {
     let mut left = None;
     let config = OwnerConfig {
@@ -722,8 +724,7 @@ fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> Behin
         scene.owner.ownership_leads = !leads;
         let (readings, within) = failing_clock(&mut scene);
         let before = readings.get();
-        // The CHALLENGE's own admission takes one reading ahead of an ownership reply it leads.
-        within.set(before + usize::from(!leads) + stand);
+        within.set(before + stand);
         let offered = refused(&scene, 0);
         scene.owner.send_batch(scene.turn * 100);
         scene.owner.offer_kept();
@@ -735,23 +736,27 @@ fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> Behin
             toward: toward.iter().map(|(header, _)| header.kind).collect(),
             kept: scene.owner.kept_invalidated().len(),
             challenge: (after.replies, after.waiting) == (waited.replies, waited.waiting),
+            answer: (after.ownership, after.queued) == (waited.ownership, waited.queued),
+            start: scene.owner.reply_cursor,
         });
     });
     left.expect("the scene ran")
 }
 
-/// A bound ownership reply's denied admission behind a CHALLENGE whose send took no frame ends the batch. A bound reply takes four readings: its admission, the two of its claim, and its admission again behind the claim. The clock fails at the first or at the last of them, behind the CHALLENGE's one. The batch's last reading is the denied one, so the data round's grant is never read, and X stays in its ring, Y with the owner and the CHALLENGE in its slot.
+/// A bound ownership reply's denied admission behind a CHALLENGE whose send took no frame ends the batch. The CHALLENGE's own admission takes one reading, and a bound reply takes four: its admission, the two of its claim, and its admission again behind the claim. The clock fails at the first or at the last of the reply's four. The batch's last reading is the denied one, so the data round's grant is never read, and X stays in its ring, Y with the owner and the CHALLENGE in its slot. The denied reply leaves its queue, and the bootstrap round, which ran whole, starts the next batch one peer on.
 #[test]
 fn a_bound_ownership_reply_s_denied_admission_behind_a_refused_challenge_ends_the_batch() {
     for stand in [0, 3] {
         assert_eq!(
-            behind_an_ownership_reply(Kind::Probe, false, stand),
+            behind_an_ownership_reply(Kind::Probe, false, 1 + stand),
             BehindOwnership {
                 readings: 1 + stand + 1,
                 refused: 1,
                 toward: Vec::new(),
                 kept: 1,
                 challenge: true,
+                answer: false,
+                start: 1,
             },
             "the clock fails behind {stand} readings of the WRONG OWNER"
         );
@@ -770,24 +775,45 @@ fn a_bound_ownership_reply_s_denied_admission_ends_the_batch_it_leads() {
                 toward: Vec::new(),
                 kept: 1,
                 challenge: true,
+                answer: false,
+                start: 0,
             },
             "the clock fails behind {stand} readings of the WRONG OWNER"
         );
     }
 }
 
-/// The control of the two cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0 and of the one reading by which a batch that a bootstrap reply's denial ends asks whether the owner serves.
+/// A CHALLENGE whose own admission is denied ends the batch it leads: no ownership reply is visited behind it. The clock fails at the batch's first reading, the CHALLENGE's, which is the batch's only one. The WRONG OWNER bound to the tenure waits whole in its queue, the CHALLENGE in its slot, and the next bootstrap round starts at the denied CHALLENGE.
+#[test]
+fn a_bootstrap_reply_s_denied_admission_ends_the_batch_ahead_of_the_ownership_reply() {
+    assert_eq!(
+        behind_an_ownership_reply(Kind::Probe, false, 0),
+        BehindOwnership {
+            readings: 1,
+            refused: 0,
+            toward: Vec::new(),
+            kept: 1,
+            challenge: true,
+            answer: true,
+            start: 0,
+        }
+    );
+}
+
+/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0 and of the one reading by which a batch that a bootstrap reply's denial ends asks whether the owner serves.
 #[test]
 fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
-    for (leads, readings, refused) in [(false, 1 + 2 + 1, 1), (true, 2 + 1 + 1, 0)] {
+    for (leads, stand, readings, refused) in [(false, 1, 1 + 2 + 1, 1), (true, 0, 2 + 1 + 1, 0)] {
         assert_eq!(
-            behind_an_ownership_reply(Kind::WhoHolds, leads, 0),
+            behind_an_ownership_reply(Kind::WhoHolds, leads, stand),
             BehindOwnership {
                 readings,
                 refused,
                 toward: vec![Kind::Holder],
                 kept: 1,
                 challenge: true,
+                answer: false,
+                start: u16::from(!leads),
             },
             "the HOLDER leads: {leads}"
         );
