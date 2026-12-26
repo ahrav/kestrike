@@ -2130,9 +2130,18 @@ pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBindin
 pub(in crate::soak) fn store_opened(
     host: &crate::bind::Host,
     lock: &mut OwnerLock,
-) -> Result<super::bound::StoreOpened, String> {
+) -> Result<
+    (
+        NvmeBinding,
+        crate::failover::records::Reach,
+        super::store::Opened,
+        Option<crate::storage::device::DeviceClaim>,
+    ),
+    String,
+> {
     let super::bound::Recorded { nvme, .. } = super::bound::recorded(host, lock)?;
-    super::bound::store_opened(host, lock, nvme)
+    let (nvme, reach, prepared, claim) = super::bound::store_prepared(host, lock, nvme)?;
+    Ok((nvme, reach, prepared.activate()?, claim))
 }
 
 /// The name and bytes of each file in the state directory's soak store, in
@@ -2885,12 +2894,11 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
         .unwrap();
         assert_eq!(setup.lock.mappings().unwrap().nvme, Some(changed.clone()));
         assert_eq!(nvme, ahead, "{name}: the entry read ahead of the receipt");
-        assert_eq!(opened.read.read().value().attempts, 1, "{name}: the bump");
         let record = super::store::tests::shard_record(&setup.state);
         assert_eq!(
-            record.active,
-            VolumeId::new(&ahead.volume).unwrap(),
-            "{name}: the store's record names the volume read ahead of the receipt"
+            (record.active, record.attempts),
+            (VolumeId::new(&ahead.volume).unwrap(), 0),
+            "{name}: the store's record names the volume read ahead of the receipt, with no attempt spent"
         );
         drop(opened);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -3000,6 +3008,7 @@ fn refused_runs_behind_a_receipt() {
     use crate::storage::device::DeviceClaim;
     use std::os::unix::fs::PermissionsExt as _;
     type Change = fn(&Setup, &Path);
+    crate::exact_child::child_only();
     let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
     let rows: [(&str, Change, &str, Beside); 12] = [
         (
@@ -3178,7 +3187,7 @@ fn a_stand_in_that_takes_the_store_s_name_during_the_receipt_s_callback_receives
         fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
         Ok(())
     })
-    .map(drop);
+    .and_then(|((), _, (_, _, prepared, _))| prepared.activate().map(drop));
     let stand_in = store_files(&state);
     fs::remove_dir_all(&store).unwrap();
     fs::rename(&aside, &store).unwrap();
@@ -3330,7 +3339,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
     );
     assert_eq!(nvme, written);
     assert!(receipt.is_empty(), "the open and the store wrote no line");
-    let session = opened.session.get();
+    let session = opened.activate().unwrap().session.get();
     let line = run_line(
         &SMOKE,
         Duration::from_secs(60),
@@ -3795,6 +3804,10 @@ struct Steps {
     grants: Vec<(u32, u32)>,
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
+    refused: Option<usize>,
+    fatal: Option<usize>,
+    watched: bool,
+    seen: Seen,
     lease_first: bool,
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
@@ -3829,6 +3842,10 @@ impl Steps {
             grants: grants.to_vec(),
             renamed: None,
             renumbered: None,
+            refused: None,
+            fatal: None,
+            watched: false,
+            seen: Seen::default(),
             lease_first: false,
             leases: Vec::new(),
             requests: Vec::new(),
@@ -3865,10 +3882,18 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
             ));
             self.watchdogs_at_second = Some(teardown_watchdogs(0));
         }
+        if self.refused == Some(self.requests.len()) {
+            self.requests.push(config.queue_depth);
+            return Err(REFUSED_ATTACH.to_owned());
+        }
         let (entries, max_transfer) = self.grants.remove(0);
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
-        scripted_registers(false);
+        scripted_registers(self.fatal == Some(self.requests.len()));
+        if self.watched {
+            let log = self.builds.last().map_or(&self.first, |(_, log)| log);
+            self.seen = watch(&mut disk, self.address, log);
+        }
         disk.set_reservation_limits(reservation_limits());
         let mut facts = facts_for(1 << 30, max_transfer);
         if !self.requests.is_empty() {
@@ -3908,6 +3933,8 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
     }
 }
 
+const REFUSED_ATTACH: &str = "attach: the scripted step refuses this attach";
+
 /// Runs [`attach_and_drive`] over `steps` from the soak's first storage and arena under [`PATIENT`] and
 /// [`QUICK_BOUND`], and returns the outcome when the last stop succeeded, the error otherwise. The first
 /// storage's log is `steps.first`.
@@ -3920,7 +3947,21 @@ fn attached_over(
 
 fn attached_from(
     steps: &mut Steps,
+    first: (Storage<TestPlatform>, BufferArena<TestPlatform>),
+) -> Result<Result<Option<SoakFailure>, String>, String> {
+    attached_with(steps, first, || {
+        Ok(super::bound::Activated {
+            session: crate::storage::next_session(),
+            records: None,
+            line: super::bound::DRIVEN.to_owned(),
+        })
+    })
+}
+
+fn attached_with<'c>(
+    steps: &mut Steps,
     (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+    begin: impl FnOnce() -> Result<super::bound::Activated<'c>, String>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
     attach_and_drive(
@@ -3928,9 +3969,9 @@ fn attached_from(
         (storage, arena),
         steps,
         PATIENT,
-        (serving(), crate::storage::next_session(), None),
+        (serving(), begin),
         &QUICK_BOUND,
-        (super::bound::DRIVEN, Vec::new()),
+        Vec::new(),
     )
     .map(|(outcome, _watchdog, arena)| {
         assert_eq!(release(arena), Ok(()));
@@ -4043,6 +4084,32 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
     assert_first_drained_before_the_second_attach(&steps);
     assert_unmapped_in_reverse(&steps.builds[0].1);
     assert!(!scripted_attached(ADDRESS));
+}
+
+#[test]
+fn a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-stop-behind-failed-bump";
+            const FAILED: &str = "soak session: the scripted bump fails behind its acknowledgement";
+            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+            steps.lease_first = true;
+            let error = attached_with(&mut steps, (storage, serving_arena()), || {
+                Err(FAILED.to_owned())
+            })
+            .expect_err("the registration keeps a device that proved no stop");
+            assert!(error.starts_with("unregister: "), "{error}");
+            assert!(
+                error.ends_with(&format!(
+                    "; ahead of this stop the run ended with: {FAILED}"
+                )),
+                "{error}"
+            );
+            assert!(scripted_attached(ADDRESS));
+        },
+    );
 }
 
 const ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
@@ -4411,4 +4478,155 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
         0,
         "the registration counts no device"
     );
+}
+
+#[test]
+fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_one_that_attaches_spends_one()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_one_that_attaches_spends_one",
+        Duration::from_secs(240),
+        || {
+            use super::policy::tests::mapped;
+            use super::store::tests::shard_record;
+            use crate::bind::authority_tests::Setup;
+            const ADDRESS: &str = "scripted:soak-attempts";
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+            drop(store_opened(&host, &mut setup.lock).expect("the store's first run"));
+            assert_eq!(
+                shard_record(&setup.state).attempts,
+                1,
+                "premise: the persisted shard record holds one attempt"
+            );
+            let grant = (QUEUE_ENTRIES, 131_072);
+            let serial = facts_for(1 << 30, 131_072).identity.serial;
+            type Differ = fn(&mut Steps);
+            let shape = selected(131_072);
+            let rows: [(&str, Differ, _, u32, Option<u64>); 6] = [
+                (
+                    "the first attach refuses",
+                    |steps| steps.refused = Some(0),
+                    Err(REFUSED_ATTACH.to_owned()),
+                    1,
+                    None,
+                ),
+                (
+                    "the attach behind the shape change refuses",
+                    |steps| steps.refused = Some(1),
+                    Err(REFUSED_ATTACH.to_owned()),
+                    1,
+                    None,
+                ),
+                (
+                    "the second attach names another device",
+                    |steps| steps.renumbered = Some(2),
+                    Ok(Err(format!(
+                        "identity: the second attach named {:?} where the first named {:?}",
+                        Some((serial.clone(), 2)),
+                        Some((serial.clone(), 1))
+                    ))),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's controller reads a fatal status",
+                    |steps| steps.fatal = Some(1),
+                    Ok(Err(
+                        "controller: not ready, or it reports a fatal status".to_owned()
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "both attaches stand",
+                    |_| {},
+                    Ok(Ok(Some(SoakFailure::NeverServing))),
+                    2,
+                    Some((1 << 32) | 4),
+                ),
+                (
+                    "the second attach's queue refuses the shape",
+                    |steps| steps.grants[1] = (16, 131_072),
+                    Ok(Err(format!(
+                        "attach shape: the driver's effective queue takes 12 commands, fewer than the shape's 24; \
+                         Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
+                    ))),
+                    3,
+                    None,
+                ),
+            ];
+            for (name, differ, expected, attempts, session) in rows {
+                let super::bound::Recorded { nvme, .. } =
+                    super::bound::recorded(&host, &setup.lock).unwrap();
+                let (_, _reach, prepared, _claim) =
+                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+                let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+                differ(&mut steps);
+                let (mut client, mut written) = (None, Vec::new());
+                let env = Environment::detached();
+                let line = |session| format!("{{\"tenure_session\": {session}}}");
+                let outcome = super::bound::attach_and_bump(
+                    &env,
+                    (storage, serving_arena()),
+                    &mut steps,
+                    PATIENT,
+                    (serving(), prepared, &mut client, line),
+                    &QUICK_BOUND,
+                    &mut written,
+                )
+                .map(|(outcome, _watchdog, arena)| {
+                    assert_eq!(release(arena), Ok(()));
+                    outcome
+                });
+                assert_eq!(outcome, expected, "{name}");
+                let written = String::from_utf8(written).expect("a receipt of text");
+                assert_eq!(
+                    written.lines().next().map(str::to_owned),
+                    session.map(|session| format!("{{\"tenure_session\": {session}}}")),
+                    "{name}: the receipt's first line names the session g * 2^32 + 2E of the persisted bump"
+                );
+                assert!(!scripted_attached(ADDRESS), "{name}: the driver detached");
+                assert_eq!(
+                    shard_record(&setup.state).attempts,
+                    attempts,
+                    "{name}: the persisted attempt counter"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_no_device_command()
+{
+    const ADDRESS: &str = "scripted:soak-failed-bump";
+    const FAILED: &str = "soak store: the scripted bump fails";
+    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+    steps.watched = true;
+    let outcome = attached_with(&mut steps, (storage, serving_arena()), || {
+        Err(FAILED.to_owned())
+    });
+    assert_eq!(
+        outcome,
+        Ok(Err(FAILED.to_owned())),
+        "the controller stopped, so the run hands the bump's error back as its outcome"
+    );
+    assert_eq!(
+        steps.seen.get(),
+        Some((0, true)),
+        "no storage mapping is unmapped before the attached controller proved its stop"
+    );
+    assert_eq!(
+        steps.requests,
+        [16],
+        "the one attach stood ahead of the bump"
+    );
+    assert!(
+        !scripted_device_commanded(),
+        "the driver took no command ahead of the failed bump"
+    );
+    assert_unmapped_in_reverse(&steps.first);
+    assert!(!scripted_attached(ADDRESS));
 }

@@ -103,6 +103,10 @@ impl Opened {
         self.identity.size
     }
 
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())
+    }
+
     /// Fills `buffer` with the file's bytes from `offset`.
     ///
     /// # Errors

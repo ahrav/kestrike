@@ -492,13 +492,15 @@ fn an_untyped_label_meets_the_name_rules_and_proves_no_main() {
     );
 }
 
+/// `header` returns the file offset of the byte `offset` of the section header `index`.
+fn header(image: &[u8], index: usize, offset: usize) -> usize {
+    let shoff = u64::from_le_bytes(image[40..48].try_into().unwrap());
+    usize::try_from(shoff).unwrap() + 64 * index + offset
+}
+
 #[test]
 fn a_symbol_table_that_links_no_string_table_or_ends_inside_a_row_ends_the_read() {
     let entries = [("main", true), (PRODUCT, true)];
-    let header = |image: &[u8], index: usize, offset: usize| {
-        let shoff = u64::from_le_bytes(image[40..48].try_into().unwrap());
-        usize::try_from(shoff).unwrap() + 64 * index + offset
-    };
     let mut linked = image(&entries);
     let at = header(&linked, 2, 40);
     linked[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
@@ -517,6 +519,68 @@ fn a_symbol_table_that_links_no_string_table_or_ends_inside_a_row_ends_the_read(
         defined(&cut, &headers).err(),
         Some("the symbol table ends inside a row".to_owned()),
         "a table one byte short of its last row"
+    );
+}
+
+#[test]
+fn a_symbol_table_whose_entry_size_is_not_a_row_s_ends_the_read() {
+    let entries = [("main", true), (PRODUCT, true)];
+    let whole = image(&entries);
+    let at = header(&whole, 2, 56);
+    assert_eq!(whole[at..at + 8], 24u64.to_le_bytes());
+    for size in [0u64, 12, 36, 72] {
+        let mut sized = whole.clone();
+        sized[at..at + 8].copy_from_slice(&size.to_le_bytes());
+        let headers = sections(&sized, &[183]).expect("the planted image has sections");
+        assert_eq!(
+            defined(&sized, &headers).err(),
+            Some(format!("the symbol table's entry size is {size}, not 24")),
+            "an entry size of {size}"
+        );
+    }
+    assert_eq!(judged_image(&whole), Vec::<String>::new());
+}
+
+/// `bound` writes `binding` into the symbol row of the planted function `at`, whose type stays
+/// `STT_FUNC`.
+fn bound(image: &mut [u8], count: usize, at: usize, binding: u8) {
+    patch(image, count, at, 4, &[binding << 4 | 2]);
+}
+
+#[test]
+fn a_table_whose_functions_of_the_crate_are_all_global_or_weak_is_refused() {
+    let entries = [("main", true), (PRODUCT, true), (BINARY, true)];
+    let count = entries.len();
+    for binding in [1, 2] {
+        let mut stripped = image(&entries);
+        for at in 0..count {
+            bound(&mut stripped, count, at, binding);
+        }
+        assert_eq!(
+            judged_image(&stripped),
+            ["kestrike: the table defines no local function of the crate"],
+            "binding {binding}"
+        );
+        let mut kept = stripped.clone();
+        bound(&mut kept, count, 2, 0);
+        assert_eq!(
+            judged_image(&kept),
+            Vec::<String>::new(),
+            "one local function of the crate beside a global main: binding {binding}"
+        );
+        let mut foreign = stripped;
+        bound(&mut foreign, count, 0, 0);
+        assert_eq!(
+            judged_image(&foreign),
+            ["kestrike: the table defines no local function of the crate"],
+            "a local main is no function of the crate: binding {binding}"
+        );
+    }
+    let undefined = [("main", true), (PRODUCT, false)];
+    assert_eq!(
+        refused(&undefined),
+        ["kestrike: the table defines no function of the crate"],
+        "a table with no function of the crate keeps its one refusal"
     );
 }
 
