@@ -9,14 +9,16 @@
 //! the tool joins them: the lines THEIRS added, then each line OURS added that THEIRS did not add as
 //! well. The file's rule adds a new entry at the end, and the side merged in holds the entries that
 //! landed, so a branch that takes the landing branch keeps its own entries last. Every other conflict
-//! stays, written with markers of SIZE bytes (7 where none is given), its three parts and the labels.
+//! stays, written with markers of SIZE bytes (7 where the command line names none), its three parts and
+//! the labels the command line names.
 //!
 //! Invariants owned by this module:
 //!
-//! - A joined conflict loses no line: the result holds each line either side added, a line both sides
-//!   added once.
-//! - A conflict whose base part holds a line is never joined: there a side changed or removed a line
-//!   that the other side changed or removed too, and the two versions are left for a reader to settle.
+//! - A joined conflict holds each line either side added, a line both sides added once.
+//! - A conflict whose base part holds a line stays a conflict: there a side changed or removed a line
+//!   that the other side changed or removed too, and the two versions are for a reader to settle.
+//! - The markers the tool reads are the inner run's own: that run writes markers one byte longer than
+//!   the longest run of a marker byte that opens a line of a version.
 //! - Exit 0 means OURS holds a merge with no conflict left and exit 1 one with a marked conflict. Exit 2
 //!   is a command line of another form and exit 129 any other failure, and the tool writes OURS only
 //!   once it holds the whole merge. Git reads a status above 128 as a failed merge of the path and any
@@ -39,10 +41,6 @@ mod tests;
 const USAGE: &str =
     "usage: merge-entries BASE OURS THEIRS [SIZE [BASE-LABEL OURS-LABEL THEIRS-LABEL]]";
 
-/// Marker length of the inner `git merge-file` run, longer than the opening run of `<`, `|`, `=` or `>`
-/// of any line an entry file is written with, so the tool tells that run's markers from the files' lines.
-const INNER: usize = 47;
-
 /// Marker length of the conflicts the tool leaves where the command line names none, Git's default.
 const SIZE: usize = 7;
 
@@ -63,17 +61,31 @@ enum Piece<'m> {
     Conflict(Hunk<'m>),
 }
 
-/// Whether `line` is a marker of the inner run: `INNER` bytes of `byte`, then a space, a line end or
-/// nothing.
-fn marks(line: &[u8], byte: u8) -> bool {
-    line.len() >= INNER
-        && line[..INNER].iter().all(|&found| found == byte)
-        && matches!(line.get(INNER), None | Some(b' ' | b'\n' | b'\r'))
+/// The marker length of the inner run over `versions`: one byte more than the longest run of `<`, `|`,
+/// `=` or `>` that opens one of their lines, and [`SIZE`] at least.
+fn inner(versions: [&[u8]; 3]) -> usize {
+    let mut longest = SIZE - 1;
+    for text in versions {
+        for line in text.split(|&byte| byte == b'\n') {
+            if let Some(&byte @ (b'<' | b'|' | b'=' | b'>')) = line.first() {
+                longest = longest.max(line.iter().take_while(|&&next| next == byte).count());
+            }
+        }
+    }
+    longest + 1
 }
 
-/// The inner run's output as its pieces in order, or `None` where a conflict's four markers do not
-/// follow one another to its end.
-fn pieces(merged: &[u8]) -> Option<Vec<Piece<'_>>> {
+/// Whether `line` is a marker of the inner run: `size` bytes of `byte`, then a space, a line end or
+/// nothing.
+fn marks(line: &[u8], byte: u8, size: usize) -> bool {
+    line.len() >= size
+        && line[..size].iter().all(|&found| found == byte)
+        && matches!(line.get(size), None | Some(b' ' | b'\n' | b'\r'))
+}
+
+/// The inner run's output as its pieces in order, read by markers of `size` bytes. `None` for an output
+/// whose last conflict lacks one of its four markers.
+fn pieces(merged: &[u8], size: usize) -> Option<Vec<Piece<'_>>> {
     let mut found = Vec::new();
     let mut open: Option<(Hunk<'_>, u8)> = None;
     let (mut text, mut at) = (0, 0);
@@ -81,16 +93,16 @@ fn pieces(merged: &[u8]) -> Option<Vec<Piece<'_>>> {
         let start = at;
         at += line.len();
         match &mut open {
-            None if marks(line, b'<') => {
+            None if marks(line, b'<', size) => {
                 if text < start {
                     found.push(Piece::Text(&merged[text..start]));
                 }
                 open = Some((Hunk::default(), b'<'));
             }
             None => {}
-            Some((_, part @ b'<')) if marks(line, b'|') => *part = b'|',
-            Some((_, part @ b'|')) if marks(line, b'=') => *part = b'=',
-            Some((_, b'=')) if marks(line, b'>') => {
+            Some((_, part @ b'<')) if marks(line, b'|', size) => *part = b'|',
+            Some((_, part @ b'|')) if marks(line, b'=', size) => *part = b'=',
+            Some((_, b'=')) if marks(line, b'>', size) => {
                 found.push(Piece::Conflict(open.take()?.0));
                 text = at;
             }
@@ -132,26 +144,25 @@ fn extend(text: &mut Vec<u8>, lines: &[u8]) {
     text.extend_from_slice(lines);
 }
 
-/// The output of `git merge-file -p --diff3` over the three files, with markers of [`INNER`] bytes, and
-/// the conflicts its status counts, which Git caps at 127.
+/// The output of `git merge-file -p --diff3` over the three files, with markers of `size` bytes.
 ///
 /// # Errors
 ///
-/// The text of the failure where Git did not start or exited outside 0 to 127.
-fn merged(base: &OsStr, ours: &OsStr, theirs: &OsStr) -> Result<(Vec<u8>, usize), String> {
-    let size = format!("--marker-size={INNER}");
+/// The text of the failure where Git did not start or exited outside 0 to 127, the statuses with which
+/// it counts the conflicts of a merge it made.
+fn merged(files: [&OsStr; 3], size: usize) -> Result<Vec<u8>, String> {
+    let [base, ours, theirs] = files;
+    let size = format!("--marker-size={size}");
     let args = ["merge-file", "-p", "--diff3", &size].map(OsString::from);
     let args: Vec<&OsStr> = (args.iter().map(OsString::as_os_str))
         .chain([ours, base, theirs])
         .collect();
     let child = output(&caller_environ(), &args).map_err(|error| error.to_string())?;
-    match child.status.code().map(usize::try_from) {
-        Some(Ok(conflicts @ 0..=127)) => Ok((child.stdout, conflicts)),
-        _ => {
-            let said = String::from_utf8_lossy(&child.stderr);
-            Err(format!("git merge-file: {}", said.trim()))
-        }
+    if matches!(child.status.code(), Some(0..=127)) {
+        return Ok(child.stdout);
     }
+    let said = String::from_utf8_lossy(&child.stderr);
+    Err(format!("git merge-file: {}", said.trim()))
 }
 
 /// The merge of `pieces` and whether a conflict is left in it: each conflict that [`joined`] takes by
@@ -197,9 +208,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {line}\n"));
         code
     };
-    let (base, ours, theirs, rest) = match args {
+    let (files, rest) = match args {
         [base, ours, theirs, rest @ ..] if matches!(rest.len(), 0 | 1 | 4) => {
-            (base, ours, theirs, rest)
+            ([base, ours, theirs].map(OsString::as_os_str), rest)
         }
         _ => return said(USAGE, 2),
     };
@@ -212,27 +223,29 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         [_, base, ours, theirs] => [base, ours, theirs].map(|label| label.as_bytes()),
         _ => [b"".as_slice(); 3],
     };
-    let (inner, conflicts) = match merged(base, ours, theirs) {
+    let mut versions = [const { Vec::new() }; 3];
+    for (version, file) in versions.iter_mut().zip(files) {
+        match std::fs::read(file) {
+            Ok(text) => *version = text,
+            Err(error) => {
+                return said(&format!("{}: {error}", Path::new(file).display()), FAILED);
+            }
+        }
+    }
+    let markers = inner(versions.each_ref().map(Vec::as_slice));
+    let run = match merged(files, markers) {
         Ok(run) => run,
         Err(error) => return said(&error, FAILED),
     };
-    // The status counts every conflict below its cap, so a count that differs from the markers' is a
-    // line of a version that reads as a marker of the inner run.
-    let pieces = pieces(&inner).filter(|pieces| {
-        let marked = (pieces.iter())
-            .filter(|piece| matches!(piece, Piece::Conflict(_)))
-            .count();
-        marked == conflicts || (conflicts == 127 && marked > conflicts)
-    });
-    let Some(pieces) = pieces else {
-        return said(
-            "git merge-file: the markers do not make the conflicts its status counts",
-            FAILED,
-        );
+    let Some(pieces) = pieces(&run, markers) else {
+        return said("git merge-file: a conflict's markers do not close", FAILED);
     };
     let (text, left) = written(&pieces, size, labels);
-    match std::fs::write(ours, text) {
+    match std::fs::write(files[1], text) {
         Ok(()) => u8::from(left),
-        Err(error) => said(&format!("{}: {error}", Path::new(ours).display()), FAILED),
+        Err(error) => said(
+            &format!("{}: {error}", Path::new(files[1]).display()),
+            FAILED,
+        ),
     }
 }

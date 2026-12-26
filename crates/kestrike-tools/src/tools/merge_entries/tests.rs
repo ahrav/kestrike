@@ -109,3 +109,16 @@ fn a_failure_exits_above_128_and_another_command_line_2_with_ours_as_it_stood() 
     assert_eq!(std::fs::read_to_string(&ours).unwrap(), versions[1]);
     assert_eq!(run(Path::new("."), &args[..2]), 2);
 }
+
+/// An inner run with markers of Git's seven bytes reads the quoted marker as the start of a conflict
+/// and writes the lines behind it as one side's.
+#[test]
+fn a_line_of_the_versions_that_reads_as_a_marker_stays_a_line() {
+    let quoted = "- first\n<<<<<<< HEAD\n- second\n";
+    let ours = format!("{quoted}- ours\n");
+    let theirs = format!("{quoted}- theirs\n");
+    assert_eq!(
+        driven("merge-entries-quoted", [quoted, &ours, &theirs], &[]),
+        (0, format!("{quoted}- theirs\n- ours\n"))
+    );
+}
