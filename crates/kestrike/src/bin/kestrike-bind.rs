@@ -331,10 +331,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             format!("{at} could not be opened, or its file system type or metadata read: {error}"),
             named,
         ),
-        StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
-            format!("{unresolved}: it passes more links than the kernel follows"),
-            resolved,
-        ),
+        StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(unresolved, resolved),
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
             Slip::of(format!("{at} exists and is no directory"), named)
         }
@@ -1672,6 +1669,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             args.next()
                 .ok_or_else(|| usage(&format!("{name} needs a value")))
         };
+        let needs = |what: &str| usage(&format!("{name} needs {what}"));
         // A textual value must be UTF-8 and match `grammar`; `what` names it.
         let mut text = |grammar: fn(&str) -> bool, what: &str| {
             let text = value()?
@@ -1680,7 +1678,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             if grammar(&text) {
                 Ok(text)
             } else {
-                Err(usage(&format!("{name} needs {what}")))
+                Err(needs(what))
             }
         };
         // A single-valued option given twice is a conflict.
@@ -1721,6 +1719,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
                 .map(|v| manifest = Some(v.into())),
             "--state-dir" => once(state_dir.is_some())
                 .and_then(|()| value())
+                .and_then(|v| match v.is_empty() {
+                    true => Err(needs("a path")),
+                    false => Ok(v),
+                })
                 .map(|v| state_dir = Some(v.into())),
             "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
@@ -2172,7 +2174,7 @@ mod tests {
             ),
             (
                 PathFault::Unresolved,
-                &["/run/kb", "at /run", "more links than the kernel follows"],
+                &["/run/kb", "at /run"],
                 &["name the --state-dir"],
             ),
         ];

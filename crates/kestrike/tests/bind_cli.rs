@@ -1035,6 +1035,19 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
 }
 
 #[test]
+fn an_empty_state_directory_word_exits_with_usage_ahead_of_the_privilege_check() {
+    let empty: [&OsStr; 3] = ["--release".as_ref(), "--state-dir".as_ref(), "".as_ref()];
+    let output = bind(&empty);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-bind: --state-dir needs a path; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert_usage_lines(&stderr);
+}
+
+#[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
     let state = dir.join("state");
