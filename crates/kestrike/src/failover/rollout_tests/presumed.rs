@@ -418,3 +418,41 @@ fn a_presumed_gate_counts_an_unverified_transfer_of_the_record_it_took_as_sent()
         assert_eq!(gate.halt(), behind, "{name}");
     }
 }
+
+#[test]
+fn an_abandon_of_a_transfer_that_a_presumed_gate_counted_as_sent_notes_its_target_s_ownership() {
+    for batched in [true, false] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let admitted = earlier.tick(&world.observation(), vec![command]);
+        let action = admitted.admitted[0];
+        let mut gate = Gate::new(bounds());
+        gate.presume();
+        let record = earlier.handover();
+        let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
+        assert_eq!(rebuilt, Ok(()), "batched {batched}");
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        take_over(&mut world, 1, 3);
+        world.records.get_mut(&shard(1)).unwrap().standby = None;
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        world.later(1);
+        let abandon = Command::Abandon { id: action.id };
+        let decided = match batched {
+            true => tick(&mut gate, &mut world, vec![abandon, Command::Resume]).decisions,
+            false => {
+                let ended = tick(&mut gate, &mut world, vec![abandon]).decisions;
+                world.later(1);
+                let resumed = tick(&mut gate, &mut world, vec![Command::Resume]).decisions;
+                [ended, resumed].concat()
+            }
+        };
+        assert_eq!(decided, [Decision::Accepted; 2], "batched {batched}");
+        assert_eq!(
+            gate.halt(),
+            Some(Reason::Takeover),
+            "batched {batched}: host 3 owns the shard at the attempt behind the admitted one, and no report shows how"
+        );
+    }
+}

@@ -1412,6 +1412,9 @@ pub struct Gate {
     kept: BTreeSet<Shard>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
+    /// `presumed` tracks transfer IDs that [`Gate::presume_sent`] treats as sent.
+    /// [`Gate::sent`] moves a matching unreleased transfer's ID to `dispatched`.
+    presumed: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
@@ -1611,6 +1614,7 @@ impl Gate {
             kept: BTreeSet::new(),
             began: Began::default(),
             dispatched: BTreeSet::new(),
+            presumed: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
             named: BTreeSet::new(),
@@ -1729,11 +1733,7 @@ impl Gate {
                     .as_ref()
                     .is_some_and(|own| own.halt == Some(Reason::Halted))
                 {
-                    let sent = (self.actions.iter())
-                        .filter(|row| row.progress == Progress::Unverified)
-                        .filter(|row| target(&row.action).is_some())
-                        .map(|row| row.action.id.bytes());
-                    self.dispatched.extend(sent);
+                    self.presume_sent();
                 }
                 self.unsupplied = false;
                 self.rebuilt = true;
@@ -1776,7 +1776,7 @@ impl Gate {
             .filter(|row| target(&row.action).is_some())
             .map(|row| (row.action.id.bytes(), row.action))
             .collect();
-        let dispatched = &mut self.dispatched;
+        let (dispatched, presumed) = (&mut self.dispatched, &mut self.presumed);
         self.actions.retain(|row| {
             let id = row.action.id;
             let replaced = || {
@@ -1787,6 +1787,7 @@ impl Gate {
                 || (row.progress == Progress::Replaced && replaced());
             if left {
                 dispatched.remove(&id.bytes());
+                presumed.remove(&id.bytes());
             }
             !left
         });
@@ -2649,7 +2650,16 @@ impl Gate {
             (self.unreleased()).any(|action| action.id == id && target(action).is_some());
         if transfer {
             self.dispatched.insert(id.bytes());
+            self.presumed.remove(&id.bytes());
         }
+    }
+
+    pub(super) fn presume_sent(&mut self) {
+        let sent = (self.actions.iter())
+            .filter(|row| row.progress == Progress::Unverified && target(&row.action).is_some())
+            .map(|row| row.action.id.bytes())
+            .filter(|id| !self.dispatched.contains(id));
+        self.presumed.extend(sent);
     }
 
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
@@ -3060,9 +3070,11 @@ impl Gate {
             let action = &admitted.action;
             let standing =
                 admitted.progress == Progress::Unverified || ended.contains(&action.id.bytes());
+            let sent = self.dispatched.contains(&action.id.bytes())
+                || self.presumed.contains(&action.id.bytes());
             standing
                 && !matches!(admitted.latched, Latched::Taken | Latched::Refused)
-                && self.dispatched.contains(&action.id.bytes())
+                && sent
                 && admitted.resumed_us.is_none()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
@@ -3148,6 +3160,17 @@ impl Gate {
                     let spent = unsent || spent(&admitted.action, observation);
                     admitted.progress = Progress::Abandoned { past: false, spent };
                     out.retain(|action| action.id != ended);
+                    let (action, latched) = (admitted.action, admitted.latched);
+                    let (shard, generation, attempts) = action.shard;
+                    let record = observation.shard(shard).and_then(|fact| fact.record);
+                    let moved = record.is_some_and(|record| {
+                        target(&action) == Some(record.owner)
+                            && record.generation == generation
+                            && record.attempts > attempts
+                    });
+                    if self.presumed.remove(&ended.bytes()) && latched != Latched::Both && moved {
+                        self.changed = true;
+                    }
                 }
                 Decision::Accepted
             }

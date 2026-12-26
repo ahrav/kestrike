@@ -323,8 +323,7 @@ fn succeed(
     kept.rebuild(log.clone(), moves.clone(), None, now_us)?;
     successor.rebuild(log, moves, source.handover(), now_us)?;
     if unread {
-        let rows: Vec<ExitOperation> = kept.unreleased().map(|row| row.id).collect();
-        rows.into_iter().for_each(|id| kept.sent(id));
+        kept.presume_sent();
     }
     Ok((kept, successor))
 }
