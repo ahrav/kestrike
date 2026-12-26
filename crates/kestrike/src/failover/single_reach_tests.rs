@@ -120,7 +120,7 @@ impl Device for Script {
         self.built
     }
 
-    fn admit(&mut self, _: Reach) -> Result<(), Start> {
+    fn admit(&mut self, _: Pair, _: Reach) -> Result<(), Start> {
         self.fire("admit");
         self.admission
             .clone()
@@ -1789,8 +1789,8 @@ impl Device for Unmapped<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -2411,7 +2411,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         "the refusal precedes the attach's admission"
     );
     script
-        .admit(instance())
+        .admit(own, instance())
         .expect("the double's admission passes");
     assert!(
         admitted.get(),
@@ -2530,8 +2530,8 @@ impl Device for Moved<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {

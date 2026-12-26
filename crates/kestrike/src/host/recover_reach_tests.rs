@@ -2754,8 +2754,7 @@ fn refused_construction(entry: &crate::bind::NvmeBinding) -> SingleReachCheck {
     refused.expect("the constructor built a fencer")
 }
 
-#[test]
-fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_its_bump() {
+fn fresh_refused_at_its_admission(admit: Option<super::fencer::Admit<'_>>) {
     let record = single(fresh_tests::shard_record(0), instance());
     let store = fresh_store(record);
     let (device, arena) = (media(MEDIA), arena_with(16, 9));
@@ -2767,10 +2766,13 @@ fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_
         Ok((disk, own, compared()))
     });
     let gate = HostGate::qualified();
-    let parts = (connect, admitted());
+    let emptied = admit.is_none();
+    let parts = (connect, admit.unwrap_or_else(admitted));
     let mut fencer = single_fencer(&gate, &mapped_at(instance()), parts, &arena)
         .expect("nvme is recorded as single-reach");
-    drop(fencer.admission());
+    if emptied {
+        drop(fencer.admission());
+    }
     let log = fresh_tests::Log::default();
     let recovery = recover(
         &gate,
@@ -2789,8 +2791,8 @@ fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_
             0,
         ),
     );
-    assert_eq!(shard_now(&store), record, "no bump without an admission");
-    assert_eq!(connects.get(), 0, "no connect without an admission");
+    assert_eq!(shard_now(&store), record, "no bump behind the admission");
+    assert_eq!(connects.get(), 0, "no connect behind the admission");
     let Recovery::Ended(ended) = recovery else {
         panic!("the fresh acquisition acquired a tenure or waits");
     };
@@ -2798,6 +2800,31 @@ fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_
     let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Authority(binding));
     let open = crate::storage::OpenReason::SingleReach(check);
     assert_eq!(ended.cause, Some(super::cause::Cause::Open(open)));
+}
+
+#[test]
+fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_its_bump() {
+    fresh_refused_at_its_admission(None);
+}
+
+#[test]
+fn a_fresh_admission_that_read_another_host_id_than_the_enrolled_one_is_refused_ahead_of_the_bump()
+{
+    let enrolled = fresh_tests::local_record();
+    let mut other = enrolled.pair().exhid.bytes();
+    other[0] ^= 1;
+    let key = crate::failover::records::attachment_key(0).unwrap();
+    let binding = enrolled.binding().clone();
+    let replaced = crate::failover::record::LocalRecord::fresh(binding, key, || Some(other));
+    let replaced = replaced.expect("a record of the same binding and key");
+    assert_eq!(replaced.binding(), enrolled.binding());
+    assert_eq!(replaced.pair().key, enrolled.pair().key);
+    assert_ne!(replaced.pair(), enrolled.pair());
+    fresh_refused_at_its_admission(Some(Box::new(move |reach| {
+        let authority = crate::bind::AttachAuthority::of(replaced.clone(), mapped_at(reach));
+        let admission = crate::storage::device::connect::FreshAdmission::of;
+        Ok(admission(authority, spdk_config()))
+    })));
 }
 
 /// A release of a single-reach fencer by `recover`.
