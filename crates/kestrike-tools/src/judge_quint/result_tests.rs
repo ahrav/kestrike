@@ -634,10 +634,13 @@ fn a_summary_off_the_log_s_facts_is_a_mismatch_ahead_of_its_seconds() {
     }
     for (kind, fact, value) in [
         ("passing", "other", "1"),
+        ("committed", "traces", "3"),
+        ("committed", "actions", "37"),
         ("replay", "traces", "4"),
         ("replay", "actions", "5"),
         ("replay", "longest", "3"),
         ("replay", "per_action", r#"{"init": 3, "step": 2}"#),
+        ("simulation", "traces", "401"),
         ("simulation", "lengths", r#"{"max": 9, "average": 4.0}"#),
         ("simulation", "witnessed", r#"{"w1": 2, "w2": 0}"#),
         ("violation", "trace", "5"),

@@ -818,6 +818,10 @@ fn the_first_breach_of_a_results_record_ends_its_judgment() {
     assert_eq!(results(shard(HOSTED), &[(&["host"], "")]), run);
     let attempt: Edit = (&["ci", "GITHUB_RUN_ATTEMPT"], r#""4""#);
     assert_eq!(results(shard(GITHUB), &[attempt, failure]), run);
+    let github = r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}"#;
+    assert_eq!(results(shard(HOSTED), &[(&["ci"], github)]), run);
+    let host = format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#);
+    assert_eq!(results(shard(GITHUB), &[(&["host"], &host)]), run);
     let started = format!(
         "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 360 minutes \
          behind the second its run's name {HOST} states and the 5-minute clock slack"
