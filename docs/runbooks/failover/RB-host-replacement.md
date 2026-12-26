@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -25,6 +25,13 @@
   `failover/zone_loop/directory.rs`). So a host is never removed, a replacement machine takes a new host number
   and instance, and a retired host cannot return. A refused reread leaves every shard `Unobserved` with source
   `Succession` (or `Directory` for a file that fails a check) until the file is one the loop admits.
+- A directory lists at most 4,096 hosts (`MAX_HOSTS`, same file), and the retired hosts and the hosts of other
+  zones that it lists count among them. Each replacement adds one host number, and a version that leaves a listed
+  host out is refused by succession (`Departed`), so the count only grows while the loop runs. A file at the bound
+  takes no further host: one host more fails the file's check (`refused: TooMany`) wherever the file is read, at a
+  start, at a tick and in `check`. This runbook holds no step that takes a host out of the directory. The line
+  that `check` prints for an admitted successor ends with the count, as `131 of at most 4096 hosts listed`, and so
+  does the run's `admitted:` line for it.
 - A `draining` host keeps its roles, and a survey that reads it `draining` starts no standby enrollment on it. A
   designation the loop planned on the survey before the drain edit can still name it standby in the tick that
   spans the edit; that role is recorded and escalated, and it keeps the drain open
@@ -136,7 +143,14 @@
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
-  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states.
+  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
+  rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
+  candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
+  edit and open an escalation to `{escalation_owner}` with the line: the directory's host numbers run out, and
+  this runbook holds no step that frees one. The count 2,560 is assumed. It is the bound less the host numbers
+  that a fleet adds in 90 days where it lists 512 hosts and replaces each once in 30 days: 4,096 less three
+  times 512. A fleet that adds more host numbers in 30 days opens the escalation from the bound less three times
+  that number.
 - **Expected invariant:** the next document's `directory_version` reads the new version.
 - **Timeout:** one tick.
 - **Deviation:** a refusal: follow the README's rule.
@@ -146,7 +160,8 @@
   hand off what it owns (step 2) and retire it by step 4, with its stop and its second read. There is no shorter
   way: the host is `active` from this step, so enrollment can give it a role at any tick, and a read that shows
   no role now does not hold until the directory edit.
-- **Evidence:** the version and a SHA-256 of each key, never the key.
+- **Evidence:** the version, the count of listed hosts that `check` printed, and a SHA-256 of each key, never the
+  key.
 
 ### Step 4: Retire the old host
 
@@ -223,15 +238,24 @@
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
   (`Agent::seal` in `host/agent.rs`), and actuation takes an admitted survey for up to one tick. So once the exit is
-  confirmed, wait before the read after the stop. The wait counts from the last report that can carry the
-  nomination. Where the instance stop ended the agent too, that report left before the exit, so count from the exit.
-  Where the host agent keeps running, that report can leave up to `STALE_US` plus one report period
-  (`report_period_us` of `{config}`) behind the exit, so count from that time. From there wait the full fresh window
-  (`report_period_us` times `fresh_periods` of `{config}`) in both cases, also while the agent keeps running: its
-  later publications can fail, and the loop reads the host live on the last report it holds until that window ends.
-  Then wait one tick, and one tick more for a survey the loop already admitted. A fence the loop started before that
-  wait ends runs on to its mark, which the read after the wait shows. The end of the owner's attach that starts a
-  fence is a store write, and one whose reply the loop never read can still commit behind the read after the wait;
+  confirmed, wait before the read after the stop, and count the wait in the loop's own ticks, since a tick that ran
+  over can read the host's last report for the first time long behind its seal. The wait counts from the last report
+  that can carry the nomination. Where the instance stop ended the agent too, that report left before the exit, so
+  count from the exit. Where the host agent keeps running, that report can leave up to `STALE_US` plus one report
+  period (`report_period_us` of `{config}`) behind the exit, so count from that time. At that time read `tick` of
+  `status.json`. The tick two numbers above it is the first that surely started behind the last report. The service
+  replaces `status.json` at each publication, so you can miss that tick's document: take the first document you read
+  of the same run whose `tick` is at least two above the number you read, and record its `observed_us`. Then wait for
+  the document of a later tick of the same run whose `observed_us` is
+  more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
+  Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
+  the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
+  cases, also while the agent keeps running, since its later publications can fail. Where the documents are of two
+  runs, start the count again in the new run. The wait rests on a report source whose read returns the newest sealed
+  report ([RB-activation step 4](RB-activation.md#step-4-the-service-has-a-report-source)). A fence the loop started
+  before that wait ends runs on to its mark, which the read after the wait shows. The end of the owner's attach that
+  starts a fence is a store write, and one whose reply the loop never read can still commit behind the read after
+  the wait;
   no read bounds that delay. So read `part.store.outcomes.unknown` in `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)) before the stop and again behind the
   wait, in two documents of one run of the service. The count is the zone's and names no write. Where it rose, or the

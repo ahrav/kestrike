@@ -2,6 +2,7 @@
 //! from the fence's bound on, and the fence completes once the cause is gone.
 
 use crate::failover::records::{ERA, EventKind, Host, MAX_EVENTS};
+use crate::failover::report::VolumeEntry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::net::takeover_history_tests::fleet::degraded::{Deadlines, sent};
@@ -13,7 +14,7 @@ use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
     FRESH_US, TICKS, alarmed, attachments, detach_calls, fenced_cell, first_at, free_host,
-    nominated_tick, owner_step, run,
+    nominated_tick, nomination, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
 use super::world::{AttachFault, DetachFault};
@@ -54,9 +55,10 @@ const LIVE: [Wait; 13] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 10] = [
+const ENDED: [Wait; 11] = [
     Wait::ListingUnread,
     Wait::ListingLate,
+    Wait::StandbyUnlisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -248,6 +250,7 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 Wait::DetachLingers,
                 Wait::WriteUnanswered,
                 Wait::ListingLate,
+                Wait::StandbyUnlisted,
             ];
             let sends = sends.contains(&wait);
             assert_eq!(
@@ -255,6 +258,18 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 ended && sends,
                 "{row}: the detaches"
             );
+            if ended && wait == Wait::StandbyUnlisted {
+                let release = Step::ReleaseAttach {
+                    shard: shard(1),
+                    host,
+                };
+                let unlisted = Verdict::Wait(Reason::Unlisted);
+                let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+                assert!(
+                    first_at(&seen, waits).is_some(),
+                    "{row}: the release waits on the survey's listing, ahead of the mark's write"
+                );
+            }
             case.hold(wait, false);
             let fenced = |cell: &Cell| cell.volume(1).fenced(host);
             let seen = run(&mut case.cell, Some(standby), TICKS, fenced);
@@ -629,7 +644,7 @@ fn an_overdue_end_that_a_transfer_makes_stale_counts_no_fence_for_the_former_own
     let (_, seen) = past_the_bound(&mut case, true);
     assert!(first_at(&seen, alarmed(owner, Reason::Fence)).is_some());
     case.hold(Wait::StandbyUnlisted, false);
-    let entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+    let entry = nomination(&case.cell, FRESH_US);
     let survey = case.cell.survey_of(|number| match number == standby.get() {
         true => vec![entry],
         false => Vec::new(),
@@ -686,28 +701,38 @@ fn judged_ticks(
     ticks: std::ops::Range<u64>,
     mut before: impl FnMut(&mut Case, u64),
 ) -> usize {
-    let tick_us = case.bounds.config().tick_us;
-    let periods = (tick_us, case.bounds.fence_us(), case.bounds.silent_us());
     let mut lines = 0;
     for tick in ticks {
         before(case, tick);
-        let at = case.cell.now_us;
-        let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
-        let stepped = |of: &Outcome| Stepped {
-            round: 0,
-            actor: 0,
-            step: of.step,
-            verdict: of.verdict,
-            sent: sent(of),
-        };
-        let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
-        let planned = survey.plan().steps.len() + survey.plan().unrun().count();
-        let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
-        let due = judge.overdue(&survey, &rows[..planned], at, periods);
-        assert_eq!(due, added, "tick {tick}, at {at}");
-        lines += added.len();
+        let entry = nomination(&case.cell, FRESH_US);
+        lines += judged_tick(case, judge, entry);
     }
     lines
+}
+
+fn judged_tick(case: &mut Case, judge: &mut Deadlines, entry: VolumeEntry) -> usize {
+    let tick_us = case.bounds.config().tick_us;
+    let periods = (tick_us, case.bounds.fence_us(), case.bounds.silent_us());
+    let (at, standby) = (case.cell.now_us, case.standby);
+    let survey = case.cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let outcomes = case.cell.actuate(&survey);
+    case.cell.after_actuate();
+    let stepped = |of: &Outcome| Stepped {
+        round: 0,
+        actor: 0,
+        step: of.step,
+        verdict: of.verdict,
+        sent: sent(of),
+    };
+    let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
+    let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+    let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
+    let due = judge.overdue(&survey, &rows[..planned], at, periods);
+    assert_eq!(due, added, "at {at}");
+    added.len()
 }
 
 #[test]
@@ -830,7 +855,7 @@ fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loo
         let mut case = Case::new(false, false);
         case.hold(Wait::NoRoom, true);
         case.cell.restart();
-        let mut entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+        let mut entry = nomination(&case.cell, FRESH_US);
         entry.serving = serving;
         let config = case.bounds.config();
         let periods = (
@@ -854,6 +879,27 @@ fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loo
             case.cell.after_actuate();
         }
         assert_eq!(due > 0, serving.is_none(), "{serving:?}: {due} lines");
+    }
+}
+
+#[test]
+fn a_report_that_names_its_host_no_more_at_the_bound_ends_the_wait_for_the_loop_and_the_judge() {
+    for named in [Some(true), Some(false), None] {
+        let mut case = Case::new(false, false);
+        case.hold(Wait::NoRoom, true);
+        case.cell.restart();
+        let mut judge = Deadlines::default();
+        let first = 1 + case.bounds.fence_us() / case.bounds.config().tick_us;
+        for tick in 0..first + 4 {
+            let mut entry = nomination(&case.cell, FRESH_US);
+            if tick >= first {
+                entry.named = named;
+            }
+            let lines = judged_tick(&mut case, &mut judge, entry);
+            let expected = usize::from(tick >= first && named == Some(true));
+            assert_eq!(lines, expected, "{named:?} at tick {tick}");
+        }
+        assert!(case.cell.volume(1).live(case.host).is_some(), "{named:?}");
     }
 }
 

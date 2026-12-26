@@ -277,7 +277,8 @@ fn a_receipt_whose_name_is_at_the_directory_s_limit_is_published_or_refused_with
         // SAFETY: `directory` keeps its file descriptor open throughout the call.
         let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
         drop(directory);
-        let receipt = state.join("r".repeat(usize::try_from(limit).unwrap()));
+        let longest = usize::try_from(limit).unwrap() - super::super::partial::PARTIAL_SUFFIX.len();
+        let receipt = state.join("r".repeat(longest));
         let (staged, count) = counting(&state);
         BEHIND_OPEN.set(Some(Box::new(count)));
         let (opened, stages) = staging(|| open(&receipt, &state).map(drop));
@@ -415,7 +416,7 @@ fn a_directory_that_makes_no_unnamed_file_refuses_with_the_requirement_and_the_t
             format!(
                 "receipt: /receipts/fresh: a receipt that does not exist yet needs a directory whose file \
                  system makes a file with no name (O_TMPFILE): {error}; create the file first, which the run \
-                 then opens and empties, or name a directory of another file system"
+                 then opens, or name a directory of another file system"
             ),
             "the refusal behind `openat` error {code}"
         );
@@ -1782,7 +1783,13 @@ fn a_fixed_record_back_at_its_name_for_the_state_listing_refuses_an_outside_link
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
     for fixed in FIXED {
-        for name in [fixed.to_owned(), format!("{fixed}{STAGING_SUFFIX}")] {
+        let names = [
+            fixed.to_owned(),
+            format!("{fixed}{STAGING_SUFFIX}"),
+            format!("{fixed}.t\u{ad}mp"),
+            format!("{fixed}.tmp\u{200b}"),
+        ];
+        for name in names {
             let record = state.join(&name);
             fs::write(&record, b"a fixed record").unwrap();
             fs::hard_link(&record, &receipt).unwrap();
@@ -2515,25 +2522,35 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let link = outside.join("receipt");
+    let ordinary = outside.join("absent");
+    let targets = (reserved_names().into_iter())
+        .map(|name| (state.join(&name), name))
+        .chain([(ordinary.clone(), "a name beside the link".to_owned())]);
     let mut results = Vec::new();
-    for name in reserved_names() {
-        std::os::unix::fs::symlink(state.join(&name), &link).unwrap();
-        let refusal = open(&link, &state).err();
+    for (target, name) in targets {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (refusal, stages) = staging(|| open(&link, &state).err());
         let entries = records(&state);
+        let absent = lookup(&target);
         let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
         still_link.is_ok().then(|| fs::remove_file(&link).unwrap());
-        results.push((name, refusal, entries, still_link.ok()));
+        results.push((name, refusal, stages, entries, absent, still_link.ok()));
     }
+    let _ = fs::remove_file(&ordinary);
     fs::remove_dir(&outside).unwrap();
     remove(&state);
     let expected = cannot(&link, libc::EEXIST);
-    for (name, refusal, entries, still_link) in results {
+    for (name, refusal, stages, entries, absent, still_link) in results {
         assert_eq!(
-            refusal,
-            Some(expected.clone()),
-            "a receipt at a dangling link to the absent name {name} is refused"
+            (refusal, stages),
+            (Some(expected.clone()), 0),
+            "a receipt at a dangling link to the absent name {name}: (the refusal, the files the open staged)"
         );
-        assert_eq!(entries, 0, "{name}: the link's target stays absent");
+        assert_eq!(
+            (entries, absent),
+            (0, Some(std::io::ErrorKind::NotFound)),
+            "{name}: (the state directory's records, the lookup of the link's target)"
+        );
         assert_eq!(still_link, Some(true), "{name}: the link is still a link");
     }
 }
@@ -3122,6 +3139,12 @@ fn nonblocking(path: &Path, how: &mut fs::OpenOptions) -> File {
 
 const FIRST: &str = "the first line\n";
 
+fn partial_of(receipt: &Path) -> std::path::PathBuf {
+    let mut name = receipt.as_os_str().to_owned();
+    name.push(super::super::partial::PARTIAL_SUFFIX);
+    name.into()
+}
+
 fn receipt(path: &Path, patience: Duration) -> Receipt {
     let file = fs::OpenOptions::new().write(true).open(path).unwrap();
     Receipt::over(file, None, FIRST.to_owned(), patience)
@@ -3208,13 +3231,13 @@ fn a_line_past_the_receipt_s_limit_ends_the_receipt_and_leaves_an_earlier_one_wh
     assert_eq!(written, format!("{FIRST}{longest}"));
 }
 
-struct Gated {
-    release: std::sync::mpsc::Sender<()>,
-    reached: std::sync::mpsc::Receiver<()>,
+pub(in crate::soak) struct Gated {
+    pub(in crate::soak) release: std::sync::mpsc::Sender<()>,
+    pub(in crate::soak) reached: std::sync::mpsc::Receiver<()>,
 }
 
 impl Gated {
-    fn at(stalled: Attempt) -> Self {
+    pub(in crate::soak) fn at(stalled: Attempt) -> Self {
         let (release, gate) = std::sync::mpsc::channel();
         let (reaches, reached) = std::sync::mpsc::channel();
         AT_ATTEMPT.set(Some(Box::new(move |attempt| {
@@ -3232,7 +3255,7 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     let state = state(name);
     let path = state.join("receipt");
     fs::write(&path, b"an earlier receipt").unwrap();
-    let opened = |lock: &OwnerLock, seed| {
+    let open = |lock: &OwnerLock, seed| {
         let given = |value| Given { value, given: true };
         let taken = InForce::soak(
             given(60),
@@ -3243,8 +3266,10 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
             },
             |_| None,
         );
-        Locked::under(lock).open_receipt(&path, &taken).unwrap()
+        Locked::under(lock).open_receipt(&path, &taken)
     };
+    let opened = |lock: &OwnerLock, seed| open(lock, seed).unwrap();
+    let aside = state.join("the-first-run");
     let lock = Held::acquire(&state).unwrap();
     let gate = Gated::at(attempt);
     let mut stalled = opened(&lock, 1);
@@ -3259,9 +3284,11 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     drop(lock);
     let dropped = dropping.elapsed();
     let next = |lock: OwnerLock| {
+        let refused = open(&lock, 2).err();
+        fs::rename(partial_of(&path), &aside).unwrap();
         let mut second = opened(&lock, 2);
         put(&mut second, b"the second run\n").unwrap();
-        (lock, second)
+        (lock, second, refused)
     };
     let early = OwnerLock::acquire(&state).map_err(|error| error.kind());
     let excluded = early.as_ref().err().copied();
@@ -3279,11 +3306,32 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     super::super::acceptance_tests::until("the output threads never ended", || {
         super::super::output::WRITERS.unfinished() == 0
     });
-    let (lock, mut second) = second.unwrap();
+    let (lock, mut second, refused) = second.unwrap();
     put(&mut second, b"its last line\n").unwrap();
-    let written = fs::read_to_string(&path).unwrap();
+    let written = fs::read_to_string(partial_of(&path)).unwrap();
+    let stood = fs::read(&path).unwrap();
+    let first = fs::read_to_string(&aside).unwrap();
     drop((second, lock));
     remove(&state);
+    assert_eq!(stood, b"an earlier receipt", "the receipt's own file");
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}.partial exists and keeps what it holds: a run that was killed, that parked or whose \
+             receipt was not published leaves its lines in a file of that name. Read the entry and that \
+             run's printed lines ahead of any run on its volume. Where that run was killed or parked, ended \
+             on an error, or its act keeps the volume, start no run and escalate with the entry. Where its \
+             act was a rerun, or the entry is no run's, move the entry to another name, which keeps what it \
+             holds, and run again",
+            path.display()
+        )),
+        "the next run's open while the first run's partial file stands"
+    );
+    assert_eq!(
+        (first.ends_with("the first run\n"), first.is_empty()),
+        (attempt == Attempt::Part, attempt == Attempt::Emptying),
+        "the first run's partial file, moved aside: {first}"
+    );
     assert_eq!(cut, Err(io::ErrorKind::TimedOut));
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     assert!(
@@ -3345,10 +3393,12 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
     let opened = fs::read(&path).unwrap();
     put(&mut file, b"record 1\n").unwrap();
     drop(file);
-    let written = fs::read_to_string(&path).unwrap();
+    let written = fs::read_to_string(partial_of(&path)).unwrap();
+    let stood = fs::read(&path).unwrap();
     drop(lock);
     remove(&state);
     assert_eq!(opened, b"an earlier receipt");
+    assert_eq!(stood, b"an earlier receipt", "behind the first record");
     assert_eq!(
         written,
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
@@ -3470,14 +3520,22 @@ fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_direc
     }
     let written = second.and_then(|mut second| {
         put(&mut second, b"the second run\n").map_err(|error| error.to_string())?;
-        fs::read_to_string(&path).map_err(|error| error.to_string())
+        fs::read_to_string(partial_of(&link)).map_err(|error| error.to_string())
     });
+    let stood = fs::read(&path).unwrap();
     drop(locks);
+    super::super::acceptance_tests::until("the output threads never ended", || {
+        super::super::output::WRITERS.unfinished() == 0
+    });
+    for partial in [partial_of(&path), partial_of(&link)] {
+        fs::remove_file(partial).unwrap();
+    }
     fs::remove_file(&path).unwrap();
     fs::remove_file(&link).unwrap();
     for state in &states {
         remove(state);
     }
+    assert_eq!(stood, b"an earlier receipt", "the file both names lead to");
     assert_eq!(cut, Err(io::ErrorKind::TimedOut));
     assert_eq!(
         refused,
@@ -3638,54 +3696,6 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_is_refused_with_the_ope
     );
 }
 
-/// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
-/// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
-/// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
-///
-/// # Errors
-///
-/// `read_lease` propagates `F_SETOWN` errors and `F_SETLEASE` errors other than `EINVAL` and `EAGAIN`. After the
-/// retry window, it also propagates `EAGAIN` on file systems other than NFS and SMB.
-fn read_lease(file: &fs::File) -> std::io::Result<bool> {
-    let begun = Instant::now();
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease type.
-    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) } != 0 {
-        let error = std::io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINVAL) => return Ok(false),
-            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Some(libc::EAGAIN) => {
-                return if on_a_network_file_system(file)? {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            _ => return Err(error),
-        }
-    }
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(true)
-}
-
-/// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
-fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
-    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
-    let (read, kind) = unsafe {
-        let mut status: libc::statfs = std::mem::zeroed();
-        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
-    };
-    if read != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
-}
-
 /// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
 /// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
 #[test]
@@ -3702,7 +3712,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             seeded.write_all(b"a leased receipt").unwrap();
             drop(seeded);
             let leased = fs::File::open(&receipt).unwrap();
-            let granted = read_lease(&leased);
+            let granted = crate::lease::granted(&leased, libc::F_RDLCK);
             if !matches!(granted, Ok(true)) {
                 drop(leased);
                 remove(&state);
@@ -3746,6 +3756,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3753,6 +3764,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),
@@ -5045,6 +5059,76 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
     );
 }
 
+fn counted(directory: &Path) -> usize {
+    let entries: Result<Vec<_>, _> = fs::read_dir(directory).unwrap().collect();
+    entries.unwrap().len()
+}
+
+fn filled(directory: &Path, total: usize) {
+    for entry in counted(directory)..total {
+        fs::File::create_new(directory.join(format!("entry-{entry}"))).unwrap();
+    }
+}
+
+#[test]
+fn a_receipt_beside_a_state_or_store_directory_with_one_name_past_the_listing_s_limit_is_refused_and_keeps_its_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    const LIMIT: usize = 16_384;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (named, in_store) in [("state", false), (STORE_DIR, true)] {
+        let state = state("receipt-listing-limit");
+        let store = state.join(STORE_DIR);
+        if in_store {
+            fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        }
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let (existing, absent) = (outside.join("existing"), outside.join("absent"));
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let lock = Held::acquire(&state).unwrap();
+        let listed = if in_store { &store } else { &state };
+        filled(listed, LIMIT);
+        let at_limit = (
+            counted(listed),
+            [&existing, &absent].map(|receipt| open_receipt(receipt, &lock).map(drop)),
+        );
+        fs::remove_file(&absent).unwrap();
+        filled(listed, LIMIT + 1);
+        let scanned = std::rc::Rc::new(std::cell::Cell::new(false));
+        let behind = scanned.clone();
+        BEHIND_STATE_LISTING.set(Some(Box::new(move || behind.set(true))));
+        let standing = open_receipt(&existing, &lock).map(drop);
+        drop(BEHIND_STATE_LISTING.take());
+        let (created, staged) = staging(|| open_receipt(&absent, &lock).map(drop));
+        let past = (counted(listed), [standing, created]);
+        let kept = fs::read(&existing).unwrap();
+        let made = lookup(&absent);
+        drop(lock);
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        seen.push((named, at_limit, past, (scanned.get(), staged), kept, made));
+        let refused = Err(format!(
+            "receipt: the {named} directory: the listing holds more than {LIMIT} entries"
+        ));
+        expected.push((
+            named,
+            (LIMIT, [Ok(()), Ok(())]),
+            (LIMIT + 1, [refused.clone(), refused]),
+            (in_store, usize::from(in_store)),
+            b"an earlier receipt".to_vec(),
+            Some(std::io::ErrorKind::NotFound),
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the directory, (its entries at the limit, the opens of an existing receipt and of an absent one), the \
+         same with one entry more, (the existing receipt's scan passed its state listing, the files the absent \
+         receipt's open staged), the existing receipt's bytes, the lookup of the absent receipt's name)"
+    );
+}
+
 fn soft_file_size_limit(soft: u64) {
     let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
     // SAFETY: `limit` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init`
@@ -5069,6 +5153,9 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
             let lock = OwnerLock::acquire(&state).unwrap();
             let (standing, fresh) = (outside.join("standing"), outside.join("fresh"));
             fs::write(&standing, EARLIER).unwrap();
+            let (in_place, link) = (outside.join("in-place"), outside.join("link"));
+            fs::write(&in_place, EARLIER).unwrap();
+            std::os::unix::fs::symlink(&in_place, &link).unwrap();
             assert!(
                 crate::storage::device::connect::file_size_signal_blocked(),
                 "premise: a write past the limit returns EFBIG on this thread"
@@ -5076,17 +5163,21 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
             let stood = EARLIER.len() as u64;
             let rows = [
                 (&standing, stood),
-                (&standing, stood + 4095),
-                (&standing, stood + 4096),
+                (&standing, 4095),
+                (&standing, 4096),
                 (&fresh, stood),
                 (&fresh, 4095),
                 (&fresh, 4096),
+                (&link, stood + 4095),
+                (&link, stood + 4096),
             ];
+            let allocated = fs::metadata(&standing).unwrap().blocks();
             let seen = rows.map(|(path, limit)| {
                 soft_file_size_limit(limit);
                 let (refused, stages) = staging(|| open_receipt(path, &lock).err());
                 (refused, stages, read(path))
             });
+            let grown = fs::metadata(&standing).unwrap().blocks() - allocated;
             let entries = fs::read_dir(&outside).unwrap().count();
             drop(lock);
             fs::remove_dir_all(&outside).unwrap();
@@ -5108,14 +5199,23 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
                     (refused(&fresh), 1, absent()),
                     (refused(&fresh), 1, absent()),
                     (None, 1, Ok(Vec::new())),
+                    (refused(&link), 0, Ok(EARLIER.to_vec())),
+                    (None, 0, Ok(EARLIER.to_vec())),
                 ],
                 "(the refusal, the files the open staged, the bytes at the receipt's name) under a file size \
-                 limit at the standing receipt's 25 bytes, 4,095 bytes past them and 4,096 bytes past them, \
-                 and for an absent receipt at 25, 4,095 and 4,096 bytes"
+                 limit of 25, 4,095 and 4,096 bytes, for a standing receipt of 25 bytes, whose run writes a \
+                 partial file from its first byte, and for an absent receipt; and under a limit of 4,095 and \
+                 of 4,096 bytes past the end of a receipt of 25 bytes opened through a symbolic link, which \
+                 takes its lines in place"
             );
             assert_eq!(
-                entries, 2,
-                "the refused opens leave the standing receipt alone, and the admitted one made the absent"
+                grown, 0,
+                "the 512-byte blocks the opens added to the standing receipt"
+            );
+            assert_eq!(
+                entries, 4,
+                "the refused opens leave the two standing receipts and the link alone, and the admitted one \
+                 made the absent"
             );
         },
     );
@@ -5131,12 +5231,14 @@ fn an_append_inside_the_open_s_room_check_stands_behind_the_standing_receipt_s_b
     let lock = OwnerLock::acquire(&state).unwrap();
     let standing = outside.join("standing");
     fs::write(&standing, EARLIER).unwrap();
+    let link = outside.join("link");
+    std::os::unix::fs::symlink(&standing, &link).unwrap();
     let at = standing.clone();
     BEHIND_END.set(Some(Box::new(move || {
         let mut other = fs::OpenOptions::new().append(true).open(&at).unwrap();
         other.write_all(APPENDED).unwrap();
     })));
-    let opened = open_receipt(&standing, &lock).map(drop);
+    let opened = open_receipt(&link, &lock).map(drop);
     let appended = BEHIND_END.take().is_none();
     let held = read(&standing);
     drop(lock);
@@ -5259,13 +5361,15 @@ fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modi
         .set_modified(earlier)
         .unwrap();
     let before = fs::metadata(&receipt).unwrap();
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&receipt, &link).unwrap();
     let seen = [libc::ENOSPC, libc::EOPNOTSUPP].map(|code| {
         BEHIND_RESERVATION.set(Some(Box::new(move |file: &File| {
             file.set_modified(earlier + Duration::from_secs(86_400))
                 .unwrap();
             io::Error::from_raw_os_error(code)
         })));
-        let opened = open(&receipt, &state).map(drop);
+        let opened = open(&link, &state).map(drop);
         let reserved = BEHIND_RESERVATION.take().is_none();
         let behind = fs::metadata(&receipt).unwrap();
         (
@@ -5276,12 +5380,336 @@ fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modi
     });
     remove(&state);
     let full = io::Error::from_raw_os_error(libc::ENOSPC);
-    let refused = format!("{} has no room for a first line: {full}", receipt.display());
+    let refused = format!("{} has no room for a first line: {full}", link.display());
     let stood = (before.len(), before.mtime(), before.mtime_nsec());
     assert_eq!(
         seen,
         [(true, Err(refused), stood), (true, Ok(()), stood)],
         "(the open reached its reservation, the open's result, the receipt's length and modification time) \
          for a reservation that moved the time by a day and then failed with ENOSPC, and with EOPNOTSUPP"
+    );
+}
+
+#[test]
+fn a_receipt_name_that_holds_another_file_behind_the_open_s_last_lookup_is_refused_and_both_keep_their_bytes()
+ {
+    const EARLIER: &[u8] = b"an earlier run's receipt\n";
+    const OTHER: &[u8] = b"another file's bytes\n";
+    let state = state("receipt-name-replaced");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let [receipt, aside, other] = ["receipt", "aside", "other"].map(|name| outside.join(name));
+    fs::write(&receipt, EARLIER).unwrap();
+    fs::write(&other, OTHER).unwrap();
+    let (at, moved, put) = (receipt.clone(), aside.clone(), other.clone());
+    BEHIND_RESOLVED.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::rename(&put, &at).unwrap();
+    })));
+    let refused = open_receipt(&receipt, &lock).map(drop);
+    let replaced = BEHIND_RESOLVED.take().is_none();
+    let left = (read(&aside), read(&receipt));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(
+        replaced,
+        "premise: the other file took the receipt's name behind the lookup of the canonical path"
+    );
+    assert_eq!(refused, Err(MOVED.to_owned()));
+    assert_eq!(
+        left,
+        (Ok(EARLIER.to_vec()), Ok(OTHER.to_vec())),
+        "(the opened receipt under its new name, the file at the receipt's name)"
+    );
+}
+
+const ACCESS_ACL: &std::ffi::CStr = c"system.posix_acl_access";
+
+fn access_acl(path: &Path) -> Option<Vec<u8>> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut acl = vec![0; 1024];
+    // SAFETY: `name` and the attribute's name are NUL-terminated strings and `acl` is writable for its length;
+    // each outlives the call.
+    let read = unsafe {
+        libc::getxattr(
+            name.as_ptr(),
+            ACCESS_ACL.as_ptr(),
+            acl.as_mut_ptr().cast(),
+            acl.len(),
+        )
+    };
+    acl.truncate(usize::try_from(read).ok()?);
+    Some(acl)
+}
+
+fn set_access_acl(path: &Path, acl: &[u8]) -> io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` and the attribute's name are NUL-terminated strings and `acl` is readable for its length;
+    // each outlives the call.
+    let set = unsafe {
+        libc::setxattr(
+            name.as_ptr(),
+            ACCESS_ACL.as_ptr(),
+            acl.as_ptr().cast(),
+            acl.len(),
+            0,
+        )
+    };
+    match set {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[test]
+fn a_partial_file_and_its_published_receipt_hold_the_access_acl_of_the_receipt_that_stood_and_no_other()
+ {
+    use super::super::bound::Concluding;
+    use super::super::inputs::{Given, InForce};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    const EARLIER: &[u8] = b"an earlier run's receipt\n";
+    // SAFETY: `getegid` has no caller-side safety preconditions.
+    let named = named_group(unsafe { libc::getegid() });
+    let state = state("receipt-access-acl");
+    let lock = Held::acquire(&state).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+    let mut seen = Vec::new();
+    for on_receipt in [true, false] {
+        let outside = state.with_extension(if on_receipt { "listed" } else { "inheriting" });
+        fs::create_dir(&outside).unwrap();
+        let path = outside.join("receipt");
+        fs::write(&path, EARLIER).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let set = match on_receipt {
+            true => set_access_acl(&path, &named),
+            false => default_acl(&outside, &named),
+        };
+        let held = set.is_ok().then(|| {
+            let stood = access_acl(&path);
+            let inputs = InForce::acceptance(Given {
+                value: false,
+                given: false,
+            });
+            let opened = Locked::under(&lock).open_receipt(&path, &inputs);
+            let mut receipt = opened.unwrap();
+            put(&mut receipt, b"the run line\n").unwrap();
+            let partial = partial_of(&path);
+            let running = (access_acl(&partial), mode(&partial));
+            let concluded = receipt.conclude("the concluded line", Duration::from_secs(20));
+            concluded.unwrap();
+            drop(receipt);
+            (stood, running, (access_acl(&path), mode(&path)))
+        });
+        fs::remove_dir_all(&outside).unwrap();
+        seen.push((on_receipt, set.map_err(|error| error.raw_os_error()), held));
+    }
+    drop(lock);
+    remove(&state);
+    if (seen.iter()).any(|(_, set, _)| *set == Err(Some(libc::EOPNOTSUPP))) {
+        not_run("the scratch file system refuses an ACL");
+        return;
+    }
+    for (on_receipt, set, held) in seen {
+        let (stood, running, published) = held.unwrap_or_else(|| panic!("the ACL's set: {set:?}"));
+        assert_eq!(
+            stood.is_some(),
+            on_receipt,
+            "premise: the receipt holds an access ACL where the row set one on it, and none where the row set \
+             its directory's default ACL behind the receipt's create"
+        );
+        assert_eq!(
+            (running, published),
+            ((stood.clone(), 0o640), (stood, 0o640)),
+            "on_receipt={on_receipt}: ((the partial file's ACL, its mode), (the published receipt's ACL, its \
+             mode))"
+        );
+    }
+}
+
+fn listed(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_access_the_run_cannot_give_to_a_new_file_refuses_the_open_and_makes_no_partial_file() {
+    use super::super::partial::UNGIVEN;
+    let state = state("receipt-access-ungiven");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    UNGIVEN.set(Some(libc::EPERM));
+    let refused = open_receipt(&receipt, &lock).err();
+    let given = UNGIVEN.take().is_none();
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(
+        given,
+        "premise: the open gave the receipt's access to a file"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: the run cannot give the receipt's owner, group, access ACL and permission bits to a \
+             new file in its directory: Operation not permitted (os error 1)",
+            receipt.display()
+        ))
+    );
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+#[test]
+fn a_receipt_directory_that_takes_no_new_file_refuses_the_open_on_a_line_that_names_that_cause() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: root makes a file in a directory of mode 0o555"
+        );
+        return;
+    }
+    let state = state("receipt-directory-unwritable");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let refused = open_receipt(&receipt, &lock).err();
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: the run writes its lines to a new file in the receipt's directory and cannot make a \
+             file there: Permission denied (os error 13)",
+            receipt.display()
+        ))
+    );
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+#[test]
+fn a_standing_receipt_of_another_user_refuses_the_open_of_a_run_that_is_not_root() {
+    use std::os::unix::fs::MetadataExt;
+    let state = state("receipt-other-user");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    let owner = fs::metadata(&receipt).unwrap().uid();
+    let other = owner.checked_add(1).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    AS_USER.set(Some(other));
+    let refused = open_receipt(&receipt, &lock).err();
+    let asked = AS_USER.take().is_none();
+    AS_USER.set(Some(0));
+    let as_root = open_receipt(&receipt, &lock).map(drop);
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(asked, "premise: the open read the run's user");
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {} belongs to user {owner}, and a run of user {other} cannot give that owner to the file \
+             it publishes there: run as that user or as root, or name a receipt of this run's user",
+            receipt.display()
+        ))
+    );
+    assert_eq!(as_root, Ok(()), "the control: a run of user 0");
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+fn mounted_open(state: &Path, receipt: &Path, other: &Path, note: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if let Err(code) = mount_code(other, receipt, c"", libc::MS_BIND) {
+        return code;
+    }
+    let Ok(lock) = Held::acquire(state) else {
+        return NO_LOCK;
+    };
+    noted_open(receipt, &lock, note)
+}
+
+#[test]
+fn a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_their_bytes() {
+    run_body(
+        "soak::receipt::tests::a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_their_bytes",
+        MOUNT_DEADLINE,
+        || {
+            const EARLIER: &[u8] = b"an earlier receipt";
+            const MOUNTED: &[u8] = b"the file mounted at the receipt's name";
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let state = state("receipt-mount-point");
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let [receipt, other, note] =
+                ["receipt", "other", "note"].map(|name| outside.join(name));
+            fs::write(&receipt, EARLIER).unwrap();
+            fs::write(&other, MOUNTED).unwrap();
+            let code = in_a_copy_by(until, || mounted_open(&state, &receipt, &other, &note));
+            let refusal = fs::read_to_string(&note).ok();
+            let kept = [&receipt, &other].map(|path| read(path));
+            let entries = listed(&outside);
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            if code == NO_MOUNT {
+                return not_run("this host refuses a mount in a user and mount namespace");
+            }
+            assert_eq!(
+                (code, refusal),
+                (
+                    REFUSED,
+                    Some(format!(
+                        "receipt: {} is a mount point: the run publishes a regular receipt by a rename over its \
+                         name, and a rename over a mount point fails. Name a receipt that stands on its \
+                         directory's mount",
+                        receipt.display()
+                    ))
+                ),
+                "(the copy's exit code, the refusal)"
+            );
+            assert_eq!(
+                kept,
+                [Ok(EARLIER.to_vec()), Ok(MOUNTED.to_vec())],
+                "(the receipt under the mount, the mounted file)"
+            );
+            assert_eq!(
+                entries,
+                ["note", "other", "receipt"],
+                "the refused open makes no partial file"
+            );
+        },
     );
 }
