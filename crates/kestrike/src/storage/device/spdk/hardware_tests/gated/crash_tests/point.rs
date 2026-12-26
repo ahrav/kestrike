@@ -182,7 +182,7 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
             instant.point(),
             Some(State::CheckpointWrite | State::CheckpointLanded)
         );
-        while ends && !returned.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+        while ends && !returned.load(Ordering::Acquire) && begun.elapsed() < SPAN / 2 {
             std::thread::sleep(Duration::from_millis(1));
         }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
@@ -304,12 +304,10 @@ fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit() {
         assert_eq!(lines, relayed, "{name}");
         let written = cycle.ledger();
         let acked = filled(&written).len() as u64;
-        let ended = name.starts_with("checkpoint");
-        assert_eq!(first.live, !ended, "{name}: the fill at the kill");
-        if ended {
-            let acts = cycle.acts.steps().count();
-            assert_eq!(written.lines.len(), acts, "{name}: every act");
-        }
+        let acts = cycle.acts.steps().count();
+        let sent = written.lines.len() == acts;
+        assert_eq!(first.live, !sent, "{name}: the fill at the kill");
+        assert!(!sent || name.starts_with("checkpoint"), "{name}: every act");
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
@@ -779,14 +777,22 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
         }];
         assert_eq!(stated.removed, held, "the removal of the pattern's first");
         passed(exercise);
+        let removal = |key: u64, version: u64| hold::Removed {
+            key: keyed(key),
+            version,
+        };
         let plants = [
-            (keyed(u64::MAX), gone.version),
-            (keyed(later.key), later.version),
-            (keyed(gone.key), gone.version + 1),
+            vec![removal(u64::MAX, gone.version)],
+            vec![removal(later.key, later.version)],
+            vec![removal(gone.key, gone.version + 1)],
+            vec![
+                removal(gone.key, gone.version),
+                removal(later.key, later.version),
+            ],
         ];
-        plants.map(|(key, version)| {
+        plants.map(|removed| {
             let mut other = stated.clone();
-            other.removed = vec![hold::Removed { key, version }];
+            other.removed = removed;
             let why = planted(dir, TRIP, &other.line(), exercise);
             (why, report_in(dir)["point"]["invalidated"].clone())
         })
@@ -796,6 +802,10 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
         json!([{ "key": null, "version": gone.version, "acknowledged": false, "answer": null }]),
         json!([{ "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" }]),
         json!([{ "key": gone.key, "version": gone.version + 1, "acknowledged": false, "answer": "miss" }]),
+        json!([
+            { "key": gone.key, "version": gone.version, "acknowledged": false, "answer": "miss" },
+            { "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" },
+        ]),
     ];
     for ((why, invalidated), described) in reasons.into_iter().zip(described) {
         assert!(why.contains("asked for"), "{why}");

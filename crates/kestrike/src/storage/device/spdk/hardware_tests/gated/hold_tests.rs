@@ -4460,10 +4460,13 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
     let (first, second) = (wide(0, 40, 1), wide(1, 44, 1));
     let gone = remove(&first, Cause::Invalidate);
     let evicted = remove(&first, Cause::Evict);
-    let removed = super::hold::Removed {
-        key: super::super::cell::tools::hex(&first.key),
-        version: first.version,
+    let stated = |entry: &crate::storage::CaptureEntry| super::hold::Removed {
+        key: super::super::cell::tools::hex(&entry.key),
+        version: entry.version,
     };
+    let removed = [stated(&first), stated(&second)];
+    assert_ne!(removed[0], removed[1], "two keys");
+    let two = [gone.clone(), remove(&second, Cause::Invalidate)];
     let insert = |lsn: u64| Some(delta_block(lsn, &[Record::Insert(second.clone())], false));
     let published = Some(delta_block(0, &[Record::Insert(first.clone())], false));
     let ahead = [
@@ -4483,7 +4486,7 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
                 (23, insert(2)),
                 (24, Some(delta_block(3, std::slice::from_ref(&gone), false))),
             ],
-            Some((8_usize, 2_u64)),
+            Some((8_usize, 2_u64, 1_usize)),
         ),
         (
             "an earlier fill's insert behind a slow block",
@@ -4493,12 +4496,22 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         (
             "an insert and a removal in one block behind a payload write",
             vec![(22, Some(delta_block(1, &both, false)))],
-            Some((6, 1)),
+            Some((6, 1, 1)),
         ),
         (
-            "a removal in a block of the sealed form",
+            "a removal in a block of the sealed form, the first of its log",
             vec![(22, Some(delta_block(0, std::slice::from_ref(&gone), true)))],
-            Some((6, 1)),
+            Some((6, 1, 1)),
+        ),
+        (
+            "a removal in a block of the sealed form behind the first of its log",
+            vec![(22, Some(delta_block(1, std::slice::from_ref(&gone), true)))],
+            Some((6, 1, 1)),
+        ),
+        (
+            "two removals in one block",
+            vec![(22, Some(delta_block(1, &two, false)))],
+            Some((6, 1, 2)),
         ),
         (
             "an eviction's removal",
@@ -4540,8 +4553,8 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
             let hold = lines.last().and_then(|line| line.get("held"));
             let named = hold.map(|hold| (hold["start"].as_u64(), hold["kept"].as_bool()));
             let kept = instant == Instant::InvalidationWrite;
-            let expected = at.map(|(at, _)| (Some(order[at].0 * UNIT), Some(kept)));
-            let passed = at.map_or(order.len(), |(at, _)| at) as u64;
+            let expected = at.map(|(at, ..)| (Some(order[at].0 * UNIT), Some(kept)));
+            let passed = at.map_or(order.len(), |(at, ..)| at) as u64;
             let passed: Vec<u64> = (1..=passed).collect();
             if let Some(trip) = case.trip() {
                 assert_eq!(Trip::parse(&trip.line()), Some(trip.clone()), "{name}");
@@ -4552,10 +4565,10 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
                 assert_eq!(lines.map(|line| Trip::parse(&line)), [None, None], "{name}");
             }
             let stated = case.trip().map(|trip| trip.removed);
-            let removed = at.map(|_| vec![removed.clone()]);
+            let removed = at.map(|(.., count)| removed[..count].to_vec());
             let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
             let replayed = super::reading::replay(&record).map(|replay| replay.published);
-            let published = Ok(at.map(|(_, published)| published));
+            let published = Ok(at.map(|(_, published, _)| published));
             let parks = (case.parks.get(), u32::from(at.is_some()));
             seen.push((
                 name,
