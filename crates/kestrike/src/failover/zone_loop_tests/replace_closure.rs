@@ -1447,3 +1447,6 @@ fn a_gone_host_whose_relisted_instance_an_attempt_detached_attaches_a_settle_tim
 
 #[path = "replace_withdrawal.rs"]
 mod withdrawal;
+
+#[path = "reclaim_order.rs"]
+mod reclaim_order;

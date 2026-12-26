@@ -217,10 +217,6 @@
 //!   `detach_settle_us` after the return (REQUEST-RETURNED) of this loop's last detach request for that volume and
 //!   instance, whatever the reply, and `attach` sends no request for an entry recorded meanwhile, as by a write
 //!   whose outcome was unknown, so an attach request follows the return of that detach by the settle time.
-//!   The time is kept by volume and instance, apart from the volume record, whose entry of the detached
-//!   instance another host's attach entry can remove. A loop that holds no such time waits
-//!   `tick_us + detach_settle_us` from its first survey when the volume record is compacted or retains a gone entry
-//!   bound to the instance: such a record cannot exclude a detach request that an earlier run of the process sent.
 //! - ATTACH-SETTLE: the loop spaces requests for one entry by at least `attach_settle_us` between the `now_us`
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
@@ -1872,7 +1868,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         step: Step,
         budget: &mut Budget,
-        effects: &mut (impl Attacher + ControlPlane),
+        effects: &mut (impl Attacher + ControlPlane + LoopClock),
     ) -> (Verdict, Option<AttachReply>, Option<Reclaim>) {
         let zone = self.bounds.config().zone;
         let view = tick.view;
@@ -1998,10 +1994,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         slot.ok_or(Verdict::Wait(Reason::Moved))
     }
 
-    /// The span from a loop's first survey within which RECORD-SETTLED withholds a new attach entry that an earlier
-    /// run's detach request could reach: `tick_us`, by which a call of that run that began before the survey has
-    /// returned, and the settle time.
-    fn settled_us(&self) -> u64 {
+    pub(super) fn settled_us(&self) -> u64 {
         let config = self.bounds.config();
         config.tick_us.saturating_add(config.detach_settle_us)
     }
@@ -2059,16 +2052,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Binding), false);
         }
         let held = &records.active;
-        let unknown = !held.uncompacted()
-            || (held.events.iter())
-                .any(|e| e.kind == EventKind::Gone && e.instance == Some(entry.instance));
-        let Some(over) = self.attempt_settled(shard) else {
-            return (Verdict::Wait(Reason::Settling), false);
-        };
-        let started = (tick.started_us.saturating_add(self.settled_us())).max(over);
-        if self.detached.contains_key(&(volume, entry.instance))
-            || (unknown && tick.surveyed_us < started)
-        {
+        if self.detach_reaches(tick, shard, entry.instance, None) {
             return (Verdict::Wait(Reason::Settling), false);
         }
         if let Err(verdict) = self.slot(shard, host, target) {
@@ -2087,7 +2071,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
-        let surveyed = SurveyedReceipt(records.receipt_version);
+        let latest = held.latest_entry(host).map(|(seq, _)| seq);
+        let surveyed = (SurveyedReceipt(records.receipt_version), latest);
         let entry = (shard, volume, host, era);
         let recorded =
             (self.reconciler).record_standby_over(gate, entry, bounds, &binding, Some(surveyed));
@@ -2246,12 +2231,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => return self.failed(error.into()),
         };
         let live = read.live(host);
-        if live.is_some_and(|seq| self.attempt_reaches(tick, shard, seq)) {
-            return Verdict::Wait(Reason::Settling);
-        }
         let bound = live.and_then(|seq| read.event(seq)?.instance);
         if bound.is_some_and(|bound| bound != entry.instance) {
             return Verdict::Alarm(Reason::Binding);
+        }
+        if live.is_some_and(|seq| self.detach_reaches(tick, shard, entry.instance, Some(seq))) {
+            return Verdict::Wait(Reason::Settling);
         }
         *writes -= 1;
         let surveyed = SurveyedReceipt(records.receipt_version);

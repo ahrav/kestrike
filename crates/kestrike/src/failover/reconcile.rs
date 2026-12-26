@@ -1558,12 +1558,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         (shard, volume, host, era): (Shard, VolumeId, Host, u32),
         bounds: &Bounds,
         binding: &Binding<'_>,
-        surveyed: Option<SurveyedReceipt>,
+        surveyed: Option<(SurveyedReceipt, Option<u32>)>,
     ) -> Result<StandbyRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        self.receipt_stands(shard, surveyed)?;
+        self.receipt_stands(shard, surveyed.map(|(receipt, _)| receipt))?;
         standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
         if self.spare_pending(tenure.value())? {
             return Err(ReconcileError::Conflict);
@@ -1581,6 +1581,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             self.confirm_standby(&tenure, held, host)?;
             return Ok(StandbyRecorded { volume, host });
+        }
+        let latest = held.latest_entry(host).map(|(seq, _)| seq);
+        if surveyed.is_some_and(|(_, surveyed)| surveyed != latest) {
+            return Err(ReconcileError::Stale);
         }
         let candidate = (host, Some(binding.instance));
         if Attach::reserving(held, tenure.value(), candidate, bounds) != Attach::Open {

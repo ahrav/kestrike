@@ -465,11 +465,6 @@ fn gone_candidate() -> (Cell, Host) {
     (cell, late)
 }
 
-/// RECORD-SETTLED for the loop's own detach request, for each reply: a gone entry's instance lists again and is
-/// detached, with an unknown reply in one case and a second request after a first that lingers in another. The
-/// host's next attach entry is recorded at the first survey `tick_us + detach_settle_us` after the last detach
-/// request and waits `Settling` before it. A survey one microsecond before that time waits also when its actuation
-/// falls after it.
 #[test]
 fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_settles() {
     let faults = [
@@ -485,7 +480,7 @@ fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_set
         let seen = run(&mut cell, 200, |cell| !cell.listed(1).contains(&shown));
         let detached = reclaims_of(&seen, late).last().unwrap().0;
         let config = cell.bounds.config();
-        let settled = detached + config.tick_us + config.detach_settle_us;
+        let settled = detached + 2 * config.tick_us + config.detach_settle_us;
         drain_others(&mut cell, late);
         if let Some(standby) = cell.shard(1).standby {
             cell.lose(standby.get());
@@ -513,9 +508,6 @@ fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_set
     }
 }
 
-/// RECORD-SETTLED counts from the first survey after the detach request: the caller's next survey comes three ticks
-/// after the call that sent the detach of a gone entry's instance, and the host's next attach entry is recorded
-/// `detach_settle_us` after that survey.
 #[test]
 fn a_new_attach_entry_settles_from_the_first_survey_after_the_detach() {
     let (mut cell, late) = gone_candidate();
@@ -532,7 +524,7 @@ fn a_new_attach_entry_settles_from_the_first_survey_after_the_detach() {
     cell.now_us = returned;
     let seen = run(&mut cell, 400, |cell| cell.volume(1).live(late).is_some());
     let records = records_of(&seen, late);
-    let recorded = (returned + settle_us, Verdict::Advance);
+    let recorded = (returned + tick_us + settle_us, Verdict::Advance);
     assert_eq!(*records.last().unwrap(), recorded, "{records:?}");
     cell.clean();
 }
@@ -580,14 +572,11 @@ fn an_entry_recorded_while_its_instances_detach_settles_takes_no_attach_request_
     assert!(settling, "{seen:?}");
 }
 
-/// RECORD-SETTLED across a restart, and its control: a loop that starts inside the settle time of an earlier run's
-/// detach of a gone entry's instance records the host's next entry `tick_us + detach_settle_us` after its own first
-/// survey, and a loop older than that span records the next entry of a host whose gone entry it never detached
-/// again with no `Settling` wait.
 #[test]
 fn a_new_loop_records_a_gone_hosts_next_entry_a_settle_time_after_its_first_survey() {
     for relisted in [false, true] {
         let (mut cell, late) = gone_candidate();
+        let released = cell.now_us - cell.bounds.config().tick_us;
         let mut started = None;
         if relisted {
             let shown = instance(late.get()).as_str().to_owned();
@@ -599,23 +588,14 @@ fn a_new_loop_records_a_gone_hosts_next_entry_a_settle_time_after_its_first_surv
         drain_others(&mut cell, late);
         let seen = run(&mut cell, 400, |cell| cell.volume(1).live(late).is_some());
         let records = records_of(&seen, late);
-        let waited = records
-            .iter()
-            .any(|(_, held)| *held == Verdict::Wait(Reason::Settling));
-        assert_eq!(waited, relisted, "{records:?}");
-        if let Some(started) = started {
-            let config = cell.bounds.config();
-            let settled = started + config.tick_us + config.detach_settle_us;
-            assert_eq!(records.last().unwrap().0, settled, "{records:?}");
-        }
+        let config = cell.bounds.config();
+        let found = started.unwrap_or(released + config.tick_us);
+        let settled = found + 2 * config.tick_us + config.detach_settle_us;
+        assert_eq!(records.last().unwrap().0, settled, "{records:?}");
         cell.clean();
     }
 }
 
-/// RECORD-SETTLED keeps the detach time by volume and instance: a full record sheds the detached host's gone entry
-/// for another host's attach entry, written by a second reconciler inside the settle time, and the detached host's
-/// next entry still waits `Settling` until `tick_us + detach_settle_us` after the detach request, in a loop older
-/// than that span.
 #[test]
 fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detach_to_settle() {
     use crate::failover::records::{ERA, MAX_EVENTS};
@@ -658,7 +638,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
     let seen = run(&mut cell, 20, |cell| !cell.listed(1).contains(&shown));
     let requested = *reclaims_of(&seen, detached).last().unwrap();
     assert_eq!(requested.1, Reclaim::DetachRequested);
-    let settled = requested.0 + span;
+    let settled = requested.0 + cell.bounds.config().tick_us + span;
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(reconciler_client(cell.store()));
     let peers: Vec<crate::failover::attachments::Peer> = (1..=cell.fixture.hosts)
@@ -694,9 +674,6 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
     cell.clean();
 }
 
-/// RECORD-SETTLED's first-survey reading: a new loop records no attach entry before `tick_us + detach_settle_us`
-/// after its first survey on a compacted volume record, or for an instance that a retained gone entry of any host
-/// binds, and records at once on an uncompacted record whose gone entries bind other instances.
 #[test]
 fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_detach() {
     use crate::failover::records::ERA;
@@ -723,7 +700,7 @@ fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_det
                 _ => None,
             })
             .unwrap();
-        let started = first.status().started_us;
+        let found = cell.now_us;
         plant_volume(&cell, 1, |held| {
             for n in [40, 41] {
                 let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
@@ -749,7 +726,7 @@ fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_det
             .any(|(_, held)| *held == Verdict::Wait(Reason::Settling));
         assert_eq!(waited, history != History::BindsOther, "{history:?}");
         let config = cell.bounds.config();
-        let settled = started + config.tick_us + config.detach_settle_us;
+        let settled = found + 2 * config.tick_us + config.detach_settle_us;
         let recorded = records.last().unwrap().0;
         match history {
             History::BindsOther => assert!(recorded < settled, "{records:?}"),
@@ -5242,6 +5219,8 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
         )
         .unwrap();
     assert!(gone(cell, number, standby));
+    let rested = instance(standby.get());
+    cell.zone.rest(shard(number), rested, seq);
 }
 
 #[test]

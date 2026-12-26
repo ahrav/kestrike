@@ -1543,7 +1543,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if let Some(ended) = &ended {
                     self.fence_barred(ended.witness());
                 }
-                let tick_us = self.bounds.config().tick_us;
                 let (mut replied, mut moved, mut aged) = (None, None, unclocked);
                 for (instance, ended) in batch.into_iter().zip(ended.iter().cycle()) {
                     let witness = ended.witness();
@@ -1554,10 +1553,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         moved = Some(error);
                         break;
                     }
-                    let since = barred_us
-                        .zip(effects.read_us())
-                        .and_then(|(from, now)| now.checked_sub(from));
-                    if since.is_none_or(|since| since >= tick_us) {
+                    if !self.within_tick(barred_us, effects) {
                         aged = true;
                         break;
                     }

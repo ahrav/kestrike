@@ -1841,7 +1841,7 @@ fn a_new_loop_waits_a_settle_time_to_record_an_attach_on_a_record_the_mark_compa
     assert!(!cell.volume(1).uncompacted());
     cell.restart();
     let config = cell.bounds.config();
-    let settled = cell.now_us + config.tick_us + config.detach_settle_us;
+    let settled = cell.now_us + 2 * config.tick_us + config.detach_settle_us;
     let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { .. });
     let (mut waited, mut recorded) = (false, None);
     for _ in 0..TICKS {
