@@ -350,6 +350,7 @@ readonly MOUNT_CASE
 QUINT_UNCHECKED=
 QUINT_PHYSICAL=
 QUINT_REPLACES=
+LANE_WORD=${1:-}
 if [ "${1:-}" = quint ]; then
   QUINT_UNCHECKED=1
   QUINT_STANDING=$EVIDENCE
@@ -420,7 +421,7 @@ on_signal() {
     return
   fi
   trap '' TERM INT
-  if [ -n "${QUINT_UNCHECKED-}" ]; then
+  if [ -n "${QUINT_UNCHECKED-}" ] || [ "${LANE_WORD-}" = summary ]; then
     :
   elif [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
     said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
@@ -505,7 +506,9 @@ fail() {
   # `ln -LT` hard-links the held file at `$EVIDENCE/failure.txt`. If that path already exists, `ln` fails and
   # preserves the existing entry. The `-ef` test skips the cleanup where the staging name refers to another file
   # than the held one at the test.
-  if unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+  if [ "${LANE_WORD-}" = summary ]; then
+    :
+  elif unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
     unwritten=$(
       exec 2>&1
       set +h
@@ -2242,12 +2245,13 @@ rc11() {
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
     code=0
     bash scripts/tool.sh judge-rc11 "${chosen[@]}" judge --evidence "$held" > /dev/null || code=$?
-    printf '%s\n' "$code" > "$held/exit.txt"
+    [ "$code" -eq 0 ] && [ "$held" = "$EVIDENCE" ] || printf '%s\n' "$code" > "$held/exit.txt"
     [ "$code" -eq 0 ] || {
       printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
       fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
     }
   done
+  LANE_JUDGED=1
 }
 
 kani_toolchain() {
@@ -2493,8 +2497,11 @@ kani() {
   code=0
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
+  if [ "$code" -ne 0 ]; then
+    printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+    fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
+  fi
+  LANE_JUDGED=1
 }
 
 # Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
@@ -2661,8 +2668,11 @@ genmc() {
   lock_check
   code=0
   bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  if [ "$code" -ne 0 ]; then
+    printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+    fail "the GenMC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  fi
+  LANE_JUDGED=1
 }
 
 # The cache entry appears only when the digest-checked, fully extracted staging directory is renamed into place,
@@ -2827,9 +2837,7 @@ tlc() {
     printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
     fail "the TLC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
   fi
-  lock_check
-  commit_check
-  printf '0\n' > "$EVIDENCE/exit.txt"
+  LANE_JUDGED=1
 }
 
 # The JDK, Node.js, Apalache and Quint archives are fetched once per declared digest into the runner's cache, and the cache
@@ -2895,10 +2903,14 @@ quint_tools() {
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
 quint_judge() {
   local verdict=0
+  printf 'pending\n' > "$EVIDENCE/exit.txt"
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
-  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || [ -f "$EVIDENCE/report.json" ] || fail "the Quint judge exited $verdict and wrote no report"
-  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  if [ "$verdict" -ne 0 ]; then
+    printf '%s\n' "$verdict" >| "$EVIDENCE/exit.txt"
+    [ -f "$EVIDENCE/report.json" ] || fail "the Quint judge exited $verdict and wrote no report"
+    fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  fi
+  LANE_JUDGED=1
 }
 
 # `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
@@ -3653,6 +3665,7 @@ report() {
 LOCK_PATH=
 LOCK_DIGEST=
 LANE_COMMIT=
+LANE_JUDGED=
 if [ -f Cargo.lock ] && [ ! -L Cargo.lock ]; then
   LOCK_PATH=$(pwd -P && printf .)
   LOCK_PATH=${LOCK_PATH%$'\n.'}/Cargo.lock
@@ -3714,3 +3727,4 @@ esac
 
 lock_check
 commit_check
+[ -z "$LANE_JUDGED" ] || printf '0\n' >| "$EVIDENCE/exit.txt"

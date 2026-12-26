@@ -1,0 +1,286 @@
+//! Each case runs the full lane script in a scratch repository seeded with evidence representing a prior run.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::Command;
+
+use crate::pre_push_checks::push::top;
+use crate::restart::executable;
+use crate::rust_lane_deadline::lane_script;
+
+use super::Lane;
+use super::commit::{SCRIPT, checkout, moving, record, tooled};
+use super::fixture::git;
+
+const KEPT: &str = "toolchains.txt";
+
+const SUITE: [&str; 14] = [
+    "report.json",
+    "receipt.json",
+    "selection.json",
+    "commit.txt",
+    "exit.txt",
+    "failure.txt",
+    "run.txt",
+    "pins.txt",
+    "list.txt",
+    "ignored.txt",
+    "loom-env.txt",
+    "contract.txt",
+    "unheld.txt",
+    "peak-rss.txt",
+];
+
+const CHECKER: [&str; 5] = [
+    "report.json",
+    "receipt.json",
+    "failure.txt",
+    "credit.json",
+    "exit.txt",
+];
+
+const TLC: [&str; 15] = [
+    "results.json",
+    "tlc.argv",
+    "tlc.exit",
+    "tlc.txt",
+    "tlctools.txt",
+    "identity.txt",
+    "identity.json",
+    "pins.txt",
+    "report.json",
+    "receipt.json",
+    "credit.json",
+    "exit.txt",
+    "failure.txt",
+    "commit.txt",
+    "tlc/results.json",
+];
+
+fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 8] {
+    [
+        (&["workspace"], &SUITE),
+        (&["loom", "a_module"], &SUITE),
+        (&["tlc", "pr"], &TLC),
+        (&["verus"], &CHECKER),
+        (&["genmc", "pr"], &CHECKER),
+        (&["kani-compare", "a_harness"], &CHECKER[..4]),
+        (&["tag-compare-x86-64"], &CHECKER[..3]),
+        (&["tag-compare-aarch64"], &CHECKER[..3]),
+    ]
+}
+
+fn script(lane: &Lane, root: &Path, words: &[&str]) -> Command {
+    let mut command = lane.lane(root, &top().join(SCRIPT), words);
+    command
+        .env("EVIDENCE", root.join("evidence"))
+        .env("HOME", root.join("home"))
+        .env("GIT_CEILING_DIRECTORIES", lane.dir());
+    command
+}
+
+fn seeded(root: &Path, records: &[&str]) {
+    let evidence = root.join("evidence");
+    for name in records.iter().chain(&[KEPT]) {
+        let path = evidence.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(path, format!("{name} of an earlier run\n")).expect("the record is written");
+    }
+}
+
+fn listed(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("an entry").file_name())
+        .map(|name| name.into_string().expect("the name is UTF-8"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_record_kept() {
+    let lane = Lane::new();
+    let mut cases = 0;
+    for (words, records) in lanes() {
+        for (tracked, state) in records
+            .iter()
+            .map(|name| (name, "read"))
+            .chain([(&"receipt.json", "torn"), (&"receipt.json", "owned")])
+        {
+            cases += 1;
+            let root = checkout(&lane, &format!("case-{cases}"));
+            let evidence = root.join("evidence");
+            seeded(&root, records);
+            let named = format!("evidence/{tracked}");
+            git(&lane, &root, &["add", "--force", &named]);
+            git(&lane, &root, &["commit", "-q", "-m", "a tracked record"]);
+            fs::write(evidence.join(tracked), "an edit of the user\n").expect("an edit");
+            let before = listed(&evidence);
+            let mut command = script(&lane, &root, words);
+            let mut reason = "Git cannot say whether a repository tracks a record".to_owned();
+            match state {
+                "torn" => fs::write(root.join(".git/index"), "torn\n").expect("a torn index"),
+                "owned" => drop(command.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")),
+                _ => reason = format!("a repository tracks {tracked}"),
+            }
+            let step = lane.run(command);
+            let shows = format!("{words:?} {tracked} {state}: {step:?}");
+            assert_eq!(step.code, Some(2), "{shows}");
+            let said = format!("{}: {reason} of the evidence directory ", words[0]);
+            assert!(step.stderr.starts_with(&said), "{shows}");
+            assert_eq!(listed(&evidence), before, "{shows}");
+            for name in records {
+                let kept = match name == tracked {
+                    true => "an edit of the user\n".to_owned(),
+                    false => format!("{name} of an earlier run\n"),
+                };
+                assert_eq!(read(&evidence.join(name)), Some(kept), "{name}: {shows}");
+            }
+        }
+    }
+}
+
+fn read(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+#[test]
+fn a_start_removes_every_untracked_record_ahead_of_its_lock_digest() {
+    let lane = Lane::new();
+    let seen = lane.path("seen");
+    executable(
+        &lane.bin().join("sha256sum"),
+        "#!/bin/bash\nls \"$EVIDENCE\" > \"$SEEN\"\nexit 19\n",
+    );
+    for (at, (words, records)) in lanes().into_iter().enumerate() {
+        for repository in [true, false] {
+            let root = checkout(&lane, &format!("start-{at}-{repository}"));
+            if !repository {
+                fs::remove_dir_all(root.join(".git")).expect("the repository leaves");
+            }
+            fs::write(root.join("Cargo.lock"), "# locked\n").expect("the lock");
+            seeded(&root, records);
+            let mut command = script(&lane, &root, words);
+            command.env("SEEN", &seen);
+            let step = lane.run(command);
+            let shows = format!("{words:?} in a repository: {repository}: {step:?}");
+            assert_eq!(step.code, Some(1), "{shows}");
+            assert_eq!(read(&seen), Some(format!("{KEPT}\n")), "{shows}");
+            fs::remove_file(&seen).expect("the listing leaves");
+        }
+    }
+}
+
+#[test]
+fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_command() {
+    let lane = Lane::new();
+    let seen = lane.path("seen");
+    let probe =
+        "#!/bin/bash\n[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\"\nexit ";
+    executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
+    executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
+    let loom = &["loom", "a_module"][..];
+    for (words, hard) in [(&["workspace"][..], false), (loom, false), (loom, true)] {
+        let root = tooled(&lane, &format!("first-{}-{hard}", words[0]));
+        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
+        seeded(&root, &SUITE);
+        let outside = root.join("outside.txt");
+        fs::write(&outside, "kept\n").expect("a file outside the evidence");
+        let environment = root.join("evidence/loom-env.txt");
+        fs::remove_file(&environment).expect("the record leaves");
+        match hard {
+            true => fs::hard_link(&outside, &environment).expect("a hard link"),
+            false => symlink(&outside, &environment).expect("a symbolic link"),
+        }
+        let mut command = script(&lane, &root, words);
+        command.env("SEEN", &seen).env("STUB_EXIT", "1");
+        let step = lane.run(command);
+        let shows = format!("{words:?} over a hard link: {hard}: {step:?}");
+        assert_eq!(step.code, Some(1), "{shows}");
+        assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
+        fs::remove_file(&seen).expect("the probe's record leaves");
+        assert_eq!(read(&outside).as_deref(), Some("kept\n"), "{shows}");
+        if words == loom {
+            let made = fs::symlink_metadata(&environment).expect("the lane's own record");
+            assert!(made.is_file() && made.len() == 0, "{shows}");
+        }
+    }
+}
+
+#[test]
+fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
+    let lane = Lane::new();
+    let moved = moving();
+    let locked = "echo '# resolved' >> Cargo.lock";
+    let left = "the checkout left the commit the lane started on, ";
+    let lock = "Cargo.lock changed during the lane";
+    let refused = "the TLC judgment refused: a reason";
+    for (name, variable, value, judged, end, reason) in [
+        ("clean", "AT_JUDGE", ":", true, Some("0\n"), ""),
+        ("refused", "AT_JUDGE", "exit 1", true, Some("1\n"), refused),
+        ("moves-ahead", "AT_CHECK", &moved, false, None, left),
+        ("moves-behind", "AT_JUDGE", &moved, true, None, left),
+        ("lock-ahead", "AT_CHECK", locked, false, None, lock),
+        ("lock-behind", "AT_JUDGE", locked, true, None, lock),
+    ] {
+        let root = tooled(&lane, name);
+        let evidence = root.join("evidence");
+        fs::write(root.join("Cargo.lock"), "# locked\n").expect("the lock");
+        seeded(&root, &TLC);
+        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
+        let mut command = script(&lane, &root, &["tlc", "pr"]);
+        command.env(variable, value);
+        let step = lane.run(command);
+        let failed = !reason.is_empty();
+        assert_eq!(step.code, Some(i32::from(failed)), "{name}: {step:?}");
+        assert_eq!(evidence.join("judge-ran").exists(), judged, "{name}");
+        assert_eq!(read(&evidence.join("exit.txt")).as_deref(), end, "{name}");
+        let failure = read(&evidence.join("failure.txt"));
+        assert_eq!(failure.is_some(), failed, "{name}: {failure:?}");
+        let failure = failure.unwrap_or_default();
+        assert!(failure.starts_with(reason), "{name}: {failure}");
+        let recorded = (reason != left).then(|| format!("{head}\n"));
+        assert_eq!(record(&root), recorded, "{name}");
+    }
+    let script = lane_script();
+    let zero = |line: &&str| line.contains(r"printf '0\n'") && line.contains("/exit.txt");
+    let zeros: Vec<&str> = script.lines().filter(zero).collect();
+    let end: Vec<&str> = script.lines().rev().take(3).collect();
+    assert_eq!(end, [zeros[0], "commit_check", "lock_check"]);
+    assert_eq!(zeros.len(), 1, "{zeros:?}");
+}
+
+#[test]
+fn a_stopped_or_failed_summary_leaves_the_end_that_its_lane_recorded() {
+    let lane = Lane::new();
+    for (name, at, code, red) in [
+        ("stopped", "kill -TERM \"$PPID\"", 143, None),
+        (
+            "failed",
+            "echo '# resolved' >> Cargo.lock",
+            1,
+            Some("- red: Cargo.lock changed during the lane; "),
+        ),
+    ] {
+        let root = tooled(&lane, name);
+        fs::write(root.join("Cargo.lock"), "# locked\n").expect("the lock");
+        seeded(&root, &["receipt.json"]);
+        fs::write(root.join("evidence/exit.txt"), "0\n").expect("the lane's end");
+        let before = listed(&root.join("evidence"));
+        let summary = root.join("summary.md");
+        let mut command = script(&lane, &root, &["summary", "tlc", "pr"]);
+        command
+            .env("GITHUB_STEP_SUMMARY", &summary)
+            .env("AT_SUMMARY", at);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(code), "{name}: {step:?}");
+        assert_eq!(listed(&root.join("evidence")), before, "{name}: {step:?}");
+        let end = read(&root.join("evidence/exit.txt"));
+        assert_eq!(end.as_deref(), Some("0\n"), "{name}: {step:?}");
+        let said = read(&summary).unwrap_or_default();
+        assert!(said.starts_with(red.unwrap_or_default()), "{name}: {said}");
+        assert_eq!(said.is_empty(), red.is_none(), "{name}: {said}");
+    }
+}
