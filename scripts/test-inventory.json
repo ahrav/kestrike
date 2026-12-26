@@ -3615,6 +3615,7 @@
             "host::serve::record_tests::reach_fallback_tests::a_custody_crossed_between_two_held_bring_ups_takes_its_read_along_and_clears_nothing_of_the_other",
             "host::serve::record_tests::reach_fallback_tests::a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check",
             "host::serve::record_tests::reach_fallback_tests::a_record_moved_behind_a_single_reach_restart_refuses_the_stepped_drop_and_keeps_its_checkpoint",
+            "host::serve::record_tests::reach_fallback_tests::a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_next_incarnation_opens_cold",
             "host::serve::record_tests::reach_fallback_tests::a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallback_drops_on_it",
             "host::serve::record_tests::reach_fallback_tests::a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold",
             "host::serve::record_tests::reach_fallback_tests::a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_cold_under_its_committed_label",

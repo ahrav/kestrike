@@ -540,6 +540,55 @@ fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_
     }
 }
 
+/// On a damaged suffix, the warm load reports the committed label's format ID on `StaleWrite`, even when either slot holds a root one generation older with a different format ID.
+#[test]
+fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_next_incarnation_opens_cold()
+ {
+    use crate::storage::Slot;
+    use crate::storage::volume_fixture::root_formats;
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let gate = HostGate::qualified();
+    for stale in [Slot::A, Slot::B] {
+        let (store, media, _) = warm_volume_with(true);
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+            panic!("premise: both nominal slots hold a root");
+        };
+        assert_eq!(in_b, id, "premise: one format ID");
+        labeled(&world, committed(id));
+        crate::storage::place_lower_root(&media, LOWER, stale);
+        let fallen = incarnation((&world, &media), |owner, exit, _, writes, given| {
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+                "{stale:?}"
+            );
+            assert_eq!(writes, 0, "{stale:?}: the refused load wrote nothing");
+            assert_eq!(owner.volume_format_id(), Some(id), "{stale:?}");
+            decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+        })
+        .expect_err("the damaged load ends short of Live");
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "{stale:?}: {fallen:?}"
+        );
+        let cold = incarnation((&world, &media), |owner, exit, _, _, _| {
+            panic!(
+                "{stale:?}: the cold incarnation ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        });
+        let Ok((readiness, residents, _, _)) = cold;
+        assert_eq!((readiness, residents), (Readiness::Live, 0), "{stale:?}");
+        assert_eq!(
+            root_formats(&media, 4096),
+            [Some(id); 2],
+            "{stale:?}: both slots hold the label's ID"
+        );
+    }
+}
+
 #[test]
 fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replacement_at_the_closed_end()
  {

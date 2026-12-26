@@ -22392,7 +22392,8 @@
         "storage::volume::label_tests::a_sealed_cold_attach_under_a_committed_label_resets_over_a_lower_root_of_another_id_behind_its_scan",
         "storage::volume::label_tests::a_session_at_the_label_s_root_ends_stale_session_beside_a_lower_root_of_another_id",
         "storage::volume::warm::read_tests::a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_other_device_at_or_above_it",
-        "host::serve::record_tests::reach_fallback_tests::a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_cold_under_its_committed_label"
+        "host::serve::record_tests::reach_fallback_tests::a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_cold_under_its_committed_label",
+        "host::serve::record_tests::reach_fallback_tests::a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_next_incarnation_opens_cold"
       ],
       "controls": [
         {
