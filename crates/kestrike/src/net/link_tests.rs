@@ -1511,14 +1511,37 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     assert_eq!(net.verdict(&[]), Verdict::Pass);
 }
 
-/// The safe setter refuses the premature return, under which the link reads returned sources through their addresses: the `unsafe` setter alone selects it, and its caller answers for those reads.
+/// A schedule set through the safe setter ends the premature return for the sends that follow: behind the `unsafe` setter and a change back, the link holds the reference of a fresh retained send and audits no premature return.
 #[test]
-#[should_panic(
-    expected = "the premature release is selected through the unsafe `Net::set_tx_release_premature`"
-)]
-fn the_safe_setter_refuses_the_premature_release() {
-    let (_near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+fn a_schedule_set_behind_the_premature_return_holds_the_next_send() {
+    let arena = test_arena(4, 16384);
+    let buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    let (mut near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    // SAFETY: no datagram is sent while the premature return stands, so the link reads no returned source.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
+    net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: b"h",
+        payload: [
+            Payload::Retained(buffer.source(0..4).unwrap()),
+            Payload::EMPTY,
+        ],
+    };
+    assert_eq!(near.send(&[datagram]), Ok(1));
+    let net = net.borrow();
+    assert_eq!(
+        net.nic_held(),
+        1,
+        "the link holds the reference of a send behind the change back"
+    );
+    let premature = net
+        .audit()
+        .records()
+        .iter()
+        .filter(|record| record.reason == Reason::PrematureReturn)
+        .count();
+    assert_eq!(premature, 0, "no reference returned at send");
 }
 
 /// The link joins a datagram's header and its two payload pieces in that
@@ -1548,40 +1571,34 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
                 Payload::Inline(&frame[64..128]),
                 Payload::Inline(&frame[128..]),
             ],
-            TxRelease::AtDelivery,
+            false,
         ),
         (
             "an empty piece ahead of a non-empty one",
             [Payload::EMPTY, Payload::Inline(&frame[64..])],
-            TxRelease::AtDelivery,
+            false,
         ),
         (
             "a retained piece the link holds ahead of an inline one",
             [retained(0..64), Payload::Inline(&frame[128..])],
-            TxRelease::AtDelivery,
+            false,
         ),
         (
             "an inline piece ahead of a retained one returned at send",
             [Payload::Inline(&frame[64..128]), retained(64..128)],
-            TxRelease::Premature,
+            true,
         ),
     ];
-    for (cut, payload, release) in cuts {
+    for (cut, payload, premature) in cuts {
         let sources = payload
             .iter()
             .filter(|piece| matches!(piece, Payload::Retained(_)))
             .count();
-        let returned = if release == TxRelease::Premature {
-            sources
-        } else {
-            0
-        };
+        let returned = if premature { sources } else { 0 };
         let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-        if release == TxRelease::Premature {
+        if premature {
             // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it, ended ahead of every send.
             unsafe { net.borrow_mut().set_tx_release_premature() };
-        } else {
-            net.borrow_mut().set_tx_release(release);
         }
         net.borrow_mut()
             .set_rules(Chain::new(Vec::new(), &[0], &MANIFEST).unwrap());

@@ -3370,7 +3370,7 @@ fn a_claimed_success_without_publication_fails_the_oracle() {
 
 #[test]
 fn early_slot_reuse_fails_the_oracle() {
-    for release in [TxRelease::AtDelivery, TxRelease::Premature] {
+    for premature in [false, true] {
         scene(&PRINCIPALS, |mut scene| {
             let object = payload(6 * FRAGMENT, 81);
             let faults = Faults {
@@ -3379,11 +3379,9 @@ fn early_slot_reuse_fails_the_oracle() {
                 ..Faults::default()
             };
             scene.nets[0].borrow_mut().set_faults(1, faults);
-            if release == TxRelease::Premature {
+            if premature {
                 // SAFETY: the returned sources are client 0's source slots, and the one mutable view of a slot is the slice `supply` copies a fragment through, which ends inside that call. The link reads its queue only inside a receive, so no such view spans a read.
                 unsafe { scene.nets[0].borrow_mut().set_tx_release_premature() };
-            } else {
-                scene.nets[0].borrow_mut().set_tx_release(release);
             }
             let id = upload(&mut scene, 6, &object, 30_000_000);
             supply_all(&mut scene, id, &object, 3_000);
@@ -3394,7 +3392,7 @@ fn early_slot_reuse_fails_the_oracle() {
             let mut oracle = Oracle::default();
             oracle.record(6, &object, scene.clients[0].put_outcome(id));
             let verdict = oracle.check(&mut scene);
-            if release == TxRelease::Premature {
+            if premature {
                 assert!(matches!(verdict, Err(Breach::Altered(_))), "{verdict:?}");
             } else {
                 assert_eq!(verdict, Ok(()));

@@ -1175,7 +1175,7 @@ fn delayed_and_reordered_returns_keep_every_byte() {
             },
         ),
     ] {
-        let transfer = transfer_twice(seed, release, faults, &objects);
+        let transfer = transfer_twice(seed, Some(release), faults, &objects);
         assert_eq!(
             transfer.altered, 0,
             "seed {seed}: no delivered byte changed after send"
@@ -1209,12 +1209,12 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = transfer_twice(42, TxRelease::Premature, faults, &objects);
+    let premature = transfer_twice(42, None, faults, &objects);
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = transfer_twice(42, TxRelease::AtDelivery, faults, &objects);
+    let counted = transfer_twice(42, Some(TxRelease::AtDelivery), faults, &objects);
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
@@ -1238,10 +1238,10 @@ struct Transfer {
     mismatched: u64,
 }
 
-/// Two GETs, one after the other, of `objects` over a link with `release` and `faults` in both directions, each GET waiting for the previous request to drain; checks at every turn that no read holds more than two buffers and, at the end, that every buffer returned to its free stack.
+/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks at every turn that no read holds more than two buffers and, at the end, that every buffer returned to its free stack.
 fn transfer_twice(
     seed: u64,
-    release: super::link::TxRelease,
+    release: Option<super::link::TxRelease>,
     faults: Faults,
     objects: &[Vec<u8>; 2],
 ) -> Transfer {
@@ -1251,11 +1251,10 @@ fn transfer_twice(
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
-    if release == super::link::TxRelease::Premature {
+    match release {
+        Some(release) => net.borrow_mut().set_tx_release(release),
         // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one. The volume reads into a reacquired buffer through the simulated disk, which moves a pending command's bytes only inside its own call, on this thread, through a slice that ends there; the link reads its queue only inside a receive, so no write and no mutable view overlaps a read.
-        unsafe { net.borrow_mut().set_tx_release_premature() };
-    } else {
-        net.borrow_mut().set_tx_release(release);
+        None => unsafe { net.borrow_mut().set_tx_release_premature() },
     }
     let published = [
         (key(1), 10, objects[0].as_slice()),
