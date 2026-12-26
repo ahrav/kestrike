@@ -558,9 +558,9 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn an_executable_replaced_behind_the_build_ends_the_run_as_rejected_input_with_both_digests() {
-    for (name, unbound) in [
-        (CLEAN[0], "not reproduced in 3 attempts\n"),
-        (FIRST_FAILURE[0], "reproduced: reproduced on attempt 2\n"),
+    for (name, unbound, last) in [
+        (CLEAN[0], "not reproduced in 3 attempts\n", 3),
+        (FIRST_FAILURE[0], "reproduced: reproduced on attempt 2\n", 2),
     ] {
         let row = row_named(name);
         let run = object(array(row.get("runs")).first());
@@ -572,9 +572,21 @@ fn an_executable_replaced_behind_the_build_ends_the_run_as_rejected_input_with_b
         let (state, second) = state_of(row);
         Expected::of(&state, run, &second).answers();
         let (path, kept) = (state.path.join("kestrike"), state.path.join("second"));
+        let earlier = state.path.join("earlier");
+        fs::create_dir(&earlier).expect("the directory of the earlier starts is made");
+        fs::copy(&path, earlier.join("kestrike")).expect("the row's executable is copied");
         fs::rename(&path, &kept).expect("the row's executable is set aside as the second");
         let (at, aside) = (shell_word(&path), shell_word(&kept));
-        let first = format!("#!/bin/sh\n/usr/bin/mv {aside} {at} || exit 125\nexec {at} \"$@\"\n");
+        let (twin, runs) = (
+            shell_word(&earlier.join("kestrike")),
+            shell_word(&state.path.join("runs.txt")),
+        );
+        let first = format!(
+            "#!/bin/sh\nran=0\n[ -f {runs} ] && ran=$(/usr/bin/wc -l < {runs})\ncase \" $* \" in \
+             *\" --list \"*) ran=0 ;; esac\n[ \"$ran\" -lt {} ] && exec {twin} \"$@\"\n/usr/bin/mv \
+             {aside} {at} || exit 125\nexec {at} \"$@\"\n",
+            last - 1
+        );
         executable(&path, &first);
         let ended = started(&state, run, &argv(&state, run), &Interrupt::new());
         let refusal = format!(
@@ -586,7 +598,7 @@ fn an_executable_replaced_behind_the_build_ends_the_run_as_rejected_input_with_b
         assert_eq!((ended.exit, ended.stdout), (2, refusal), "{name}");
         assert!(
             !kept.exists(),
-            "{name}: the first start put the second executable at the build's path"
+            "{name}: the last start put the second executable at the build's path"
         );
     }
 }
@@ -662,16 +674,25 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     assert!(ends(&grandchild), "the attempt's grandchild is gone");
 }
 
-fn tool_in(state: &State, run: &Object, directory: &Path) -> (Option<i32>, String, String) {
+fn tool_in(
+    state: &State,
+    run: &Object,
+    directory: &Path,
+    launcher: &[&str],
+    variables: &[(&str, &Path)],
+) -> (Option<i32>, String, String) {
     fs::write(state.path.join("cwd"), directory.as_os_str().as_bytes()).expect("cwd");
-    let mut command = Command::new(TOOL);
+    let mut started = launcher.iter().copied().chain([TOOL]);
+    let mut command = Command::new(started.next().expect("the tool's path is a word"));
     command
+        .args(started)
         .arg(&state.path)
         .arg("reproduce-test")
         .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
         .current_dir(directory)
         .env_clear()
         .envs(state.environ(run.get("environment")))
+        .envs(variables.iter().copied())
         .stdin(Stdio::null());
     let output = bounded(command, LIMIT);
     let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -714,7 +735,7 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
             &format!("{place}/tree/{built}\\\""),
         );
     fs::write(&answers, replay).expect("the replay is written");
-    let (exit, stdout, stderr) = tool_in(&state, run, &top);
+    let (exit, stdout, stderr) = tool_in(&state, run, &top, &[], &[]);
     let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
     assert_eq!(
         (exit, stdout.as_str()),
@@ -747,9 +768,43 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
         .parse()
         .expect("a count of processors");
     assert_eq!(host.get("processors"), Some(&Value::Integer(online.into())));
-    let node = said("/usr/bin/uname", "-n");
-    assert!(!node.is_empty() && !text.contains(&node), "{text}");
+    let machine = Text::from(said("/usr/bin/uname", "-m"));
+    let model = kestrike_tools::cpuinfo::cpu_model(None, Path::new("/proc"), &machine, &machine);
+    assert_eq!(
+        host.get("cpu"),
+        Some(&Value::String(model.expect("the CPU model is UTF-8")))
+    );
     assert!(!text.contains(place), "{text}");
+}
+
+#[test]
+fn a_start_under_an_ignored_sigchld_ends_with_the_sigchld_sentence_and_starts_no_git() {
+    let refusal = "rejected input: supervise: SIGCHLD is ignored, so the child's exit cannot be \
+                   read\n";
+    let started = |first: bool| {
+        let row = row_named(CLEAN[0]);
+        let run = object(array(row.get("runs")).first());
+        let (state, digest) = state_of(row);
+        Expected::of(&state, run, &digest).answers();
+        let vacant = state.path.join("vacant");
+        fs::create_dir(&vacant).expect("the directory that holds no Git is made");
+        let mut path = vacant.into_os_string();
+        path.push(format!(":{}/bin:/usr/bin:/bin", state.path.display()));
+        let later = [("PATH", Path::new(&path))];
+        let variables: &[(&str, &Path)] = if first { &[] } else { &later };
+        let ignoring = ["/usr/bin/env", "--ignore-signal=CHLD"];
+        let top = state.path.join("tree");
+        let (exit, stdout, stderr) = tool_in(&state, run, &top, &ignoring, variables);
+        let git = fs::read_to_string(state.path.join("units.log")).unwrap_or_default();
+        (exit, stdout, stderr.contains("panicked"), git)
+    };
+    let refused = (Some(2), refusal.to_owned(), false, String::new());
+    assert_eq!(
+        [started(true), started(false)],
+        [refused.clone(), refused],
+        "the exit, standard output, a panic and the stand-in's log of its Git starts, with `git` \
+         in the first PATH entry and then in a later one"
+    );
 }
 
 #[test]
@@ -762,13 +817,20 @@ fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_
     let top = state.path.join("tree");
     let below = top.join("below");
     fs::create_dir(&below).expect("the directory below the top is made");
-    let started = |directory: &Path| tool_in(&state, run, directory);
+    let started = |directory: &Path, variables: &[(&str, &Path)]| {
+        tool_in(&state, run, directory, &[], variables)
+    };
     let refusal = format!(
         "rejected input: {} is not the top level of its repository, {}\n",
         below.display(),
         top.display()
     );
-    assert_eq!(started(&below), (Some(2), refusal, String::new()));
+    let redirected = [("GIT_WORK_TREE", below.as_path())];
+    assert_eq!(
+        started(&below, &redirected),
+        (Some(2), refusal, String::new()),
+        "Git names the top it finds from the directory, whatever work tree the variable names"
+    );
     assert!(
         !state.path.join("artifacts").exists(),
         "the refused start makes no directory"
@@ -778,7 +840,7 @@ fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_
         expected.member("stdout"),
         expected.member("stderr"),
     );
-    assert_eq!(started(&top), taken, "a start at the top runs the row");
+    assert_eq!(started(&top, &[]), taken, "a start at the top runs the row");
 }
 
 #[test]
