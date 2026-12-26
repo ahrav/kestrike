@@ -1901,6 +1901,10 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         MappingsError::Version => {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            format!("the file {formats}; {}", crate::bind::WRITER_RELEASE)
+        }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {
             "the boot identity the record names differs from the one this host reads now".to_owned()

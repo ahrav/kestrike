@@ -736,7 +736,10 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`), at a release and,
+format than this build writes (`Mappings(Version)`, and
+`Mappings(OtherVersion { record: <n>, build: <m> })` where the record's
+one `format` line names the format `<n>` and this build reads and writes
+the format `<m>`), at a release and,
 for the record of an `--other-state-dir`, at a bind as well; a record of
 another instance or of another boot at a release (`Mappings(Instance)`,
 `Mappings(Boot)`); the identity codes
@@ -888,7 +891,11 @@ these codes:
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
   no device. `Version` and `Instance`: a record of another format or
-  instance. `Boot`, at a release: a record of an earlier boot of this
+  instance. `OtherVersion { record: <n>, build: <m> }`: a record whose one
+  `format` line names the format `<n>`, 1 or above in digits alone with a
+  nonzero first digit, where this build reads and writes the format `<m>`;
+  its cause names both formats and its remedy the release by the build
+  that wrote the record. `Boot`, at a release: a record of an earlier boot of this
   instance that the release kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
@@ -1004,6 +1011,7 @@ that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
 The tool refuses a mappings file whose `format` differs from the one
-this build writes. It can also refuse a file of its own `format` whose
+this build writes, and the build that wrote such a file releases its
+binding. It can also refuse a file of its own `format` whose
 values break a rule its read holds, though an earlier build of that
 format admitted the file; the refusal names the field.

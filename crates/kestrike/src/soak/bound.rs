@@ -9,7 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, WRITER_RELEASE, authority_directory,
     private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -1169,9 +1169,7 @@ pub(super) fn receipted<W>(
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = locked.mappings().map_err(|error| unread_record(&error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1353,10 +1351,20 @@ pub(super) struct Recorded {
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = lock.mappings().map_err(|error| unread_record(&error))?;
     current(host, lock.state_dir(), recorded)
+}
+
+fn unread_record(error: &MappingsError) -> String {
+    match error {
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            format!(
+                "mappings: {error:?}\nkestrike-soak: remedy: the record {formats}; {WRITER_RELEASE}"
+            )
+        }
+        _ => format!("mappings: {error:?}"),
+    }
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the

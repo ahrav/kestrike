@@ -577,11 +577,31 @@ pub enum MappingsError {
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,
+    OtherVersion {
+        record: u32,
+        build: u32,
+    },
     /// The file was written on another instance.
     Instance,
     /// The file was written during another boot.
     Boot,
 }
+
+impl MappingsError {
+    pub fn formats(record: u32, build: u32) -> String {
+        format!(
+            "holds mappings format {record} in its format= line, and this build reads and writes format \
+             {build} alone"
+        )
+    }
+}
+
+pub const WRITER_RELEASE: &str = "\
+a record that another kestrike-bind build wrote is released by the build that wrote it, as that build's \
+kestrike-bind --release with the --state-dir and each --other-state-dir of its bind, and this build binds \
+again behind that release; step 9 of RB-wave orders the release, the install and the bind and states when a \
+host is withheld; where what wrote the record cannot be confirmed, release nothing and escalate with this \
+output to the owner of the host's bindings";
 
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
@@ -774,6 +794,21 @@ fn unflagged(error: io::Error) -> io::Error {
 
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
+
+fn other_version(text: &str) -> MappingsError {
+    let mut values = text.lines().filter_map(|line| line.strip_prefix("format="));
+    let named = match (values.next(), values.next()) {
+        (Some(value), None) => canonical_number::<u32>(value.as_bytes()),
+        _ => None,
+    };
+    match named {
+        Some(record) if record >= 1 && record != FORMAT_VERSION => MappingsError::OtherVersion {
+            record,
+            build: FORMAT_VERSION,
+        },
+        _ => MappingsError::Version,
+    }
+}
 
 pub(crate) const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
@@ -1817,7 +1852,7 @@ impl Mappings {
     ) -> Result<Self, MappingsError> {
         let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
         let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
-        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
+        Self::decoded_held(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1834,7 +1869,7 @@ impl Mappings {
     ) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
-        Self::decoded(bytes)
+        Self::decoded_held(bytes)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
@@ -1856,10 +1891,24 @@ impl Mappings {
     /// record and its digest always come from one read. THE RELEASE'S RECORD rests on this pairing. A caller
     /// that wants no digest drops it.
     fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+        Self::decoded_with(bytes, |_| MappingsError::Version)
+    }
+
+    fn decoded_held(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+        Self::decoded_with(bytes, other_version)
+    }
+
+    fn decoded_with(
+        bytes: Vec<u8>,
+        version: impl FnOnce(&str) -> MappingsError,
+    ) -> Result<(Self, String), MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
-        let record = Self::parse(&text)?;
-        Ok((record, sha256(text.as_bytes())))
+        match Self::parse(&text) {
+            Ok(record) => Ok((record, sha256(text.as_bytes()))),
+            Err(MappingsError::Version) => Err(version(&text)),
+            Err(refused) => Err(refused),
+        }
     }
 
     fn parse(text: &str) -> Result<Self, MappingsError> {

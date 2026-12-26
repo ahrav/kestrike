@@ -1354,6 +1354,11 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
         );
         refused(step, &state, &record, &unversioned);
+        written(&record, "format=3\nan earlier build's record\n");
+        let other_build = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; a record that another kestrike-bind build wrote is released by the build that wrote it, as that build's kestrike-bind --release with the --state-dir and each --other-state-dir of its bind, and this build binds again behind that release; step 9 of RB-wave orders the release, the install and the bind and states when a host is withheld; where what wrote the record cannot be confirmed, release nothing and escalate with this output to the owner of the host's bindings\n"
+        );
+        refused(step, &state, &record, &other_build);
         let unformed = format!(
             "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );

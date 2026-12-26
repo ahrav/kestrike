@@ -266,3 +266,67 @@ fn a_format_line_whose_value_only_resembles_the_current_format_returns_version()
     assert_eq!(seen.len(), 18);
     assert_eq!(seen, all_version(&seen));
 }
+
+fn held_answer(dir: &std::path::Path) -> Answer {
+    let held = super::held_directory::HeldDirectory::open(dir).unwrap();
+    match Mappings::read_in(&held, std::ffi::OsStr::new("mappings")) {
+        Err(MappingsError::OtherVersion { record, build }) => {
+            Answer::Other(format!("OtherVersion({record}, {build})"))
+        }
+        other => other.into(),
+    }
+}
+
+#[test]
+fn a_held_directory_read_names_the_one_other_format_a_record_holds_and_this_build_s() {
+    let build = super::MAPPINGS_VERSION;
+    let named = |record: u32| Answer::Other(format!("OtherVersion({record}, {build})"));
+    let rows: [(&str, Answer); 13] = [
+        ("format=3", named(3)),
+        ("format=5", named(5)),
+        ("format=1", named(1)),
+        ("format=4294967295", named(u32::MAX)),
+        ("format=3\nlater=1", named(3)),
+        ("format=3\nformat=5", Answer::Version),
+        ("format=3\nformat=3", Answer::Version),
+        ("format=0", Answer::Version),
+        ("format=03", Answer::Version),
+        ("format=+3", Answer::Version),
+        ("format=3 ", Answer::Version),
+        ("format=4294967296", Answer::Version),
+        ("format=", Answer::Version),
+    ];
+    let dir = scratch("held");
+    let path = dir.join("mappings");
+    let mut seen = Vec::new();
+    for (shape, record) in records() {
+        record.write(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let format = format!("format={build}");
+        assert_eq!(text.matches(&format).count(), 1, "premise: {text:?}");
+        assert_eq!(held_answer(&dir), Answer::Record(Box::new(record)));
+        let without = text.replacen(&format!("{format}\n"), "", 1);
+        fs::write(&path, &without).unwrap();
+        seen.push((shape, "no format line", held_answer(&dir), Answer::Version));
+        for (line, expected) in &rows {
+            fs::write(&path, with_format_line(&text, &format, line)).unwrap();
+            let path_read: Answer = Mappings::read(&path).into();
+            assert_eq!(path_read, Answer::Version, "{shape} {line:?}");
+            seen.push((shape, *line, held_answer(&dir), named_again(expected)));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+    let wrong: Vec<_> = (seen.iter())
+        .filter(|(_, _, answer, expected)| answer != expected)
+        .collect();
+    assert_eq!(seen.len(), 42);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn named_again(answer: &Answer) -> Answer {
+    match answer {
+        Answer::Version => Answer::Version,
+        Answer::Other(text) => Answer::Other(text.clone()),
+        other => panic!("premise: a row expects Version or OtherVersion, not {other:?}"),
+    }
+}

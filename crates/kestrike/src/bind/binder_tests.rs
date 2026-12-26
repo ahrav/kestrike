@@ -7656,6 +7656,7 @@ enum Ended {
     Kept(EarlierBoot),
     Instance,
     Version,
+    OtherVersion(u32, u32),
     OtherOwner(String, std::path::PathBuf),
     Locked,
     Other(String),
@@ -7667,6 +7668,9 @@ fn ended(result: Result<Released, BindError>) -> Ended {
         Err(BindError::EarlierBoot(kept)) => Ended::Kept(kept),
         Err(BindError::Mappings(MappingsError::Instance)) => Ended::Instance,
         Err(BindError::Mappings(MappingsError::Version)) => Ended::Version,
+        Err(BindError::Mappings(MappingsError::OtherVersion { record, build })) => {
+            Ended::OtherVersion(record, build)
+        }
         Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
         Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
         Err(other) => Ended::Other(format!("{other:?}")),
@@ -7779,6 +7783,15 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
                 let path = mappings_path(&binder.state_dir);
                 let text = fs::read_to_string(&path).unwrap();
                 fs::write(&path, text.replacen("format=", "format=9", 1)).unwrap();
+            },
+            Ended::OtherVersion(90 + super::MAPPINGS_VERSION, super::MAPPINGS_VERSION),
+        ),
+        (
+            "a format line that names no number",
+            |_, binder| {
+                let path = mappings_path(&binder.state_dir);
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(&path, text.replacen("format=", "format=x", 1)).unwrap();
             },
             Ended::Version,
         ),

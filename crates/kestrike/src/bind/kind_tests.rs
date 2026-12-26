@@ -253,7 +253,7 @@ fn release_answers_not_recorded_unless_the_live_pair_is_the_recorded_pair_the_ta
 }
 
 #[test]
-fn release_of_a_format_3_record_answers_version_and_moves_nothing() {
+fn release_of_a_format_3_record_names_both_formats_and_moves_nothing() {
     let fixture = retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL);
     let outcome = release_after(&fixture, DeviceRequest::ebs(VOLUME), |fixture, text| {
         let older: String = (text.lines())
@@ -266,8 +266,9 @@ fn release_of_a_format_3_record_answers_version_and_moves_nothing() {
             .collect();
         edit_record(fixture, &older, "format=4", "format=3");
     });
+    let build = super::MAPPINGS_VERSION;
     let expected = (
-        "Err(Mappings(Version))".to_owned(),
+        format!("Err(Mappings(OtherVersion {{ record: 3, build: {build} }}))"),
         true,
         Some("vfio-pci".to_owned()),
         true,
@@ -818,7 +819,8 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
 }
 
 #[test]
-fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
+fn a_file_of_format_3_or_5_answers_version_whatever_its_keys_and_a_bind_beside_it_names_both_formats()
+ {
     let dir = scratch("other-format");
     let path = dir.join("mappings");
     let record = records().remove(1);
@@ -834,13 +836,17 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
         .map(|line| format!("{line}\n"))
         .collect();
     let mut files = Vec::new();
-    for format in ["format=3", "format=5"] {
-        files.push(text.replacen("format=4", format, 1));
-        files.push(without_new_keys.replacen("format=4", format, 1));
-        files.push(text.replacen("format=4", format, 1) + "nvme.later=1\n");
+    for (format, record) in [("format=3", 3), ("format=5", 5)] {
+        files.push((record, text.replacen("format=4", format, 1)));
+        files.push((record, without_new_keys.replacen("format=4", format, 1)));
+        files.push((
+            record,
+            text.replacen("format=4", format, 1) + "nvme.later=1\n",
+        ));
     }
+    let build = super::MAPPINGS_VERSION;
     let mut wrong = Vec::new();
-    for file in files {
+    for (record, file) in files {
         fs::write(&path, &file).unwrap();
         let read = both_readers(&path);
         let version = Err("Version".to_owned());
@@ -854,7 +860,8 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
             wc: &manifest,
             others: std::slice::from_ref(&dir),
         });
-        let refused = matches!(other, Err(BindError::Mappings(MappingsError::Version)));
+        let named = MappingsError::OtherVersion { record, build };
+        let refused = format!("{other:?}") == format!("Err(Mappings({named:?}))");
         let still = untouched(&binder)
             && !mappings_path(&fixture.state_dir()).exists()
             && observed(&fixture, BDF).0.as_deref() == Some("nvme");
