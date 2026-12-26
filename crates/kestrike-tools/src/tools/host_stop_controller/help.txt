@@ -15,7 +15,7 @@ the two Rust
 files its FLEET_BOUNDS names for their list bounds. A time in a file is POSIX seconds on the wall clock, which the
 package's `clock` names and which agrees with AWS's within SKEW_SECONDS (chrony on EC2 keeps it so); an ISO time reads
 `YYYY-MM-DDTHH:MM:SSZ`, seconds 00 to 59. The deadline, the effect timeout, the observation, the snapshot's age at the
-stop and the restoration's poll run on the monotonic clock; the snapshot's age is also checked on the wall clock, which
+stop, the watch's deadline and the restoration's poll run on the monotonic clock; the snapshot's age is also checked on the wall clock, which
 counts a suspend, and a stop leaves only while the two clocks have moved within SKEW_SECONDS of each other since the
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
@@ -92,7 +92,8 @@ The snapshot directory, written by the store's reader:
      read, or whose `package.json` is no regular file
      of the `--package` bytes; an evidence directory other than the one the approval names in the operator file's
      directory, the two compared by device and inode number, so a path that reaches that directory through a link
-     above it passes; an operator file's directory that cannot be opened, stands on tmpfs or ramfs or has a file
+     above it passes; an operator file's directory that cannot be opened, takes no unnamed file it can link, stands
+     on tmpfs or ramfs or has a file
      system whose type `fstatfs` cannot read; an approval whose spent mark stands, or whose spent mark's name cannot
      be looked up, which
      leaves unknown whether the approval is spent; an operator file, a snapshot or a `--package` path that lies
