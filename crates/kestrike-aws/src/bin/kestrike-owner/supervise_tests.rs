@@ -263,8 +263,9 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
 /// `supervise` that finds its stop request set ahead of its first start ends with status 0, and one over a
 /// state directory whose lock another supervisor holds ends with status 1 and the line that says so: neither
 /// starts a child, so the program, which does not exist, is never started, and the record holds no line.
-/// The case holds the directory's lock as a supervisor does, on a descriptor of the directory. A word that
-/// went on behind a held lock would say that its first start made no child.
+/// The case holds the directory's lock as a supervisor does, on a descriptor of the directory, and the
+/// supervision behind the held lock has its stop asked as well: a word that went on behind a held lock would
+/// find the stop, end with status 0 and say nothing.
 #[test]
 fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start()
  {
@@ -289,7 +290,7 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
     held.lock().expect("the supervisor's lock");
     let second =
         "kestrike-owner: supervise: refused: another supervisor holds this state directory\n";
-    assert_eq!(supervised(false), (1, second.to_owned()));
+    assert_eq!(supervised(true), (1, second.to_owned()));
     assert_eq!(std::fs::read(&record).expect("the record"), b"");
     drop(held);
     removed([files, state]);
