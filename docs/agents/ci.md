@@ -3719,10 +3719,11 @@ the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
-before any call, refuses a package other than the approval's and any evidence
+before any call, refuses any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), refuses where
+is missing or holds other bytes, a file outside the layout) and then a
+package other than the approval's, refuses where
 that read holds other bytes for `stop.json` than the file it read before its
 lock, or holds no `stop.json`, refuses where that read holds a
 `restoration.json`, takes `stopped.json` and `abort.json`, and whether each
