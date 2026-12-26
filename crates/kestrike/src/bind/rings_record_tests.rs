@@ -764,11 +764,13 @@ const FILES: usize = 100;
 /// first piece in that case.
 const AHEAD: usize = 9;
 /// The reads that case makes again of the real ring's record while a read
-/// of it is no longer than one piece.
+/// of it is no longer than one piece, and the readings it makes again
+/// while its reading answers [`Unanswered::Reads`].
 const AGAIN: usize = 8;
-/// The pause ahead of each such read. Another reader of the record holds
-/// the ring's lock while the kernel prints the record for it, and a read
-/// made again at once falls inside the same hold.
+/// The pause ahead of each such read and each such reading. Another
+/// reader of the record holds the ring's lock while the kernel prints the
+/// record for it, and a read made again at once falls inside the same
+/// hold.
 const PAUSE: Duration = Duration::from_millis(1);
 
 /// The name of file `file` of a real ring's table, of one length for each
@@ -828,7 +830,9 @@ fn real_table(ring: &OwnedFd, dir: &Path, lead: usize) -> (Vec<String>, Vec<u8>)
 /// slot, the name each slot was registered under: the kernel prints a
 /// registered file's name where it fits the inline buffer of the file's
 /// directory entry, as each name here does, or from Linux 6.14 the file's
-/// path, whose last component is that name.
+/// path, whose last component is that name. A reading whose every read
+/// met another reader of the record answers [`Unanswered::Reads`], with
+/// no name handed over, and the case makes it again.
 #[test]
 fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
     exact_child::run(
@@ -870,7 +874,14 @@ fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
             };
             let mut reader = Reader::new(Kernel::read(Path::new("/proc")), &matches);
             let info = PathBuf::from(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
-            let read = reader.ring_names(Path::new("/proc/self"), &info);
+            let mut read = reader.ring_names(Path::new("/proc/self"), &info);
+            for _ in 0..AGAIN {
+                if read != Err(Unanswered::Reads) {
+                    break;
+                }
+                thread::sleep(PAUSE);
+                read = reader.ring_names(Path::new("/proc/self"), &info);
+            }
             println!(
                 "a real ring's record of {SLOTS} slots, {} bytes, a first slot's name of {lead} \
                  bytes: the reading answered {read:?}",
