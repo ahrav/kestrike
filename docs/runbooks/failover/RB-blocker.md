@@ -1310,6 +1310,11 @@ again from the first slot, and the acknowledged certify waits for it inside the 
 above the new cap that was admitted between the first check and the stop of fills therefore resumes the
 restart at the withdrawal with `Record`.
 
+The count can also be too low where the next start differs from what the serving tenure read. A next start of
+another build computes its largest record and asks the load's question by its own code, and a next start under
+other caps than the composition named on the turn of the withdrawal meets members that were counted against
+another record.
+
 The check holds the planned road alone: a requested same-host restart and a roll at the tenure's bound. A plan
 or a cap that is changed by hand while no tenure serves meets no planned action, and neither does a crash
 restart, a host-loss takeover, the target of a handoff, or the source of a transfer whose write is refused, of
