@@ -328,6 +328,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
         b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment",
         b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal",
+        b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
