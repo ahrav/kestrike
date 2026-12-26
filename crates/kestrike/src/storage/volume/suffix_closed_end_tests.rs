@@ -177,6 +177,8 @@ struct Shown {
     ends: Vec<(u64, u64)>,
     /// The read submissions that held the block at `END`.
     issues: usize,
+    /// The read submissions that held a block of the owner's suffix in `END..BLOCKS`.
+    above: usize,
     /// The device's write commands and the store's write requests behind the start's own tenure.
     wrote: (usize, u64),
     media_kept: bool,
@@ -528,8 +530,11 @@ impl Stage {
             outcome: volume.metadata_outcome(),
             warm: volume.recovery_report().warm,
             droppable: volume.recovery.warm_droppable(),
-            ends: volume.certified().unwrap_or_default(),
+            ends: volume
+                .certified()
+                .map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
+            above: (END..BLOCKS).map(|lsn| reads_of(control, lsn)).sum(),
             wrote: (
                 writes(control),
                 restart_tests::writes(&self.records) - requests,
@@ -719,7 +724,8 @@ impl Arm {
 
     /// Whether the judged start opened warm without a record of the blocks at or above the end, with `tails` tails
     /// and `closed` closed suffixes in its report. With no suffix behind the owner's, the tail stands on a second
-    /// read of the block at `END`.
+    /// read of the block at `END`. Closing the owner's suffix requires zero read submissions for its blocks in
+    /// `END..BLOCKS`.
     fn opens_without_them(self, (tails, closed): (u32, u32)) -> Result<(), String> {
         let (stage, shown, displaced) = self.judged();
         let publishes = matches!(self.behind, Behind::Warm | Behind::Cold);
@@ -747,6 +753,7 @@ impl Arm {
             && shown.manifests[0] == shown.manifests[1]
             && shown.media_kept
             && (self.behind != Behind::Nothing || shown.issues == 2)
+            && (closed == 0 || shown.above == 0)
             && shown.answers == answers;
         let told = || format!("{self:?}, displaced {displaced:?}: {shown:?}");
         passes.then_some(()).ok_or_else(told)

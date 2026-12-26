@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -1894,18 +1894,36 @@ What the read does not see:
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
-    manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place
-    the approved manifest at a path where `/` and every name on the way, the names of each link's target
-    among them, stand on a file system of step 2's list, each directory on the way is one that root owns and
-    root alone can write, and the file is a regular file that root owns and root alone can write. Run step 1's
-    second block, step 2 and this step again with that path as `{wc_manifest}`: the command takes `manifest`
-    from that block. That block holds each of those names to step 2's list, which leaves overlayfs out: the
+    manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`.
+    `{wc_manifest}` is the operator file's, so this step places the manifest at no other path: escalate to
+    `{escalation_owner}` with the output. The path the operator file names meets these conditions: it is
+    absolute; `/` and every name on the way, the names of each link's target among them, stand on a file
+    system of step 2's list; each directory on the way is one that root owns and root alone can write; and the
+    file is a regular file that root owns and root alone can write. Once the operator file names such a path,
+    run step 1 whole, step 2 and this step again, in one shell. The first block of step 1 names the controller,
+    the namespace and the address anew: the names the first attempt kept can stand for another device by then,
+    or for none in a new shell. The command takes `manifest` from step 1's second block. That
+    block holds each of those names to step 2's list, which leaves overlayfs out: the
     Entry conditions' list is the tool's own and admits a manifest on overlayfs, and the block refuses one.
     The same line with
     `Manifest("file")`: the path names a symbolic link, a FIFO, a socket, a directory or a device, or the tool's open,
-    its read of the file system type, its `fstat` or its read of the file failed; the tool wrote nothing
-    there either. Give the path of the regular file itself, and where the path names one, escalate to
-    `{escalation_owner}` with the output.
+    its read of the file system type, its `fstat` or its read of the file failed, or the tool opened the file and
+    a read of an identity behind the open failed; the tool wrote nothing there either. The last has a `cause:`
+    line of its own, which opens `the tool opened`, says that the tool could not read the device, the inode or
+    the mount ID of the opened file or of its pin, and names the kind of the failed read's error. That cause
+    names a read of the host and no fault of the path, so the path the operator file names stays: run step 1
+    whole, step 2 and this step again, in one shell, as behind the refusal above. Where the line stands with
+    that cause behind that run as well, escalate to `{escalation_owner}` with both outputs, as a failed read of
+    the host. Under every other cause, escalate to `{escalation_owner}` with the output. Once the operator file names the regular
+    file itself, by a path that meets the conditions above, run step 1 whole, step 2 and this step again, in
+    one shell, as behind the refusal above.
+    Where the refused run was a start of the unit `kestrike-bind.service` ([the bind at boot](#the-bind-at-boot)),
+    each retry of this item runs step 1 whole and step 2 and then starts the unit by hand, as that section's
+    paragraph on a start by hand gives it, in the place of this step's command. This step's command carries no
+    `--earlier-boot`: over the record of the earlier boot, which the unit binds over, it answers `AlreadyBound`,
+    and the release that the item on `AlreadyBound` runs over a record of another boot clears that record. The
+    bind behind it is an operator's, the unit makes no run that exits 0 in that boot, and no unit of
+    `{namespace_units}` starts until a boot whose run does.
   - the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a use, in its check
     or at the count's second exclusive open, and left the controller on `nvme`; run step 2 again, and where it
     prints no line behind its headings the use is a kernel-side one or one the read does not see: escalate to
@@ -2660,7 +2678,8 @@ What the read does not see:
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
       at the path (no file, a symbolic link, a directory, a FIFO, a socket, a device, an entry above it that is no
       directory, a denied open or
-      read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
+      read, bytes outside UTF-8). A cause that opens `the tool opened` is the failed identity read of this
+      Deviation's first item, which gives its retry. `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,
       `Manifest("config_sha256")`, `Manifest("patch")` or `Manifest("module")`: a line is missing, stands twice, or
       is not of the forms `kestrike-bind --help` prints (Entry conditions). Where `--wc-manifest` named another file

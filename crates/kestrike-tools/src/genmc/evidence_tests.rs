@@ -235,12 +235,12 @@ fn a_command_is_the_identified_genmc_with_the_cases_own_graph_and_manifest() {
 
 #[test]
 fn every_shaping_table_and_build_key_is_named_in_order() {
-    let all = r#"{"source": {}, "patch": {}, "unstable": {}, "target": {}, "profile": {}, "build": {"rustdocflags": 1, "rustflags": 1, "build-dir": 1, "target-dir": 1, "target": 1, "rustc-workspace-wrapper": 1, "rustc-wrapper": 1, "rustc": 1, "jobs": 1}}"#;
+    let all = r#"{"source": {}, "patch": {}, "unstable": {}, "target": {}, "profile": {}, "build": {"rustdocflags": 1, "rustflags": 1, "dep-info-basedir": 1, "build-dir": 1, "target-dir": 1, "target": 1, "rustc-workspace-wrapper": 1, "rustc-wrapper": 1, "rustc": 1, "jobs": 1}}"#;
     assert_eq!(
         refused(all),
         "the cargo configuration sets profile, target, unstable, patch, source, build.rustc, \
          build.rustc-wrapper, build.rustc-workspace-wrapper, build.target, build.target-dir, \
-         build.build-dir, build.rustflags, build.rustdocflags"
+         build.build-dir, build.dep-info-basedir, build.rustflags, build.rustdocflags"
     );
     for table in [
         "profile",
@@ -266,6 +266,7 @@ fn every_shaping_table_and_build_key_is_named_in_order() {
         "target",
         "target-dir",
         "build-dir",
+        "dep-info-basedir",
         "rustflags",
         "rustdocflags",
     ] {
