@@ -207,8 +207,12 @@ fn control_an_unheld_park_that_publishes_nothing_fails_the_host_rule_and_fires_n
         .map(|park| park.published)
         .collect();
     assert_eq!(published, [0, 0, 0]);
-    let unpaged = [&LOSS_KEPT[..], &["producer-missing"]].concat();
-    assert_eq!(fired(&row.report), rows_of(&unpaged));
+    let unpaged = [&LOSS_KEPT[..], &["producer-missing", "moved-unserved"]].concat();
+    assert_eq!(
+        fired(&row.report),
+        rows_of(&unpaged),
+        "no row of the park's refusal fires, and each shard's one move behind a successor that never serves does"
+    );
     let first = &row.report.hosts.parks[0];
     let at = format!("shard {} host {}", first.shard, first.host);
     let rule = "a restart parked for want of a holder published no parked status";
@@ -607,7 +611,7 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
         let rows = with_row(&rows, (alarms::CAUSED, TICKET));
-        let rows = with_row(&rows, ("moved-unserved", TICKET));
+        let rows = with_row(&rows, ("moved-unserved", PAGE));
         let rows = with_row(&rows, ("no-standby-past-target", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let (inputs, _) = alarms::inputs(&silent.report.alarm_log);

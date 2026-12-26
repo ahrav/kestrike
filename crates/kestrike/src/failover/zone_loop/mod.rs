@@ -53,6 +53,8 @@ mod silent;
 #[cfg(test)]
 pub(crate) use silent::UNCOUNTED;
 mod slot;
+#[cfg(test)]
+pub(crate) use slot::UNSHOWN;
 pub mod sources;
 pub mod status;
 

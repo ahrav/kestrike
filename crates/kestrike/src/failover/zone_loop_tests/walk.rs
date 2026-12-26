@@ -112,6 +112,7 @@ struct Walk {
     pids: Vec<u32>,
     owner: Looping,
     load_us: u64,
+    serves: bool,
     sealed: Vec<Vec<VolumeEntry>>,
     waits: Option<(Host, u32)>,
     refused: Option<(Host, u64)>,
@@ -161,6 +162,7 @@ impl Walk {
                 first_pid,
             },
             load_us,
+            serves: false,
             sealed: vec![Vec::new(); HOSTS as usize],
             waits: None,
             refused: None,
@@ -186,7 +188,16 @@ impl Walk {
             first_pid,
         } = self.owner;
         let (number, start) = started(since, now);
-        if now == start {
+        if self.serves && !self.moves.is_empty() {
+            if now >= since && now.is_multiple_of(S) {
+                let entry = super::deposed::serving(&record);
+                statuses[index(owner)].push(Status {
+                    tenure: entry.tenure,
+                    entry: Some(entry),
+                    ..idle(first_pid, Phase::Serving)
+                });
+            }
+        } else if now == start {
             let pid = first_pid + number - 1;
             self.pids[index(owner)] = pid;
             statuses[index(owner)].push(idle(pid, Phase::Starting));
@@ -344,7 +355,10 @@ struct Moved1 {
 }
 
 fn one_move(load_us: u64) -> Moved1 {
-    let mut walk = Walk::new(load_us);
+    one_move_of(Walk::new(load_us))
+}
+
+fn one_move_of(mut walk: Walk) -> Moved1 {
     let (start, first) = (walk.now, walk.owner.host);
     let second = walk.cell.shard(1).standby.expect("the zone's standby");
     while walk.moves.is_empty() {
@@ -479,11 +493,12 @@ fn the_control_that_reads_no_takeover_mark_moves_the_shard_a_second_time_inside_
         );
         (walk.moves, crate::host::agent::tests::fired())
     });
+    let violation = "with the takeover's mark unread the shard moves a second time inside the hour";
     let [one, two] = moves[..] else {
-        panic!("two moves: {moves:?}")
+        panic!("{violation}: {moves:?}")
     };
-    assert_eq!(two.from, one.to);
-    assert!(two.at - one.at < MOVE_WINDOW_US);
+    assert_eq!(two.from, one.to, "{violation}");
+    assert!(two.at - one.at < MOVE_WINDOW_US, "{violation}");
     assert!(fired);
 }
 
@@ -501,9 +516,43 @@ fn the_control_that_counts_no_move_names_a_standby_and_raises_no_alarm() {
         walk.tick();
     }
     UNCOUNTED.set(false);
+    let violation = "the planted count names a standby behind one takeover and raises no alarm";
     assert!(walk.reads.iter().all(|read| read.row != BOUND));
-    assert_eq!(walk.named.len(), 1, "{:?}", walk.named);
+    assert_eq!(walk.named.len(), 1, "{violation}: {:?}", walk.named);
     assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
+    let fired = fired_on_parts("moved-unserved", &walk.parts);
+    assert_eq!(fired, 0, "{violation}");
+}
+
+#[test]
+fn a_shard_whose_successor_serves_moves_once_and_gets_its_standby_with_no_alarm() {
+    let serving = Walk {
+        serves: true,
+        ..Walk::new(0)
+    };
+    let Moved1 {
+        mut walk,
+        first,
+        second,
+        one,
+        last_us,
+    } = one_move_of(serving);
+    while walk.now < last_us + 600 * S {
+        walk.tick();
+    }
+    let third = walk.cell.shard(1).standby.expect("the successor's standby");
+    assert_eq!(walk.named, [third]);
+    assert!(third != second);
+    let behind: Vec<&Read> = (walk.reads.iter())
+        .filter(|read| read.at >= last_us)
+        .collect();
+    for read in &behind {
+        assert_eq!((read.owner, read.moved), (second, None), "at {}", read.at);
+        assert!(read.row.1 != Some(Blocker::MoveBound), "at {}", read.at);
+    }
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(one.from, first);
     assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 0);
 }

@@ -1667,7 +1667,30 @@ fn a_former_owner_with_no_entry_is_reserved_beside_a_held_successor() {
     let mut scene = guard_scene(true, true);
     assert!(guarded(&scene.plan()));
     scene.reports.get_mut(&12).unwrap().entries.clear();
-    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+    assert_eq!(
+        reserves(&scene.plan()),
+        [(1, 12)],
+        "a loop that holds no move of the shard reads the former owner's entry alone"
+    );
+    let behind = |moves: u32| {
+        let owners = [host(12), host(OWNER)];
+        let marked = &owners[..2 * moves as usize];
+        let slots = Slots::moved_to((shard(1), volume(1)), moves, marked).shown_short(shard(1));
+        let units = counted(&scene.observation());
+        let bounds = bounds_with(|_| {});
+        plan_over(&scene, &bounds, (&BTreeSet::new(), &slots), &units)
+    };
+    let held = behind(1);
+    assert_eq!(
+        (reserves(&held), state_of(&held, 1)),
+        (vec![], (ShardState::NoCandidate, Some(Blocker::MoveBound))),
+        "behind one takeover whose successor showed its own hold, the loop reserves nobody"
+    );
+    assert_eq!(
+        reserves(&behind(0)),
+        [(1, 12)],
+        "a served tenure or an hour sets the count back and ends that hold"
+    );
 }
 
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its

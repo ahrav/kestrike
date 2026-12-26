@@ -1923,6 +1923,7 @@ const PAGING: &[&str] = &[
     "wave-halted",
     "fence-foreign",
     "fence-overdue",
+    "moved-unserved",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted

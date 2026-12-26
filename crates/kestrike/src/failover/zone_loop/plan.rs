@@ -1793,7 +1793,7 @@ impl<'a> Zone<'a> {
                 let (mut plan, work, silent) = match protected {
                     true => {
                         let short = self.slots.short(shard).then_some(Blocker::MoveBound);
-                        let blocker = short.or_else(|| self.protected_blocker(records, host_side));
+                        let blocker = self.protected_blocker(records, host_side).or(short);
                         done(ShardState::Protected, blocker)
                     }
                     false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
@@ -1813,6 +1813,9 @@ impl<'a> Zone<'a> {
         }
         if need == Need::Standby && self.device_guard(records, owner) {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+        }
+        if need == Need::Standby && self.slots.short(shard) {
+            return done(ShardState::NoCandidate, Some(Blocker::MoveBound));
         }
         let silent = self.silent(records);
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {

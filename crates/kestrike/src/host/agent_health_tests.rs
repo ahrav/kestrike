@@ -1011,13 +1011,10 @@ fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_cl
     }
 }
 
-const LATER: &str = "a start more than one grace behind the first renewed the silence clock";
-const STALE: &str = "a stale Parked or Closing row was exempt from silence";
-
 fn later_start() -> Result<(), &'static str> {
     match after_starts(9).healthy(90 * S) {
         false => Ok(()),
-        true => Err(LATER),
+        true => Err("a start more than one grace behind the first renewed the silence clock"),
     }
 }
 
@@ -1026,7 +1023,7 @@ fn stale_row() -> Result<(), &'static str> {
         let mut gone = agent();
         turn(&mut gone, 0, Some(&named()), &[status(1, phase)]);
         if !gone.healthy(GRACE) || gone.healthy(GRACE + 1) {
-            return Err(STALE);
+            return Err("a stale Parked or Closing row was exempt from silence");
         }
     }
     Ok(())
@@ -1041,7 +1038,9 @@ fn the_grace_counts_from_the_first_unserved_start_and_a_stale_parked_or_closing_
 fn control_a_rule_that_renews_at_every_status_and_exempts_a_parked_or_closing_row_at_any_age_fails_both()
  {
     let read = planted("unbounded", || (later_start(), stale_row(), fired()));
-    assert_eq!(read, (Err(LATER), Err(STALE), true));
+    let later = Err("a start more than one grace behind the first renewed the silence clock");
+    let stale = Err("a stale Parked or Closing row was exempt from silence");
+    assert_eq!(read, (later, stale, true));
 }
 
 /// Each `Parked` receipt renews the host's grace interval; the host becomes unhealthy when the last receipt's

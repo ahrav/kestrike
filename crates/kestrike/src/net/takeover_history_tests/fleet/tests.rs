@@ -3195,6 +3195,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         "unordered",
         "kept-order",
         "early-credit",
+        "unmarked",
     ];
     for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
@@ -3219,6 +3220,9 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         refused.contains("LOST_PROBERS_COUNTED is armed"),
         "{refused}"
     );
+    let unshown = |on| crate::failover::zone_loop::UNSHOWN.set(on);
+    let refused = refused_under(&unshown, &|| run(&config));
+    assert!(refused.contains("UNSHOWN is armed"), "{refused}");
     let ignore = |on| crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(on));
     let refused = refused_under(&ignore, &|| run(&config));
     assert!(

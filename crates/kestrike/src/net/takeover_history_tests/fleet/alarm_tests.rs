@@ -984,10 +984,10 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
+        listed, "missing [\"volume-lost\"] extra [\"moved-unserved\", \"owner-attach-ended\"]",
         "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
-         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
-         owner past six statuses"
+         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, the loop holds \
+         s3 behind that one move, and s3 has no live owner past six statuses"
     );
     let report = run_shared(&config).expect("a run that ends");
     let (_, last) = standby_silent_follows_the_holders_reports("lost-alone", &report);
@@ -1070,8 +1070,8 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     fires_its_set_with(config, "replacement-held");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed,
-        "missing [\"replacement-held\", \"volume-lost\"] extra []"
+        listed, "missing [\"replacement-held\", \"volume-lost\"] extra [\"moved-unserved\"]",
+        "the successor of the one takeover holds on the lost device, and the loop holds s3 behind that move"
     );
     let report = run_shared(&config).expect("a run that ends");
     standby_silent_follows_the_holders_reports("correlated", &report);

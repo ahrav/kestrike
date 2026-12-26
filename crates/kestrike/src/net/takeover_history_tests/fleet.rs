@@ -2646,8 +2646,9 @@ fn play_within(
 }
 
 /// The guards a run of `config`'s fleet holds while it takes its turns, each released when the value drops: the
-/// host agent mutant `config` plants, inline recovery, and the three plants a control arms for the whole run,
-/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`] and [`Plant::LostProbersCounted`]. `Fleet::report` reads those
+/// host agent mutant `config` plants, inline recovery, and the four plants a control arms for the whole run,
+/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`], [`Plant::LostProbersCounted`] and the zone loop's part of
+/// [`Plant::EnrollBack`]. `Fleet::report` reads the first
 /// three plants from the configuration, the duty writes' unknown replies and the thread's bypass record, so a test
 /// that plays a caller's configuration by hand (`Fleet::play_script`) holds these guards as `play_within` does.
 ///
@@ -2662,6 +2663,7 @@ fn guards(
     IgnoredShare,
     AckOnUnknown,
     LostProbersCounted,
+    Unshown,
 ) {
     // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
     let agent = AgentPlant::set(config);
@@ -2671,10 +2673,12 @@ fn guards(
         IgnoredShare::set(config.planted(Plant::IgnoredShare)),
         AckOnUnknown::set(config.planted(Plant::AckOnUnknown)),
         LostProbersCounted::set(config.planted(Plant::LostProbersCounted)),
+        Unshown::set(config.planted(Plant::EnrollBack)),
     )
 }
 
-/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
+/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`,
+/// `Plant::EnrollBack`) on the calling
 /// thread for the life of the value, and disarms it when dropped, an unwound run included. One guard at a time holds
 /// a thread's agent plants: [`AgentPlant::set`] refuses a thread that already arms one, with every other control
 /// `refuse_armed_controls` names, and [`AgentPlant::fired`] reads the agent's flag only while one is armed.
@@ -2686,6 +2690,8 @@ impl AgentPlant {
             Some("published-only")
         } else if config.planted(Plant::UnhealthyOnAnyHold) {
             Some("any-hold")
+        } else if config.planted(Plant::EnrollBack) {
+            Some("unmarked")
         } else {
             None
         }
@@ -2757,6 +2763,25 @@ impl Drop for LostProbersCounted {
     fn drop(&mut self) {
         if self.0 {
             crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(|plant| plant.set(false));
+        }
+    }
+}
+
+/// Sets `zone_loop::UNSHOWN` on the calling thread for the life of the value when the run plants
+/// [`Plant::EnrollBack`], and clears it when dropped, an unwound run included.
+struct Unshown(bool);
+
+impl Unshown {
+    fn set(planted: bool) -> Self {
+        crate::failover::zone_loop::UNSHOWN.set(planted);
+        Self(planted)
+    }
+}
+
+impl Drop for Unshown {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::failover::zone_loop::UNSHOWN.set(false);
         }
     }
 }
@@ -2841,6 +2866,8 @@ fn refuse_armed_controls() {
         !counted,
         "the zone loop's LOST_PROBERS_COUNTED is armed: {counted}"
     );
+    let unshown = crate::failover::zone_loop::UNSHOWN.get();
+    assert!(!unshown, "the zone loop's UNSHOWN is armed: {unshown}");
     let kept = crate::host::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
     assert!(!kept, "the fencer's KEEPS_COMMAND is armed: {kept}");
     let guarded = crate::storage::write_guard::armed();

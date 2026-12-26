@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -543,7 +543,7 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   `Exit::Stopped` with no final status, so the agent keeps the process's last status. While the agent's last
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
   once the last status that renewed the agent's silence clock, a parked or closing one included, is older than `RESTART_GRACE_US` (`healthy` in
-  `host/agent.rs`) and no later status has renewed it, which past the eighth start of the shard since it last served only a `serving` status does, and the standby of each shard
+  `host/agent.rs`) and no later status has renewed it, which only a `serving` status does once a third or later start of the volume has come more than that grace behind its first start since it last served, and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
   host standby or in no role for the volume, the stop leaves the health bit as it is.

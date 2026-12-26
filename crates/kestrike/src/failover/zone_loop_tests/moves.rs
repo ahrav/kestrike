@@ -566,8 +566,16 @@ fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bo
     let record = cell.shard(1);
     let named = record.standby.expect("the standby of the first load");
     let survey = round(&mut cell, second, &[holding(&record)]);
-    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
     let moved = Some(Moved { count: 1, last_us });
+    let held = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
+    assert_eq!(
+        row(&survey),
+        (held, moved),
+        "an owner's device hold keeps its label"
+    );
+    let short = began(&record, Phase::Starting, Ended::Held);
+    let survey = round(&mut cell, second, &[short]);
+    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
     assert_eq!(row(&survey), (withheld, moved));
     let part = part_tick(&mut cell).part;
     assert_eq!(part.moved_unserved, 1);

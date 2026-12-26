@@ -483,11 +483,22 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired => &["hold-device", "owner-attach-ended", "shard-blocked"],
+        Impaired => &[
+            "hold-device",
+            "moved-unserved",
+            "owner-attach-ended",
+            "shard-blocked",
+        ],
         ImpairedBrief => &["shard-blocked"],
-        Stall => &["hold-device", "owner-attach-ended", "shard-silent"],
+        Stall => &[
+            "hold-device",
+            "moved-unserved",
+            "owner-attach-ended",
+            "shard-silent",
+        ],
         SharedStall => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-silent",
@@ -514,6 +525,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         }
         WaveCase(WaveCase::Refused) => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-silent",

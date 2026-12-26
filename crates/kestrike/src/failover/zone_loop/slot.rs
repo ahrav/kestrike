@@ -36,6 +36,8 @@ thread_local! {
     pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `STALE_SERVES` is true, `served` reads the owner's report as fresh.
     pub(crate) static STALE_SERVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNSHOWN` is true, `short` answers false for every owner.
+    pub(crate) static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -127,7 +129,7 @@ impl Slots {
 
     pub(super) fn bound(&self, shard: Shard) -> bool {
         let walk = self.walks.get(&shard);
-        walk.is_some_and(|walk| walk.count >= MOVES_MAX) || self.short(shard)
+        walk.is_some_and(|walk| walk.count >= MOVES_MAX)
     }
 
     pub(super) fn moved(&self, shard: Shard) -> Option<Moved> {
@@ -181,6 +183,14 @@ impl Slots {
             walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn shown_short(mut self, shard: Shard) -> Self {
+        if let Some(walk) = self.walks.get_mut(&shard) {
+            (walk.taken, walk.short, walk.unserved) = (true, true, true);
+        }
+        self
+    }
 }
 
 fn fresh(view: &ZoneView, host: Host, fresh_us: u64) -> Option<&HostView> {
@@ -199,6 +209,10 @@ fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
 }
 
 fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
+    #[cfg(test)]
+    if UNSHOWN.get() {
+        return false;
+    }
     let record = &records.record;
     let live =
         fresh(view, record.owner, fresh_us).filter(|seen| seen.verdict == HostEvidence::Live);

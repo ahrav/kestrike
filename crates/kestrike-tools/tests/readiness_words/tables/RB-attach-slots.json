@@ -211,7 +211,7 @@
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "K2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
    "in": ["the health bit reads false once the last status that renewed the agent's silence clock, a parked or closing one included, is older than `RESTART_GRACE_US`",
-          "and no later status has renewed it, which past the eighth start of the shard since it last served only a `serving` status does"],
+          "and no later status has renewed it, which only a `serving` status does once a third or later start of the volume has come more than that grace behind its first start since it last served"],
    "out": ["no next incarnation has published a status of the volume"]},
   {"case": "a_committed_slot_runbook_gives_no_wait_for_a_drop_that_no_process_runs",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
