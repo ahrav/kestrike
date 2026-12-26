@@ -30,8 +30,9 @@
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
 //!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
 //!   that write, and their source names what their last shard read returned at the tenure the write made, a
-//!   record they judge again by the layout and the page cap alone (LAST-READ-JUDGED in `failover::takeover` and
-//!   `failover::restart`); the suffix-only check is of the step-1 record.
+//!   record they hold to the one the write committed: step 1's checks of a record judge it again, the suffix-only
+//!   check among them, and it passes the store client's successor rule against the committed record
+//!   (LAST-READ-JUDGED in `failover::takeover` and `failover::restart`).
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
@@ -168,9 +169,10 @@ pub struct WarmSource {
 
 impl WarmSource {
     /// The source `record` names under `layout` for the tenure of `session`, with a copy of `coverage`, or `None` for a
-    /// record naming no checkpoint, whose tenure starts cold; a step-1 record of that kind holds no suffix, since
-    /// restart and takeover refuse a suffix-only record at step 1, and a record that a later read returns is not
-    /// judged for it again. Only a restart's or takeover's step 9 builds one in production.
+    /// record naming no checkpoint, whose tenure starts cold; such a record holds no suffix, since restart and
+    /// takeover refuse a suffix-only record at step 1 and again on the record their last shard read returns
+    /// (LAST-READ-JUDGED in `failover::takeover` and `failover::restart`). Only a restart's or takeover's step 9
+    /// builds one in production.
     pub(crate) fn new(
         record: &ShardRecord,
         layout: Layout,

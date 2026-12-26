@@ -48,7 +48,7 @@
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//!    Step 2's two last checks judge that read's record again (LAST-READ-JUDGED).
+//!    That read's record is held to the one the bump committed (LAST-READ-JUDGED).
 //! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
 //!
 //! Invariants:
@@ -91,19 +91,29 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
-//!   read behind Report #2 returned, so step 2's two last checks (`completable`) judge that record ahead of step 9.
-//!   A record replaced at the bumped tenure behind the bump that names a checkpoint the volume record's layout
-//!   cannot hold refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::Named`]), since `Named` alone
-//!   carries no recovery hint, and one whose page cap lies below the encoded empty page refuses [`Check::Coverage`]
-//!   as step 9's fencing would; a record with both defects refuses by the checkpoint's check, which stands first.
-//!   Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm source. A rerun that passes
-//!   step 1 and the local record's step over the record as that read returned it refuses at step 2, ahead of its
-//!   device and its bump, `Named` with no hint or `Coverage` with the record's tenure. Neither the refusal nor
-//!   that rerun issues a further device command, so neither releases the reservation Report #2 showed the own pair
-//!   holding, and the refusal recurs on each such rerun as [`Check::Named`] and [`Check::Coverage`] state for
-//!   step 2. The sequence drops the record that the arm's shard read ahead of its preempt returns and checks that
-//!   read's tenure and active volume alone. The self preempt completes on the record its own bump committed, which
-//!   differs in `E` alone from the step-1 record that step 2 judged.
+//!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a record
+//!   the store client's writers could leave behind it ([`judge_last_read`]). Step 1's checks of a record judge that
+//!   read's record again ahead of step 9, in step 1's order: a cut or a suffix end past the journal's bound and
+//!   suffixes with no checkpoint refuse as the arm's confirmation ([`Lineage::Confirm`] of [`Check::PastLimit`] and
+//!   of [`Check::SuffixOnly`]), and so does a checkpoint the volume record's layout cannot hold ([`Check::Named`]),
+//!   since none of the three carries a recovery hint alone; a page cap below the encoded empty page refuses
+//!   [`Check::Coverage`] as step 9's fencing would. Behind them the record is held to the successor rule against
+//!   the committed record ([`Record::succeeds`]): another page count, page cap, namespace or reach, an earlier
+//!   checkpoint or cut, and suffixes that do not extend the committed ones refuse as the arm's failed reread
+//!   ([`Lineage::Reread`] of `StoreError::Successor` with the rule broken). The standby is set aside, since the
+//!   reconciler's designation names one at the bumped tenure, and the rule reads no spare. A record with several
+//!   defects refuses by the first check in that order. Each refusal holds with the bumped target
+//!   (DEVICE-FAILURE-HOLD), no page fenced and no warm source, and issues no further device command, so it does
+//!   not release the reservation Report #2 showed the own pair holding. A rerun over the record as that read
+//!   returned it refuses a single-reach record, a record past the bound and a suffix-only record in its step 1
+//!   and, where it passes step 1 and the local record's step, a checkpoint the layout cannot hold and a page cap
+//!   below the empty page at step 2, each ahead of its device and its bump and on each such rerun, as
+//!   [`Check::Reach`], [`Check::PastLimit`], [`Check::SuffixOnly`], [`Check::Named`] and [`Check::Coverage`]
+//!   state. The hold lasts for the run that makes it: a rerun reads the record it finds as its first, so over a
+//!   record whose page count alone was lowered it completes at that count. The sequence drops the record that the
+//!   arm's shard read ahead of its preempt returns and checks that read's tenure and active volume alone. The
+//!   self preempt completes on the record its own bump committed, which differs in `E` alone from the step-1
+//!   record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
@@ -153,8 +163,9 @@
 //!   A Report #2
 //!   refusal of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the record names this
 //!   host owner. A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun takes the arm
-//!   again at the next `E` while the recorded holder still holds; the arm's confirmation of `Named`
-//!   (LAST-READ-JUDGED) recurs at the rerun's step 2 instead, ahead of its bump, and takes no further `E`. A
+//!   again at the next `E` while the recorded holder still holds; the arm's refusals of its last shard read
+//!   (LAST-READ-JUDGED) that recur do so at the rerun's step 1 or step 2 instead, ahead of its bump, and take no
+//!   further `E`. A
 //!   [`Lineage::Full`] refusal consumed none and recurs on every rerun while
 //!   the table stays full: the ended-attach pair drop and reclaim need a serving owner past its fencing boundary, so
 //!   no automatic step of this tree ends it; it ends when an operator removes a registration or another host takes
@@ -184,7 +195,8 @@ use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
-    ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
+    ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, Record, ShardRecord, SuccessorRule,
+    VolumeRecord,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
@@ -367,7 +379,9 @@ pub enum Check {
     /// bump or flip request.
     Reach(Reach),
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command. The lineage arm's
+    /// shard read behind Report #2 that returns such a record refuses it under [`Lineage::Confirm`]
+    /// (LAST-READ-JUDGED).
     PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
@@ -378,7 +392,8 @@ pub enum Check {
     /// Step 1: the shard record names suffixes and no checkpoint. The warm read replays suffixes only over a named
     /// checkpoint, so the restart refuses before any write with no flip, no recovery hint and the record unchanged;
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
-    /// operator rewrites the record or its volume is replaced.
+    /// operator rewrites the record or its volume is replaced. The lineage arm's shard read behind Report #2 that
+    /// returns such a record refuses it under [`Lineage::Confirm`] (LAST-READ-JUDGED).
     SuffixOnly,
     /// Step 2, behind the local record's read: the shard record names a checkpoint the volume's layout cannot hold
     /// (`layout_holds`): a slot at or past the layout's slots, a unit count outside one slot's units, or a byte range
@@ -459,14 +474,17 @@ pub enum Lineage {
     /// A shard reread of the arm, before the preempt or after Report #2, names another tenure or another active
     /// volume than the bump's: the arm stops there, before its preempt or before its fencing boundary.
     Superseded,
-    /// A shard reread of the arm, before the preempt or after Report #2, failed.
+    /// A shard reread of the arm, before the preempt or after Report #2, failed. The reread after Report #2 also
+    /// refuses so, with `StoreError::Successor`, a record that breaks a rule of [`Record::succeeds`] against the
+    /// record the arm's bump committed (LAST-READ-JUDGED): that read returned the record.
     Reread(StoreError),
     /// The Preempt-and-Abort of the holder's key did not complete with success.
     Preempt(Failed),
     /// The lineage arm propagates [`Check::Deposed`] directly and wraps the remaining Report #2, parse, and admission
     /// checks in `Confirm`, and with them the refusal of its volume reread ahead of the preempt behind another
-    /// shard's name on the record (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)) and [`Check::Named`]
-    /// of the record its shard read behind Report #2 returned (LAST-READ-JUDGED).
+    /// shard's name on the record (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)) and
+    /// [`Check::PastLimit`], [`Check::SuffixOnly`] and [`Check::Named`] of the record its shard read behind
+    /// Report #2 returned (LAST-READ-JUDGED).
     Confirm(Box<Check>),
 }
 
@@ -824,10 +842,22 @@ impl Restart<'_> {
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
             // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The page cap
-            // refuses as the completion's fencing would; any other refusal holds as the arm's confirmation, since
-            // `Named` alone carries no hint.
-            completable(read.value(), &volume.layout).map_err(|check| match check {
-                Check::Coverage(_) => refuse(check),
+            // refuses as the completion's fencing would and a broken successor rule as the arm's failed reread;
+            // every other refusal holds as the arm's confirmation, since none of them carries a hint alone.
+            judge_last_read(
+                read.value(),
+                committed.value(),
+                |record| completable(record, &volume.layout),
+                |ground| match ground {
+                    LastRead::PastLimit(past) => Check::PastLimit(past),
+                    LastRead::SuffixOnly => Check::SuffixOnly,
+                    LastRead::Successor(rule) => {
+                        Check::Lineage(Lineage::Reread(StoreError::Successor(rule)))
+                    }
+                },
+            )
+            .map_err(|check| match check {
+                Check::Coverage(_) | Check::Lineage(_) => refuse(check),
                 check => refuse(confirm(check)),
             })?;
             read
@@ -1138,6 +1168,57 @@ pub(crate) fn named_tenure<S: Store, L: WatermarkLog>(
     let record = read.value();
     let named = Target::of(record) == session.target() && record.active == volume;
     Ok(named.then_some(read))
+}
+
+/// A ground on which [`judge_last_read`] refuses a record beside the two checks of the sequence's own
+/// `completable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastRead {
+    /// The record's cut or a suffix end lies past the last LSN this build's journal issues
+    /// (`ShardRecord::within_limit`).
+    PastLimit(PastLimit),
+    /// The record names suffixes and no checkpoint, which the warm read cannot replay.
+    SuffixOnly,
+    /// The record breaks this rule of [`Record::succeeds`] against the record the sequence's own write committed.
+    Successor(SuccessorRule),
+}
+
+/// LAST-READ-JUDGED: judges `read`, the record a takeover's or a lineage arm's last shard read returned at the
+/// tenure its own write made, against `committed`, the record that write committed. The completion fences
+/// `read`'s pages and reads its warm source, so `read` passes step 1's checks of a record again, in step 1's
+/// order: the bound of `ShardRecord::within_limit`, a checkpoint wherever it names suffixes, and `completable`,
+/// the two checks the calling sequence makes of the named checkpoint and of the page cap. Behind them `read` is
+/// held to the successor rule against `committed` ([`Record::succeeds`]), the rule the store client holds each
+/// replacement of its own to: the shard, the page count, the page cap, the namespace and the reach are
+/// `committed`'s, the checkpoint and the cut are `committed`'s or later ones, and the suffixes extend
+/// `committed`'s. So the sequence completes only over the record its own write committed or a record the
+/// client's writers could leave behind it. The rule compares `read` under `committed`'s standby: the reconciler's
+/// designation names a standby at this tenure behind the sequence's write (STANDBY-WRITERS in
+/// `failover::takeover`), and the completion reads none. The rule reads no spare.
+///
+/// # Errors
+///
+/// The first that applies: `refused` of [`LastRead::PastLimit`], `refused` of [`LastRead::SuffixOnly`], the error
+/// of `completable`, and `refused` of [`LastRead::Successor`] with the first rule `read` breaks.
+pub(crate) fn judge_last_read<C>(
+    read: &ShardRecord,
+    committed: &ShardRecord,
+    completable: impl FnOnce(&ShardRecord) -> Result<(), C>,
+    refused: impl Fn(LastRead) -> C,
+) -> Result<(), C> {
+    read.within_limit()
+        .map_err(|past| refused(LastRead::PastLimit(past)))?;
+    if read.checkpoint.is_none() && !read.ancestry.as_slice().is_empty() {
+        return Err(refused(LastRead::SuffixOnly));
+    }
+    completable(read)?;
+    let compared = ShardRecord {
+        standby: committed.standby,
+        ..*read
+    };
+    compared
+        .succeeds(committed)
+        .map_err(|rule| refused(LastRead::Successor(rule)))
 }
 
 pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
