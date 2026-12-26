@@ -12180,8 +12180,8 @@ fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> R
     }
 }
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
-/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and starts its child with no `LENT` in its environment.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started.
+/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and adds no `LENT` to its child's environment.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let caller = std::thread::current();

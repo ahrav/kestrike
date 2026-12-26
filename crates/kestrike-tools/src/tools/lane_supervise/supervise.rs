@@ -950,8 +950,7 @@ fn group_killed_through(descriptor: &OwnedFd) -> io::Result<()> {
 /// `launched` starts the request's command on a thread of its own and waits for the start's
 /// return up to `request.launch` or a signal recorded in `interrupt`. The start returns once the
 /// kernel has closed the child's close-on-exec descriptors inside `execve`, so a child that stalls
-/// ahead of that point holds that thread alone, and the time `execve` takes behind that point
-/// counts under the command's limit. The thread
+/// ahead of that point holds that thread alone. The thread
 /// lives until the sender of [`Launch::Started`] drops: the kernel sends a child the parent-death
 /// signal it requested when the thread that forked it ends, and that thread ends behind the
 /// child's reap. The thread blocks SIGINT, SIGTERM and SIGHUP, so a signal to the tool runs its

@@ -30,7 +30,7 @@ const LANDED: &[Row] = &[
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (3, 3), (3, 3)),
+    ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (6, 6), (6, 6)),
@@ -58,7 +58,7 @@ const TABLE: &[Row] = &[
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (3, 3), (3, 3)),
+    ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (7, 7), (7, 7)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 16] = [
+const BREAKS: [Break; 17] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -233,6 +233,15 @@ const BREAKS: [Break; 16] = [
         migration: Migration::Owed {
             before: Versions::one(5),
             after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Frame",
+        change: "three-compression-frame-tag",
+        migration: Migration::Owed {
+            before: Versions::one(3),
+            after: Versions::one(4),
             work: "format-step-migrations",
         },
     },
