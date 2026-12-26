@@ -3167,8 +3167,8 @@ stands in DIR, which the judge names by its last component and opens following n
                              the collected rows would contradict it. So do witness-first-hit and
                              no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
                              first collected hit as its first, and the log may lack an earlier one. A hit or a miss
-                             that the stopped target answers at or after its stop reads one collected row, so
-                             over such a log it still contradicts witness-first-hit, with those answers alone as
+                             that the stopped target gives a GET sent at or after its stop reads one collected row,
+                             so over such a log it still contradicts witness-first-hit, with those answers alone as
                              the rule's detail.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
@@ -3195,7 +3195,11 @@ refuses a file, host, shard or key outside the package's lists, a package off th
 coverage count other than its file's. Four statements it takes as their writers' declarations and checks for shape
 alone: that `hosts` and `shards` are every host and shard of the zone, that each collected file held every row of the
 span `coverage.json` names when the controller sealed it, that the run ran `revision` on `date`, and that
-`reviewed_sha256` names the operator's record. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
+`reviewed_sha256` names the operator's record. `injection/watch.json` is a fifth, the controller's: the judge
+holds its instance, its times and its bytes to the stopped report and the seal, the evidence holds none of the
+provider's replies behind its reads, and the provider publishes no bound on how long after a start a reply still
+shows the instance stopped with its earlier launch, so a `HELD` staging day rests on those reads as the controller
+counted them. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
 controller read after the run window's end: a row removed from a collection after the seal, with its count lowered to
 match, a span widened after it, or an abort or restoration mark removed, added or changed after it, changes what the
 seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
@@ -3310,7 +3314,8 @@ the stop's cut interval joined to the next as planned. A restoration at or after
 A `staging` day whose stop is reported before the end of observation is held over that end only where the target is
 read stopped to it: `injection/watch.json` stands and its `to` less `clock_error_seconds` is at or after the end of
 observation. Without the mark, or with one whose reads end earlier, each of the eight rules that read the run window
-to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail; the other
+to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail (takeover's
+end state is then not read, as under an earlier end of observation); the other
 three are judged as stated. A restoration at or after the run window's end shows the target running then and does not
 show it stopped before, so it stands in for no read. Under an earlier end of observation the eight rules read
 unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
@@ -3386,9 +3391,10 @@ one.
                          no request after it: a hit among such GETs, which may
                          be the first hit after the stop, or a key with no other GET leaves this rule and the next
                          unobserved, and any other key is judged on its GETs beyond the clock error. A hit or a miss
-                         that the stopped target answers at or after its stop contradicts the rule, whatever the
-                         key's first hit; one within the clock error of the stop leaves it unobserved, and a row
-                         whose outcome is `error` is no answer.
+                         that the stopped target gives a GET sent at or after its stop contradicts the rule, whatever
+                         the key's first hit; one sent within the clock error of the stop leaves it unobserved, and a
+                         row whose outcome is `error` is no answer. A row holds its GET's send time and no time of
+                         its answer, so the rule dates an answer by its request.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
                          run.end) when it has none; a key never requested leaves it unobserved. It reads the first
                          hit's time alone: a first hit within the clock error of its shard's takeover write leaves
@@ -3417,8 +3423,10 @@ byte-equal:
   catalog_sha256          the library's `package_digest` over GD-2 with the run rule and budgets of the catalog the
                           tool read, the digest `readiness check` reports; a working budget leaves it
                           unchanged.
-  rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the GD-2 text the rule
-                          judges, `guardrail` the guardrail text whose condition the evidence meets or null,
+  rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the hypothesis clause,
+                          the guardrail or the witness sentence that names the rule (the rule table above names each
+                          further clause of `oracle.expected` that the rule judges), `guardrail` the guardrail text
+                          whose condition the evidence meets or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
                           stands absent, `detail` a list of the observations behind the result.
   reach                   {met, detail}; `abort` {cause, guardrail, before_stop} of `abort.json`, `before_stop` true

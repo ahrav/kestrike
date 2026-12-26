@@ -342,7 +342,7 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
         head.get("commit"),
         Some(&text("fb5eb21674ef48188a8ad726825696081420d71c"))
     );
-    assert!(admitted_rows(&ROWS.replacen("faee28cc", "faee2800", 1), CONTEXT).is_err());
+    assert!(admitted_rows(&ROWS.replacen("0ef1a3a3", "0ef1a300", 1), CONTEXT).is_err());
     let counts = [
         ("check_fis", 18),
         ("check_gameday_catalog", 201),

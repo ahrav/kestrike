@@ -104,7 +104,7 @@ pub(super) const WRITTEN_REACH: &str =
     "61ee57c75da6a905e9388ddd4e88da65966475424b199077be2f74734d47cc0b";
 /// The SHA-256 of the UTF-8 bytes of GD-2's `oracle.expected` in the catalog.
 pub(super) const WRITTEN_EXPECTED: &str =
-    "71c7de8f9e32969e240d44e3a18e98b52d5d4b3ca07385f6234fb988dc86645f";
+    "3f5d041d014fc4190b144369c9bd3c852b4125c2b9d7628dd1e51103ff51e280";
 /// The mark of a text the readiness catalog leaves to be written, which blocks a run.
 pub const TBD: &str = "TBD - BLOCKS EXECUTION";
 /// The directories of the evidence layout.
