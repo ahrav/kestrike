@@ -819,7 +819,8 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
         | EniError::Attribute(_)
         | EniError::NotEna
         | EniError::Neighbor(_)
-        | EniError::Limit(_) => None,
+        | EniError::Limit(_)
+        | EniError::Names(_) => None,
     }
 }
 
@@ -1707,7 +1708,7 @@ fn located<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kestrike::bind::DeviceState;
+    use kestrike::bind::{DeviceState, NamesRefusal};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -3755,7 +3756,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 47] = [
+    const NAMED: [(&str, &str); 48] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -3818,6 +3819,7 @@ mod tests {
             "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
             "; device now DeviceState { bdf: ",
         ),
+        ("`Names(<refusal>)`", "Eni(Names(NamesRefusal { file: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -3866,6 +3868,7 @@ mod tests {
             BindError::Eni(EniError::Unverifiable(_)) => Ok(29),
             BindError::Eni(EniError::Neighbor(_)) => Ok(30),
             BindError::Eni(EniError::Limit(_)) => Ok(31),
+            BindError::Eni(EniError::Names(_)) => Ok(47),
             BindError::Changed => Ok(32),
             BindError::Posture => Ok(33),
             BindError::Group => Ok(34),
@@ -3947,6 +3950,11 @@ mod tests {
             EniError::Unverifiable("routes"),
             EniError::Neighbor(hop),
             EniError::Limit("listing"),
+            EniError::Names(NamesRefusal {
+                file: "/etc/iproute2/rt_protos".into(),
+                line: 1,
+                row: "a name that spells a number",
+            }),
         ];
         let wc = [
             WcError::Kernel(KernelFault::ReleaseUnread {

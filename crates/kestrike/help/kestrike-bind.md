@@ -239,6 +239,37 @@ bind judges its IPv6 listings by a route of their own that lists a
 `table`, where the network namespace holds an IPv6 address; in a
 namespace with no IPv6 address it asks nothing of them.
 
+A bind that takes an ENI, and a release of a mappings file that holds
+one, first judge the host's names files of `ip`, ahead of their first
+`ip` process and of any driver write, since `ip` looks a word up among
+the names of its names files before it reads it as a number. They read
+`rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in
+each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`,
+with each `*.conf` file of `rt_protos.d` and `rt_tables.d` there,
+whichever of them the installed `ip` reads, and take an absent file or
+directory as holding no line. Each file is a regular file of at most
+65,536 bytes and 1,024 entries, and a drop-in directory holds at most
+64 `*.conf` files. A line is shorter than 511 bytes and holds no NUL
+byte; it holds spaces and tabs alone, a comment behind `#`, or a
+number, white space and a name, with optional text behind white space
+and `#`. The number is decimal digits, or `0x` and hexadecimal digits,
+of 0 to 255, and of 0 to 4,294,967,295 in `rt_tables`. The name spells
+no number (not digits alone, not `0x` with hexadecimal digits, no sign
+ahead of either), is not `all` in `rt_tables`, stands for one value
+among the files of its kind and, where `ip` has it built in for a
+protocol or a scope, stands for its built-in value. A host with
+anything else is refused with
+`Eni(Names(NamesRefusal { file: .., line: .., row: .. }))`, which names
+the file, the line (0 for the file or the directory itself) and the
+rule that failed, and a release keeps the mappings file. A table named
+`all` in a file this check reads is refused here, ahead of every
+listing; the judgment of the listings by a route that lists a `table`
+stays for a name this check did not read. A release
+also refuses with `Mappings(Format("eni.routes"))`, ahead of any
+command and with the mappings file kept, a mappings file whose route
+holds a type of service that spells a number in another form than `0x`
+and hexadecimal digits, the form in which `ip` lists one.
+
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
 hold:
@@ -311,32 +342,18 @@ hold:
   The ENI's own alias with such words fails no release.
 - The mappings file holds each route as a bind wrote it. A route
   another hand wrote into it, with a `table` word or a type of service
-  in another spelling than `ip` lists, is outside what a release
+  under another name than `ip` lists, is outside what a release
   compares: a release holds such a route's destination, type of
   service and metric against the main table's routes, whatever table
   the route names. With a `table` word it replaces the route in that
   table where no main-table route that is not the ENI's stands under
   those three, and otherwise appends it there, or runs no command
   where the ENI's own listing holds the route in the file's words.
-- In each of the host's name files for protocols, scopes, realms and
-  types of service no two values share a printed spelling: each name
-  stands for one value, and no name spells another value's number. A
-  release compares those words as `ip` prints them, and equal words
-  pass for equal values, in a file unchanged since the bind as in a
-  changed one: where another device's route stands under a recorded
-  route's destination, type of service and metric, and the ENI lists a
-  route in the recorded words that holds another value, the release
-  runs no command for the recorded route, ends with status 0 with that
-  route missing, and removes the mappings file.
-- In those files the names `ip` has built in for protocols and scopes
-  keep their built-in values, and each name a mappings file holds keeps
-  its value from the bind through the release's last replay. `ip`
-  prints a protocol or a scope under its built-in name without reading
-  the file, and reads every name through the file first, so a file
-  that gives a built-in name to another value, unchanged since the
-  bind, makes a bind record one value and a release write another, as
-  a name whose value changed behind the bind does. The release replays
-  the route under the value the name has at the replay: where the
+- The host's names files stay as the bind and the release judged them
+  while each runs, and each name a mappings file holds keeps its value
+  from the bind through the release's last replay. The check reads the
+  files once, and each `ip` reads them again by itself. The release
+  replays a route under the value its name has at the replay: where the
   kernel takes it, the release ends with status 0 with the route under
   another protocol, scope, realm or type of service than the bind
   found, and removes the mappings file; where the name stands for no
@@ -352,9 +369,8 @@ ENI's interface index kept through a release; labels, rule device
 names and link
 aliases with no newline, and aliases with no backslash ahead of
 `altname`; names
-files in which each name stands for one value and no name spells
-another value's number, with each built-in name at its built-in value
-and each recorded name at its value through the release; one device
+files that stay as the tool judged them, with each recorded name at
+its value through the release; one device
 lock directory, `/run/kestrike-bind`, that every release and every
 rollback of the host reaches, so that all share its entry
 `route-step.lock`; and
@@ -864,7 +880,8 @@ these codes:
   `Neighbor(<ip>)`: the kernel's neighbor entry for that next hop is one
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
-  ended past their bound (`deadline`).
+  ended past their bound (`deadline`). `Names(<refusal>)`: the host's
+  names files of `ip` are outside the form stated above.
 - `Changed`: at a bind, the request named another controller once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its

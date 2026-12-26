@@ -364,6 +364,7 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+mod names;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
@@ -519,6 +520,7 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use names::NamesRefusal;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

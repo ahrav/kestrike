@@ -13,10 +13,14 @@
 //! process and of any driver write.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use super::binder::mappings_path;
-use super::binder_tests::{bind_eni, new_binder};
-use super::fixture::{FakeKernel, FakeMetadata, Fixture};
+use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
+use super::expected_identity_tests::recorded_on_vfio;
+use super::fixture::{FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::identity::ControllerIdentity;
+use super::names;
 
 /// The ENI's routes at a capture, listed by its name.
 const ROUTES: &str = "ip -4 -o route show table all dev ens6";
@@ -118,5 +122,252 @@ fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leav
         );
         assert_eq!(answer, Err(refusal.to_owned()));
         assert!(!mappings_path(&fixture.state_dir()).exists(), "{files:?}");
+    }
+}
+
+/// The names files of the tool's source, which hold the same bytes at its tags 6.1.0 and 6.10.0. Two of them
+/// comment out entries, and `\x23` writes the number sign that opens such a line.
+const STOCK: [(&str, &str); 5] = [
+    (
+        "rt_protos",
+        "#\n# Reserved protocols.\n#\n0\tunspec\n1\tredirect\n2\tkernel\n3\tboot\n4\tstatic\n8\tgated\n9\tra\n10\tmrt\n\
+         11\tzebra\n12\tbird\n13\tdnrouted\n14\txorp\n15\tntk\n16\tdhcp\n18\tkeepalived\n42\tbabel\n99\topenr\n\
+         186\tbgp\n187\tisis\n188\tospf\n189\trip\n192\teigrp\n",
+    ),
+    (
+        "rt_scopes",
+        "#\n# reserved values\n#\n0\tglobal\n255\tnowhere\n254\thost\n253\tlink\n#\n# pseudo-reserved\n#\n200\tsite\n",
+    ),
+    (
+        "rt_realms",
+        "#\n# reserved values\n#\n0\tcosmos\n#\n# local\n#\n\x231\tinr.ac\n\x232\tinr.ruhep\n\x233\tfreenet\n\
+         \x234\tradio-msu\n\x235\trussia\n\x236\tinternet\n",
+    ),
+    (
+        "rt_dsfield",
+        "# Differentiated field values\n# These include the DSCP and unused bits\n0x0\tdefault\n\
+         # Newer RFC2597 values\n0x28\tAF11\n0x30\tAF12\n0x38\tAF13\n0x48\tAF21\n0x50\tAF22\n0x58\tAF23\n0x68\tAF31\n\
+         0x70\tAF32\n0x78\tAF33\n0x88\tAF41\n0x90\tAF42\n0x98\tAF43\n# Older values RFC2474\n0x20\tCS1\n0x40\tCS2\n\
+         0x60\tCS3\n0x80\tCS4\n0xA0\tCS5\n0xC0\tCS6\n0xE0\tCS7\n# RFC 2598\n0xB8\tEF\n",
+    ),
+    (
+        "rt_tables",
+        "#\n# reserved values\n#\n255\tlocal\n254\tmain\n253\tdefault\n0\tunspec\n#\n# local\n#\n\x231\tinr.ruhep\n",
+    ),
+];
+
+/// What the check answers on the fixture's host: the refused file, its line and its row.
+fn refusal(fixture: &Fixture) -> Option<(String, usize, &'static str)> {
+    let refused = names::check(&fixture.host).err()?;
+    Some((
+        refused.file.display().to_string(),
+        refused.line,
+        refused.row,
+    ))
+}
+
+/// What the check answers on a host that holds `files` alone, each by its place under the root and its text.
+fn refusal_beside(files: &[(&str, &str)]) -> Option<(String, usize, &'static str)> {
+    let fixture = Fixture::new(4096);
+    for (file, text) in files {
+        fixture.file(file, text);
+    }
+    refusal(&fixture)
+}
+
+/// Each refused construct of the closed form, one a host, is refused by its file and its line, and the check
+/// reads on past the lines it takes. `ip` takes the line with text behind its name and passes over the line
+/// with a sign or a number out of range, and the check refuses each; a vertical tab ends a name to C and not to
+/// Rust's ASCII white space, so a name split at the second would hide `tic` inside it.
+#[test]
+fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() {
+    let number = "a number outside the form or its range";
+    let line = "a line outside the form";
+    let name = "a name that spells a number";
+    let built_in = "a built-in name at another value";
+    let unread = "an entry that cannot be read";
+    let long = format!("#{}\n", "x".repeat(510));
+    let large = "#\n".repeat(32_768) + "#";
+    let many: String = (0..1025).map(|n| format!("{n}\tt{n}\n")).collect();
+    let texts = [
+        ("rt_protos", "4\tstatic\n4\n", 2, line),
+        ("rt_protos", "4 static junk\n", 1, line),
+        ("rt_protos", "4\tsta\x0btic\n", 1, line),
+        ("rt_protos", "-1\tx\n", 1, number),
+        ("rt_scopes", "+253\tlink\n", 1, number),
+        ("rt_realms", "256\tx\n", 1, number),
+        ("rt_tables", "4294967296\tx\n", 1, number),
+        ("rt_dsfield", "0X10\tx\n", 1, number),
+        ("rt_protos", "4static\n", 1, number),
+        ("rt_protos", "4\tstatic\r\n\r\n", 2, number),
+        ("rt_protos", "101\t4\n", 1, name),
+        ("rt_dsfield", "0x05\t0x1f\n", 1, name),
+        ("rt_scopes", "51\t-253\n", 1, name),
+        ("rt_realms", "7\t+0x10\n", 1, name),
+        ("rt_protos", "4\tstatic\n3\tstatic\n", 2, built_in),
+        ("rt_scopes", "5\tlink\n", 1, built_in),
+        ("rt_realms", "1\ta\n# b\n2\ta\n", 3, "a name at two values"),
+        ("rt_tables", "7\tall\n", 1, "a table named all"),
+        ("rt_protos", "4\tstatic\0 x\n", 1, "a NUL byte"),
+        ("rt_tables", "254\tmain\0 x\n", 1, "a NUL byte"),
+        ("rt_protos", &long, 1, "a line of 511 bytes or more"),
+        ("rt_dsfield", &large, 0, "a file above the byte bound"),
+        ("rt_tables", &many, 1025, "more entries than the bound"),
+    ];
+    for (file, text, line, row) in texts {
+        let refused = Some((format!("/etc/iproute2/{file}"), line, row));
+        let beside = refusal_beside(&[(&format!("etc/iproute2/{file}"), text)]);
+        assert_eq!(beside, refused, "{:?}", &text[..text.len().min(40)]);
+    }
+    let refused = |file: &str, line, row| Some((file.to_owned(), line, row));
+    assert_eq!(
+        refusal_beside(&[("etc/iproute2/rt_scopes/x", "")]),
+        refused(
+            "/etc/iproute2/rt_scopes",
+            0,
+            "an entry that is no regular file"
+        )
+    );
+    assert_eq!(
+        refusal_beside(&[("usr/share/iproute2/rt_tables.d", "")]),
+        refused("/usr/share/iproute2/rt_tables.d", 0, unread)
+    );
+    let two = [
+        ("etc/iproute2/rt_realms", "1\ta\n"),
+        ("usr/lib/iproute2/rt_realms", "2\ta\n"),
+    ];
+    assert_eq!(
+        refusal_beside(&two),
+        refused("/usr/lib/iproute2/rt_realms", 1, "a name at two values")
+    );
+    let files: Vec<String> = (0..65)
+        .map(|n| format!("usr/lib/iproute2/rt_protos.d/{n}.conf"))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|file| (file.as_str(), "")).collect();
+    assert_eq!(
+        refusal_beside(&files),
+        refused(
+            "/usr/lib/iproute2/rt_protos.d",
+            0,
+            "more drop-in files than the bound"
+        )
+    );
+    let looped = Fixture::new(4096);
+    looped.file("etc/iproute2/rt_protos", "");
+    symlink("rt_realms", looped.root.join("etc/iproute2/rt_realms")).unwrap();
+    assert_eq!(
+        refusal(&looped),
+        refused("/etc/iproute2/rt_realms", 0, unread)
+    );
+}
+
+/// The stock files, written in the stock form into each of the three directories, pass, and a bind and a
+/// release beside them run as on a host with no names file. A host at each bound of the form passes as well:
+/// a line of 510 bytes, 65,536 bytes and 1,024 entries a file, 64 drop-in files, the greatest number of each
+/// kind, a name of hexadecimal digits alone, a built-in name at its built-in value and one name at one value
+/// in two directories. A drop-in entry that is no `*.conf` file is not read.
+#[test]
+fn the_stock_files_and_a_host_at_each_bound_of_the_form_pass() {
+    let stock = Fixture::new(4096);
+    for (file, text) in STOCK {
+        for directory in ["etc", "usr/share", "usr/lib"] {
+            stock.file(&format!("{directory}/iproute2/{file}"), text);
+        }
+    }
+    assert_eq!(
+        STOCK.map(|(_, text)| (text.len(), text.lines().count())),
+        [(219, 25), (92, 11), (112, 13), (331, 26), (87, 11)],
+        "(the bytes, the lines) of each stock file"
+    );
+    assert_eq!(refusal(&stock), None);
+    let binder = new_binder(&stock);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("a bind beside the stock files");
+    binder
+        .release(&[])
+        .expect("a release beside the stock files");
+
+    let bounds = Fixture::new(4096);
+    let long = format!("#{}\n0xff\tEF # the greatest value\n", "x".repeat(509));
+    bounds.file("etc/iproute2/rt_dsfield", &long);
+    let tables: String = (0..1024)
+        .map(|n| format!("{}\tt{n}\n", u32::MAX - n))
+        .collect();
+    bounds.file("etc/iproute2/rt_tables", &tables);
+    bounds.file("usr/share/iproute2/rt_realms", &"#\n".repeat(32_768));
+    for n in 0..64 {
+        let (file, text) = (
+            format!("etc/iproute2/rt_protos.d/{n}.conf"),
+            format!("{}\tp{n}\n", 100 + n),
+        );
+        bounds.file(&file, &text);
+    }
+    bounds.file(
+        "etc/iproute2/rt_protos.d/notes",
+        "no line of a names file\n",
+    );
+    bounds.file("usr/lib/iproute2/rt_protos", "4\tstatic\n100\tp0\n");
+    assert_eq!(refusal(&bounds), None);
+}
+
+/// A record that holds no interface hands `ip` no word, so its release reads no names file: it restores the
+/// controller beside a table named `all`. The record is written through the mappings' writer, and no bind of
+/// the volume runs.
+#[test]
+fn a_release_of_a_record_with_no_interface_reads_no_names_file() {
+    let fixture = Fixture::new(4096);
+    fixture.file("etc/iproute2/rt_tables", "7\tall\n");
+    recorded_on_vfio(&fixture, ControllerIdentity::EBS).expect("premise: the record");
+    let binder = new_binder(&fixture);
+    binder
+        .release(&[])
+        .expect("a release of a record with no interface");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+/// A bind that names no interface hands `ip` no word, so it reads no names file: it binds the volume beside a
+/// table named `all`.
+#[test]
+fn a_bind_that_names_no_interface_reads_no_names_file() {
+    let fixture = Fixture::new(4096);
+    fixture.file("etc/iproute2/rt_tables", "7\tall\n");
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).expect("a bind of a volume alone");
+}
+
+/// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and
+/// the check's table covers those two forms. A release refuses the record that holds one as a number in
+/// another form, ahead of any command and with the record kept, and replays the record that holds either form.
+#[test]
+fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_form() {
+    for (tos, refused) in [
+        ("10", true),
+        ("+0x10", true),
+        ("0x10", false),
+        ("EF", false),
+    ] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let routes = format!(
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \n10.9.0.0/16 tos {tos} scope link \n"
+        );
+        (binder.kernel.outputs.borrow_mut()).insert(ROUTES.into(), Some(routes));
+        bind_eni(&binder, None, &FakeMetadata::new())
+            .expect("premise: a capture takes a type of service as any one word");
+        binder.kernel.runs.borrow_mut().clear();
+        binder.kernel.processes.borrow_mut().clear();
+        binder.kernel.writes.borrow_mut().clear();
+        let answer = binder.release(&[]).map_err(|error| error.to_string());
+        let kept = mappings_path(&fixture.state_dir()).exists();
+        match refused {
+            true => {
+                assert_eq!(answer, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+                assert_eq!(
+                    (noted(&binder.kernel), kept),
+                    ((Vec::new(), 0, true), true),
+                    "{tos}"
+                );
+            }
+            false => assert_eq!((answer, kept), (Ok(()), false), "{tos}"),
+        }
     }
 }

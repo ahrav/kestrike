@@ -169,6 +169,7 @@ use std::time::{Duration, Instant};
 use super::host::{Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::metadata::Metadata;
+use super::names::{self, NamesRefusal};
 use super::tool::LIMITS;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
@@ -626,6 +627,9 @@ pub enum EniError {
     /// `"deadline"` for a batch of requests that ended past
     /// `DISCOVERY_LIMIT`.
     Limit(&'static str),
+    /// The host's names files of `ip` are outside the closed form of `names.rs`, which a bind that names the
+    /// interface and a release of a record that holds it judge ahead of their first `ip` process.
+    Names(NamesRefusal),
 }
 
 /// One distinct next hop while `next_hops` resolves it.
@@ -3115,6 +3119,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
     RouteWords::read(&words, false).map_or(2, |route| route.order())
 }
 
+/// Whether the recorded route `route` holds a type of service that spells a number in another form than `0x`
+/// and hexadecimal digits ([`names::respells_number`]).
+pub(crate) fn respells_tos(route: &str) -> bool {
+    let words: Vec<&str> = route.split_whitespace().collect();
+    (RouteWords::read(&words, false).and_then(|route| route.tos))
+        .is_some_and(names::respells_number)
+}
+
 /// What a release reads of the host's IPv4 routes between its replay of the
 /// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
 /// fed [`HostRoutes::shows`].
@@ -3334,33 +3346,25 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   the record kept while the alias stands. The ENI's own link line is
 ///   not read for the word, so its own alias fails no release.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
-///   with a `table` word or a type of service in another spelling than `ip`
-///   lists, is outside what the read compares: it holds a recorded key
+///   with a `table` word or a type of service under another name than `ip`
+///   lists, is outside what the read compares (a release refuses, ahead of
+///   its first command, the record whose type of service spells a number
+///   in another form than `ip` lists, [`respells_tos`]): it holds a recorded key
 ///   against main-table routes, whatever table the recorded route names.
 ///   A recorded route with a `table` word is replaced in that table where
 ///   no main-table route that is not the ENI's holds its key, under a key
 ///   the read compared with no route of that table; where one holds it,
 ///   the route is appended in that table, or gets no command where the
 ///   ENI's own listing holds it in the record's words.
-/// - A names file of the host in which two values share a printed
-///   spelling makes equal words pass for equal values: the read compares a
-///   protocol, a scope, a realm and a type of service as `ip` prints them.
-///   Two values share one where a file gives both one name, in a file
-///   unchanged since the bind as in a changed one, and where a name spells
-///   another value's number. The deployment keeps each name of a names
-///   file to one value and gives no value a name that spells another
-///   value's number. Where another device's route holds a recorded key
-///   and the ENI's own listing holds a route in the recorded words under
-///   another value, the recorded route gets no command: the release ends
-///   `Ok` with that route missing and removes the record.
-/// - A name that stands for another value at the release than at the
-///   bind. `ip` prints a protocol or a scope under its built-in name
-///   without reading the names file, and reads every name through the
-///   file first: a file that gives a built-in name to another value,
-///   unchanged since the bind, makes the capture record one value and the
-///   release write another, as a recorded name whose value changed behind
-///   the bind does. The deployment keeps each built-in name of a protocol
-///   and of a scope its built-in value, and each recorded name its value
+/// - A recorded name that stands for another value at the release than
+///   at the bind, and a names file that changes behind its check. A bind
+///   and a release judge the host's names files ahead of their first `ip`
+///   process (`names.rs`): no name spells a number, each name stands for
+///   one value, and each built-in name of a protocol and of a scope stands
+///   for its built-in value, so equal words of the read stand for equal
+///   values while the files stay as judged. Each `ip` reads the files
+///   again by itself. The deployment keeps the files as judged through the
+///   bind and through the release, and each recorded name at its value
 ///   from the bind through the release's last replay. Where one does not
 ///   hold, the release replays the route under the value the name has at
 ///   the replay: where the kernel takes it, the release ends `Ok` with the

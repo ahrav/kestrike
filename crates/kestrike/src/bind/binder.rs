@@ -38,7 +38,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, held_as, link_index, parse_mac, replay_order,
+    NetState, Sighting, held_as, link_index, parse_mac, replay_order, respells_tos,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -49,6 +49,7 @@ use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
+use super::names;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -944,11 +945,13 @@ impl<K: Kernel> Binder<K> {
     /// Builds the ENI record the bind writes: the resolution, the network
     /// state read beside its metadata requests, and the driver state release
     /// restores, with the peers' next hops left for `bind` to resolve under
-    /// the device lock.
+    /// the device lock. The host's names files are judged first, ahead of
+    /// the first `ip` program ([`names::check`]).
     ///
     /// # Errors
     ///
-    /// The resolution's, VFIO and network-state refusals,
+    /// `Names` for names files outside their closed form; the resolution's,
+    /// VFIO and network-state refusals,
     /// `Attribute("local-ipv4s")` for a device whose addresses lack the
     /// metadata's address, and `Attribute("driver_override")` for an
     /// unreadable override.
@@ -958,6 +961,7 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
+        names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         if !net.holds(found.ipv4) {
@@ -1028,6 +1032,9 @@ impl<K: Kernel> Binder<K> {
     /// and `AlreadyBound` with the state directory and the requested volume
     /// where that entry is anything else than a symbolic link, each ahead
     /// of the request's own check and of every check of a device.
+    /// `Eni(Names)` where the request names an ENI and the host's names
+    /// files of `ip` are outside their closed form, ahead of the first `ip`
+    /// process and of every driver write.
     /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
@@ -1928,7 +1935,12 @@ impl<K: Kernel> Binder<K> {
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
-    /// manifest; `NotRecorded` when an address no longer holds its
+    /// manifest; for a record that holds an ENI, `Eni(Names)` when the
+    /// host's names files of `ip` are outside their closed form and
+    /// `Mappings(Format("eni.routes"))` when a recorded type of service
+    /// spells a number in another form than `ip` lists, each ahead of the
+    /// device checks, the guards, every restore and every `ip` process;
+    /// `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
     /// driver lookup fails, or when the controller's live PCI pair differs
     /// from the recorded pair or falls outside the PCI pairs the recorded
@@ -2104,14 +2116,22 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks.
+    /// the device locks. For a record that holds an ENI it first judges the
+    /// host's names files ([`names::check`]) and the spelling of each
+    /// recorded type of service ([`respells_tos`]), ahead of the device
+    /// checks, the guards and the first driver write: `Eni(Names)` and
+    /// `Mappings(Format("eni.routes"))` restore nothing and keep the record.
     fn restore_checked(
         &self,
         mappings: &Mappings,
         devices: &[Recorded<'_>],
     ) -> Result<(), BindError> {
-        if mappings.eni.is_some() {
+        if let Some(eni) = &mappings.eni {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
+            names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
+            if eni.net.routes.iter().any(|route| respells_tos(route)) {
+                return Err(BindError::Mappings(MappingsError::Format("eni.routes")));
+            }
         }
         let mut on_vfio = Vec::new();
         for &(bdf, original, _, ids) in devices {
