@@ -50,7 +50,11 @@ fn read(path: String, text: &str) -> Source {
             ("RuleText", ["::", maker @ ("listed" | "unlisted"), ..]) => {
                 source.unchecked.push((*maker).to_owned());
             }
-            ("cataloged", ["(", text, ..]) if decoded(text).is_some() => {
+            ("cataloged", ["(", text, after, ..])
+                if decoded(text).is_some()
+                    || text.starts_with(char::is_uppercase)
+                    || *after == "::" =>
+            {
                 source.unchecked.push((*text).to_owned());
             }
             _ if at >= tests => continue,
@@ -78,7 +82,8 @@ fn read(path: String, text: &str) -> Source {
 fn holds_checks(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     let name = parts.next().unwrap_or_default();
-    let cases = name == "tests.rs" || name.ends_with("_tests.rs") && name != "world_tests.rs";
+    let roots = ["world_tests.rs", "takeover_history_tests.rs"];
+    let cases = name == "tests.rs" || name.ends_with("_tests.rs") && !roots.contains(&name);
     !cases && parts.all(|dir| dir != "tests")
 }
 
@@ -111,10 +116,13 @@ fn in_a_history(text: &str) -> bool {
         || text == PREFIX_MISREAD && raises("PREFIX_MISREAD")
 }
 
-#[test]
-fn every_cataloged_rule_is_raised() {
+/// A `rule!` in a table row of these two sources names a rule; a rule counts as raised where a check raises it.
+const TABLES: [&str; 2] = ["net/world_tests/replay.rs", "net/world_tests/schedule.rs"];
+
+fn raised(sources: &[Source]) -> Texts {
     let mut raised = Texts::new();
-    for source in &*SOURCES {
+    let checks = |source: &&Source| !TABLES.contains(&source.path.as_str());
+    for source in sources.iter().filter(checks) {
         for argument in &source.raised {
             let name = match argument {
                 Ok(text) => {
@@ -123,7 +131,7 @@ fn every_cataloged_rule_is_raised() {
                 }
                 Err(name) => name,
             };
-            let all = SOURCES.iter().filter_map(|other| other.constants.get(name));
+            let all = sources.iter().filter_map(|other| other.constants.get(name));
             let found: Texts = match source.constants.get(name) {
                 Some(own) => own.clone(),
                 None => all.flatten().cloned().collect(),
@@ -136,12 +144,55 @@ fn every_cataloged_rule_is_raised() {
             raised.extend(found);
         }
     }
+    raised
+}
+
+#[test]
+fn every_cataloged_rule_is_raised() {
+    let raised = raised(&SOURCES);
     let unraised = |text: &&str| !raised.contains(*text);
     let found: Vec<&str> = texts().filter(unraised).collect();
     assert!(found.is_empty(), "{found:#?}");
     assert!(unraised(&"a rule no check raises"));
     let distinct: BTreeSet<&str> = texts().collect();
     assert_eq!(distinct.len(), texts().count(), "a text is cataloged twice");
+    for table in TABLES {
+        let stands = |source: &Source| source.path == table && !source.raised.is_empty();
+        assert!(SOURCES.iter().any(stands), "{table}");
+    }
+}
+
+#[test]
+fn a_rule_in_a_table_row_alone_is_not_raised() {
+    let row = |path: &str| {
+        read(
+            path.to_owned(),
+            "const ROWS: [RuleText; 1] = [rule!(\"a row\")];",
+        )
+    };
+    for table in TABLES {
+        assert_eq!(raised(&[row(table)]), Texts::new(), "{table}");
+    }
+    let check = row("net/world_tests/replay/check.rs");
+    assert_eq!(
+        raised(&[row(TABLES[0]), check]),
+        Texts::from(["a row".to_owned()])
+    );
+}
+
+#[test]
+fn a_harness_root_holds_checks_and_a_case_file_holds_none() {
+    for root in ["net/world_tests.rs", "net/takeover_history_tests.rs"] {
+        assert!(holds_checks(root), "{root}");
+        assert!(SOURCES.iter().any(|source| source.path == root), "{root}");
+    }
+    for cases in [
+        "net/owner_tests.rs",
+        "net/world_tests/narrate/rules/tests.rs",
+        "net/world_tests/cluster/tests/moves.rs",
+    ] {
+        assert!(!holds_checks(cases), "{cases}");
+    }
 }
 
 /// Across the sources that hold checks, their tests included, the makers of
@@ -172,11 +223,14 @@ fn a_check_outside_the_tests_takes_its_rule_from_the_macro() {
 /// alone.
 #[test]
 fn a_maker_behind_a_source_s_tests_is_read_and_a_rule_there_is_not_raised() {
-    let ahead = "const LATE: &str = \"late\"; fn check() { rule!(\"early\"); }";
-    let behind = "fn late() { RuleText::unlisted(LATE); cataloged(\"late\"); rule!(LATE); }";
+    let ahead =
+        "const LATE: &str = \"late\"; fn check(rule: &str) { rule!(\"early\"); cataloged(rule); }";
+    let behind = "fn cataloged(text: &str) { RuleText::unlisted(LATE); cataloged(\"late\"); \
+                  cataloged(LATE); cataloged(super::LATE); rule!(LATE); }";
     for tests in ["mod tests {}", "#[test] fn case() {}"] {
         let source = read("check.rs".to_owned(), &format!("{ahead} {tests} {behind}"));
-        assert_eq!(source.unchecked, ["unlisted", "\"late\""], "{tests}");
+        let makers = ["unlisted", "\"late\"", "LATE", "super"];
+        assert_eq!(source.unchecked, makers, "{tests}");
         assert_eq!(source.raised, [Ok("early".to_owned())], "{tests}");
         let literals: Vec<&str> = source.literals.iter().map(String::as_str).collect();
         assert_eq!(literals, ["early", "late"], "{tests}");
