@@ -21,7 +21,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::super::quiet::{Config, Controller, OnHost, Registers};
+use super::super::quiet::{Config, Controller, OnHost, QUEUE_ENTRIES, Registers};
 use super::cell::binding::Host as CellHost;
 use super::cell::binding::proof::proved;
 use super::cell::measure::UNSTOPPED;
@@ -98,7 +98,7 @@ impl<R: Registers> Registers for Traced<R> {
     }
 }
 
-/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
+/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid, with a queue size in the capabilities' low word, as the proof's step 5 asks. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
 #[test]
 #[ignore = "needs a cell: root and a spare controller of the kind on vfio-pci with no IOMMU behind it and no holder, named by KESTRIKE_QUIET_FUNCTION of the module documentation"]
 fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close() {
@@ -135,10 +135,16 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
             MEMORY,
             "memory decoding set and bus mastering clear behind {open}"
         );
+        let capabilities = capabilities.unwrap();
         assert_ne!(
-            capabilities.unwrap(),
+            capabilities,
             u32::MAX,
             "the capabilities' low word behind {open}"
+        );
+        assert_ne!(
+            capabilities & QUEUE_ENTRIES,
+            0,
+            "the queue size of the capabilities' low word behind {open}"
         );
         assert_ne!(
             configuration.unwrap(),
