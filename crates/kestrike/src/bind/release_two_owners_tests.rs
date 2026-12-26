@@ -26,7 +26,9 @@
 //! driver, takes with it each main-table route whose preferred source,
 //! `src`, is that address, on whatever device the route stands. And the
 //! kernel refuses a route whose preferred source is no address of the
-//! host, with `EINVAL`.
+//! host, with `EINVAL`. An address leaves the host with its interface
+//! where no other interface holds it, and the cases give each interface
+//! an address of its own.
 //!
 //! A third case binds one owner's interface while the other owner's
 //! release runs, over the same scripted host. The second owner's record
@@ -39,6 +41,16 @@
 //! release fails with its record kept. A bind that held no such lock
 //! would let the release restore the route and remove its record ahead of
 //! the detach, which then takes the route off the host with the address.
+//!
+//! A fourth case runs the same two in the other order. The release
+//! stands at its route read, with the lock, when the bind starts, and the
+//! scripted host answers the two IPv4 route listings of a bind's capture
+//! from the routes it holds. The bind waits for the lock, the release
+//! restores its route and ends, and the bind's last capture then lists
+//! that route and refuses the bind with nothing moved. A bind that held
+//! no such lock would make that capture while the release still stood at
+//! its read, and detach the interface under the route the release then
+//! asks for.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -46,16 +58,17 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use super::binder::{BindRequest, Binder, EniRequest, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{
     ALLOWLISTED, PEERS, SECONDARY_BDF, bind_eni, new_binder, with_secondary,
 };
-use super::eni::{HostRoutes, IP_SHOW};
+use super::eni::{EniError, HostRoutes, IP_SHOW};
 use super::fixture::{
-    ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, lock_requests, neighbor_entry,
+    ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests, neighbor_entry,
 };
 use super::host::{Host, Kernel, Started, run_once_finished};
 use super::lock::ROUTE_STEP_LOCK;
@@ -133,23 +146,32 @@ struct Held {
     addressed: Vec<Interface>,
     /// The route reads made so far.
     reads: usize,
-    /// The releases that have ended.
+    /// The route reads that were answered to a request that waited on the
+    /// route-step lock.
+    waited: usize,
+    /// The releases that have ended, and the binds that a route read is
+    /// held back for.
     ended: usize,
+    /// Each route that the host refused for its preferred source, with the
+    /// interface index of the device it was asked on.
+    refused: Vec<(String, u32)>,
 }
 
 impl Held {
-    /// What `ip` prints for the route read of `interface`: its own routes
-    /// with the local-table entry of its address, then every route of the
-    /// host under its device's name, then `links`.
-    fn listed(&self, interface: Interface, links: &str) -> String {
+    /// What `ip` prints for the main-table routes of `interface` in a
+    /// listing by its device: each without its device.
+    fn own(&self, interface: Interface) -> String {
+        (self.routes.iter())
+            .filter(|(_, index)| *index == interface.index)
+            .map(|(words, _)| format!("{words} \n"))
+            .collect()
+    }
+
+    /// What `ip` prints for every route of the host: each main-table
+    /// route under its device's name, and the local-table entry of each
+    /// address.
+    fn complete(&self) -> String {
         let mut listed = String::new();
-        for (words, _) in (self.routes.iter()).filter(|(_, index)| *index == interface.index) {
-            listed.push_str(&format!("{words} \n"));
-        }
-        let address = interface.address;
-        listed.push_str(&format!(
-            "local {address} table local proto kernel scope host src {address} \n"
-        ));
         for (words, index) in &self.routes {
             let of = |held: &&Interface| held.index == *index;
             let name = self.addressed.iter().find(of).map(|held| held.name);
@@ -167,20 +189,33 @@ impl Held {
                 "local {address} dev {name} table local proto kernel scope host src {address} \n"
             ));
         }
-        listed + links
+        listed
+    }
+
+    /// What `ip` prints for the route read of `interface`: its own routes
+    /// with the local-table entry of its address, then every route of the
+    /// host under its device's name, then `links`.
+    fn listed(&self, interface: Interface, links: &str) -> String {
+        let address = interface.address;
+        format!(
+            "{}local {address} table local proto kernel scope host src {address} \n{}{links}",
+            self.own(interface),
+            self.complete()
+        )
     }
 
     /// Writes the route `words` on the device at `index` as the kernel
     /// answers `ip route replace` and `ip route append`: a route whose
     /// preferred source is no address of the host is refused with
-    /// `EINVAL`, a replace whose exact match stands first under its key
-    /// changes nothing, a replace with no exact match writes over the first
-    /// route of the key or adds the key's first route, an append with no
-    /// exact match adds its route behind the key's routes, and every other
-    /// write is refused.
+    /// `EINVAL` and noted, a replace whose exact match stands first under
+    /// its key changes nothing, a replace with no exact match writes over
+    /// the first route of the key or adds the key's first route, an append
+    /// with no exact match adds its route behind the key's routes, and
+    /// every other write is refused.
     fn write(&mut self, verb: &str, words: &str, index: u32) -> io::Result<()> {
         let local = |address: &str| self.addressed.iter().any(|held| held.address == address);
         if source(words).is_some_and(|address| !local(address)) {
+            self.refused.push((words.to_owned(), index));
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let under = |(held, _): &(String, u32)| key(held) == key(words);
@@ -201,7 +236,9 @@ impl Held {
     /// Takes `interface` off the host's routes as the kernel answers its
     /// unbind from its kernel driver: its address leaves the host, and
     /// with the address each route of the interface and each route of
-    /// another device whose preferred source is that address.
+    /// another device whose preferred source is that address. No other
+    /// interface of a case holds that address, so no route of that source
+    /// stays.
     fn left(&mut self, interface: Interface) {
         self.addressed.retain(|held| held.index != interface.index);
         self.routes.retain(|(words, index)| {
@@ -242,23 +279,38 @@ impl Routes {
 
     /// Answers the route read of `interface`, made at this call, once as
     /// many reads stand as the host holds back for one another, a release
-    /// has ended, or a release waits on the route-step lock of the device
-    /// locks' directory: a release that waits there makes no read until
-    /// the lock's holder lets go.
+    /// or a bind that the read is held back for has ended, or a request
+    /// waits on the route-step lock of the device locks' directory: a
+    /// release or a bind that waits there goes no further until the lock's
+    /// holder lets go. It counts a read that it answers to such a request.
     fn read(&self, interface: Interface, links: &str) -> String {
         let mut held = self.held();
         let listed = held.listed(interface, links);
         held.reads += 1;
         self.changed.notify_all();
         let until = Instant::now() + HELD;
-        while held.reads < self.readers && held.ended == 0 && !self.waits() {
+        while held.reads < self.readers && held.ended == 0 {
+            if self.waits() {
+                held.waited += 1;
+                break;
+            }
             assert!(
                 Instant::now() < until,
-                "the other release neither read its routes, nor ended, nor waited on the route-step lock"
+                "the other owner neither read its routes, nor ended, nor waited on the route-step lock"
             );
             held = self.looked(held);
         }
         listed
+    }
+
+    /// The interface index of each device that holds the route `words` on
+    /// the host, sorted.
+    fn holders(&self, words: &str) -> Vec<u32> {
+        let held = self.held();
+        let of = held.routes.iter().filter(|(held, _)| held == words);
+        let mut holders: Vec<u32> = of.map(|(_, index)| *index).collect();
+        holders.sort_unstable();
+        holders
     }
 
     /// Waits until a release stands at its route read.
@@ -302,10 +354,11 @@ impl Routes {
 
 /// The fake kernel of one owner's release or bind over the scripted host:
 /// it takes a release's route commands to the host's routes and answers
-/// its route read from them, takes its interface off the host's routes
-/// where a write unbinds it from `ena`, as a bind's detach does, and
-/// leaves every other run and write to the fake kernel. It holds a
-/// release's record to its place at each route command it takes.
+/// its route read from them, answers the two IPv4 route listings of a
+/// bind's capture of its interface from them, takes its interface off the
+/// host's routes where a write unbinds it from `ena`, as a bind's detach
+/// does, and leaves every other run and write to the fake kernel. It holds
+/// a release's record to its place at each route command it takes.
 struct Hosted<'r> {
     inner: FakeKernel,
     routes: &'r Routes,
@@ -377,11 +430,26 @@ impl Kernel for Hosted<'_> {
         // The route read of a restore: its three listings and no other line, the first by the
         // interface index of the release's device.
         let read = HostRoutes::shows(&format!("if{}", self.interface.index));
+        // The listing by the interface's name, which a bind's capture alone asks for.
+        let own = format!("route show table all dev {}", self.interface.name);
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
             ("ip", shows) if shows == IP_SHOW && read.as_deref() == Some(input) => {
                 let links = self.inner.run("ip", &["-4", "-o", "link", "show"], "")?;
                 Ok(self.routes.read(self.interface, &links))
+            }
+            ("ip", shows)
+                if shows == IP_SHOW && input.lines().any(|line| line.trim_end() == own) =>
+            {
+                let held = self.routes.held();
+                let listings = [
+                    (format!("ip -4 -o {own}"), held.own(self.interface)),
+                    (ROUTE_READ[1].to_owned(), held.complete()),
+                ];
+                drop(held);
+                let scripted = listings.map(|(line, listed)| (line, Some(listed)));
+                self.inner.outputs.borrow_mut().extend(scripted);
+                self.inner.run(program, args, input)
             }
             _ => self.inner.run(program, args, input),
         }
@@ -428,8 +496,8 @@ impl Kernel for Hosted<'_> {
     }
 }
 
-/// Marks a release as ended when it returns or panics, so a route read
-/// held for it is answered.
+/// Marks a release as ended when it returns or panics, and a bind that a
+/// route read is held back for, so that read is answered.
 struct Ending<'r>(&'r Routes);
 
 impl Drop for Ending<'_> {
@@ -445,7 +513,7 @@ fn release(
     routes: &Routes,
     state_dir: PathBuf,
     interface: Interface,
-) -> Result<(), String> {
+) -> Result<(), BindError> {
     let _ending = Ending(routes);
     let kernel = Hosted {
         inner: FakeKernel::new(host),
@@ -458,7 +526,7 @@ fn release(
         kernel,
         state_dir,
     };
-    binder.release(&[]).map_err(|error| format!("{error:?}"))
+    binder.release(&[])
 }
 
 /// One host of the fixture's kind with a second interface, and its metadata.
@@ -534,25 +602,22 @@ fn released_at_once(first: &Tree, second: &Tree) -> Left {
     };
     let first_dir = first.0.state_dir();
     let hosts = [&first.0.host, &fixture.host];
-    let answers = std::thread::scope(|scope| {
+    let answers = thread::scope(|scope| {
         let first = scope.spawn(|| release(hosts[0], &routes, first_dir.clone(), FIRST));
         let second = scope.spawn(|| {
             routes.await_a_read();
             release(hosts[1], &routes, second_dir.clone(), SECOND)
         });
-        [first.join(), second.join()]
-            .map(|ended| ended.unwrap_or_else(|_| Err("the release panicked".to_owned())))
+        [first.join(), second.join()].map(|ended| match ended {
+            Ok(answer) => answer.map_err(|error| format!("{error:?}")),
+            Err(_) => Err("the release panicked".to_owned()),
+        })
     });
-    let mut holders: Vec<u32> = (routes.held().routes.iter())
-        .filter(|(words, _)| words == GATEWAY_ROUTE)
-        .map(|(_, index)| *index)
-        .collect();
-    holders.sort_unstable();
     Left {
         answers,
         kept: [&first_dir, &second_dir].map(|state_dir| mappings_path(state_dir).exists()),
         drivers: [hosts[0].driver(ENI_BDF), hosts[1].driver(SECONDARY_BDF)],
-        holders,
+        holders: routes.holders(GATEWAY_ROUTE),
     }
 }
 
@@ -607,27 +672,55 @@ fn two_releases_that_share_no_route_step_lock_leave_one_route_written_over() {
     each_route_stands(left);
 }
 
-/// A bind of one owner beside a release of another, over one scripted
-/// host. The second owner's record holds a gateway route whose preferred
-/// source is the address of the first owner's interface, which stands on
-/// `ena` with that address. The first owner binds its interface, and the
-/// second owner's release starts, on a thread of its own, at the bind's
-/// first driver write of the interface: behind the bind's last capture and
-/// ahead of its detach. The bind goes on once the release has ended or
-/// waits on the route-step lock.
-///
-/// The release waits there for the bind's move, the bind ends `Ok`, and
-/// the release then fails its `network` step on the route the kernel
-/// refuses, since the route's source left the host with the detach. Its
-/// record stands as its bind wrote it, and no device holds the route.
-///
-/// The wrong build this rejects is a bind that holds no route-step lock
-/// across its last capture and its move: there the release restores the
-/// route and removes its record inside the gap, and the detach then takes
-/// the route off the host with the address, behind a release that ended
-/// `Ok`.
-#[test]
-fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record() {
+/// When the second owner's release starts beside the first owner's bind.
+#[derive(Clone, Copy)]
+enum Start {
+    /// At the bind's first driver write of its interface: behind the bind's
+    /// last capture and ahead of its detach. The bind goes on once the
+    /// release has ended or waits on the route-step lock.
+    InTheGap,
+    /// Ahead of the bind, which starts once the release stands at its route
+    /// read. The host holds that read's answer back until the bind waits
+    /// on the route-step lock or has ended.
+    AheadOfTheBind,
+}
+
+/// What a bind of the first owner's interface and a release of the second
+/// owner's record left over one scripted host.
+struct Beside {
+    /// Whether the second owner's record held [`SOURCED_ROUTE`] ahead of
+    /// both.
+    sourced: bool,
+    /// The bytes of that record ahead of both, and behind both.
+    recorded: Option<Vec<u8>>,
+    kept: Option<Vec<u8>>,
+    /// The bind's answer, the driver writes it made, and whether its record
+    /// stands behind it.
+    bound: Result<(), BindError>,
+    writes: usize,
+    bound_record: bool,
+    /// The release's answer: `None` where the release did not start or
+    /// panicked.
+    released: Option<Result<(), BindError>>,
+    /// For a release that started in the gap, whether it waited on the
+    /// route-step lock there.
+    waited: Option<bool>,
+    /// The route reads the host answered to a request that waited on the
+    /// route-step lock, and each route it refused for its source.
+    answered_to_a_wait: usize,
+    refused: Vec<(String, u32)>,
+    /// The interface index of each device that holds [`SOURCED_ROUTE`] on
+    /// the host, and each interface's driver.
+    holders: Vec<u32>,
+    drivers: [Option<String>; 2],
+}
+
+/// Binds the first owner's interface, which stands on `ena` with its
+/// address, beside a release of the second owner's record, whose gateway
+/// route's preferred source is that address, over one scripted host. The
+/// release runs on a thread of its own from the instant `start` names, and
+/// every way out of the bind joins it ahead of the fixture's end.
+fn bound_beside_a_release(start: Start) -> Beside {
     let tree = with_secondary();
     let (fixture, metadata) = &tree;
     let second_dir = second_bound(&tree, SOURCED_ROUTE);
@@ -646,90 +739,220 @@ fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record
         }),
         changed: Condvar::new(),
         locks: fixture.device_locks(),
-        readers: 1,
-    });
-    let binder = Binder {
-        host: fixture.host.clone(),
-        kernel: Hosted {
-            inner: FakeKernel::new(&fixture.host),
-            routes: &routes,
-            interface: FIRST,
-            record: mappings_path(&fixture.state_dir()),
+        readers: match start {
+            Start::InTheGap => 1,
+            Start::AheadOfTheBind => 2,
         },
-        state_dir: fixture.state_dir(),
-    };
-    let (started, waited) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
-    let in_the_gap = {
-        let (host, routes, state_dir) = (fixture.host.clone(), Arc::clone(&routes), second_dir);
-        let (started, waited) = (Rc::clone(&started), Rc::clone(&waited));
-        move || {
-            let host_of = Arc::clone(&routes);
-            let released = std::thread::spawn(move || release(&host, &host_of, state_dir, SECOND));
-            started.set(Some(released));
-            waited.set(Some(routes.await_an_end_or_a_wait()));
-        }
-    };
-    let first_write = ("0000:00:06.0/driver_override", Box::new(in_the_gap) as _);
-    binder.kernel.inner.before_write.replace(Some(first_write));
-    let manifest = Fixture::manifest_of(&fixture.host);
-    let request = BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: ENI,
-            peers: &PEERS,
-            metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others: &[],
-    };
-    let bound = binder.bind(&request).map(drop);
-    let bound = bound.map_err(|error| format!("{error:?}"));
-    let released = started.take().map(|released| {
-        let ended = released.join();
-        ended.unwrap_or_else(|_| Err("the release panicked".to_owned()))
     });
-    let holders: Vec<u32> = (routes.held().routes.iter())
-        .filter(|(words, _)| words == SOURCED_ROUTE)
-        .map(|(_, index)| *index)
-        .collect();
-    let kept = fs::read(&record).ok();
-    let drivers = [ENI_BDF, SECONDARY_BDF].map(|bdf| fixture.host.driver(bdf));
+    let (go, word) = mpsc::channel();
+    let waited = Rc::new(Cell::new(None));
+    let (bound, writes, released) = thread::scope(|scope| {
+        let (host, hosted) = (&fixture.host, &*routes);
+        // No word comes where the bind ended ahead of the write that starts the release.
+        let released = scope.spawn(move || {
+            word.recv().ok()?;
+            Some(release(host, hosted, second_dir, SECOND))
+        });
+        let (bound, writes) = {
+            let binder = Binder {
+                host: fixture.host.clone(),
+                kernel: Hosted {
+                    inner: FakeKernel::new(&fixture.host),
+                    routes: &routes,
+                    interface: FIRST,
+                    record: mappings_path(&fixture.state_dir()),
+                },
+                state_dir: fixture.state_dir(),
+            };
+            match start {
+                Start::InTheGap => {
+                    let (routes, waited) = (Arc::clone(&routes), Rc::clone(&waited));
+                    let in_the_gap = move || {
+                        // A word that finds no thread shows as a release that did not start.
+                        let _ = go.send(());
+                        waited.set(Some(routes.await_an_end_or_a_wait()));
+                    };
+                    let first_write = ("0000:00:06.0/driver_override", Box::new(in_the_gap) as _);
+                    binder.kernel.inner.before_write.replace(Some(first_write));
+                }
+                Start::AheadOfTheBind => {
+                    let _ = go.send(());
+                    routes.await_a_read();
+                }
+            }
+            let manifest = Fixture::manifest_of(&fixture.host);
+            let request = BindRequest {
+                device: None,
+                eni: Some(EniRequest {
+                    id: ENI,
+                    peers: &PEERS,
+                    metadata,
+                }),
+                posture: ALLOWLISTED,
+                wc: &manifest,
+                others: &[],
+            };
+            // The bind's end answers a route read that the host still holds back for it.
+            let _ending = Ending(&routes);
+            let bound = binder.bind(&request).map(drop);
+            (bound, binder.kernel.inner.writes.borrow().len())
+        };
+        (bound, writes, released.join().ok().flatten())
+    });
+    let holders = routes.holders(SOURCED_ROUTE);
+    let held = routes.held();
+    Beside {
+        sourced,
+        recorded,
+        kept: fs::read(&record).ok(),
+        bound,
+        writes,
+        bound_record: mappings_path(&fixture.state_dir()).exists(),
+        released,
+        waited: waited.get(),
+        answered_to_a_wait: held.waited,
+        refused: held.refused.clone(),
+        holders,
+        drivers: [ENI_BDF, SECONDARY_BDF].map(|bdf| fixture.host.driver(bdf)),
+    }
+}
+
+/// A bind of one owner beside a release of another, over one scripted
+/// host. The second owner's record holds a gateway route whose preferred
+/// source is the address of the first owner's interface, which stands on
+/// `ena` with that address. The first owner binds its interface, and the
+/// second owner's release starts, on a thread of its own, at the bind's
+/// first driver write of the interface: behind the bind's last capture and
+/// ahead of its detach. The bind goes on once the release has ended or
+/// waits on the route-step lock.
+///
+/// The release waits there for the bind's move, the bind ends `Ok`, and
+/// the release then fails its `network` step on the route the host
+/// refused, since the route's source left the host with the detach. Its
+/// record stands as its bind wrote it, and no device holds the route.
+///
+/// The wrong build this rejects is a bind that holds no route-step lock
+/// across its last capture and its move: there the release restores the
+/// route and removes its record inside the gap, and the detach then takes
+/// the route off the host with the address, behind a release that ended
+/// `Ok`.
+#[test]
+fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record() {
+    let left = bound_beside_a_release(Start::InTheGap);
     assert_eq!(
-        (ENI_BDF, sourced, recorded.is_some(), released.is_some()),
+        (
+            ENI_BDF,
+            left.sourced,
+            left.recorded.is_some(),
+            left.released.is_some()
+        ),
         ("0000:00:06.0", true, true, true),
         "premise: (the first interface's address, which the armed write names; the second owner's record \
          holds the route with its source; the record's bytes read; the release started at that write)"
     );
+    let bound = left.bound.map_err(|error| format!("{error:?}"));
     assert!(
-        kept.is_some() || holders == [SECOND.index],
+        left.kept.is_some() || left.holders == [SECOND.index],
         "a release removed its record and its route is off the host: the bind answered {bound:?}, the \
-         release {released:?}, and the devices {holders:?} hold the route"
+         release {:?}, and the devices {:?} hold the route",
+        left.released,
+        left.holders
     );
-    // The kernel's refusal of the route, `EINVAL`, as the release's `network` step carries it.
-    let refused = "Step { step: \"network\", error: Some(Os { code: 22, ";
-    let failed = matches!(&released, Some(Err(answer)) if answer.starts_with(refused));
+    let at_its_network_step = matches!(
+        &left.released,
+        Some(Err(BindError::Step {
+            step: "network",
+            ..
+        }))
+    );
     let on = |driver: &str| Some(driver.to_owned());
     assert_eq!(
         (
-            waited.get(),
+            left.waited,
             bound,
-            failed,
-            kept == recorded,
-            holders,
-            drivers
+            at_its_network_step,
+            left.refused,
+            left.kept == left.recorded,
+            left.holders,
+            left.drivers
         ),
         (
             Some(true),
             Ok(()),
             true,
+            vec![(SOURCED_ROUTE.to_owned(), SECOND.index)],
             true,
             Vec::new(),
             [on("vfio-pci"), on("ena")]
         ),
         "(the release waited on the route-step lock between the bind's last capture and its detach, the \
-         bind's answer, the release failed its network step on the route the kernel refused, the \
-         release's record as its bind wrote it, the devices that hold the route, each interface's \
-         driver): the release answered {released:?}"
+         bind's answer, the release failed its network step, the routes the host refused for their source, \
+         the release's record as its bind wrote it, the devices that hold the route, each interface's \
+         driver): the release answered {:?}",
+        left.released
+    );
+}
+
+/// The same bind and release in the other order. The second owner's
+/// release starts first, and the first owner's bind once the release
+/// stands at its route read, where it holds the route-step lock. The host
+/// answers that read once the bind waits on the lock.
+///
+/// The bind waits there for the release's route step. The release
+/// restores its route, whose source is the address of the bind's
+/// interface, removes its record and ends `Ok`. The bind's last capture
+/// then lists that route on the release's device and refuses the bind:
+/// it makes no driver write, leaves its interface on `ena` and no record,
+/// and the route stands on the host.
+///
+/// The wrong build this rejects is a bind that holds no route-step lock
+/// across its last capture and its move: there the bind makes that capture
+/// while the release stands at its read, lists no such route and detaches
+/// its interface, and the release then asks the host for a route whose
+/// source has left it.
+#[test]
+fn a_bind_beside_another_owner_s_release_waits_for_the_restore_and_refuses_at_its_route() {
+    let left = bound_beside_a_release(Start::AheadOfTheBind);
+    assert_eq!(
+        (left.sourced, left.recorded.is_some()),
+        (true, true),
+        "premise: (the second owner's record holds the route with its source, the record's bytes read)"
+    );
+    let at_the_route = matches!(
+        &left.bound,
+        Err(BindError::Eni(EniError::Unverifiable("routes")))
+    );
+    let released = left
+        .released
+        .map(|answer| answer.map_err(|error| format!("{error:?}")));
+    let on = |driver: &str| Some(driver.to_owned());
+    assert_eq!(
+        (
+            left.answered_to_a_wait,
+            released,
+            at_the_route,
+            left.writes,
+            left.bound_record,
+            left.kept.is_some(),
+            left.holders,
+            left.refused,
+            left.drivers
+        ),
+        (
+            1,
+            Some(Ok(())),
+            true,
+            0,
+            false,
+            false,
+            vec![SECOND.index],
+            Vec::new(),
+            [on("ena"), on("ena")]
+        ),
+        "(the release's route read was answered to the bind's wait on the route-step lock, the release's \
+         answer, the bind refused at the routes its last capture listed, the bind's driver writes, the \
+         bind's record left, the release's record left, the devices that hold the release's route, the \
+         routes the host refused for their source, each interface's driver): the bind answered {:?}",
+        left.bound
     );
 }
