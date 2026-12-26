@@ -230,7 +230,13 @@ impl Filling {
             match client.put(key, version, at.now_us, at.left().saturating_add(past)) {
                 Ok(id) => self.put = Some(id),
                 Err(PutRefused::RequestPressure) => {}
-                Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+                // A put's call never returns the spent request numbers; they stand with the refusals that end the fill.
+                Err(
+                    PutRefused::NoSession
+                    | PutRefused::Unrouted
+                    | PutRefused::Interval
+                    | PutRefused::RequestNumbersSpent,
+                ) => {
                     return Step::ended(Outcome::Error, Seen::Refused(Op::Fill), None);
                 }
             }
@@ -304,7 +310,13 @@ impl Invalidating {
         match client.invalidate(self.key, 1, self.high.saturating_add(past)) {
             Ok(request) => self.sent.push(request),
             Err(PutRefused::RequestPressure) => {}
-            Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+            // A client whose request numbers are spent sends no later INVALIDATE, so the step ends refused in place of a resend.
+            Err(
+                PutRefused::NoSession
+                | PutRefused::Unrouted
+                | PutRefused::Interval
+                | PutRefused::RequestNumbersSpent,
+            ) => {
                 return Step::ended(Outcome::Error, Seen::Refused(Op::Invalidate), None);
             }
         }
