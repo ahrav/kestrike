@@ -2381,6 +2381,7 @@
             "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_host_that_came_and_went_behind_the_survey_takes_no_entry_from_its_plan",
             "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_gone_write_inside_a_survey_that_stands_still_counts_from_the_next_survey",
             "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_first_entry_goes_out_on_the_tick_behind_its_slot_and_a_returning_host_s_behind_the_settle",
+            "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_host_that_a_lost_volume_bound_takes_its_first_entry_on_the_next_volume_with_no_wait",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_request",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached",
             "host::lane::tests::a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits_its_flip",

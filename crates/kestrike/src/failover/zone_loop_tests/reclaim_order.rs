@@ -558,3 +558,20 @@ fn a_first_entry_goes_out_on_the_tick_behind_its_slot_and_a_returning_host_s_beh
     let later_us = entry_us(&mut cell, host);
     assert_eq!(later_us, back_us, "a host that was away longer");
 }
+
+#[test]
+fn a_host_that_a_lost_volume_bound_takes_its_first_entry_on_the_next_volume_with_no_wait() {
+    let (mut cell, lost, standby) = barrier_due();
+    let next = cell.shard(1).spare.unwrap().1;
+    let others = (1..=cell.fixture.hosts).filter_map(Host::new);
+    let others = others.filter(|other| ![next, standby].contains(other));
+    others.for_each(|other| cell.drain(other));
+    while !flipped(&cell, &lost) {
+        round(&mut cell);
+    }
+    serves_first(&cell);
+    let served_us = cell.now_us;
+    assert_eq!(cell.volume(1).latest(standby), None, "no entry there");
+    let first_us = entry_us(&mut cell, standby);
+    assert_eq!(first_us, served_us + TICK_US, "behind its slot");
+}

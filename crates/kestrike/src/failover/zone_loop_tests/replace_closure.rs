@@ -421,15 +421,11 @@ fn a_flip_at_each_place_stands_and_the_displaced_volume_takes_no_new_tenure() {
     }
 }
 
-#[test]
-fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached() {
-    let (mut cell, lost, _) = barrier_due();
-    flips(&mut cell, &lost, "the attempt");
-    assert_eq!(cell.shard(1).standby, None);
+fn serves_first(cell: &Cell) {
     bumped(cell.store());
     fence(cell.store(), 1);
     let (active, owner) = (cell.shard(1).active, cell.shard(1).owner);
-    plant_record(&cell, active, |held| {
+    plant_record(cell, active, |held| {
         let pair = Pair {
             key: held.attach_key(owner).unwrap(),
             ..crate::failover::evidence_tests::pair(0x33, 3, 3)
@@ -441,6 +437,14 @@ fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_tha
             attach,
         });
     });
+}
+
+#[test]
+fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached() {
+    let (mut cell, lost, _) = barrier_due();
+    flips(&mut cell, &lost, "the attempt");
+    assert_eq!(cell.shard(1).standby, None);
+    serves_first(&cell);
     let successors = settles(&mut cell, "behind the flip");
     assert_eq!(successors, []);
     assert_ne!(cell.shard(1).active, lost.active);

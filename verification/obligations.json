@@ -29047,7 +29047,8 @@
         "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::an_entry_that_the_record_sheds_between_two_surveys_holds_its_host_back",
         "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_host_that_came_and_went_behind_the_survey_takes_no_entry_from_its_plan",
         "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_gone_write_inside_a_survey_that_stands_still_counts_from_the_next_survey",
-        "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_first_entry_goes_out_on_the_tick_behind_its_slot_and_a_returning_host_s_behind_the_settle"
+        "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_first_entry_goes_out_on_the_tick_behind_its_slot_and_a_returning_host_s_behind_the_settle",
+        "failover::zone_loop::tests::replace::barrier::order::closure::reclaim_order::a_host_that_a_lost_volume_bound_takes_its_first_entry_on_the_next_volume_with_no_wait"
       ],
       "controls": [
         {
