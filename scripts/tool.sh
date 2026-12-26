@@ -7,17 +7,21 @@
 # `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` when descriptor 2 of its command
 # substitution is absent or is an end of that substitution's pipe. Otherwise it passes a descriptor numbered 10
 # or higher, which `saved` holds and `2>&"$saved"` restores as the caller's standard error for build
-# diagnostics.
+# diagnostics. If `$2` names a closed descriptor, the `{ :; }` redirection fails and `saved` stays empty; in
+# posix mode the same failure of `exec` ends the shell.
 if [[ ${1-} == --build ]]; then
   POSIXLY_CORRECT=1
   \unset -f mapfile printf read
   saved=
-  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
+  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] ||
+    { { :; } 2>&"$2" && saved=$2 && \exec 2>&"$saved"; }
 fi
 
 # Bash parses each compound command before executing it. Keeping the release test in a separate command lets
 # bash 3.2 report the refusal and exit before parsing `[[ -R ]]`, which requires bash 4.3.
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
   printf 'tool.sh: no build outside a clean shell: %s\n' 'bash is older than bash 4.4' >&2 || :
   [[ ${1-} != --build ]] || printf no-clean-shell || :
   \exit 126
@@ -29,6 +33,8 @@ fi
 # `POSIXLY_CORRECT=1`. In posix mode, bash resolves `unset` and `exit` as special builtins before it looks up a
 # function.
 function refuse {
+  [[ -R POSIXLY_CORRECT ]] || ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
   printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || :
   [[ ${2-} != --build ]] || printf no-clean-shell || :
   \exit 126
@@ -55,6 +61,9 @@ function launch {
   [[ $1 != no-clean-shell ]] || \exit 126
   [[ $1 != failed ]] || \exit 127
   if [[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *$'\n'* && :$SHELLOPTS: == *:posix:* ]]; then
+    # Bash exports a function defined over an exported one, and each function defined under `allexport`.
+    # Removing `refuse` and `launch` keeps both out of the binary's environment.
+    \unset -f refuse launch
     if [[ ${2-} == --fresh-build ]]; then
       \exec "$3/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
     else
@@ -143,7 +152,9 @@ prepare() {
   # rejects the directory if the subshell cannot verify that it is empty: a directory without read
   # permission and a glob setting the subshell cannot make can each hide an entry.
   if [[ -n $output ]]; then
-    [[ -d $output && ! -L $output ]] || fail "$output is not a directory"
+    # A trailing slash forces path resolution to follow the final symlink.
+    [[ -d $output && ! -L ${output%"${output##*[!/]}"} ]] || fail "$output is not a directory"
+    [[ ${output%"${output##*[!/]}"} != */. ]] || fail "$output ends in a dot component"
     ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
       set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
   fi
@@ -269,8 +280,10 @@ prepare() {
   built=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
-    log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
-      --target-dir "$output" 2>&1) && built=yes
+    if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
+      --target-dir "$output" 2>&1 && printf '\n%s' 'tool.sh: built'); then
+      [[ $log != *$'\n''tool.sh: built' ]] || built=yes
+    fi
   fi
   if [[ -z $built ]]; then
     printf '%s\n' "$log" >&2 || true

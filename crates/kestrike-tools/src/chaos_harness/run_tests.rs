@@ -741,7 +741,12 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     }
     let bench = Bench::new();
     bench.set("exit.sweep", "2");
-    bench.set("act.sweep", "echo 'the root is refused' >&2");
+    let limit = "aggregate memory of 28 workers exceeds the limit of";
+    let ancestor = "/sys/fs/cgroup/user.slice/user-1000.slice";
+    let act = format!(
+        r#"echo "the root $3 is refused" >&2; echo "campaign sweep: {limit} {ancestor}" >&2; echo "the directory ${{3%/roots/*}} holds the roots of uid=1000" >&2"#
+    );
+    bench.set("act.sweep", &act);
     bench.set("exit.sweep-status", "1");
     bench.receipt("ks-upload", "invalid", "live", "");
     bench.set("exit.ks-upload", "2");
@@ -762,7 +767,10 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     assert_eq!(json::text(record.get("sweep_exit").expect("the exit")), "2");
     assert_eq!(
         bench.file("top/chaos/runs/run-1/sweep-refusal.txt"),
-        "the root is refused\n"
+        format!(
+            "the root roots/run-1 is refused\ncampaign sweep: {limit} <path>\n\
+             the directory <path> holds the roots of uid=<user>\n"
+        )
     );
     assert_eq!(
         bench.file("top/chaos/receipts/run-1/ks-one.json"),

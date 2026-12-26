@@ -84,8 +84,10 @@ takes the other's text into its own.
 ## Options
 
 1. **The change lands behind its sitting, and the twelve runs are made again once.** The
-   twelve runs are made again under new run ids on one archive built at the remake's
-   head, in the one make that also serves the change `writer-bounded-reads`, and the
+   twelve runs are made again under new run ids on one base archive built at the remake's
+   head, beside the ordering control's separately modified archive and the reach
+   control's separately modified `campaign` binary, in the one make that also serves the
+   change `writer-bounded-reads`, and the
    twelve pairs above leave the tree in the commit that adds their replacements. Each
    remade receipt is read against the verdict of the receipt it replaces. Undo: revert
    the merge, which makes every receipt written under the changed build stale in turn,

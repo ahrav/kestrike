@@ -170,7 +170,8 @@ and its adoption.
   fences are under A5.
   Agreed at: the request, as chaos-contract settles it in KTD4.
 - **A5. Fences.** The campaign runs as the worker's Unix user, with the
-  worker's instance role and the GitHub login of the owner. It must be unable to
+  worker's instance role and the installation of a GitHub App on this repository. It
+  must be unable to
   reach the live fleets' object storage and compute resources, to create a paid
   resource and to push a workflow file. Each of the four has a fence row with a probe
   and a refused receipt under `chaos/receipts/fences/`. The two fleet probes reach no
@@ -223,6 +224,17 @@ and its adoption.
   place 4, the module documentation of `storage::writable`. The issue several-extent-fill-promised records the incident.
   The text of `storage::writable` holds: OQ-12, ruled by the workstream's lead on
   25 November 2026 ("Ruled for the owner").
+  Changed with the scenario `ks-closed-owner-admits-no-fill` (A8): the row's witness is
+  a valid run of that scenario, in which the check `closed_admits_nothing` of the history
+  `k5-closed-admits-nothing` reads `Closed` for the kept fill's publication, for the fill
+  of a second key and for the lookup on the closed storage, and its control is the control
+  history `k5-open-fill-judged-closed` of that scenario. That control plants no cache
+  defect: its owner closes and its storage's admission stays open, so the check fails an
+  open storage's legal admission of a fill. The row's oracle and witness keep the check of
+  `k9-placement-across-close` in `ks-escape-2075`, and `k9-placement-judged-open` is the
+  control of no row.
+  Approved by the ruling Q415 of the decision panel, made in the owner's place on
+  17 December 2026, which `chaos/loop/stops/closed-owner-admits-no-fill.md` holds.
   3. Each planted ordering control of depth 1 to 3 beside `cluster-broad`
      (`cluster-order-1`, `cluster-order-2` and `cluster-order-3`, the `ORDERING` table
      of `crates/campaign-supervisor/src/campaign/calibration/controls.rs`, planted-ordering-controls-depth) is
@@ -296,6 +308,14 @@ and its adoption.
   Agreed at: the request, as chaos-contract settles it in "The first ledger" (M0-4 adds the
   scenario `ks-escape-<id>`). The issue several-extent-fill-promised records the incident (`source.kind: incident`), and
   escape-registered-scripted-history registered its history.
+  Added after the interview: `ks-closed-owner-admits-no-fill`, the scripted history
+  `k5-closed-admits-nothing` by name, fault `none`, with at least 500 passing runs, and
+  the control history `k5-open-fill-judged-closed`. Its runs are the witness and the
+  control of `ks-no-fill-admitted-after-close` (A6).
+  Approved by the ruling Q415 of the decision panel, made in the owner's place on
+  17 December 2026, which `chaos/loop/stops/closed-owner-admits-no-fill.md` holds:
+  `chaos/approval-policy.md` stops a scenario outside an agreed scenario's envelope for
+  the owner.
 - **A9. Telemetry.** A judge reads the records `campaign` writes for a sweep root:
   the status document of `campaign sweep-status`, `suspects.jsonl` and the output of
   `campaign findings`, copied into a run's evidence directory with the harness's own
@@ -334,6 +354,9 @@ and its adoption.
   `chaos/loop/stops/trusted-base.md` asked for the confirmation of that edit of the
   frozen `chaos/project.yaml`, and the workstream's lead confirmed it on 25 November
   2026 ("Ruled for the owner").
+  With the scenario `ks-closed-owner-admits-no-fill` the control item excepts
+  `k5-open-fill-judged-closed` as the control that plants no cache defect, and the 64-pass
+  item states that scenario's 500 passes of `k5-closed-admits-nothing`.
   Added by the review of the rows-state-restoration-harness change, before the freeze: one item states that
   the commit the reach control's binary was built from stands in the dated note of
   `chaos/loop/log.md` alone, which no receipt binds and no freeze check reads. The
@@ -375,11 +398,12 @@ Not yet asked. The witness and control runs of the first two rule-text invariant
 with M0-3 of chaos-contract, those of `ks-no-fill-admitted-after-close` with M0-5:
 `record-escape-live-1125b`, `record-loop-1-1125b` and the control
 `record-escape-judged-open-1125b`, which left the tree on 13 December 2026 with no
-replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer"), so the tree holds no
-receipt of that row to show, and those of `ks-required-events-reached` with M2-4:
-the live run and the control run of record of `ks-reach-required-events`, which the
+replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer"); the receipts of that row
+to show are those of the live runs and the control run of record of
+`ks-closed-owner-admits-no-fill`, and those of `ks-required-events-reached` with M2-4:
+the live run and the control run of record of `ks-reach-required-events`. The
 newest note of `chaos/loop/log.md` that lists the runs of a make, each with its mode and
-the run it replaces, names. The owner
+the run it replaces, names the runs of record of both scenarios. The owner
 is then shown, for each row, the receipt of the run its check passes and the receipt of the run
 it rejects.
 
@@ -410,8 +434,9 @@ with the same words.
 | 28 workers, `--batch 30`, `--for 120` | `load.workers`, `load.batch_s` and `text` of each scenario; `load.for_s` of each but `ks-ordering-figure` | the workstream lead's sizing, chaos-contract, "The first ledger" | the run's form; no threshold |
 | 1, the load multiple | `load.multiple` of each scenario | chaos-contract, KTD8: the smallest honest value | settled by KTD8; no threshold |
 | 1 pass reaching `hits`, 1 reaching `invalidated`, 1 reaching `faults` | `reach` of `ks-cluster-link-faults` | chaos-contract, "The first ledger"; one covered pass reaching an event clears it from `unreached` (`crates/campaign-supervisor/README.md`, "Events reached by passing runs") | an existence check; no threshold |
-| obligation codes 2 and 1 | `witness.obligation` of each rule-text invariant; `ks-required-events-reached` and `ks-ordering-controls-caught` have none | `Failure::Violation(2, ...)` of `STALE_READ` and `Failure::Certain(1, ...)` of `corrupted` in `crates/campaign-supervisor/src/campaign/calibration/controls.rs`; for `ks-no-fill-admitted-after-close`, code 2, `Obligation::History` of the check of `k9-placement-across-close` in `crates/kestrike/src/net/world_tests/histories/keyops.rs` | identifiers of merged code; no threshold |
+| obligation codes 2 and 1 | `witness.obligation` of each rule-text invariant; `ks-required-events-reached` and `ks-ordering-controls-caught` have none | `Failure::Violation(2, ...)` of `STALE_READ` and `Failure::Certain(1, ...)` of `corrupted` in `crates/campaign-supervisor/src/campaign/calibration/controls.rs`; for `ks-no-fill-admitted-after-close`, code 2, `Obligation::History` of the checks of `k5-closed-admits-nothing` and `k9-placement-across-close` in `crates/kestrike/src/net/world_tests/histories/keyops.rs` | identifiers of merged code; no threshold |
 | 500 caught runs and 500 passes, the witness minimums of a history that declares its violation and of its passing twin | `load_delivery.min_caught_per_profile` and `load_delivery.min_passes_per_profile` of `ks-escape-2075`; `trusted_base` | the 500-root tally of a scripted history, `docs/agents/simulation.md` ("Run the history under a range of roots, 500 for a scripted history"); chaos-contract, "Thresholds" | the merged guide's tally; no threshold of its own |
+| 500 passes, the witness minimum of the history `k5-closed-admits-nothing` | `load_delivery.min_passes_per_profile` of `ks-closed-owner-admits-no-fill`; `trusted_base` | the same tally of a scripted history, which the row's `source.ref` names | approved with the scenario by the ruling Q415 of the decision panel, made in the owner's place on 17 December 2026 (`chaos/loop/stops/closed-owner-admits-no-fill.md`) |
 | 1 GiB in `us-west-2a` | the probe of `ks-no-new-paid-resource` | the smallest volume of a dry run, in the worker's region | a probe argument; the dry run creates nothing |
 | 0, `left_a_process` | `restoration` of each scenario | chaos-contract, KTD8: `restoration` records `left_a_process: 0` and `archive_verified: true` | settled by KTD8; no process may outlive a run |
 | exit codes 0, 1, 2, 3 and 4 of `campaign sweep` | `stop_conditions` and `restoration` of each scenario | `crates/campaign-supervisor/README.md`, "Exit codes"; chaos-contract, "Verdict mapping" | identifiers of merged code; no threshold |
@@ -624,12 +649,13 @@ chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's (chaos-ledger-holds-
   `excluded` entry of `chaos/ledger.json`, OQ-4.1 to OQ-4.3. OQ-4.4 is a fourth
   exclusion of M4-4, which stands in place of the scenario the unit withdrew:
   - **OQ-4.1** Approval of the exclusion of lying device faults in generated
-    profiles: no generated profile draws one of the six lying kinds, and the
+    profiles: no generated profile draws one of the seven lying kinds, volatile-cache
+    loss on a device that hides its cache or under the early setting among them, and the
     production-cause table of M4-1 gives each the lying reason with honest-lying-tags-simulated, gap G3.
   - **OQ-4.2** Approval of the exclusion of device faults outside the simulated
-    device's fault contract, volatile-cache loss, timeout callbacks and queue-pair
-    failures: the production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
-    honest-lying-tags-simulated, pinned-table-simulated-device and the `fault-kinds` row of `storage::device::fidelity_tests`.
+    device's fault contract, timeout callbacks and queue-pair failures: the
+    production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
+    pinned-table-simulated-device and the `fault-kinds` row and the `EXCLUDED` kinds of `storage::device::fidelity_tests`.
   - **OQ-4.3** Approval of the exclusion of the cluster world's unsupported
     lifecycle dimensions, node lifecycle, session lifecycle, membership and
     placement: the cluster world reports them as unavailable dimensions, the

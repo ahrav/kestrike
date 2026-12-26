@@ -206,9 +206,8 @@ const SESSION: &str = "session";
 
 fn barred(t: &[Token], at: usize) -> bool {
     let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
-    let named =
-        ident(t.get(at), SESSION) || method && BARRED.iter().any(|name| ident(t.get(at), name));
-    named && argued(t, at)
+    let named = |names: &[&str]| names.iter().any(|name| ident(t.get(at), name));
+    (named(&[SESSION, "closed_above_2"]) || method && named(&BARRED)) && argued(t, at)
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -399,6 +398,7 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "Err(CommandExt::r#exec(git))",
         "process::session(git); Ok(())",
         "session(git); Ok(())",
+        "closed_above_2(git); Ok(())",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
