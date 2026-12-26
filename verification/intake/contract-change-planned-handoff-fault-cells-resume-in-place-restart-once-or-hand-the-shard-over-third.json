@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over-third",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over. The refused cell stated one request and one binding of the run. The deploy phase now sends a copy of an admitted request again once its resend interval has passed while the record stands at the admitted tenure and the owner's report names no entry of the operation, also where the transport accepted the first copy (Deploy::resend in failover/zone_loop/deploy.rs). A request the tenure's ledger binds Stale leaves the report unchanged, so the cell's run holds two copies, one resend interval apart, and two Stale bindings, and the gate halts at its progress bound as before. The witness handoff-request-refused in net::takeover_history_tests::fleet::waves holds every binding of the run to Stale, with more than one, where it held the bindings to exactly one, so a run with one copy alone reads it missing. The case net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_fault_cell_ends_as_its_cell_states_on, which the scheduled zone case runs for each cell, holds the two copies and their distance for the refused cell and one copy for every other cell, and its controls read the witness missing for a run with no binding, with an accepted request, with a second copy the ledger accepted and with one Stale binding alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
+    "reason": "Its invariant states the refused cell under the deploy phase's resend rule: two copies of the request one resend interval apart, each bound Stale by the tenure's ledger, no exit status, and the gate halted at its progress bound. The witness's violation text is unchanged."
+  }
+}
