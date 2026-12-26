@@ -1034,7 +1034,9 @@ pub(crate) fn a_merge_enters_the_driver_in_its_inner_process() -> Result<(), Str
 }
 
 /// A fresh worker driven over the planted wrong-byte input audits and
-/// tears the run down, reports it and its counts, and only then aborts
+/// tears down the run and prints the audited violation and the run
+/// counts on the two lines directly ahead of the driver's crash report,
+/// and only then aborts
 /// nonzero through the driver's crash path; the first failure's input,
 /// bundle and claim stay in the artifact directory, and the bundle replays
 /// and reduces through the worker's replay forms in further fresh
@@ -1061,12 +1063,17 @@ pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), S
             path.as_ref(),
         ])?;
         let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
-        let audited =
-            stderr.find("fuzz: audited and tore down planted: planted: complete violation");
-        let counted = stderr.find("failure=1");
-        let crashed = stderr.find("deadly signal");
-        let ordered =
-            matches!((audited, counted, crashed), (Some(a), Some(b), Some(c)) if a < b && b < c);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let report = lines
+            .iter()
+            .position(|line| line.contains("ERROR: libFuzzer: deadly signal"));
+        let ordered = report.is_some_and(|report| {
+            let ahead = |back: usize| report.checked_sub(back).map_or("", |at| lines[at]);
+            let (audited, counted) = (ahead(2), ahead(1));
+            audited.starts_with("fuzz: audited and tore down planted: planted: complete violation")
+                && counted.starts_with("fuzz: planted ")
+                && counted.contains(" failure=1 ")
+        });
         if ran.status.success() || !ordered {
             return Err(format!("the driver exited {}: {stderr}", ran.status));
         }

@@ -6271,7 +6271,7 @@ const KEPT_EARLIER: &str = "kept the earlier failure: File exists (os error 17)"
 const JUDGED_AT: &str =
     "libfuzzer: crash in sim_worker::sim::fuzz::one_input: libFuzzer: deadly signal";
 
-fn judged(claim: &str, kept: &str, file: &str) -> String {
+pub(super) fn judged(claim: &str, kept: &str, file: &str) -> String {
     let own = "in sim_worker::sim::fuzz::one_input /src/sim/fuzz.rs:326:9";
     let frames = SECOND[..6].iter().chain([&own]).enumerate();
     let trace: String = frames
