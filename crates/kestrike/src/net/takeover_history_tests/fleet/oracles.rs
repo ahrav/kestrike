@@ -1975,9 +1975,14 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
     let recon = &report.recon;
     let place = |(round, actor): (u64, u32)| format!("round {round} actor {actor}");
     let mut planned = Stepped::new();
+    let mut overdue = Vec::new();
     for tick in &report.degraded.ticks {
         let at = (tick.round, tick.actor);
         let logged = || tick.steps.iter().chain(&tick.refused).copied();
+        let logged = || {
+            let overdue = tick.overdue.iter();
+            logged().chain(overdue.map(|step| (Kind::of(step), step.shard().get())))
+        };
         if !tick.actuated && logged().next().is_some() {
             let held: Vec<_> = logged().collect();
             let idle = format!("{}: did not actuate and holds {held:?}", place(at));
@@ -1985,6 +1990,9 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
         }
         let steps = planned.entry(at).or_default();
         steps.extend(logged());
+        let first = steps.len() - tick.overdue.len();
+        let lines = (first..).zip(tick.overdue.iter().copied());
+        overdue.extend(lines.map(|(row, step)| (at, row, step)));
     }
     let mut returned = Stepped::new();
     for row in &recon.outcomes {
@@ -1999,6 +2007,16 @@ pub(super) fn unplanned(report: &super::Report) -> Option<Verdict> {
         let outcomes = returned.get(at).map_or(&[][..], Vec::as_slice);
         if steps != outcomes {
             let unequal = format!("{}: steps {steps:?}, outcomes {outcomes:?}", place(*at));
+            return Some(fail(UNPLANNED, unequal));
+        }
+    }
+    use crate::failover::zone_loop::actuate;
+    let fence = actuate::Verdict::Alarm(actuate::Reason::Fence);
+    for (at, row, step) in overdue {
+        let own = |of: &&super::reconcile::Stepped| (of.round, of.actor) == at;
+        let line = recon.outcomes.iter().filter(own).nth(row);
+        if line.map(|line| (line.step, line.verdict)) != Some((step, fence)) {
+            let unequal = format!("{}: overdue {step:?}, outcome {line:?}", place(at));
             return Some(fail(UNPLANNED, unequal));
         }
     }

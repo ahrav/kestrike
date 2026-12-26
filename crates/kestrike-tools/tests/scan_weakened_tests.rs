@@ -258,7 +258,7 @@ impl Repo {
         repo
     }
 
-    fn command(&self, program: &str) -> Command {
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
             .env_clear()
@@ -268,7 +268,12 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let output = crate::git_support::unmaintained(
+            &mut self.command(crate::git_support::git_under(&self.env)),
+        )
+        .args(args)
+        .output()
+        .expect("git starts");
         assert!(
             output.status.success(),
             "git {args:?}: {}",
@@ -311,13 +316,14 @@ impl Repo {
     }
 
     fn dated(&self, date: &str, message: &str) -> String {
-        let output = self
-            .command("git")
-            .args(["commit", "-q", "--allow-empty", "-m", message])
-            .env("GIT_AUTHOR_DATE", date)
-            .env("GIT_COMMITTER_DATE", date)
-            .output()
-            .expect("git starts");
+        let output = crate::git_support::unmaintained(
+            &mut self.command(crate::git_support::git_under(&self.env)),
+        )
+        .args(["commit", "-q", "--allow-empty", "-m", message])
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("git starts");
         assert!(
             output.status.success(),
             "{}",
@@ -338,7 +344,8 @@ impl Repo {
     fn tool(&self, args: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> Command {
         let mut command = self.command(TOOL);
         command
-            .args([".", "scan-weakened-tests"])
+            .arg(&self.repo)
+            .arg("scan-weakened-tests")
             .args(args)
             .envs(env.iter().copied())
             .current_dir(cwd.unwrap_or(&self.repo));

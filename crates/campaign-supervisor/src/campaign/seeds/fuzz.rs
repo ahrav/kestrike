@@ -57,9 +57,9 @@ use serde_json::{Value, json};
 use super::pen::{self, Limits, Pen};
 use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_archive};
 use crate::archive::Program;
-use crate::record::{Provenance, Text};
+use crate::record::{Digest, Provenance, Text};
 use crate::store::cgroup::Root;
-use crate::store::{present_host, regular_files, remove_tree};
+use crate::store::{Found, HeldDir, present_host, regular_files, remove_tree};
 
 mod intake;
 
@@ -180,8 +180,35 @@ struct Record {
     #[serde(default)]
     alarm: bool,
     /// Each key's failures, [`super::OTHER`] among them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "counted")]
     keys: BTreeMap<String, u64>,
+}
+
+fn counted<'de, D: serde::Deserializer<'de>>(source: D) -> Result<BTreeMap<String, u64>, D::Error> {
+    struct Keys;
+    impl<'de> serde::de::Visitor<'de> for Keys {
+        type Value = BTreeMap<String, u64>;
+
+        fn expecting(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            text.write_str("a map of each key to its count")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut keys = BTreeMap::new();
+            while let Some((key, count)) = map.next_entry::<String, u64>()? {
+                if super::key(&key) != key || count == 0 || keys.insert(key, count).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "keys holds a key twice, a key past the key bound or a count of 0",
+                    ));
+                }
+            }
+            Ok(keys)
+        }
+    }
+    source.deserialize_map(Keys)
 }
 
 /// The state the record lock of a [`Session`] guards.
@@ -198,6 +225,7 @@ struct Filing {
     /// `refused` records each (base, key) pair for which intake found a
     /// different entry at `failures/ID` than the directory it staged.
     refused: BTreeSet<(PathBuf, String)>,
+    charged: BTreeSet<String>,
 }
 
 /// A started run's number and its archive's build digest.
@@ -205,6 +233,10 @@ struct Filing {
 struct Last {
     run: u64,
     build: Text,
+    /// The run's directories whose handoff the run refused: `wK`, `merge`,
+    /// or the run's number for `runs/N`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<String>,
 }
 
 /// The runs whose planted control was caught and missed.
@@ -703,12 +735,11 @@ fn unbacked(
 /// and when the record is `Merged` or `Earlier` and a directory stands
 /// at `corpus.new`.
 /// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
-fn recovered(root: &Path) -> io::Result<()> {
-    let held = crate::store::HeldDir::open(root)?;
+fn recovered(root: &HeldDir) -> io::Result<()> {
     let (corpus, old, new) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
-    let recorded = pending(&held)?;
-    let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
-    let stale = held.directory(&new)?;
+    let recorded = pending(root)?;
+    let (current, backup) = (root.directory(&corpus)?, root.directory(&old)?);
+    let stale = root.directory(&new)?;
     let named = |dir: &Option<crate::store::SubDir>| dir.as_ref().map(|dir| dir.identity());
     let inode = |dir: &Option<crate::store::SubDir>| named(dir).map(|(_, inode)| inode);
     let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
@@ -723,7 +754,7 @@ fn recovered(root: &Path) -> io::Result<()> {
         };
         let admitted = recorded.is_none_or(|swap| swap.names(here, there));
         if let Some(found) = found.filter(|_| admitted) {
-            pinned(&held, recorded, found)?;
+            pinned(root, recorded, found)?;
         }
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
@@ -734,12 +765,12 @@ fn recovered(root: &Path) -> io::Result<()> {
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
         if let Some(spare) = spare {
-            pinned(&held, recorded, Swap::Original(spare))?;
+            pinned(root, recorded, Swap::Original(spare))?;
             let reason = "the root holds corpus.new and no corpus: corpus.new is kept";
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
-        held.create_dir(&corpus)?;
-        return held.clear_staged(&entry(PENDING));
+        root.create_dir(&corpus)?;
+        return root.clear_staged(&entry(PENDING));
     };
     let (keeps, restored) = (kept.identity().1, current.is_none());
     let removal = backup.as_ref().filter(|_| !restored);
@@ -761,36 +792,36 @@ fn recovered(root: &Path) -> io::Result<()> {
         true => Swap::Original(keeps),
         false => cleanup,
     };
-    if let Err(unopened) = held.readable(kept) {
-        pinned(&held, recorded, decided)?;
+    if let Err(unopened) = root.readable(kept) {
+        pinned(root, recorded, decided)?;
         return Err(unopened);
     }
     if restored {
-        pinned(&held, recorded, decided)?;
-        unmoved(&held, &old, Some(kept.identity()))?;
-        held.moved(&old, &corpus)?;
-        unmoved(&held, &corpus, Some(kept.identity()))?;
+        pinned(root, recorded, decided)?;
+        unmoved(root, &old, Some(kept.identity()))?;
+        root.moved(&old, &corpus)?;
+        unmoved(root, &corpus, Some(kept.identity()))?;
     }
     if recorded.is_some() || restored || removal.is_some() || stale.is_some() {
         match recorded == Some(cleanup) {
-            true => held.sync()?,
-            false => written(&held, cleanup)?,
+            true => root.sync()?,
+            false => written(root, cleanup)?,
         }
-        unmoved(&held, &corpus, Some(kept.identity()))?;
-        unmoved(&held, &old, removal.map(|removal| removal.identity()))?;
+        unmoved(root, &corpus, Some(kept.identity()))?;
+        unmoved(root, &old, removal.map(|removal| removal.identity()))?;
         if let Some(stale) = &stale {
-            held.remove_dir(&new, stale)?;
+            root.remove_dir(&new, stale)?;
         }
         if let Some(removal) = removal {
-            unmoved(&held, &corpus, Some(kept.identity()))?;
-            unbacked(&held, keeps, removal, emptied)?;
+            unmoved(root, &corpus, Some(kept.identity()))?;
+            unbacked(root, keeps, removal, emptied)?;
         }
-        settled_behind(&held, Some(kept.identity()), None)?;
-    } else if let Err(moved) = unmoved(&held, &corpus, Some(kept.identity())) {
-        written(&held, Swap::Original(keeps))?;
+        settled_behind(root, Some(kept.identity()), None)?;
+    } else if let Err(moved) = unmoved(root, &corpus, Some(kept.identity())) {
+        written(root, Swap::Original(keeps))?;
         return Err(moved);
     }
-    held.clear_staged(&entry(PENDING))
+    root.clear_staged(&entry(PENDING))
 }
 
 /// Returns the directory at `corpus`, held open, when `corpus.new` gives
@@ -999,35 +1030,53 @@ fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     ))
 }
 
-/// `numbered` returns the numbers of the run directories under `runs` in
-/// ascending order. A run directory is a subdirectory whose name equals
-/// the decimal text `u64::to_string` writes for the number it parses to.
-fn numbered(runs: &Path) -> io::Result<Vec<u64>> {
+/// `numbered` returns the canonical decimal `u64` names among `names` as
+/// numbers in ascending order.
+fn numbered(names: Vec<OsString>) -> Vec<u64> {
     let mut numbers = Vec::new();
-    for name in crate::store::subdirectories(runs)? {
+    for name in names {
         let name = name.to_str().unwrap_or("");
         if let Some(number) = name.parse::<u64>().ok().filter(|n| n.to_string() == name) {
             numbers.push(number);
         }
     }
     numbers.sort_unstable();
-    Ok(numbers)
+    numbers
 }
 
-/// `pruned` keeps the [`RUNS_KEPT`] run directories under `runs` with the
+/// `pruned` keeps the [`RUNS_KEPT`] run directories in `runs` with the
 /// highest numbers and removes the other run directories.
-fn pruned(runs: &Path) -> io::Result<()> {
-    let numbers = numbered(runs)?;
-    let kept = numbers.len().saturating_sub(RUNS_KEPT);
-    numbers[..kept]
-        .iter()
-        .try_for_each(|number| remove_tree(&runs.join(number.to_string())))
+///
+/// # Errors
+///
+/// `pruned` removes nothing when `runs` holds more than
+/// [`crate::scan_bound`] entries or `runs.found` returns an error during
+/// the initial scan.
+fn pruned(runs: &HeldDir) -> io::Result<()> {
+    let found = |number: u64| {
+        let name = entry(&number.to_string());
+        runs.found(&name).map(|found| (name, found))
+    };
+    let mut directories = Vec::new();
+    for number in numbered(runs.names_within(crate::scan_bound())?) {
+        if let (_, Found::Directory(_)) = found(number)? {
+            directories.push(number);
+        }
+    }
+    let kept = directories.len().saturating_sub(RUNS_KEPT);
+    for number in &directories[..kept] {
+        if let (name, Found::Directory(run)) = found(*number)? {
+            runs.remove_dir(&name, &run)?;
+        }
+    }
+    Ok(())
 }
 
 /// `Closed` holds the members of a run's `run.json` that [`summary`]
 /// reads. A record states its `merge` as an object or `null`.
 #[derive(Deserialize)]
 struct Closed {
+    run: u64,
     ended: u64,
     ending: String,
     failed: u64,
@@ -1061,7 +1110,11 @@ fn summary(runs: &Path, number: u64) -> Value {
         Err(error) => Err(error.to_string()),
     };
     let closed = match closed {
-        Ok(closed) => closed,
+        Ok(closed) if closed.run == number => closed,
+        Ok(closed) => {
+            let reason = format!("the record names run {}", closed.run);
+            return json!({"run": number, "record": "unread", "reason": reason});
+        }
         Err(reason) => return json!({"run": number, "record": "unread", "reason": reason}),
     };
     let mut keys: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
@@ -1107,13 +1160,44 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
 /// # Errors
 ///
 /// [`Error::Held`] when record parsing fails.
+/// `decoded` requires `last.build` to parse as a [`Digest`] and returns
+/// [`Error::Held`] for other text.
 fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))
+    let record: Record = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))?;
+    let build = record.last.as_ref().map(|last| last.build.as_str());
+    if build.is_some_and(|build| Digest::parse(build).is_none()) {
+        return Err(Error::Held(
+            "fuzz.json: the last run's build is no SHA-256 digest".into(),
+        ));
+    }
+    if let Some(last) = &record.last {
+        if last.run.checked_add(1) != Some(record.next) {
+            return Err(Error::Held(
+                "fuzz.json: the last run's number is not one below the next".into(),
+            ));
+        }
+        let canonical = |number: &str| {
+            let parsed = number.parse::<u64>();
+            parsed.is_ok_and(|parsed| parsed.to_string() == number)
+        };
+        let named = |name: &String| {
+            let worker = name.strip_prefix('w').is_some_and(canonical);
+            worker || name == "merge" || *name == last.run.to_string()
+        };
+        let distinct: BTreeSet<&String> = last.refused.iter().collect();
+        if !last.refused.iter().all(named) || distinct.len() != last.refused.len() {
+            return Err(Error::Held(
+                "fuzz.json: last.refused holds a name that is no `wK`, `merge` or the run's \
+                 number, or holds one twice"
+                    .into(),
+            ));
+        }
+    }
+    Ok(Some(record))
 }
 
 fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
@@ -1121,23 +1205,25 @@ fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
     root.replace(&entry("fuzz.json"), &bytes)
 }
 
-fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
+fn tail_of(opened: &crate::store::Opened) -> io::Result<Vec<u8>> {
     let start = opened.len().saturating_sub(TAIL);
-    let mut bytes = vec![0; usize::try_from(opened.len() - start).ok()?];
-    opened.read_exact_at(&mut bytes, start).ok()?;
-    Some(bytes)
+    let length = usize::try_from(opened.len() - start).map_err(io::Error::other)?;
+    let mut bytes = vec![0; length];
+    opened.read_exact_at(&mut bytes, start)?;
+    Ok(bytes)
 }
 
-/// The first [`START`] bytes of the file `log`, read as text.
-fn opening(log: &crate::store::Opened) -> io::Result<String> {
-    let mut start = vec![0; log.len().min(START) as usize];
+/// `opening` decodes up to `bound` bytes from the start of `log` as UTF-8,
+/// replacing invalid sequences with U+FFFD.
+fn opening(log: &crate::store::Opened, bound: u64) -> io::Result<String> {
+    let mut start = vec![0; log.len().min(bound) as usize];
     log.read_exact_at(&mut start, 0)?;
     Ok(String::from_utf8_lossy(&start).into_owned())
 }
 
 /// Whether the first [`START`] bytes of the file `log` hold [`COUNTERS`].
 fn reports_counters(log: &crate::store::Opened) -> io::Result<bool> {
-    Ok(opening(log)?.contains(COUNTERS))
+    Ok(opening(log, START)?.contains(COUNTERS))
 }
 
 /// A gate failure before worker startup holds the run.
@@ -1146,7 +1232,7 @@ fn unstarted(log: &crate::store::Opened, named: &Path, ended: &Ended) -> io::Res
     if !crate::exit::gate_code(code) {
         return Ok(None);
     }
-    let text = opening(log)?;
+    let text = opening(log, START)?;
     let line = text.lines().next().unwrap_or_default();
     Ok(crate::exit::gate_failed(code, line).then(|| {
         Error::Held(format!(
@@ -1203,7 +1289,7 @@ fn ending(control: &Control, stop: Option<&'static str>) -> Result<Option<&'stat
 /// The last counts line of the `campaign` target among the last [`TAIL`]
 /// bytes of the file `log`.
 fn counts(log: &crate::store::Opened) -> Option<String> {
-    String::from_utf8_lossy(&tail_of(log)?)
+    String::from_utf8_lossy(&tail_of(log).ok()?)
         .lines()
         .rev()
         .find(|line| line.starts_with(COUNTS))
@@ -1211,7 +1297,7 @@ fn counts(log: &crate::store::Opened) -> Option<String> {
 }
 
 fn attempts(log: &crate::store::Opened) -> Option<u64> {
-    let tail = tail_of(log)?;
+    let tail = tail_of(log).ok()?;
     String::from_utf8_lossy(&tail)
         .lines()
         .rev()
@@ -1293,7 +1379,14 @@ fn opened<'a>(
     claimed: &'a crate::store::PrivateDir,
 ) -> Result<Session<'a>, Error> {
     let root = claimed.dir();
-    recovered(&plan.root).map_err(held)?;
+    if worker.provenance.revision.as_str().len() > intake::REVISION {
+        return Err(Error::Rejected(format!(
+            "the archive's revision holds more than {} bytes, the most a finding's record \
+             takes",
+            intake::REVISION
+        )));
+    }
+    recovered(root).map_err(held)?;
     intake::restored(root)?;
     let before = regular_files(&plan.root.join("corpus")).map_err(held)?;
     let bound = crate::scan_bound() as u64;
@@ -1314,7 +1407,7 @@ fn opened<'a>(
                 .into(),
         ));
     }
-    if intake::known(root, super::OTHER)? {
+    if record.keys.contains_key(super::OTHER) {
         return Err(Error::Held(format!(
             "the root holds a failure past its {} keys; keep it as the record and start a \
              new root with its corpus",
@@ -1331,6 +1424,7 @@ fn opened<'a>(
             record,
             storing: BTreeSet::new(),
             refused: BTreeSet::new(),
+            charged: BTreeSet::new(),
         }),
         stored: Condvar::new(),
         discarding: Mutex::new(intake::Discards::default()),
@@ -1360,10 +1454,31 @@ impl Session<'_> {
     /// the run directories and writes its seeds. The intake precedes the
     /// pruning, and the number is stored before its directory exists, so
     /// a run killed after this point keeps its number to itself.
+    ///
+    /// # Errors
+    ///
+    /// `advance` checks `runs/` before storing the number and checks
+    /// `runs/N` before pruning and again after creating `seeds`. It
+    /// records the run number as refused if either checked path resolves
+    /// to a directory different from the corresponding held directory.
     fn advance(&self, pen: Option<(&Arc<Pen>, &Slot)>) -> Result<(), Error> {
         self.leftover(pen)?;
         let corpus = regular_files(&self.plan.root.join("corpus")).map_err(held)?;
         self.before.store(corpus, Ordering::Relaxed);
+        let number = self.number.to_string();
+        let looked = intake::made(self.root, "runs").and_then(|runs| {
+            let root = HeldDir::open(&self.plan.root).map_err(held)?;
+            intake::still(&root, OsStr::new("runs"), &runs, || {
+                "the root's path gives another runs than the directory the start opened".into()
+            })?;
+            match intake::directory(&runs, OsStr::new(&number))? {
+                None => Ok(runs),
+                Some(_) => Err(Error::Held(format!(
+                    "an entry stands at runs/{number}, which this start stored as refused"
+                ))),
+            }
+        });
+        let refused = Vec::from_iter(looked.as_ref().err().map(|_| number.clone()));
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         record.next = self
@@ -1373,18 +1488,28 @@ impl Session<'_> {
         record.last = Some(Last {
             run: self.number,
             build: self.worker.build.clone(),
+            refused,
         });
         store(self.root, record).map_err(held)?;
-        let runs = self.plan.root.join("runs");
-        let seeds = self.directory.join("seeds");
-        let run = crate::store::create_dirs(&runs)
-            .and_then(|()| crate::store::create_dir(&self.directory))
-            .map_err(held)?;
+        drop(filing);
+        let runs = looked?;
+        let refusing = |refusal| self.refusing(number.clone(), refusal);
+        let run = runs.new_dir(&entry(&number));
+        let run = run.map_err(|error| refusing(held(error)))?;
         if self.run.set(run).is_err() {
             return Err(Error::Held("the run already has its directory".into()));
         }
+        let standing = || {
+            let run = HeldDir::open(&self.directory)
+                .map_err(|error| Error::Held(format!("runs/{number} by the root's path: {error}")));
+            run.and_then(|run| self.standing_run(&run))
+                .map_err(refusing)
+        };
+        standing()?;
         pruned(&runs).map_err(held)?;
         self.made("seeds")?;
+        standing()?;
+        let seeds = self.directory.join("seeds");
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
         crate::archive::output(command, Some(&self.directory), SEEDS_WAIT)
@@ -1410,6 +1535,23 @@ impl Session<'_> {
             run: self.number,
             build: &self.worker.build,
             provenance: Some(&self.worker.provenance),
+        }
+    }
+
+    fn refusing(&self, name: String, refusal: Error) -> Error {
+        let mut filing = self.filing.lock().expect("no thread panics holding it");
+        let record = &mut filing.record;
+        let last = record.last.as_mut();
+        if let Some(last) =
+            last.filter(|last| last.run == self.number && !last.refused.contains(&name))
+        {
+            last.refused.push(name);
+        }
+        match store(self.root, record) {
+            Ok(()) => refusal,
+            Err(unstored) => Error::Held(format!(
+                "{refusal}; fuzz.json did not take the refusal: {unstored}"
+            )),
         }
     }
 
@@ -1670,27 +1812,21 @@ impl Session<'_> {
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
-            let ended = self.waited(pen, &job, slot)?;
-            let Some((ended, log)) = ended.filter(|(ended, _)| !ended.stopped) else {
+            let Some((ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
-            let handed = intake::handed(&control, OsStr::new("w"), &job)?;
+            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended, &log)?
+                .under(self.root, &["control"]);
+            if ended.stopped {
+                return Ok(Worked::Stopped);
+            }
             if !reports_counters(&log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of(
-                "planted",
-                &control,
-                OsStr::new("w"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
             let base = Base {
                 dir: &control,
                 path: &base,
@@ -1715,13 +1851,7 @@ impl Session<'_> {
     /// [`Error::Held`] when the name gives another entry or none, and for
     /// a failed status query.
     fn standing(&self, control: &crate::store::HeldDir) -> Result<(), Error> {
-        let named = self.root.holds(OsStr::new("control"), control);
-        if named.map_err(held)? {
-            return Ok(());
-        }
-        Err(Error::Held(
-            "control gives another entry than the directory this run made for its control".into(),
-        ))
+        intake::standing_under(self.root, &["control"], control)
     }
 
     /// Counts a control that ran to its end and stores the record:
@@ -1829,20 +1959,15 @@ impl Session<'_> {
             let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
                 break;
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new(&name), &job)?;
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let run_number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)
+                .map_err(|refusal| self.refusing(name.clone(), refusal))?
+                .under(self.root, &["runs", &run_number]);
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of(
-                    "campaign",
-                    &run,
-                    OsStr::new(&name),
-                    &job,
-                    &one,
-                    &log,
-                    handed,
-                );
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
@@ -1924,17 +2049,12 @@ impl Session<'_> {
             let Some((mut ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new("merge"), &job)?;
-            let failure = Failure::of(
-                "campaign",
-                &run,
-                OsStr::new("merge"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)
+                .map_err(|refusal| self.refusing("merge".into(), refusal))?
+                .under(self.root, &["runs", &number]);
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some((ended, attempts(&log))))
         })?;
@@ -2118,8 +2238,8 @@ pub(in crate::campaign) fn status(root: &Path) -> Result<Option<Value>, Error> {
         return Ok(None);
     };
     let runs = root.join("runs");
-    let numbers = match numbered(&runs) {
-        Ok(numbers) => numbers,
+    let numbers = match crate::store::subdirectories(&runs) {
+        Ok(names) => numbered(names),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(held(error)),
     };

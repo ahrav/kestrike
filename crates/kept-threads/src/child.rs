@@ -280,6 +280,26 @@ pub fn is_child(id: &str) -> bool {
     std::env::var_os(MARKER).is_some_and(|marker| marker == id)
 }
 
+/// `marked()` returns `true` when `MARKER` is set and the process's own arguments satisfy
+/// `selects_one`, including when the process inherits `MARKER`.
+pub fn marked() -> bool {
+    std::env::var_os(MARKER).is_some() && selects_one(std::env::args_os().skip(1))
+}
+
+fn selects_one(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    let (mut exact, mut single, mut named) = (false, false, 0_u32);
+    for arg in args {
+        match arg.to_str() {
+            Some("--exact") => exact = true,
+            Some("--test-threads=1") => single = true,
+            Some("--include-ignored" | "--nocapture") => {}
+            Some(name) if !name.starts_with('-') => named = named.saturating_add(1),
+            _ => return false,
+        }
+    }
+    exact && single && named == 1
+}
+
 /// Writes one report line for the supervising parent and flushes it, so the
 /// parent sees it before the child stalls or dies.
 pub fn report(line: &str) {
@@ -316,8 +336,9 @@ pub enum Outcome {
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
-    /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then attempted to kill it and reaped it inside [`GRACE`].
+    /// The child was still running after reporting `reports`; the
+    /// supervisor then attempted to kill the child and reaped it within
+    /// [`GRACE`].
     /// `stdout` holds the
     /// collected standard-output lines.
     Stalled {
@@ -517,7 +538,8 @@ impl ExactChild {
     }
 
     /// Waits until `until` for the child's next report line. Every line it
-    /// reads stays in the transcript [`Self::finish`] classifies. Returns
+    /// reads stays in the transcript [`Self::finish`] classifies, within the
+    /// byte budget of [`Outcome::Unreaped`]. Returns
     /// `None` once `until` passes or the child's stdout closes.
     pub fn next_report(&mut self, until: Instant) -> Option<String> {
         loop {
