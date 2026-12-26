@@ -663,6 +663,11 @@ fn a_run_of_another_exit_than_zero_ends_by_its_exit_and_its_recorded_failure() {
             "{failure}"
         );
     }
+    let mut set = alone();
+    set.write("quint.exit", "-9\n");
+    set.results(&["failure"], r#"{"case": "made-a", "reason": "it fails"}"#);
+    let named = refused("made-a", "it fails").replace("exited 1", "exited -9");
+    assert_eq!(set.refused(), (named, "argv exit results".to_owned()));
     let changes: [fn(&Set); 3] = [
         |set| set.remove("results.json"),
         |set| {

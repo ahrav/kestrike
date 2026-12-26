@@ -632,6 +632,23 @@ fn a_summary_off_the_log_s_facts_is_a_mismatch_ahead_of_its_seconds() {
             "{edits:?}: {judged:?}"
         );
     }
+    for (kind, fact, value) in [
+        ("passing", "other", "1"),
+        ("replay", "traces", "4"),
+        ("replay", "actions", "5"),
+        ("replay", "longest", "3"),
+        ("replay", "per_action", r#"{"init": 3, "step": 2}"#),
+        ("simulation", "lengths", r#"{"max": 9, "average": 4.0}"#),
+        ("simulation", "witnessed", r#"{"w1": 2, "w2": 0}"#),
+        ("violation", "trace", "5"),
+        ("loop", "lasso", "[2, 4]"),
+    ] {
+        let judged = changed(kind, |made| {
+            made.view.facts.insert(fact, parsed(value));
+        });
+        let differs = format!("mismatch: {kind}: summary differs from raw evidence");
+        assert_eq!(judged, Err(differs), "{fact}");
+    }
 }
 
 #[test]

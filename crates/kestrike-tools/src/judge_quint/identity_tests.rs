@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use crate::install_digest::DigestError;
 use crate::json::{self, Object, Value};
 use crate::ownership::real_uid;
 use crate::paths::tests::Scratch;
+use crate::process::{self, Leader};
 use crate::python::hexdigest;
 use crate::text::Text;
 
@@ -656,53 +658,37 @@ fn a_path_outside_utf8_is_recorded_escaped_and_ends_the_pin_lines() {
     assert!(!made.at("evidence/pins.txt").exists());
 }
 
-fn alive(pid: &str) -> bool {
-    Path::new("/proc").join(pid).exists()
+/// The kernel keeps an ended child in this list until its parent reaps it.
+fn children_of_this_thread() -> String {
+    fs::read_to_string("/proc/thread-self/children").expect("the thread's children are listed")
 }
 
-/// The stand-in writes its process id and replaces itself with a sleep that outlasts the bound, so an
-/// entry of `/proc` holds that id while it runs. The control reads its own start as alive.
 #[test]
 fn a_tool_past_the_bound_is_ended_and_reaped_and_nothing_is_written() {
     let made = made();
-    made.tool(
-        "jdk/bin/java",
-        "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 30\n",
-    );
-    let pid = || {
-        let pid = fs::read_to_string(made.at("jdk/bin/java.pid")).unwrap_or_default();
-        pid.trim().to_owned()
-    };
+    made.tool("jdk/bin/java", "#!/bin/sh\nexec sleep 30\n");
     let mut control = std::process::Command::new(&made.paths[0])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
+        .process_group(0)
         .spawn()
         .expect("the stand-in starts");
-    let started = std::time::Instant::now();
-    while pid().is_empty() {
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "no process id is written"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(pid(), control.id().to_string());
-    assert!(alive(&pid()), "the probe sees a stand-in that sleeps");
+    let listed = format!("{} ", control.id());
+    assert_eq!(children_of_this_thread(), listed, "a child that runs");
     control.kill().expect("the stand-in is ended");
+    let limit = Duration::from_secs(60);
+    let ended = process::leader_left_within(control.id(), limit, process::POLL, &|| false);
+    assert_eq!(ended.expect("the child's state reads"), Leader::Exited);
+    assert_eq!(children_of_this_thread(), listed, "an ended child");
     control.wait().expect("the stand-in is reaped");
-    fs::remove_file(made.at("jdk/bin/java.pid")).expect("the control's id leaves");
 
     let error = made
         .ended(Some(Duration::from_secs(1)))
         .expect_err("the bound ends the tool");
     let sentence = "refused: {top}/jdk/bin/java -version ran past the bound of 1s";
     assert_eq!(made.worded(&error), sentence);
-    let pid = pid();
-    assert!(
-        !pid.is_empty() && !alive(&pid),
-        "process {pid} is ended and reaped"
-    );
+    assert_eq!(children_of_this_thread(), "", "no child is left");
     assert_eq!(made.ran(), "");
     assert!(made.wrote_nothing());
 }

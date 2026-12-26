@@ -434,8 +434,7 @@ impl Call {
     }
 
     /// The reason the report, the receipt's detail and its selection give alike, with `{top}` for the
-    /// scratch directory. The receipt credits no execution, and `pins` ends in the same refusal
-    /// unless it leaves the registry's `cases` map unread.
+    /// scratch directory.
     fn refusal(&self, built: &Built, code: u8, completion: &str) -> String {
         let (report, receipt) = self.derived(built);
         let verdict = ["credited", "outcome mismatch", "tool failure", "incomplete"];
@@ -456,10 +455,7 @@ impl Call {
                     assert_eq!(refusal.code().exit(), code);
                     assert_eq!(refusal.reason(), string(reason));
                 }
-                other => assert!(
-                    other.is_ok() && string(reason).contains("pins"),
-                    "{other:?}"
-                ),
+                other => panic!("{other:?} for {reason:?}"),
             }
         }
         let top = built.scratch.0.to_str().expect("a UTF-8 path");
@@ -705,13 +701,20 @@ fn a_join_judges_the_given_run_or_the_one_its_variables_name() {
     let (report, _) = call.derived(&built);
     assert_eq!(json::line(get(&report, "shards")), "{}");
 
-    let hosted = joined(HOSTED);
     call.run = Some(run_of(HOSTED));
-    let (_, receipt) = call.derived(&hosted);
-    assert_eq!(
-        json::line(get(&receipt, "host")),
-        format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#)
-    );
+    for mut built in [joined(HOSTED), single()] {
+        built.environ.push(("GITHUB_RUN_ID".into(), "42".into()));
+        let (report, receipt) = call.derived(&built);
+        assert_eq!(string(get(&report, "verdict")), "credited");
+        assert_eq!(
+            json::line(get(&receipt, "host")),
+            format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#)
+        );
+        assert_eq!(
+            json::line(get(&receipt, "ci")),
+            r#"{"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null, "GITHUB_JOB": null}"#
+        );
+    }
 }
 
 /// Each refusal keeps its code, its reason and its completion, and an error of another class is
@@ -824,7 +827,7 @@ fn a_refused_read_of_the_receipt_s_inputs_replaces_the_judgment_s_ending() {
         "quint.txt",
         "results.json",
     ];
-    assert_eq!(names, evidence.map(str::to_owned)[..names.len()]);
+    assert_eq!(names, evidence);
     assert_eq!(
         get(object(get(&receipt, "bounds")), "constants"),
         &Value::Null

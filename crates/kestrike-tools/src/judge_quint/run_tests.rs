@@ -65,6 +65,7 @@ fn an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one() {
         Some("0"),
         Some("03"),
         Some("3a"),
+        Some("4x2"),
         Some("-3"),
         Some("3\n"),
         Some("\u{663}"),
@@ -202,11 +203,15 @@ fn a_record_s_run_members_are_written_for_a_run_and_read_from_a_record() {
     );
     let ci = r#"{"ci": {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}, "index": 1}"#;
     assert_eq!(read(ci), github_record);
-    let other = r#"{"host": 7}"#;
-    assert_eq!(
-        read(other),
-        nothing.replace(r#"{"QUINT_HOST_RUN": null}"#, "7")
-    );
+    let ci = r#"{"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}"#;
+    let host = r#"{"QUINT_HOST_RUN": null}"#;
+    for (record, member, held) in [
+        (r#"{"host": 7}"#, host, "7"),
+        (r#"{"host": null}"#, host, "null"),
+        (r#"{"ci": null}"#, ci, "null"),
+    ] {
+        assert_eq!(read(record), nothing.replace(member, held), "{record}");
+    }
 }
 
 #[test]
@@ -305,6 +310,10 @@ fn a_start_is_admitted_through_both_ends_of_the_window_its_run_s_name_opens() {
             "2026-12-04T11:18:08.000000+00:00:01.000001",
         ),
         (
+            "2026-12-04T11:18:05.999999-00:00:01.000001",
+            "2026-12-04T11:18:05.999998-00:00:01.000001",
+        ),
+        (
             "2026-12-04T11:18:07+00:00:00.999999",
             "2026-12-04T11:18:06+00:00:00.999999",
         ),
@@ -340,6 +349,13 @@ fn a_start_that_is_no_time_with_an_offset_is_refused() {
         "2026-12-04T11:24:07+24:00",
         "2026-12-04T11:24:07-23:60",
         "2026-12-04T11:24:07+00:00:00.123",
+        "2026-12-04T11:24:07+05:30:",
+        "2026-12-04T11:24:07+05x30",
+        "2026-12-04T11:24:07+05:30x15",
+        " 2026-12-04T11:24:07+00:00",
+        r"2026-12-04T11:24:07+00:00\n",
+        "2026-12-04T11x24:07+00:00",
+        "2026-12-04T11:24x07+00:00",
         "2026-12-04T11:24:07.1234+00:00",
         "2026-12-04T11-24-07+00:00",
         "2026-12-04T1124:07+00:00",
