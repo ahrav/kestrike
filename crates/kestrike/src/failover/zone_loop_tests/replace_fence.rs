@@ -2614,7 +2614,7 @@ fn a_lost_volume_under_another_shard_s_name_keeps_no_call_and_alarms_on_a_spent_
         cell.fixture.world.volume(before.active, error());
         plant_record(&cell, before.active, |held| held.shard = Some(shard(1)));
         if issued {
-            let layout = cell.bounds.config().replacement;
+            let layout = crate::failover::sim::layout();
             super::issued_at(&mut cell, &before, layout, true);
         }
         cell.planned(|step| matches!(step, Step::Replace { .. }));

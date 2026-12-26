@@ -848,7 +848,7 @@ fn an_attach_entry_planned_with_no_receipt_leaves_its_row_to_a_receipt_that_open
         cell.actuate(&survey);
         cell.after_actuate();
     };
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     let record = cell.shard(1);
     open_with(&mut cell, &record, layout, true);
     let next = cell.volume(1).next;
