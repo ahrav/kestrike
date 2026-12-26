@@ -288,8 +288,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   as `occupied_bytes` beside the volume's size, `volume_bytes`, and holds at most 32 records of up to 200,000
   bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, inside
   that span or behind it, and of its speed only that each fill the run published took at most 30 seconds and
-  that each read had ended by the first poll behind its 30 seconds. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
-  by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
+  that each read had ended by the first poll behind its 30 seconds. A run whose authority withdrew
+  by the end of the volume's close fails `Withdrawn`, whether it served or not, where it recorded no other
+  failure, one whose act is a rerun, or one that a volume that never served explains, and whether the
+  withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
   read-back's end fails

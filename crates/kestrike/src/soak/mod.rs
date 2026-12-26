@@ -1783,9 +1783,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.volume.holds_terminals() || (quiesced && !self.reads.is_empty()) {
             self.poll();
         }
-        if self.witnesses.served
-            && let Some(cause) = self.volume.authority_withdrawal()
-        {
+        if let Some(cause) = self.volume.authority_withdrawal() {
             self.fail(SoakFailure::Withdrawn { cause });
         }
         if !self.witnesses.served
