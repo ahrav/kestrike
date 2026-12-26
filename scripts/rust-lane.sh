@@ -1086,9 +1086,9 @@ workspace() {
     "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
     "${STABLE_CARGO[@]}"
   began=$SECONDS
-  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 1m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 30m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
@@ -1208,6 +1208,12 @@ workspace() {
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\unset -f cargo &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \
+    "${STABLE_CARGO[@]}"
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
   # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's

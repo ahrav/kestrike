@@ -493,8 +493,9 @@ Pull requests and pushes to `main` run, in dependency order:
    behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog and `fmt` each gave the step one of its 2 minutes, so the lane's
    deadlines still sum to 298 minutes. The census tool's check ahead of `clippy`
-   has 3 minutes for the same check and the start of
-   `classify-atomics --help`.
+   has 1 minute for the same check and the start of
+   `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
+   minutes it had.
    The suite runs under a watchdog of 123 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -594,6 +595,35 @@ Pull requests and pushes to `main` run, in dependency order:
    that runs the job: for this lane `kestrike-vm-build` on a push or a
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
+
+   The step `campaign-perf` stands behind the census check and the
+   suite's peak bound. It runs, for `campaign-perf/bench/Cargo.toml` and
+   then for `campaign-perf/bench/check/Cargo.toml`,
+   `cargo clippy --locked --manifest-path <manifest> --all-targets -- -D warnings`
+   and `cargo test --locked --manifest-path <manifest>`: four commands in
+   one shell under the step's one deadline, started as the step `measure`
+   starts its two. The two packages are the driver and the check of the
+   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   own, so `clippy --workspace` and `test --workspace` build neither. A
+   case of the check holds `campaign-perf/bench/workload.json` to the
+   sealed `verification/measurement/targets/workload-ebs.json` but for
+   five values, so a change to that file's `inputs` fails the step until
+   the copy follows. The step's `env` unsets
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`, which the lane exports: the
+   check's build refuses an environment that sets a `CARGO_PROFILE_`
+   variable other than the two profile values, and a case of the check
+   runs that build under the environment of its test process. Neither
+   package holds a build script or a procedural macro, so the variable
+   changes no unit of theirs. In three runs of the step's text from an
+   empty target directory, at two Cargo jobs and four test threads on
+   four CPUs of an aarch64 host of 32 CPUs (Neoverse V2), outside a runner
+   service's cgroup, the four commands took 22 seconds each time (21.8 to
+   21.9); the step's 2 minutes hold five times that. The figure is an
+   aarch64 host's, and neither x64 runner class of the lane is measured.
+   The census tool's check ahead of `clippy` gave the step both minutes,
+   so the lane's deadlines still sum to 298 minutes. No pre-push row
+   starts the four commands: run them before pushing a change under
+   `campaign-perf/` or to that sealed file.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
