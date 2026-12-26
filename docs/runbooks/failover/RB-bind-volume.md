@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -324,20 +324,32 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   is the one read of this runbook's steps that looks at what the namespace holds. The operator identifies the namespace in step 1 and reads it there, under the
   kernel's `nvme` driver and ahead of the bind, with `lsblk -f` and `blkid -p`; a read that finds no signature
   shows no empty volume. The soak holds its first format back with no byte written, and fails
-  `Metadata { outcome: Unformatted }` at exit 1, in three cases: a sector of a root slot's first block is
-  neither zero nor this build's reset root, a Btrfs or ZFS signature stands at its published place in the
-  volume's first 262,144 bytes, or a read of one of those signature places fails. A failed read of a root slot
+  `Metadata { outcome: Unformatted }` at exit 1, in three cases: a 4,096-byte block of a root slot that is
+  neither zero nor this build's reset root holds one byte value more than 64 times, or more than 24 times in
+  one of its eight 512-byte sectors; a Btrfs or ZFS signature stands at its published place in the volume's
+  first 262,144 bytes; or a read of one of those signature places does not complete. A line on standard error
+  that begins `kestrike-soak: the first format was held back:` names the slot, the block and the count, or the
+  signature or the read, and holds no byte of the volume. The counts read every block of both root slots at
+  the unit in force: two blocks under a unit of 4,096 bytes and eight under a unit of 16,384. A failed read of a root slot
   ends `SlotUnreadable`, and a read of a signature place that stays pending past 30 seconds ends the bootstrap
-  held, with the volume's readiness withheld and no byte written. The look matches those signatures alone and
-  ends at byte 262,144, so a volume whose root slots read zero and that holds none of them is formatted,
-  whatever else it holds. For that refusal an escalation can order a zeroing: keep the
+  held, with the volume's readiness withheld and no byte written. A block without such a count is no proof
+  that a volume is empty. These pass the three checks and are formatted: data that is compressed or encrypted,
+  a short text over random bytes, and data that leaves the root slots zero or lies behind byte 262,144, as an
+  ISO 9660 image does where its first 32,768 bytes are zero. `blkid -p` may name none of them, so step 1's read
+  and the operator's knowledge of the volume stay the first guard. A new volume whose unwritten bytes are
+  independent and uniform is held back with a chance of about 8 in 10^16 under a unit of 4,096 bytes and 3 in
+  10^15 under a unit of 16,384. For that refusal an escalation can order a zeroing: keep the
   receipt, the volume and its binding as they stand, start no run, release, bind, zeroing or reboot for the
-  volume, and escalate to `{escalation_owner}` with the three lines and the receipt. A store that stopped inside
-  its own first format asks for none: its next run formats again. A root block of a volume of shared reach
-  lands whole or not at all, so such a stop leaves each root slot blank or a whole root, and bytes of another
-  kind in either slot hold the format back under every label. On a device whose root block can tear, a pending
-  label of the shard record admits other bytes in root slot A alone, where that store's own format can have
-  torn: there, bytes of another owner in slot A alone are formatted over.
+  volume, and escalate to `{escalation_owner}` with the failure's lines, the line that names the check and the
+  receipt. A zeroing that the escalation orders covers the volume's first 262,144 bytes, which hold every place
+  the three checks read. A store that stopped inside
+  its own first format asks for none: its next run formats again. Its pending label, in the shard record of a
+  volume of single reach and in `soak-store/label` of a volume of shared reach, lets the counts of root slot A
+  pass over the sectors of its own reset root, where that format can have torn; a sector of another kind in
+  slot A, and every block of slot B, is counted as under no label. An owner's bring-up on a volume of shared
+  reach holds no such label: its guard rests on the volume's atomic unit, under which a root slot lands whole
+  or keeps its earlier bytes. Where a device breaks that unit, a slot A that tore over bytes other than zeros
+  is held back at the next start, with the alarm `first-format-held`, and takes this escalation.
   The cases of the refusal run on the simulated device alone.
 - The soak store of a volume of shared reach keeps a label record, `soak-store/label`, with the format ID that
   store wrote: pending ahead of the format and committed at the replay. A store whose label names another

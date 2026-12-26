@@ -174,7 +174,7 @@ pub(crate) use block::Layout;
 pub(crate) use block::SECTORED as SEALED_BLOCK_VERSION;
 pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
-pub(crate) use block::{Roots, field, occupied, roots, zero};
+pub(crate) use block::{Pattern, Roots, field, patterned, roots, zero};
 #[cfg(test)]
 pub(crate) use durable::LSN_SHIFT;
 #[cfg(test)]
@@ -185,7 +185,7 @@ pub(crate) use durable::{advance, position as journal_position};
 pub(crate) use journal::{Attachment, JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
 pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
-pub(crate) use look::Looked;
+pub(crate) use look::{HeldBack, Looked};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{

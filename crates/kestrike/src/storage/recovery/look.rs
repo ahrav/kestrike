@@ -6,6 +6,9 @@
 //!
 //! Every place lies below offset [`SPAN`], the end of ZFS label L0.
 
+use super::Slot;
+use super::block::{BLOCK_BOUND, PATTERN_BLOCK, Pattern, SECTOR_BOUND};
+
 pub(crate) const SPAN: u64 = 262_144;
 
 const BTRFS: (u64, &[u8]) = (65_536 + 64, b"_BHRfS_M");
@@ -19,6 +22,51 @@ pub(crate) enum Looked {
     Clear,
     Signature,
     Unread,
+}
+
+/// `HeldBack` identifies the check that blocked the first format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldBack {
+    Pattern {
+        slot: Slot,
+        block: u32,
+        pattern: Pattern,
+    },
+    Signature,
+    Unread,
+}
+
+impl std::fmt::Display for HeldBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Pattern {
+                slot,
+                block,
+                pattern,
+            } => {
+                let slot = match slot {
+                    Slot::A => 'A',
+                    Slot::B => 'B',
+                };
+                write!(
+                    f,
+                    "root slot {slot}, its {PATTERN_BLOCK}-byte block {block}: one byte value stands more than "
+                )?;
+                match pattern {
+                    Pattern::Block => write!(f, "{BLOCK_BOUND} times in the block"),
+                    Pattern::Sector(sector) => write!(
+                        f,
+                        "{SECTOR_BOUND} times in the block's 512-byte sector {sector}"
+                    ),
+                }
+            }
+            Self::Signature => write!(
+                f,
+                "a Btrfs or ZFS signature stands at its place in the volume's first {SPAN} bytes"
+            ),
+            Self::Unread => f.write_str("a read of a signature place did not complete"),
+        }
+    }
 }
 
 fn places() -> impl Iterator<Item = u64> {

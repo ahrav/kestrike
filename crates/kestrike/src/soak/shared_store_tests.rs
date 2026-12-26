@@ -239,6 +239,43 @@ fn a_crash_at_each_step_of_the_label_s_life_opens_or_formats_at_the_next_run() {
 }
 
 #[test]
+fn a_first_format_torn_in_slot_a_formats_or_opens_under_the_store_s_pending_label_over_each_fill() {
+    use crate::storage::device::sim::Fill;
+    for (at, fill) in Fill::ALL.into_iter().enumerate() {
+        let _fill = fill.hold();
+        let (device, table, state, mut lock, format) = formatted(&format!("shared-torn-{at}"), 1);
+        let (roots, fresh) = (device.borrow().clone(), media(MEDIA));
+        let seeded = fresh.borrow()[..4096].iter().any(|&byte| byte != 0);
+        let torn = |sectors: usize| {
+            device.borrow_mut().copy_from_slice(&fresh.borrow());
+            device.borrow_mut()[..sectors * 512].copy_from_slice(&roots[..sectors * 512]);
+        };
+        for sectors in 1..8 {
+            torn(sectors);
+            std::fs::write(label_path(&state), label_text("pending", Some(format))).unwrap();
+            let again = run(&mut lock, &device, &table);
+            let case = format!("{fill:?}, {sectors} sectors: {again:?}");
+            assert_eq!(again.failure, None, "{case}");
+            let code = if seeded {
+                "opened fresh"
+            } else {
+                "opened cold"
+            };
+            assert!(again.code(code), "{case}");
+            assert_eq!(again.format, Some(format), "{case}");
+            assert_eq!(again.label, label_text("committed", Some(format)), "{case}");
+        }
+        if seeded {
+            torn(3);
+            std::fs::write(label_path(&state), label_text("none", None)).unwrap();
+            refused_unchanged(&mut lock, &device, &table, MetadataOutcome::Unformatted);
+        }
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
 fn a_healthy_store_opens_behind_a_first_run_cut_short_and_behind_a_gate_refusal() {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     for labelled in [false, true] {

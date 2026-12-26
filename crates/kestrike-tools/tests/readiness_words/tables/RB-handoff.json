@@ -1069,5 +1069,5 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Revision"}],
-   "equals": "22"}
+   "equals": "23"}
 ]}

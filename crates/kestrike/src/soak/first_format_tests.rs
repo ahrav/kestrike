@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use super::{SMOKE, Soak, SoakConfig, SoakFailure, content};
-use crate::storage::device::sim::{Media, media, sim_attached};
+use crate::storage::device::sim::{Fill, Media, media, sim_attached};
+use crate::storage::foreign_images::{Held, images, mbr, prose};
 use crate::storage::owner_fixture::{
     DEPTH, SimControl, TICK, TestPlatform, arena_on, heap_storage_on,
 };
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
+use crate::storage::volume_fixture::{BUFFER, MEDIA, Unit, config_for, facts};
 use crate::storage::{
     EngineBudget, MetadataOutcome, Operation, ServingAuthority, Session, Volume, session_at,
 };
@@ -29,91 +30,13 @@ const REFUSED: Option<SoakFailure> = Some(SoakFailure::Metadata {
 
 const SPAN: usize = 262_144;
 
-type Image = (&'static str, Vec<(usize, Vec<u8>)>);
-
-fn ext4(compat: u8, first_data_block: u8) -> Vec<(usize, Vec<u8>)> {
-    vec![
-        (1024, vec![0, 0x20, 0, 0, 0, 0x80, 0, 0]),
-        (1024 + 20, vec![first_data_block]),
-        (1024 + 56, vec![0x53, 0xEF, 1, 0]),
-        (1024 + 92, vec![compat]),
-    ]
-}
-
-fn occupied() -> Vec<Image> {
-    vec![
-        ("ext4 with a journal", ext4(0x3C, 0)),
-        ("ext4 without a journal", ext4(0x38, 0)),
-        ("ext4 with 1024-byte blocks", ext4(0x3C, 1)),
-        ("XFS", vec![(0, b"XFSB\x00\x00\x10\x00".to_vec())]),
-        (
-            "a GPT",
-            vec![
-                (450, vec![0xEE]),
-                (510, vec![0x55, 0xAA]),
-                (512, b"EFI PART\x00\x00\x01\x00\x5C\x00\x00\x00".to_vec()),
-            ],
-        ),
-        (
-            "an MBR partition table",
-            vec![
-                (450, vec![0x83]),
-                (454, vec![0, 8, 0, 0]),
-                (510, vec![0x55, 0xAA]),
-            ],
-        ),
-        (
-            "a swap area",
-            vec![
-                (1024, vec![1, 0, 0, 0, 0xFF, 0x03, 0, 0]),
-                (1036, content(3, 1, 16)),
-                (4086, b"SWAPSPACE2".to_vec()),
-            ],
-        ),
-        (
-            "a LUKS2 header",
-            vec![(0, b"LUKS\xBA\xBE\x00\x02".to_vec())],
-        ),
-        (
-            "FAT32",
-            vec![
-                (0, b"\xEB\x58\x90mkfs.fat\x00\x02".to_vec()),
-                (82, b"FAT32   ".to_vec()),
-                (510, vec![0x55, 0xAA]),
-            ],
-        ),
-        (
-            "a tar archive",
-            vec![
-                (0, b"payload/file".to_vec()),
-                (257, b"ustar\x0000".to_vec()),
-            ],
-        ),
-        ("random bytes", vec![(0, content(7, 1, 8192))]),
-        ("Btrfs", vec![(65_536 + 64, b"_BHRfS_M".to_vec())]),
-        (
-            "a ZFS label's name-value list",
-            vec![(16_384, vec![1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])],
-        ),
-        (
-            "a ZFS uberblock",
-            vec![(131_072 + 4 * 1024, vec![0x0C, 0xB1, 0xBA, 0, 0, 0, 0, 0])],
-        ),
-    ]
-}
-
-fn planted(parts: &[(usize, Vec<u8>)]) -> Media {
-    let store = media(MEDIA);
-    for (at, bytes) in parts {
-        store.borrow_mut()[*at..*at + bytes.len()].copy_from_slice(bytes);
-    }
-    store
-}
+const HELD_BACK: &str = "kestrike-soak: the first format was held back: ";
 
 struct Run {
     failure: Option<SoakFailure>,
     writes: usize,
     line: String,
+    complained: Vec<String>,
 }
 
 fn soaked_with(store: &Media, session: Session, mut each: impl FnMut(&SimControl)) -> Run {
@@ -133,6 +56,7 @@ fn soaked_with(store: &Media, session: Session, mut each: impl FnMut(&SimControl
     .map_err(|(error, _)| error)
     .expect("attach");
     let reader = storage.register().unwrap();
+    super::bound::COMPLAINED.set(Some(Vec::new()));
     let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control.clone());
     for _ in 0..STEPS {
@@ -148,6 +72,7 @@ fn soaked_with(store: &Media, session: Session, mut each: impl FnMut(&SimControl
         failure: ended.failure,
         writes: control.accepted(Operation::Write),
         line: text.lines().last().unwrap_or_default().to_owned(),
+        complained: super::bound::COMPLAINED.take().unwrap_or_default(),
     }
 }
 
@@ -155,68 +80,193 @@ fn soaked(store: &Media) -> Run {
     soaked_with(store, session_at(1, 2), |_| {})
 }
 
+fn seeded() -> Media {
+    let _fill = Fill::RANDOM.hold();
+    media(MEDIA)
+}
+
+fn refused_unchanged(store: &Media, name: &str) -> String {
+    let before = store.borrow().clone();
+    let run = soaked(store);
+    assert_eq!(run.failure, REFUSED, "{name}");
+    assert_eq!(run.writes, 0, "{name}");
+    assert!(*store.borrow() == before, "{name}: a byte changed");
+    let code = "\"reason_code\": \"MetadataOutcome::Unformatted\"";
+    assert!(run.line.contains(code), "{name}: {}", run.line);
+    let [line] = &run.complained[..] else {
+        panic!("{name}: one line names the check: {:?}", run.complained);
+    };
+    line.strip_prefix(HELD_BACK)
+        .unwrap_or_else(|| panic!("{name}: {line}"))
+        .to_owned()
+}
+
+fn formatted(store: &Media, name: &str) {
+    let run = soaked(store);
+    assert_eq!(run.failure, None, "{name}");
+    assert!(run.writes >= 2, "{name}: both RESET roots");
+    assert!(run.line.contains("opened fresh"), "{name}: {}", run.line);
+    assert_eq!(run.complained, [""; 0], "{name}");
+}
+
 #[test]
-fn a_first_soak_over_a_volume_that_holds_other_data_refuses_and_changes_no_byte() {
-    for (name, parts) in occupied() {
-        let store = planted(&parts);
-        let before = store.borrow().clone();
-        let run = soaked(&store);
-        assert_eq!(run.failure, REFUSED, "{name}");
-        assert_eq!(run.writes, 0, "{name}");
-        assert!(*store.borrow() == before, "{name}: a byte changed");
-        let code = "\"reason_code\": \"MetadataOutcome::Unformatted\"";
-        assert!(run.line.contains(code), "{name}: {}", run.line);
+fn a_first_soak_over_each_image_of_other_data_refuses_names_the_check_and_changes_no_byte() {
+    for unit in [4096, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit));
+        let (mut held, mut passed) = (0, 0);
+        for image in images(unit as usize) {
+            let name = format!("unit {unit}: {}", image.name);
+            let store = seeded();
+            image.written(&mut store.borrow_mut());
+            match image.held {
+                Held::Formats => {
+                    formatted(&store, &name);
+                    passed += 1;
+                }
+                Held::Signature => {
+                    let check = refused_unchanged(&store, &name);
+                    let signature = "a Btrfs or ZFS signature stands at its place in the volume's first 262144 bytes";
+                    assert_eq!(check, signature, "{name}");
+                }
+                Held::Pattern(slot, block) => {
+                    let check = refused_unchanged(&store, &name);
+                    let place = format!("root slot {slot:?}, its 4096-byte block {block}: ");
+                    assert!(check.starts_with(&place), "{name}: {check}");
+                    held += 1;
+                }
+            }
+        }
+        assert_eq!(
+            (held, passed),
+            (32, 12),
+            "unit {unit}: 27 of the 36 tool images, three more partition tables, the RAID member and 200 \
+             bytes of prose are held back by a count; nine compressed or encrypted streams, seeded bytes \
+             alone, the ISO image and 100 bytes of prose format"
+        );
     }
 }
 
 #[test]
-fn a_first_soak_formats_a_blank_volume_and_one_whose_data_starts_past_the_look_s_span() {
-    let late = vec![(1 << 20, content(9, 1, 4096))];
-    for (name, parts) in [("a blank volume", vec![]), ("data from byte 1048576", late)] {
-        let run = soaked(&planted(&parts));
-        assert_eq!(run.failure, None, "{name}");
-        assert!(run.writes >= 2, "{name}: both RESET roots");
-        assert!(run.line.contains("opened fresh"), "{name}: {}", run.line);
+fn the_sector_count_alone_holds_four_partitions_and_200_bytes_of_prose_and_every_block_holds_a_raid_member()
+ {
+    let count = |bytes: &[u8], value: u8| bytes.iter().filter(|&&byte| byte == value).count();
+    let over = "one byte value stands more than ";
+    let sector = format!(
+        "root slot A, its 4096-byte block 0: {over}24 times in the block's 512-byte sector 0"
+    );
+
+    let store = seeded();
+    mbr(4).written(&mut store.borrow_mut());
+    let zeros = (
+        count(&store.borrow()[..512], 0),
+        count(&store.borrow()[..4096], 0),
+    );
+    assert!(
+        zeros.0 > 24 && zeros.1 <= 64,
+        "premise: {zeros:?} zeros in the sector and the block"
+    );
+    assert_eq!(refused_unchanged(&store, "four partitions"), sector);
+
+    let store = seeded();
+    store.borrow_mut()[..200].copy_from_slice(&prose(200));
+    let spaces = (
+        count(&prose(200), b' '),
+        count(&store.borrow()[..4096], b' '),
+    );
+    assert!(
+        spaces.0 > 24 && spaces.1 <= 64,
+        "premise: {spaces:?} spaces in the text and the block"
+    );
+    assert_eq!(refused_unchanged(&store, "200 bytes of prose"), sector);
+
+    let store = seeded();
+    store.borrow_mut()[..100].copy_from_slice(&prose(100));
+    let spaces = count(&store.borrow()[..512], b' ');
+    assert!(spaces <= 24, "premise: {spaces} spaces in the sector");
+    formatted(&store, "100 bytes of prose");
+
+    for (unit, place) in [
+        (4096, "B, its 4096-byte block 0"),
+        (16_384, "A, its 4096-byte block 1"),
+    ] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit));
+        let store = seeded();
+        let raid = images(unit as usize)
+            .into_iter()
+            .find(|image| image.name.contains("RAID"));
+        raid.expect("the RAID member")
+            .written(&mut store.borrow_mut());
+        assert!(
+            store.borrow()[..4096].iter().all(|&byte| byte == 0),
+            "premise: a zero block 0"
+        );
+        let check = refused_unchanged(&store, "a RAID member");
+        assert_eq!(
+            check,
+            format!("root slot {place}: {over}64 times in the block"),
+            "unit {unit}"
+        );
+    }
+}
+
+#[test]
+fn a_first_soak_formats_a_new_volume_under_each_fill_and_one_whose_data_starts_past_the_look_s_span()
+ {
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        formatted(&media(MEDIA), &format!("{fill:?}"));
+        let late = media(MEDIA);
+        late.borrow_mut()[1 << 20..][..4096].fill(0);
+        formatted(&late, &format!("{fill:?}: zeros from byte 1048576"));
     }
 }
 
 #[test]
 fn a_refused_volume_formats_once_its_root_area_and_the_look_s_span_are_zeroed() {
-    let mut parts = ext4(0x3C, 0);
-    parts.push((131_072 + 4 * 1024, vec![0x0C, 0xB1, 0xBA, 0, 0, 0, 0, 0]));
-    let store = planted(&parts);
-    assert_eq!(soaked(&store).failure, REFUSED);
+    let store = seeded();
+    let ext4 = images(4096)
+        .into_iter()
+        .find(|image| image.name.starts_with("ext4"));
+    ext4.expect("an ext4 image")
+        .written(&mut store.borrow_mut());
+    store.borrow_mut()[131_072 + 4 * 1024..][..8]
+        .copy_from_slice(&[0x0C, 0xB1, 0xBA, 0, 0, 0, 0, 0]);
+    assert!(refused_unchanged(&store, "ext4").starts_with("root slot A"));
     store.borrow_mut()[..32_768].fill(0);
-    assert_eq!(soaked(&store).failure, REFUSED, "the uberblock stands");
+    assert!(refused_unchanged(&store, "the uberblock stands").starts_with("a Btrfs or ZFS"));
     store.borrow_mut()[..SPAN].fill(0);
-    let run = soaked(&store);
-    assert_eq!(run.failure, None);
-    assert!(run.line.contains("opened fresh"), "{}", run.line);
+    formatted(&store, "zeroed");
 }
 
 #[test]
 fn a_failed_read_of_the_look_refuses_the_first_format_and_writes_nothing() {
     use crate::storage::owner_fixture::{Fault, read_tokens};
-    let store = media(MEDIA);
-    let mut faulted = false;
-    let run = soaked_with(&store, session_at(1, 2), |control| {
-        if let (false, Some(token)) = (faulted, read_tokens(control).get(2).copied()) {
-            control.fault(
-                token,
-                Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
-            );
-            faulted = true;
-        }
-    });
-    assert!(faulted, "the look's first read follows the two root probes");
-    assert_eq!(run.failure, REFUSED);
-    assert_eq!(run.writes, 0);
-    assert!(store.borrow().iter().all(|&byte| byte == 0));
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        let store = media(MEDIA);
+        let before = store.borrow().clone();
+        let mut faulted = false;
+        let run = soaked_with(&store, session_at(1, 2), |control| {
+            if let (false, Some(token)) = (faulted, read_tokens(control).get(2).copied()) {
+                control.fault(
+                    token,
+                    Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
+                );
+                faulted = true;
+            }
+        });
+        assert!(faulted, "the look's first read follows the two root probes");
+        assert_eq!(run.failure, REFUSED, "{fill:?}");
+        assert_eq!(run.writes, 0, "{fill:?}");
+        assert!(*store.borrow() == before, "{fill:?}: a byte changed");
+        let unread = format!("{HELD_BACK}a read of a signature place did not complete");
+        assert_eq!(run.complained, [unread], "{fill:?}");
+    }
 }
 
 #[test]
 fn a_soak_under_a_session_below_the_volume_s_roots_ends_stale_session_with_no_write() {
-    let store = media(MEDIA);
+    let store = seeded();
     assert_eq!(soaked(&store).failure, None);
     let before = store.borrow().clone();
     let run = soaked_with(&store, session_at(1, 1), |_| {});

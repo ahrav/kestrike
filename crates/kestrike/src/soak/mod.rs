@@ -1172,7 +1172,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.adopt();
         let outcome = match self.volume.metadata_outcome() {
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
-            MetadataOutcome::Unformatted if self.volume.first_format_barred() => {
+            MetadataOutcome::Unformatted if self.first_format_held() => {
                 Some(MetadataOutcome::Unformatted)
             }
             MetadataOutcome::Unformatted => {
@@ -1199,6 +1199,19 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 bound::complain(lines);
             }
         }
+    }
+
+    fn first_format_held(&mut self) -> bool {
+        let Some(held) = self.volume.first_format_held() else {
+            return false;
+        };
+        if !self.named {
+            self.named = true;
+            bound::complain(format_args!(
+                "kestrike-soak: the first format was held back: {held}"
+            ));
+        }
+        true
     }
 
     fn adopt(&mut self) {

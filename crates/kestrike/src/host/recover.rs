@@ -45,6 +45,8 @@
 //!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
+//!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
+//!   EARLY-END status that `held_back_status` builds.
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -1437,6 +1439,30 @@ pub(super) fn unsupported_status(
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
+    matches!(metadata, MetadataOutcome::Unsupported { .. })
+        .then(|| root_hold_status(key, exit, (state, Metadata::Unsupported), recovery, now_us))
+        .flatten()
+}
+
+/// When the volume's guard holds back a first format before `Live`, `held_back_status` reports an EARLY-END
+/// status with entry metadata `Metadata::Unformatted`.
+pub(super) fn held_back_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    state: State,
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    root_hold_status(key, exit, (state, Metadata::Unformatted), recovery, now_us)
+}
+
+fn root_hold_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, Metadata),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
     let Exit::Held { recovery: target } = *exit else {
         return None;
     };
@@ -1446,10 +1472,8 @@ pub(super) fn unsupported_status(
         State::Closed => Phase::Closing,
         State::Serving => return None,
     };
-    matches!(metadata, MetadataOutcome::Unsupported { .. }).then(|| {
-        let observed = (Some(Metadata::Unsupported), recovery.recovery(now_us));
-        early_end(key, (phase, exit), Some(target), observed)
-    })
+    let observed = (Some(metadata), recovery.recovery(now_us));
+    Some(early_end(key, (phase, exit), Some(target), observed))
 }
 
 /// Publishes `status`, an incarnation's final status, to `cell`, trying up to `tries` times and yielding the thread

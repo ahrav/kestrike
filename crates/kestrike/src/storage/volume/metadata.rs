@@ -26,10 +26,10 @@ use super::super::device::{
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, Looked, MetadataOutcome,
-    Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot, StoreLabel, UNIT_BYTES, Undecodable,
-    Wide, beside, candidates, decide, decide_kept, decide_under, elsewhere, encode_in, look,
-    occupied, probe, warm_gate_under,
+    Area, Decision, Elsewhere, FormatId, HeldBack, IoClass, Labeled, LoadRefusal, Looked,
+    MetadataOutcome, Pattern, Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot,
+    StoreLabel, UNIT_BYTES, Undecodable, Wide, beside, candidates, decide, decide_kept,
+    decide_under, elsewhere, encode_in, look, patterned, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -131,7 +131,7 @@ pub(super) struct Metadata<'a> {
     pub(super) confirming: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
-    pub(super) occupied: [bool; 2],
+    pub(super) patterned: Option<(Slot, u32, Pattern)>,
     pub(super) guarded: bool,
     pub(super) looked: Option<Looked>,
     /// `held` stores the longer slot A read deferred by a warm probe.
@@ -402,7 +402,7 @@ impl<'a> Metadata<'a> {
             refused: None,
             confirming: false,
             wide_gate: false,
-            occupied: [false; 2],
+            patterned: None,
             guarded: false,
             looked: None,
             held: None,
@@ -536,7 +536,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
+    /// A pending label from either the shard record or the soak store identifies a pending first format.
+    fn format_pending(&self) -> bool {
+        matches!(self.authority.label, Labeled::Pending(_))
+            || matches!(self.authority.store_label, StoreLabel::Pending(_))
+    }
+
+    /// `guard_first_format` skips arming only when `Labeled::Shared`, `StoreLabel::Unstated`, and
+    /// `BlockWrite::Sealed` coincide.
     pub(crate) fn guard_first_format(&mut self) {
+        let records = self.authority.label != Labeled::Shared
+            || self.authority.store_label != StoreLabel::Unstated;
+        if !records && self.metadata.area.block_write() == BlockWrite::Sealed {
+            return;
+        }
         self.metadata.guarded = true;
         if self.metadata.looked.is_none() && self.format_admitted() {
             self.metadata.outcome = MetadataOutcome::Bootstrapping;
@@ -548,16 +561,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         matches!(self.metadata.phase, Phase::Look { .. })
     }
 
-    pub(crate) fn first_format_barred(&mut self) -> bool {
-        let torn = self.metadata.area.block_write() == BlockWrite::Sealed
-            && matches!(self.authority.label, Labeled::Pending(_));
-        let [a, b] = self.metadata.occupied;
-        let clear = self.metadata.looked == Some(Looked::Clear);
-        let barred = !clear || b || (a && !torn);
-        if barred && self.format_admitted() {
+    /// When the guard holds back an admitted first format, `first_format_held` ends it with
+    /// `MetadataOutcome::Unformatted`.
+    pub(crate) fn first_format_held(&mut self) -> Option<HeldBack> {
+        let held = self.first_format_check();
+        if held.is_some() && self.format_admitted() {
             self.end(MetadataOutcome::Unformatted);
         }
-        barred
+        held
+    }
+
+    pub(crate) fn first_format_check(&self) -> Option<HeldBack> {
+        if !self.metadata.guarded {
+            return None;
+        }
+        match (self.metadata.patterned, self.metadata.looked) {
+            (Some((slot, block, pattern)), _) => Some(HeldBack::Pattern {
+                slot,
+                block,
+                pattern,
+            }),
+            (None, Some(Looked::Clear)) => None,
+            (None, Some(Looked::Signature)) => Some(HeldBack::Signature),
+            (None, Some(Looked::Unread) | None) => Some(HeldBack::Unread),
+        }
     }
 
     pub(crate) fn adoption(&self) -> Option<FormatId> {
@@ -1022,6 +1049,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = self.warm_rooting();
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
+        let pending = self.format_pending();
         if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
             .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
         {
@@ -1074,10 +1102,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.returned[slot.block() as usize] = true;
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
-                if recorded.block == slot.block() {
-                    let sector = self.table.geometry().block_size() as usize;
-                    let mark = &mut metadata.occupied[slot.block() as usize];
-                    *mark |= occupied(block, sector, metadata.area.block_write());
+                if recorded.block == slot.block() && metadata.patterned.is_none() {
+                    // A RESET writes slot A first, so a torn landing of the pending format lies in slot A.
+                    let torn = pending && slot == Slot::A;
+                    metadata.patterned = patterned(block, metadata.area.block_write(), torn)
+                        .map(|(block, pattern)| (slot, block, pattern));
                 }
                 metadata.copies.keep(command.recorded.block, block);
                 let step = match metadata.wider.take() {

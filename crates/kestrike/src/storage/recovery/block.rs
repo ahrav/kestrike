@@ -13,7 +13,7 @@
 
 use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
-use super::sector::{TAG, WriteId, stamp, stamped};
+use super::sector::{SECTOR, TAG, WriteId, stamp, stamped};
 use super::{ROOT_AREA, UNIT_BYTES};
 use crate::failover::records::MAX_ROOT_UNIT;
 
@@ -507,17 +507,35 @@ pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
     bytes
 }
 
-/// `block` contains the first block of a root slot. `occupied` splits it into `sector`-byte sectors and returns
-/// true when a sector is neither zero nor a sector of a RESET root in the encoding `write` selects. The first
-/// sector of such a root holds the magic, that encoding's version, the root role and root sequence 0, and is
-/// zero from [`HEAD`] on. A later sector is zero, except that a sealed sector opens with a session word and a
-/// zero sequence word. When `sector` is below [`HEAD`] or does not divide `block.len()`, the whole block is one
-/// sector.
-pub(crate) fn occupied(block: &[u8], sector: usize, write: BlockWrite) -> bool {
-    let sector = match sector >= HEAD && block.len().is_multiple_of(sector) {
-        true => sector,
-        false => block.len().max(1),
-    };
+/// [`patterned`] tests each root slot in 4,096-byte blocks.
+pub(crate) const PATTERN_BLOCK: usize = 4096;
+/// A block holds a pattern when any byte value occurs more than `BLOCK_BOUND` times in it. A block of
+/// independent uniform bytes holds one with a chance of about 6.4e-18.
+pub(crate) const BLOCK_BOUND: usize = 64;
+/// A 512-byte sector holds a pattern when any byte value occurs more than `SECTOR_BOUND` times in it. A sector
+/// of independent uniform bytes holds one with a chance of about 4.9e-17.
+pub(crate) const SECTOR_BOUND: usize = 24;
+
+/// `Pattern` identifies which threshold [`patterned`] reports. The block threshold takes precedence; otherwise,
+/// [`patterned`] reports the first sector that exceeds the sector threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pattern {
+    /// A byte value occurs more than [`BLOCK_BOUND`] times in the block.
+    Block,
+    /// A byte value occurs more than [`SECTOR_BOUND`] times in the block's sector of this index.
+    Sector(u8),
+}
+
+/// `slot` contains the bytes of one root slot. `patterned` returns the index of the first [`PATTERN_BLOCK`]-byte
+/// block that holds a pattern, and the threshold that found it.
+///
+/// The RESET-sector check tests the first sector's header and zero tail in both encodings. The check accepts a
+/// later sector only in `BlockWrite::Sealed` mode, when the sector has at least `TAG` bytes and every byte from
+/// `TAG / 2` onward is zero. `patterned` skips blocks whose sectors all pass the zero-sector or the RESET-sector
+/// check, even when their byte counts exceed a threshold. For every other block, `patterned` counts all sectors
+/// in the block when `torn` is false. When `torn` is true, it counts only sectors that fail the zero-sector and
+/// RESET-sector checks.
+pub(crate) fn patterned(slot: &[u8], write: BlockWrite, torn: bool) -> Option<(u32, Pattern)> {
     let (sealed, own) = match write {
         BlockWrite::Sealed => (true, SECTORED),
         BlockWrite::Atomic => (false, VERSION),
@@ -533,7 +551,40 @@ pub(crate) fn occupied(block: &[u8], sector: usize, write: BlockWrite) -> bool {
         }
         _ => sealed && bytes.len() >= TAG && zero(&bytes[TAG / 2..]),
     };
-    (block.chunks(sector).enumerate()).any(|(at, bytes)| !zero(bytes) && !reset(at, bytes))
+    let sectors = PATTERN_BLOCK / SECTOR;
+    for (index, block) in slot.chunks(PATTERN_BLOCK).enumerate() {
+        let mut whole = [0_u16; 256];
+        let (mut foreign, mut sector) = (false, None);
+        for (at, bytes) in block.chunks(SECTOR).enumerate() {
+            let ours = zero(bytes) || reset(index * sectors + at, bytes);
+            foreign |= !ours;
+            if ours && torn {
+                continue;
+            }
+            let mut counts = [0_u16; 256];
+            for &byte in bytes {
+                counts[usize::from(byte)] += 1;
+            }
+            if sector.is_none()
+                && counts
+                    .iter()
+                    .any(|&count| usize::from(count) > SECTOR_BOUND)
+            {
+                sector = Some(at as u8);
+            }
+            for (sum, count) in whole.iter_mut().zip(counts) {
+                *sum += count;
+            }
+        }
+        let found = match whole.iter().any(|&count| usize::from(count) > BLOCK_BOUND) {
+            true => Some(Pattern::Block),
+            false => sector.map(Pattern::Sector),
+        };
+        if let (true, Some(pattern)) = (foreign, found) {
+            return Some((index as u32, pattern));
+        }
+    }
+    None
 }
 
 /// `Ok` contains the format ID, writer generation, and role sequence, in that order.

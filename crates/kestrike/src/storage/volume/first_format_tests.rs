@@ -1,15 +1,18 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
-use super::super::device::sim::{Media, SimConfig, media, sim_attached};
+use super::super::device::sim::{Fill, Media, SimConfig, media, sim_attached};
 use super::super::device::{AttachFacts, BlockWrite, Operation, TransferLimits};
 use super::super::ledger::EngineBudget;
 use super::super::owner_fixture::{
     CHUNK_LEN, FIXTURE, TestPlatform, arena, arena_on, heap_storage_on, storage_prefixed_as,
 };
 use super::super::portable::scripted::ScriptedClock;
-use super::super::recovery::{FormatId, Labeled, MetadataOutcome, look, occupied, session_at};
+use super::super::recovery::{
+    FormatId, HeldBack, Labeled, MetadataOutcome, Pattern, Slot, StoreLabel, look, patterned,
+    session_at,
+};
 use super::super::volume_fixture::{
     BUFFER, DEPTH, MEDIA, OneBlock, TICK, Unit, config_for, facts_for, fixture_format, unit,
 };
@@ -106,24 +109,61 @@ impl StandIn {
 #[derive(Debug, PartialEq, Eq)]
 struct Start {
     outcome: MetadataOutcome,
-    barred: bool,
+    held: Option<HeldBack>,
     writes: usize,
 }
 
 const OPENED: Start = Start {
     outcome: MetadataOutcome::Open,
-    barred: false,
+    held: None,
     writes: 2,
 };
 
-const BARRED: Start = Start {
-    outcome: MetadataOutcome::Unformatted,
-    barred: true,
-    writes: 0,
-};
+fn held(check: HeldBack) -> Start {
+    Start {
+        outcome: MetadataOutcome::Unformatted,
+        held: Some(check),
+        writes: 0,
+    }
+}
+
+fn pattern(slot: Slot, block: u32, pattern: Pattern) -> Start {
+    held(HeldBack::Pattern {
+        slot,
+        block,
+        pattern,
+    })
+}
 
 fn under(attempts: u32) -> ServingAuthority {
     ServingAuthority::fixture_under(session_at(1, attempts))
+}
+
+fn recording() -> ServingAuthority {
+    under(2).store_labeled(StoreLabel::Nothing)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Absent,
+    Label,
+    Store,
+}
+
+const MARKS: [Mark; 3] = [Mark::Label, Mark::Store, Mark::Absent];
+
+impl Mark {
+    fn next(self) -> ServingAuthority {
+        match self {
+            Self::Absent => under(2),
+            Self::Label => under(2).labeled(Labeled::Pending(drawn())),
+            Self::Store => under(2).store_labeled(StoreLabel::Pending(drawn())),
+        }
+    }
+
+    fn guards(self, stand_in: StandIn) -> bool {
+        self != Self::Absent || stand_in.write() == BlockWrite::Atomic
+    }
 }
 
 fn start_over(
@@ -164,18 +204,20 @@ fn started_over(
     );
     volume.guard_first_format();
     let mut out = Vec::with_capacity(16);
-    let mut barred = false;
+    let mut held = None;
     let mut looked = 0;
     for _ in 0..ROUNDS {
         match volume.metadata_outcome() {
             MetadataOutcome::Bootstrapping => {}
-            MetadataOutcome::Unformatted if volume.first_format_barred() => {
-                barred = true;
-                break;
-            }
-            MetadataOutcome::Unformatted => volume
-                .format_from(fixture_format)
-                .expect("the format is admitted"),
+            MetadataOutcome::Unformatted => match volume.first_format_held() {
+                Some(check) => {
+                    held = Some(check);
+                    break;
+                }
+                None => volume
+                    .format_from(fixture_format)
+                    .expect("the format is admitted"),
+            },
             _ => break,
         }
         control.tick(64);
@@ -188,7 +230,7 @@ fn started_over(
     }
     let start = Start {
         outcome: volume.metadata_outcome(),
-        barred,
+        held,
         writes: control.accepted(Operation::Write),
     };
     (start, looked)
@@ -205,9 +247,9 @@ fn formatted() -> Media {
     store
 }
 
-fn landing(roots: &Media, slot: usize, landed: impl Fn(usize) -> bool) -> Media {
+fn landing(fresh: &Media, roots: &Media, slot: usize, landed: impl Fn(usize) -> bool) -> Media {
     let unit = unit() as usize;
-    let store = media(MEDIA);
+    let store = Rc::new(RefCell::new(fresh.borrow().clone()));
     let (from, mut to) = (roots.borrow(), store.borrow_mut());
     to[..slot * unit].copy_from_slice(&from[..slot * unit]);
     for sector in (0..unit / SECTOR).filter(|&sector| landed(sector)) {
@@ -224,9 +266,10 @@ fn planted(at: usize, bytes: &[u8]) -> Media {
     store
 }
 
-fn barred_unchanged(store: &Media, authority: ServingAuthority, case: &str) {
+fn held_unchanged(store: &Media, authority: ServingAuthority, expected: Start, case: &str) {
     let before = store.borrow().clone();
-    assert_eq!(start(store, authority), BARRED, "{case}");
+    assert!(expected.held.is_some() && expected.writes == 0, "{case}");
+    assert_eq!(start(store, authority), expected, "{case}");
     assert!(*store.borrow() == before, "{case}: a byte changed");
 }
 
@@ -236,64 +279,118 @@ fn drawn() -> FormatId {
     FormatId(id)
 }
 
+fn torn_block(fill: Fill, sectors: usize, landed: impl Fn(usize) -> bool) -> Option<u32> {
+    let zeroed = match fill {
+        Fill::Zero => usize::MAX,
+        Fill::Seeded { zeroed, .. } => zeroed,
+    };
+    let mixed = |block: &usize| {
+        let lands = (block * 8..block * 8 + 8).filter(|&at| landed(at)).count();
+        *block >= zeroed && (1..8).contains(&lands)
+    };
+    (0..sectors / 8).find(mixed).map(|block| block as u32)
+}
+
 #[test]
-fn a_crash_at_each_write_and_sector_landing_of_a_first_format_formats_or_opens_at_the_next_start() {
-    for stand_in in STAND_INS {
-        let _held = stand_in.hold();
-        let roots = formatted();
-        let sectors = unit() as usize / SECTOR;
-        for label in [Labeled::Shared, Labeled::Pending(drawn())] {
-            let next = || under(2).labeled(label);
-            for slot in 0..2 {
-                for cut in 0..=sectors {
-                    let first = landing(&roots, slot, |sector| sector < cut);
-                    let case = format!("{stand_in:?} {label:?} slot {slot} sector {cut}");
-                    assert_eq!(start(&first, next()), OPENED, "{case}: the sectors below");
-                    let alone = landing(&roots, slot, |sector| sector == cut);
-                    assert_eq!(start(&alone, next()), OPENED, "{case}: that sector alone");
-                }
+fn a_new_volume_formats_under_each_fill_of_its_unwritten_blocks() {
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        for stand_in in STAND_INS {
+            let _held = stand_in.hold();
+            for mark in MARKS {
+                let started = start(&media(MEDIA), mark.next());
+                assert_eq!(started, OPENED, "{fill:?} {stand_in:?} {mark:?}");
             }
-            let both = landing(&roots, 2, |_| false);
-            assert_eq!(start(&both, next()), OPENED, "{stand_in:?} {label:?}");
         }
     }
 }
 
 #[test]
-fn a_garbage_sector_bars_the_format_except_in_slot_a_of_a_sealed_area_under_a_pending_label() {
-    let pending = Labeled::Pending(FormatId([7; 16]));
-    for stand_in in STAND_INS {
-        let _held = stand_in.hold();
-        let roots = formatted();
-        let unit = unit() as usize;
-        let sectors = unit / SECTOR;
-        for slot in 0..2 {
-            let root = roots.borrow()[slot * unit..][..unit].to_vec();
-            assert!(
-                !occupied(&root, stand_in.block(), stand_in.write()),
-                "{stand_in:?}"
-            );
-            for sector in 0..sectors {
-                let case = format!("{stand_in:?} slot {slot} sector {sector}");
-                let mut torn = root.clone();
-                torn[sector * SECTOR..][..SECTOR].fill(0xA5);
-                assert!(
-                    occupied(&torn, stand_in.block(), stand_in.write()),
-                    "{case}"
-                );
-                if ![0, 1, sectors - 1].contains(&sector) {
-                    continue;
+fn a_first_format_torn_at_each_write_and_sector_landing_formats_or_opens_under_its_pending_mark() {
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        for stand_in in STAND_INS {
+            let _held = stand_in.hold();
+            let (fresh, roots) = (media(MEDIA), formatted());
+            let sectors = unit() as usize / SECTOR;
+            for mark in MARKS {
+                for (slot, cut, below) in (0..2)
+                    .flat_map(|slot| (0..=sectors).map(move |cut| (slot, cut)))
+                    .flat_map(|(slot, cut)| [(slot, cut, true), (slot, cut, false)])
+                {
+                    let landed = |sector: usize| match below {
+                        true => sector < cut,
+                        false => sector == cut,
+                    };
+                    let torn = torn_block(fill, sectors, landed)
+                        .filter(|_| slot == 0 && mark == Mark::Absent)
+                        .filter(|_| stand_in.write() == BlockWrite::Atomic);
+                    let expected =
+                        torn.map_or(OPENED, |block| pattern(Slot::A, block, Pattern::Block));
+                    let store = landing(&fresh, &roots, slot, landed);
+                    assert_eq!(
+                        start(&store, mark.next()),
+                        expected,
+                        "{fill:?} {stand_in:?} {mark:?} slot {slot} sector {cut}, the sectors below it \
+                         ({below}) or that sector alone"
+                    );
                 }
-                let over_root = planted(slot * unit, &torn);
-                let alone = planted(slot * unit + sector * SECTOR, &[0xA5; SECTOR]);
-                for store in [over_root, alone] {
-                    barred_unchanged(&store, under(2), &case);
-                    let labeled = under(2).labeled(pending);
-                    match (stand_in, slot) {
-                        (StandIn::Sealed, 0) => {
-                            assert_eq!(start(&store, labeled), OPENED, "{case}: pending");
+                let both = landing(&fresh, &roots, 2, |_| false);
+                let case = format!("{fill:?} {stand_in:?} {mark:?}");
+                assert_eq!(start(&both, mark.next()), OPENED, "{case}: both roots");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_patterned_sector_holds_the_format_back_and_a_seeded_one_passes_slot_a_under_a_pending_mark() {
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        for stand_in in STAND_INS {
+            let _held = stand_in.hold();
+            let roots = formatted();
+            let unit = unit() as usize;
+            let sectors = unit / SECTOR;
+            for slot in [Slot::A, Slot::B] {
+                let at = slot.block() as usize * unit;
+                let root = roots.borrow()[at..][..unit].to_vec();
+                assert_eq!(
+                    patterned(&root, stand_in.write(), false),
+                    None,
+                    "{stand_in:?}: a RESET root"
+                );
+                for sector in [0, 1, sectors - 1] {
+                    let case = format!("{fill:?} {stand_in:?} {slot:?} sector {sector}");
+                    let mut filled = root.clone();
+                    filled[sector * SECTOR..][..SECTOR].fill(0xA5);
+                    let over_root = planted(at, &filled);
+                    let alone = planted(at + sector * SECTOR, &[0xA5; SECTOR]);
+                    let mut seeded = root.clone();
+                    let mut words = super::super::seeded::SplitMix64::new(0x6A5B_1E55_0000_0037);
+                    for word in seeded[sector * SECTOR..][..SECTOR].as_chunks_mut::<8>().0 {
+                        *word = words.next_u64().to_le_bytes();
+                    }
+                    let garbled = planted(at, &seeded);
+                    for mark in MARKS {
+                        let case = format!("{case} {mark:?}");
+                        if !mark.guards(stand_in) {
+                            for store in [&over_root, &alone, &garbled] {
+                                let store = Rc::new(RefCell::new(store.borrow().clone()));
+                                assert_eq!(start(&store, mark.next()), OPENED, "{case}");
+                            }
+                            continue;
                         }
-                        _ => barred_unchanged(&store, labeled, &format!("{case}: pending")),
+                        let found = || pattern(slot, (sector / 8) as u32, Pattern::Block);
+                        held_unchanged(&over_root, mark.next(), found(), &case);
+                        held_unchanged(&alone, mark.next(), found(), &case);
+                        match (mark, slot) {
+                            (Mark::Label | Mark::Store, Slot::A) => {
+                                let store = Rc::new(RefCell::new(garbled.borrow().clone()));
+                                assert_eq!(start(&store, mark.next()), OPENED, "{case}: seeded");
+                            }
+                            _ => held_unchanged(&garbled, mark.next(), found(), &case),
+                        }
                     }
                 }
             }
@@ -302,7 +399,7 @@ fn a_garbage_sector_bars_the_format_except_in_slot_a_of_a_sealed_area_under_a_pe
 }
 
 #[test]
-fn the_look_bars_each_signature_at_its_place_and_passes_every_other_byte_of_its_span() {
+fn the_look_holds_each_signature_at_its_place_and_passes_every_other_byte_of_its_span() {
     let word = 0x00ba_b10c_u64;
     let signatures = [
         (65_536 + 64, b"_BHRfS_M".to_vec()),
@@ -316,19 +413,32 @@ fn the_look_bars_each_signature_at_its_place_and_passes_every_other_byte_of_its_
         (131_072 + 512, word.to_le_bytes().to_vec()),
         (look::SPAN as usize, word.to_le_bytes().to_vec()),
     ];
-    for stand_in in STAND_INS {
-        let _held = stand_in.hold();
-        for (at, bytes) in &signatures {
-            let case = format!("{stand_in:?} byte {at}");
-            barred_unchanged(&planted(*at, bytes), under(2), &case);
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        for stand_in in STAND_INS {
+            let _held = stand_in.hold();
+            for (at, bytes) in &signatures {
+                let case = format!("{fill:?} {stand_in:?} byte {at}");
+                let store = planted(*at, bytes);
+                let before = store.borrow().clone();
+                let started = start(&store, recording());
+                assert!(*store.borrow() == before, "{case}: a byte changed");
+                if *at >= 2 * unit() as usize {
+                    assert_eq!(started, held(HeldBack::Signature), "{case}");
+                } else {
+                    let outcome = (started.outcome, started.held.is_some(), started.writes);
+                    assert_eq!(outcome, (MetadataOutcome::Unformatted, true, 0), "{case}");
+                }
+            }
+            for (at, bytes) in &misses {
+                let started = start(&planted(*at, bytes), recording());
+                assert_eq!(started, OPENED, "{fill:?} {stand_in:?} byte {at}");
+            }
+            let filled = media(MEDIA);
+            filled.borrow_mut()[32_768..look::SPAN as usize].fill(0x5A);
+            let case = format!("{fill:?} {stand_in:?} filled span");
+            assert_eq!(start(&filled, recording()), OPENED, "{case}");
         }
-        for (at, bytes) in &misses {
-            let started = start(&planted(*at, bytes), under(2));
-            assert_eq!(started, OPENED, "{stand_in:?} byte {at}");
-        }
-        let filled = media(MEDIA);
-        filled.borrow_mut()[32_768..look::SPAN as usize].fill(0x5A);
-        assert_eq!(start(&filled, under(2)), OPENED, "{stand_in:?} filled span");
     }
 }
 
@@ -341,11 +451,13 @@ fn the_look_skips_the_places_past_the_device_s_capacity() {
         let arena = arena_on(TestPlatform::heap(4096), 16, 8);
         start_over(store, under(2), (&storage, &arena))
     };
-    let blank = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
-    assert_eq!(small(&blank), OPENED);
-    let held = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
-    held.borrow_mut()[131_072..131_080].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
-    assert_eq!(small(&held), BARRED);
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        assert_eq!(small(&media(capacity as u64)), OPENED, "{fill:?}");
+        let store = media(capacity as u64);
+        store.borrow_mut()[131_072..131_080].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
+        assert_eq!(small(&store), held(HeldBack::Signature), "{fill:?}");
+    }
 }
 
 #[test]
@@ -360,7 +472,7 @@ fn a_blank_volume_s_look_reads_consecutive_places_in_one_command_as_far_as_a_buf
             (4, BUFFER),
             maintenance,
         );
-        let (started, looked) = started_over(&media(MEDIA), under(2), (&storage, &arena));
+        let (started, looked) = started_over(&media(MEDIA), recording(), (&storage, &arena));
         assert_eq!(started, OPENED, "{stand_in:?} {maintenance}");
         looked
     };
@@ -393,16 +505,108 @@ fn a_look_s_run_ends_at_the_device_s_capacity() {
         let arena = pools_on(TestPlatform::heap(4096), (16, BUFFER), (8, BUFFER), BUFFER);
         started_over(store, under(2), (&storage, &arena))
     };
-    let blank = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
+    let blank = Rc::new(RefCell::new(vec![0; capacity]));
     assert_eq!(
         small(&blank),
         (OPENED, 7),
         "a device of 50 blocks under a buffer of four: blocks 4 and 16 alone, blocks 32 to 47 four to a \
          command, and blocks 48 and 49 in the last one"
     );
-    let held = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
+    let signed = Rc::new(RefCell::new(vec![0; capacity]));
     let slot = 131_072 + 68 * 1024;
     assert_eq!(slot / 4096, 49, "the slot lies in the device's last block");
-    held.borrow_mut()[slot..slot + 8].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
-    assert_eq!(small(&held).0, BARRED);
+    signed.borrow_mut()[slot..slot + 8].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
+    assert_eq!(small(&signed).0, held(HeldBack::Signature));
+}
+
+fn spread(len: usize) -> Vec<u8> {
+    (0..len).map(|at| (at * 7 + 3) as u8).collect()
+}
+
+fn raised(bytes: &mut [u8], value: u8, times: usize) {
+    let mut left = times;
+    for byte in bytes.iter_mut().filter(|byte| **byte != value) {
+        if left == 0 {
+            break;
+        }
+        *byte = value;
+        left -= 1;
+    }
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_block_reads_patterned_one_byte_above_each_bound_and_not_at_it() {
+    let count = |bytes: &[u8], value: u8| bytes.iter().filter(|&&byte| byte == value).count();
+    let mut slot = spread(16_384);
+    assert_eq!(
+        (count(&slot[..512], 0x41), count(&slot[..4096], 0x41)),
+        (2, 16)
+    );
+    assert_eq!(patterned(&slot, BlockWrite::Atomic, false), None);
+    raised(&mut slot[2 * 4096 + 5 * 512..][..512], 0x41, 22);
+    assert_eq!(count(&slot[2 * 4096 + 5 * 512..][..512], 0x41), 24);
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        None,
+        "24 in a sector"
+    );
+    raised(&mut slot[2 * 4096 + 5 * 512..][..512], 0x41, 1);
+    let found = Some((2, Pattern::Sector(5)));
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        found,
+        "25 in a sector"
+    );
+    assert_eq!(patterned(&slot, BlockWrite::Sealed, true), found);
+
+    let mut slot = spread(8192);
+    for sector in slot[4096..].chunks_mut(512) {
+        raised(sector, 0x7E, 6);
+    }
+    assert_eq!(count(&slot[4096..], 0x7E), 64);
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        None,
+        "64 in a block"
+    );
+    raised(&mut slot[4096..4608], 0x7E, 1);
+    let found = Some((1, Pattern::Block));
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        found,
+        "65 in a block"
+    );
+
+    assert_eq!(
+        patterned(&[0; 16_384], BlockWrite::Atomic, false),
+        None,
+        "zeros"
+    );
+    let text = |check: HeldBack| check.to_string();
+    assert_eq!(
+        text(HeldBack::Pattern {
+            slot: Slot::B,
+            block: 2,
+            pattern: Pattern::Sector(5)
+        }),
+        "root slot B, its 4096-byte block 2: one byte value stands more than 24 times in the block's \
+         512-byte sector 5"
+    );
+    assert_eq!(
+        text(HeldBack::Pattern {
+            slot: Slot::A,
+            block: 0,
+            pattern: Pattern::Block
+        }),
+        "root slot A, its 4096-byte block 0: one byte value stands more than 64 times in the block"
+    );
+    assert_eq!(
+        text(HeldBack::Signature),
+        "a Btrfs or ZFS signature stands at its place in the volume's first 262144 bytes"
+    );
+    assert_eq!(
+        text(HeldBack::Unread),
+        "a read of a signature place did not complete"
+    );
 }

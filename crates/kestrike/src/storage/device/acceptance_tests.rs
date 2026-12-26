@@ -2437,3 +2437,56 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         "pages that did not decode are held byte for byte"
     );
 }
+
+#[test]
+fn an_area_on_the_shared_reach_is_atomic_at_every_atomic_unit() {
+    use crate::failover::records::Reach;
+    let below = |fields: Fields| Fields {
+        nsfeat: 0,
+        awun: 0,
+        awupf: 0,
+        nawun: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: None,
+        ..fields
+    };
+    let write = |key: Key, fields: Fields, assumed: bool| {
+        let _assumed = assumed.then(|| super::acceptance::assume_supplies(key.0));
+        record_at(key.0, key.1, &facts(fields), true).block_write()
+    };
+    let (mut shared, mut sealed) = (Vec::new(), Vec::new());
+    for key in identities() {
+        let fields = fields_of(key.0, key.1);
+        let at_floor = Fields {
+            awun: 7,
+            awupf: 7,
+            ..below(fields)
+        };
+        if crate::bind::identity_reach(key.0, key.1) != Reach::Shared {
+            sealed.push(write(key, below(fields), true) == BlockWrite::Sealed);
+            continue;
+        }
+        shared.push(key);
+        for (name, fields) in [
+            ("below", below(fields)),
+            ("floor", at_floor),
+            ("own", fields),
+        ] {
+            for assumed in [false, true] {
+                let area = write(key, fields, assumed);
+                assert_eq!(area, BlockWrite::Atomic, "{key:?} {name} {assumed}");
+            }
+        }
+    }
+    assert_eq!(
+        shared,
+        [(DeviceKind::Ebs, EBS_PCI)],
+        "the rows of shared reach"
+    );
+    assert!(
+        sealed.iter().any(|&sealed| sealed),
+        "a row of single reach reads Sealed under the same facts below the unit: {sealed:?}"
+    );
+}
