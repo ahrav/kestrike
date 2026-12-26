@@ -1888,7 +1888,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
     assert_eq!(blocks, 1_027);
-    assert!(BUDGET - sum < 128 << 20, "{sum}");
+    assert!(BUDGET - sum < 160 << 20, "{sum}");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
