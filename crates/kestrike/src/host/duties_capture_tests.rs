@@ -3,12 +3,12 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
-use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records};
+use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
 use crate::failover::fresh::tests as fresh_tests;
 pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
-use crate::failover::records::{Host, NamedCheckpoint, Suffix, VolumeRecord};
+use crate::failover::records::{Host, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::report::Gauge;
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
@@ -2904,6 +2904,134 @@ fn a_view_altering_an_unsettled_first_publish_stops_the_open() {
             "no Confirm committed over the altered pointer"
         );
         assert!(!log_open(storage), "the suffix stayed closed");
+    });
+}
+
+/// LOAD-BEFORE-CHAIN compares the whole name of the record's checkpoint. A cold tenure's first Publish is
+/// acknowledged and the Open behind it ends on a store error, so the open returns to its View with no Publish
+/// unsettled. The record that View shows names a higher capture in the slot of the tenure's own checkpoint, at a
+/// higher version. The open stops there and no second Confirm follows; a guard that compared the slot alone would
+/// confirm that record.
+#[test]
+fn a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&unanswered.armed);
+        let mut duties = capturing_on(&stage, unanswered, MemLog::default());
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let (mut cold, mut timed_out, mut planted) = (None, false, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                if matches!(capture.pass, Pass::Publishing { .. }) && !timed_out {
+                    timed_out = true;
+                    armed.set(true);
+                }
+                // The lane ran the Open that ended on the store's unknown reply; the duties adopt it next turn.
+                let failed = Err(WriteRefused::Store(StoreError::Unknown));
+                if planted.is_none() && duties.lane.inline_mut().opens().last() == Some(&failed) {
+                    let own = shard_record(&store)
+                        .checkpoint
+                        .expect("premise: the acknowledged Publish named its checkpoint");
+                    assert_eq!(duties.wrote, [own], "premise: the tenure's one Publish");
+                    assert!(
+                        duties.unsettled.is_none(),
+                        "premise: no Publish is unsettled"
+                    );
+                    let higher = NamedCheckpoint {
+                        capture: own.capture + 1,
+                        ..own
+                    };
+                    replaced_record(&store, |record| record.checkpoint = Some(higher));
+                    planted = Some((now, commits()));
+                }
+                ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        let (_, planted) = planted
+            .expect("premise: the Open behind the acknowledged Publish ended on a store error");
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View of another capture in the tenure's own slot stops the open, and no second Confirm follows"
+        );
+        assert!(!log_open(storage), "no log opens");
+    });
+}
+
+/// LOAD-BEFORE-CHAIN: a Publish that the store refuses before any request byte is one the tenure knows it never
+/// published. A cold tenure's first Publish ends that way, and the record the next View shows names that Publish's
+/// checkpoint, written by another writer at a higher version. The open stops there: no Confirm writes the name
+/// back, and no log opens.
+#[test]
+fn a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let unsent = Unanswered::over(&stage.store, Arm::Unsent);
+        let armed = Rc::clone(&unsent.armed);
+        let mut duties = capturing_on(&stage, unsent, MemLog::default());
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let (mut cold, mut submitted, mut planted) = (None, None, None);
+        let mut refusal = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                refusal = refusal.or(capture.refusal);
+                if submitted.is_none()
+                    && let Pass::Proving { staged, .. } = &capture.pass
+                {
+                    submitted = Some(staged.named());
+                    armed.set(true);
+                }
+                // The lane ran the Publish and the store sent no byte of it; the duties adopt it next turn.
+                let ran = matches!(capture.pass, Pass::Publishing { .. }) && !armed.get();
+                if planted.is_none() && ran {
+                    assert_eq!(shard_record(&store).checkpoint, None, "premise");
+                    let named = submitted.expect("the Publish follows its proof");
+                    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                        checkpoint: Some(named),
+                        ..record
+                    });
+                    planted = Some((now, commits()));
+                }
+                ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        assert_eq!(
+            refusal,
+            Some(WriteRefused::Store(StoreError::Refused(Refusal::Unsent))),
+            "premise: the store sent no byte of the first Publish"
+        );
+        let (_, planted) = planted.expect("premise: the first Publish ran");
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View that names the unsent Publish's checkpoint stops the open, and no Confirm writes it back"
+        );
+        assert!(!log_open(storage), "no log opens");
     });
 }
 
