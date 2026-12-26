@@ -103,3 +103,105 @@ fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
         .collect();
     assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
+
+#[test]
+fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_once() {
+    let digest = "ab".repeat(32);
+    let parsed = |tail: &[&str]| {
+        let head = ["check", "--config", "/c", "--candidate", "/n"];
+        let words: Vec<String> = head
+            .iter()
+            .chain(tail)
+            .map(|word| (*word).to_owned())
+            .collect();
+        parse(&words)
+    };
+    let host = |number| kestrike::failover::records::Host::new(number).unwrap();
+    let words = |prior: Option<&str>, retire: &[u64], uncompared| crate::check::Words {
+        prior: prior.map(|path| crate::check::Prior {
+            path: PathBuf::from(path),
+            sha256: digest.clone(),
+        }),
+        retire: retire.iter().copied().map(host).collect(),
+        uncompared,
+    };
+    let checked = |prior: Option<&str>, retire: &[u64], uncompared| {
+        Ok(Command::Check {
+            config: PathBuf::from("/c"),
+            candidate: PathBuf::from("/n"),
+            words: words(prior, retire, uncompared),
+        })
+    };
+    assert_eq!(parsed(&[]), checked(None, &[], false));
+    let kept = [
+        "--prior-sha256",
+        &digest,
+        "--retire",
+        "13",
+        "--prior",
+        "/k",
+        "--retire",
+        "7",
+    ];
+    assert_eq!(parsed(&kept), checked(Some("/k"), &[13, 7], false));
+    assert_eq!(
+        parsed(&["--retire", "13", "--uncompared"]),
+        checked(None, &[13], true)
+    );
+    let upper = digest.to_uppercase();
+    let refused: [&[&str]; 14] = [
+        &["--prior"],
+        &["--prior", "/k"],
+        &["--prior-sha256", &digest],
+        &["--prior", "/k", "--prior-sha256", &upper],
+        &["--prior", "/k", "--prior-sha256", &digest, "--prior", "/k"],
+        &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+        &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
+        &["--retire"],
+        &["--retire", "0"],
+        &["--retire", "+13"],
+        &["--retire", "13 "],
+        &["--retire", "18446744073709551616"],
+        &["--retire", "13", "--retire", "13"],
+        &["--uncompared", "--uncompared"],
+    ];
+    for tail in refused {
+        assert!(parsed(tail).is_err(), "{tail:?}");
+    }
+    let install = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&words)
+    };
+    let head = [
+        "install",
+        "--config",
+        "/c",
+        "--candidate",
+        "/n",
+        "--sha256",
+        &digest,
+        "--lock",
+        "/l",
+    ];
+    let whole = [&head[..], &["--directory", "/d", "--retire", "13"]].concat();
+    let expected = Command::Install {
+        config: PathBuf::from("/c"),
+        candidate: PathBuf::from("/n"),
+        sha256: digest.clone(),
+        lock: PathBuf::from("/l"),
+        directory: PathBuf::from("/d"),
+        words: words(None, &[13], false),
+    };
+    assert_eq!(install(&whole), Ok(expected));
+    let short = [&head[..7], &["--lock", "/l", "--directory", "/d"]].concat();
+    let mut wrong = short.clone();
+    wrong[6] = "abc";
+    for refused in [
+        &head[..],
+        &wrong[..],
+        &[&head[..], &["--directory"]].concat()[..],
+    ] {
+        assert!(install(refused).is_err(), "{refused:?}");
+    }
+    assert!(install(&short).is_ok());
+}
