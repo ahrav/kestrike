@@ -3266,6 +3266,179 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
     });
 }
 
+/// The time ceiling of the cases of a retry inside a hold: shorter than one view period.
+const HELD_CEILING_US: u64 = 1_000;
+
+/// What a cold tenure read whose first pass ended ahead of a unit write and whose retry the time ceiling admitted
+/// inside the hold behind that pass.
+struct RetriedInsideHold {
+    /// The turn the open settled, and whether the policy's time ceiling was due ahead of it.
+    opened: (u64, bool),
+    /// Each pass's start, with whether it serves a due publication.
+    starts: Vec<(bool, u64)>,
+    /// Each pass's end, with the Publishes settled and, where the set is on the owner thread, the slots
+    /// quarantined by then.
+    ends: Vec<(u64, u64, Option<usize>)>,
+}
+
+/// Serves an idle cold tenure under a time ceiling of [`HELD_CEILING_US`] until its third pass starts. The first
+/// pass runs under a budget that admits no copy and ends ahead of a unit write. Where `fails` holds, the device
+/// fails each write of the second pass. Where it does not, the second pass publishes, and on the turn it ends
+/// the case marks a publication due, as a suffix step's signal does.
+fn a_retry_inside_the_hold_behind_an_unspent_pass(fails: bool) -> RetriedInsideHold {
+    use super::step_tests::idle;
+    use crate::storage::device::sim::{Captured, Fault};
+    use crate::storage::device::{DeviceStatus, Operation};
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(HELD_CEILING_US * 1_000));
+        let (mut opened, mut kept) = (None, None);
+        let (mut starts, mut ends) = (Vec::new(), Vec::new());
+        let (failing, done) = (Cell::new(false), Cell::new(false));
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |rounds, _, stop| {
+                    if failing.get() {
+                        for event in &rounds.control.capture().events {
+                            if let Captured::Submitted {
+                                token,
+                                operation: Operation::Write,
+                                ..
+                            } = *event
+                            {
+                                let status = Fault::Status(DeviceStatus::Kernel(-5));
+                                let _ = rounds.control.try_fault(token, status);
+                            }
+                        }
+                    }
+                    rounds.control.clear_capture();
+                    if done.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let ceiling = duties.capture_due(now) == Some(true);
+                    let was_idle = idle(&duties);
+                    let exit = duties.turn(owner, now);
+                    if opened.is_none() {
+                        if duties.open != Open::Opened {
+                            return exit;
+                        }
+                        opened = Some((now, ceiling));
+                    }
+                    let quarantined = match &duties.possible {
+                        super::Set::Here(possible) => Some(possible.quarantined().len()),
+                        _ => None,
+                    };
+                    let capture = duties.capture.as_mut().unwrap();
+                    match (was_idle, matches!(capture.pass, Pass::Idle)) {
+                        (true, false) => {
+                            starts.push((capture.serving_due, now));
+                            // The first pass runs under a budget that admits no copy.
+                            if starts.len() == 1 {
+                                let none = EngineBudget::new(0);
+                                kept = Some(std::mem::replace(&mut capture.budget, none));
+                            }
+                        }
+                        (false, true) => {
+                            ends.push((now, capture.published, quarantined));
+                            if let Some(budget) = kept.take() {
+                                capture.budget = budget;
+                            }
+                            if !fails && ends.len() == 2 {
+                                capture.publish_due = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    failing.set(fails && starts.len() == 2 && ends.len() == 1);
+                    done.set(starts.len() == 3);
+                    exit
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        RetriedInsideHold {
+            opened: opened.expect("the open settles"),
+            starts,
+            ends,
+        }
+    })
+}
+
+/// The premises the two cases of a retry inside a hold share, and the first pass's deadline: the time ceiling,
+/// shorter than one view period, is due as the open settles; the first pass starts on the open's turn and ends
+/// with no slot quarantined, which holds the next start one view period behind its end; and the ceiling ends
+/// that hold, so the retry starts one ceiling behind the first start, inside it.
+fn deadline_behind_the_unspent_pass(read: &RetriedInsideHold) -> u64 {
+    let (opened_at, ceiling_due) = read.opened;
+    assert!(
+        ceiling_due && HELD_CEILING_US < VIEW_US,
+        "premise: the time ceiling, shorter than one view period, is due ahead of the turn the open settles"
+    );
+    let (first_end, published, quarantined) = read.ends[0];
+    assert_eq!(
+        (read.starts[0], published, quarantined),
+        ((true, opened_at), 0, Some(0)),
+        "the first pass starts on the open's turn and ends unpublished with no slot quarantined: {:?}",
+        read.ends
+    );
+    let deadline = first_end + VIEW_US;
+    assert!(
+        read.starts[1] == (true, opened_at + HELD_CEILING_US) && read.starts[1].1 < deadline,
+        "the ceiling ends the hold behind the first pass, and the retry starts inside it, ahead of {deadline}: \
+         {:?}",
+        read.starts
+    );
+    deadline
+}
+
+/// A start that the time ceiling admits inside a hold consumes that hold's deadline. A cold tenure's first pass
+/// ends ahead of a unit write and holds the next start one view period; the ceiling ends that hold, and the
+/// retry starts inside it. The device fails the retry's unit writes, so the retry ends with its slot
+/// quarantined, ahead of the first pass's deadline, and the next pass waits for the ceiling, which is due by
+/// then: it starts behind the retry's end and ahead of that deadline.
+#[test]
+fn a_start_the_ceiling_admits_inside_a_hold_leaves_no_deadline_behind_a_spent_retry() {
+    let read = a_retry_inside_the_hold_behind_an_unspent_pass(true);
+    let deadline = deadline_behind_the_unspent_pass(&read);
+    let (retry_end, published, quarantined) = read.ends[1];
+    assert!(
+        published == 0 && quarantined == Some(1) && retry_end < deadline,
+        "premise: the retry ends unpublished with its slot quarantined ahead of the first pass's deadline at \
+         {deadline}: {:?}",
+        read.ends
+    );
+    let (serving, third) = read.starts[2];
+    assert!(
+        serving && retry_end < third && third < deadline,
+        "the next pass serves the owed publication and starts behind the retry's end at {retry_end}, where \
+         the ceiling places it, ahead of the first pass's deadline at {deadline}: {:?}",
+        read.starts
+    );
+}
+
+/// The same start leaves no deadline behind a retry that publishes. The retry that the ceiling admitted inside
+/// the first pass's hold publishes ahead of that pass's deadline, and a publication that comes due on the turn
+/// it ends starts its pass behind that turn and ahead of the deadline: a hold belongs to the start it held.
+#[test]
+fn a_start_the_ceiling_admits_inside_a_hold_leaves_no_deadline_behind_a_published_retry() {
+    let read = a_retry_inside_the_hold_behind_an_unspent_pass(false);
+    let deadline = deadline_behind_the_unspent_pass(&read);
+    let (retry_end, published, _) = read.ends[1];
+    assert!(
+        published == 1 && retry_end < deadline,
+        "premise: the retry publishes ahead of the first pass's deadline at {deadline}: {:?}",
+        read.ends
+    );
+    let (serving, third) = read.starts[2];
+    assert!(
+        serving && retry_end < third && third < deadline,
+        "the pass that serves the publication due at the retry's end, at {retry_end}, starts ahead of the \
+         first pass's deadline at {deadline}: {:?}",
+        read.starts
+    );
+}
+
 /// The hold behind a pass that served a refused reservation's publication outlasts a time ceiling that is
 /// already due. The tenure's suffix reservation refuses `Chain`, so its open settles with the log closed and the
 /// publication owed over a record that names a checkpoint. Its first pass serves that publication and ends

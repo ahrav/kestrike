@@ -76,7 +76,8 @@ pub(super) struct Capture {
     /// unpublished while it served a due publication, unless `ceiling_ends_hold` ends that hold sooner or
     /// `waits_ceiling` stands in its place, and
     /// `u64::MAX` once a poisoned capture mutex, a closed or drained storage or a halted tenure refuses every later
-    /// start.
+    /// start. An admitted start clears it, since that start consumed the hold; no start is admitted while it reads
+    /// `u64::MAX`.
     pub(super) start_at: u64,
     /// `start_at` is the hold behind a pass that served the publication a cold open made due and ended with it
     /// still due, so the policy's time ceiling ends the hold where it comes due first.
@@ -507,6 +508,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Ok(Some(started)) => {
                 capture.serving_due = serving_due;
                 (capture.ceiling_ends_hold, capture.waits_ceiling) = (false, false);
+                capture.start_at = 0;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
                 Pass::Walking {
