@@ -402,7 +402,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ends at byte 262,144, so a volume whose root slots read zero and that holds none of them is formatted,
   whatever else it holds. For that refusal an escalation can order a zeroing: keep the
   receipt, the volume and its binding as they stand, start no run, release, bind, zeroing or reboot for the
-  volume, and escalate to `{escalation_owner}` with the three lines and the receipt. A store that stopped inside
+  volume, and escalate to `{escalation_owner}` with the three lines, the receipt and a partial receipt where
+  one stands beside it. A store that stopped inside
   its own first format asks for none: its next run formats again. A root block of a volume of shared reach
   lands whole or not at all, so such a stop leaves each root slot blank or a whole root, and bytes of another
   kind in either slot hold the format back under every label. On a device whose root block can tear, a pending
