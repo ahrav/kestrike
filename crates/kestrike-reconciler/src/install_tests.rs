@@ -852,8 +852,8 @@ fn a_directory_file_placed_in_the_state_directory_is_refused_and_one_beside_a_lo
     let stopped = install(&order, &mut disk).unwrap_err();
     assert_eq!(stopped.code(), 2, "{stopped}");
     let opens = format!(
-        "configuration field \"directory\": its file stands in the state directory {}, which the service \
-         writes; ",
+        "configuration field \"directory\": its file stands in the state directory {} or is reached through it, \
+         which the service writes; ",
         state.display()
     );
     assert!(stopped.to_string().starts_with(&opens), "{stopped}");

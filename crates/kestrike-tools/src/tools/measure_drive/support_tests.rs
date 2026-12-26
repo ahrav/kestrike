@@ -341,6 +341,8 @@ pub(super) struct Rig {
     /// of a runtime, which gives no count of its turns where the inner value is `None`, and
     /// else that value at the rig's first read of its counters and one more at each later read.
     pub(super) runtime: Option<Option<u64>>,
+    /// The name of a second member, at 7, that the rig's header states where this holds one.
+    pub(super) member: Option<String>,
     /// The clock at each turn's start and the count of requests in flight there.
     pub(super) turns: Vec<(u64, usize)>,
     /// The sample clock at each turn's end.
@@ -542,7 +544,8 @@ impl Client for Rig {
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
-        BTreeMap::from([(MEMBER.0.to_owned(), MEMBER.1)])
+        let second = self.member.iter().map(|name| (name.clone(), 7));
+        second.chain([(MEMBER.0.to_owned(), MEMBER.1)]).collect()
     }
 
     fn now_us(&self) -> u64 {

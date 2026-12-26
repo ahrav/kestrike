@@ -840,13 +840,20 @@ const FLAGGED: [Flagged; 3] = [
     ("cross-spawn", "7.1.1", None),
 ];
 
-/// The three numeric parts of a `major.minor.patch` release.
-fn release(version: &str) -> [u64; 3] {
-    let parts: Vec<u64> = version
-        .split('.')
-        .map(|part| part.parse().unwrap_or_else(|_| panic!("{version}")))
-        .collect();
-    parts.try_into().unwrap_or_else(|_| panic!("{version}"))
+/// `release` returns `Some([major, minor, patch])` for exactly three dot-separated ASCII
+/// decimal fields that each fit in `u64`. Every other input yields `None`.
+fn release(version: &str) -> Option<[u64; 3]> {
+    let number = |part: &str| {
+        let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| part.parse::<u64>().ok()).flatten()
+    };
+    let mut parts = version.split('.').map(number);
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(numbers)
+}
+
+fn stated(version: &str) -> [u64; 3] {
+    release(version).unwrap_or_else(|| panic!("{version} is no major.minor.patch release"))
 }
 
 /// The package a lock entry installs: its `name`, which npm writes where the directory bears
@@ -864,16 +871,28 @@ fn installed<'a>(path: &'a str, entry: &'a Object) -> &'a str {
 /// `resolved` is another archive than its version's on the registry.
 fn check_floors(packages: &Object) -> Result<(), String> {
     for (package, floor, _) in FLAGGED {
+        let least = stated(floor);
+        let archives = format!("https://registry.npmjs.org/{package}/-/{package}-");
         let mut found = false;
         for (path, entry) in packages.iter() {
             let path = path.to_str().expect("a UTF-8 path");
             let entry = object(entry);
-            if path.is_empty() || installed(path, entry) != package {
+            let from = match entry.get("resolved") {
+                Some(Value::String(text)) => text.to_str().unwrap_or_default(),
+                _ => "",
+            };
+            let copy = installed(path, entry) == package || from.starts_with(&archives);
+            if path.is_empty() || !copy {
                 continue;
             }
             found = true;
             let version = string(get(entry, "version"));
-            if release(version) < release(floor) {
+            let Some(held) = release(version) else {
+                return Err(format!(
+                    "{path}: {package} {version} is no major.minor.patch release"
+                ));
+            };
+            if held < least {
                 return Err(format!("{path}: {version}"));
             }
             let resolved = string(get(entry, "resolved"));
@@ -919,7 +938,7 @@ fn check_overrides(flagged: &[Flagged], manifest: &Object, quint: &Object) -> Re
         let base = range
             .strip_prefix('^')
             .unwrap_or_else(|| panic!("{package}: {range} is no caret range"));
-        if release(base) >= release(floor) {
+        if stated(base) >= stated(floor) {
             return Err(format!("{package}: {range} needs no override"));
         }
     }
@@ -1010,6 +1029,41 @@ fn a_locked_copy_below_its_floor_is_refused_at_its_path() {
     assert_eq!(check_floors(&packages), Ok(()));
     packages.remove("node_modules/cross-spawn");
     assert_eq!(check_floors(&packages), Err("no cross-spawn".to_owned()));
+}
+
+#[test]
+fn a_locked_copy_whose_name_states_another_package_is_held_by_its_archive() {
+    let relabeled = |version: &str| {
+        members(vec![
+            ("name", text_value("other")),
+            ("version", text_value(version)),
+            ("resolved", text_value(&archive("tar", version))),
+        ])
+    };
+    for path in ["node_modules/tar", "node_modules/unpack"] {
+        let mut packages = locked_packages();
+        packages.insert(path, relabeled("7.5.22"));
+        let below = format!("{path}: 7.5.22");
+        assert_eq!(check_floors(&packages), Err(below), "{path}");
+        packages.insert(path, relabeled("10.0.0"));
+        assert_eq!(check_floors(&packages), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn a_locked_version_with_a_prerelease_part_is_refused_by_package_and_version() {
+    for version in ["8.0.2-beta.1", "8.0", "8.0.2.1", "8.0.+2", "v8.0.2", ""] {
+        let mut packages = locked_packages();
+        let entry = vec![
+            ("version", text_value(version)),
+            ("resolved", text_value(&archive("tar", version))),
+        ];
+        packages.insert("node_modules/tar", members(entry));
+        let refused = format!("node_modules/tar: tar {version} is no major.minor.patch release");
+        assert_eq!(check_floors(&packages), Err(refused), "{version}");
+    }
+    assert_eq!(release("8.0.2"), Some([8, 0, 2]));
+    assert_eq!(release("18446744073709551616.0.0"), None);
 }
 
 #[test]

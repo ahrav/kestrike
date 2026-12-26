@@ -687,7 +687,8 @@ fn a_configured_file_placed_in_the_state_directory_is_refused_by_the_start_s_own
     assert_eq!(
         refused.to_string(),
         format!(
-            "configuration field \"directory\": its file stands in the state directory {}, which the service writes",
+            "configuration field \"directory\": its file stands in the state directory {} or is reached through it, \
+             which the service writes",
             state.display()
         )
     );
@@ -702,4 +703,38 @@ fn a_configured_file_placed_in_the_state_directory_is_refused_by_the_start_s_own
     let config = scratch.config(|_| {});
     fs::remove_file(scratch.path().join("directory.json")).unwrap();
     assert!(check(&config, &first, None).is_ok());
+}
+
+/// The candidate is read ahead of the compared file: where each fails a check of its own, the refusal is the
+/// candidate's.
+#[test]
+fn a_candidate_that_fails_a_check_is_refused_ahead_of_a_compared_file_that_fails_one() {
+    let scratch = Scratch::new("check-both");
+    let config = scratch.config(|_| {});
+    scratch.write("directory.json", "{}");
+    let next = candidate(&scratch, |directory| directory["format"] = json!(1));
+    let refused = check(&config, &next, None).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "failed a check of the directory file: format 1, expected 2"
+    );
+}
+
+/// A `--prior` that names no file is the compared file all the same: the refusal names it and its read's error,
+/// over a configured directory file that the candidate succeeds.
+#[test]
+fn a_prior_that_can_not_be_read_leaves_the_candidate_uncompared_and_is_the_file_named() {
+    let scratch = Scratch::new("check-prior-unread");
+    let config = scratch.config(|_| {});
+    let next = candidate(&scratch, |d| d["version"] = json!(2));
+    let missing = scratch.path().join("kept.json");
+    let refused = check(&config, &next, Some(&missing)).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "uncompared: it passes the directory file's checks, and directory file {} fails one: No such file or \
+             directory (os error 2)",
+            missing.display()
+        )
+    );
 }

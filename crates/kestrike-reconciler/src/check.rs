@@ -294,12 +294,17 @@ pub(crate) fn place(target: &Target) -> Result<Place, Refused> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(place),
         Err(error) => return Err(Refused::State(target.state.clone(), error)),
     };
-    let walked = file::walked(parent).map_err(|error| match error {
+    let walk = file::passed(parent).map_err(|error| match error {
         FileError::Io(error) => failed(error),
         other => Refused::Uncompared(configured.clone(), unread(other)),
     })?;
     let held = place.identity().map_err(failed)?;
-    if walked.iter().chain([&held]).any(|passed| *passed == state) {
+    let passed = walk
+        .passed
+        .iter()
+        .chain([&walk.file])
+        .map(file::Held::place);
+    if passed.chain([held]).any(|passed| passed == state) {
         let inside = ConfigError::InState(Some("directory"), target.state.clone());
         return Err(Refused::Config(inside));
     }

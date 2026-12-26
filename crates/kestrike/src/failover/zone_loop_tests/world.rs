@@ -6,15 +6,15 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
-    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId,
-    VolumeRecord,
+    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, InstanceSource, ListedVolume,
-    ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
+    LoopClock, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
 };
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
@@ -64,8 +64,15 @@ pub(crate) struct Faults {
     /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
     /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
+    /// When the volume's `answers` queue is nonempty, an attachment listing consumes its oldest entry before checking
+    /// other attachment faults.
+    pub(crate) answers: BTreeMap<VolumeId, VecDeque<Result<Vec<String>, Unlisted>>>,
+    /// When `volumes` is false and `surveys` is nonempty, a zone volume listing consumes the oldest `surveys` entry and
+    /// returns it in place of `World::volumes`.
+    pub(crate) surveys: VecDeque<Vec<ListedVolume>>,
     /// A callback the double runs once, behind its next attachment listing of the hook's volume.
     pub(crate) listed: Option<ListingHook>,
+    pub(crate) detached: Option<ListingHook>,
     /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
     pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
     /// `InstanceSource::late` returns the first flag; `VolumeSource::late` returns the second.
@@ -127,6 +134,13 @@ pub(crate) struct World {
     pub(crate) requests: Vec<(Host, [u8; REQUEST_LEN])>,
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
+    pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+}
+
+impl LoopClock for World {
+    fn read_us(&mut self) -> Option<u64> {
+        self.clock.get()
+    }
 }
 
 impl RequestSink for World {
@@ -151,6 +165,7 @@ impl World {
             provider: Provisioner::default(),
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
+            clock: Rc::new(std::cell::Cell::new(Some(0))),
         }
     }
 
@@ -191,6 +206,10 @@ impl World {
 
     fn listed_now(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
+        let queued = self.faults.answers.get_mut(&volume);
+        if let Some(answer) = queued.and_then(VecDeque::pop_front) {
+            return answer;
+        }
         let answer = self.next_listing(volume);
         if answer.is_ok()
             && let Some(scripted) = self.faults.listings.get_mut(&volume)
@@ -203,6 +222,10 @@ impl World {
     /// `next_listing` previews the result of `listing(volume)`, preserving the event log and the scripted reply
     /// queue.
     pub(crate) fn next_listing(&self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        let queued = self.faults.answers.get(&volume).and_then(VecDeque::front);
+        if let Some(answer) = queued {
+            return answer.clone();
+        }
         if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
         }
@@ -277,6 +300,26 @@ impl World {
             .retain(|attached| attached != instance.as_str());
         follow(listed);
     }
+
+    pub(crate) fn omitting(&self, volume: VolumeId) -> Vec<ListedVolume> {
+        let rows = self.volumes.iter().filter(|listed| listed.volume != volume);
+        rows.cloned().collect()
+    }
+
+    /// Another zone's listing holds one available, unattached volume per row of this zone.
+    pub(crate) fn elsewhere(&self) -> Vec<ListedVolume> {
+        use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+        let row = |(at, listed): (usize, &ListedVolume)| ListedVolume {
+            volume: VolumeId::new(&format!("vol-e{at:03x}")).unwrap(),
+            condition: VolumeCondition {
+                state: ListedVolumeState::Available,
+                status: VolumeStatus::Ok,
+            },
+            attachments: Vec::new(),
+            ..listed.clone()
+        };
+        self.volumes.iter().enumerate().map(row).collect()
+    }
 }
 
 /// `follow` derives `Available` or `InUse` from the attachment list only for volumes already in one of those states.
@@ -321,7 +364,7 @@ impl VolumeSource for World {
         assert_eq!(zone, self.zone);
         match self.faults.volumes {
             true => Err(Unlisted),
-            false => Ok(self.volumes.clone()),
+            false => Ok((self.faults.surveys.pop_front()).unwrap_or_else(|| self.volumes.clone())),
         }
     }
 
@@ -344,13 +387,27 @@ impl ControlPlane for World {
 }
 
 impl World {
-    /// Records a break when `volume`'s stored record holds no live, unenrolled attach entry bound to `instance`, the
-    /// entry an attach request for that pair follows, and the volume is no fresh replacement whose one entry is an
-    /// attach.
     pub(crate) fn check_entered(&mut self, volume: VolumeId, instance: InstanceId) {
         if let Some(store) = &self.store {
             let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+            let standbys: Vec<Host> = {
+                let held = store.0.borrow();
+                let census = held.current(&Key::Standbys(self.zone));
+                let census = census.and_then(|item| {
+                    crate::failover::standbys::Census::decode_owned(item.value.clone()).ok()
+                });
+                let slot = |record: &ShardRecord| census.as_ref()?.slot(record.shard);
+                let shards = held.keys().filter(|key| matches!(key, Key::Shard(_)));
+                let records =
+                    shards.filter_map(|key| ShardRecord::decode(&held.current(key)?.value).ok());
+                let naming = records.filter(|record| record.active == volume);
+                let hosts = naming.flat_map(|record| {
+                    let entry = slot(&record).map(|slot| slot.host);
+                    record.standby.into_iter().chain(entry)
+                });
+                hosts.collect()
+            };
             let recorded = held.is_some_and(|held| {
                 let replacement = held.pairs.is_empty()
                     && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach
@@ -362,7 +419,7 @@ impl World {
                         entry.is_some_and(|entry| {
                             entry.kind == EventKind::Attach
                                 && entry.instance == Some(instance)
-                                && held.enrolled(host).is_none()
+                                && (held.enrolled(host).is_none() || standbys.contains(&host))
                         })
                     })
             });
@@ -453,21 +510,72 @@ impl World {
         self.detach_reply(volume, instance)
     }
 
+    pub(crate) fn detached_fenced(
+        &mut self,
+        volume: VolumeId,
+        instance: InstanceId,
+    ) -> DetachReply {
+        self.record(Event::Detach(volume, instance));
+        self.check_deposed(volume, instance);
+        self.detach_reply(volume, instance)
+    }
+
     /// A `Displaced` witness marks a detach at a loss flip's fence, and a `Deposed` one a detach at a takeover's.
     pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
         match witness {
             Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
             Witness::Deposed(_) => self.check_deposed(witness.volume(), witness.instance()),
+            Witness::Leftover(_) => self.check_leftover(witness.volume(), witness.instance()),
             Witness::Ended(_) | Witness::Relisted(_) => {
                 self.check_dropped(witness.volume(), witness.instance());
             }
         }
     }
 
+    pub(crate) fn check_leftover(&mut self, volume: VolumeId, instance: InstanceId) {
+        use crate::failover::records::ShardRecord;
+        let Some(store) = &self.store else {
+            return;
+        };
+        let held = store.0.borrow();
+        let current = |key: &Key| held.current(key).map(|item| item.value.clone());
+        let record = current(&Key::Volume(volume)).and_then(|v| VolumeRecord::decode(&v).ok());
+        let retired = record.filter(|record| {
+            let bound = record
+                .events
+                .iter()
+                .any(|entry| entry.instance == Some(instance));
+            record.state >= VolumeState::Retired && bound
+        });
+        let names = |shard| {
+            let current = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
+            current.is_none_or(|record| {
+                let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
+                record.active == volume || spare
+            })
+        };
+        let shards: Vec<_> = (held.keys())
+            .filter_map(|key| match key {
+                Key::Shard(shard) => Some(*shard),
+                _ => None,
+            })
+            .collect();
+        let named = retired
+            .and_then(|record| record.shard)
+            .is_none_or(|shard| names(shard) || shards.iter().any(|&other| names(other)));
+        drop(held);
+        if named {
+            self.breaks.push(format!(
+                "leftover detach of {} from {volume:?} outside a retired volume no shard names",
+                instance.as_str()
+            ));
+        }
+    }
+
     /// With a store configured, `check_deposed` records a break if the stored state violates the takeover fence
-    /// invariant: some shard record names `volume` as active, names a standby, and names an owner whose latest event
-    /// on `volume`'s record is an `Ended` entry for `instance`. The record must hold a pin for that owner and the
-    /// entry's sequence number (END-RECORDED-FIRST).
+    /// invariant: some shard record names `volume` as active and names a standby, and a host other than that standby
+    /// has an `Ended` entry for `instance` as its latest entry on `volume`'s record. The record must hold a pin for
+    /// that host and the entry's sequence number (END-RECORDED-FIRST).
     pub(crate) fn check_deposed(&mut self, volume: VolumeId, instance: InstanceId) {
         use crate::failover::records::ShardRecord;
         let Some(store) = &self.store else {
@@ -485,12 +593,16 @@ impl World {
             let (Some(named), Some(record)) = (named, &record) else {
                 return false;
             };
-            let latest = record.latest_entry(named.owner);
-            let ended = latest.is_some_and(|(seq, entry)| {
-                entry.kind == EventKind::Ended
-                    && entry.instance == Some(instance)
-                    && record.pinned(named.owner, seq).is_some()
-            });
+            let ended = |host: Host| {
+                let latest = record.latest_entry(host);
+                latest.is_some_and(|(seq, entry)| {
+                    entry.kind == EventKind::Ended
+                        && entry.instance == Some(instance)
+                        && record.pinned(host, seq).is_some()
+                })
+            };
+            let mut hosts = record.events.iter().map(|event| event.host);
+            let ended = hosts.any(|host| Some(host) != named.standby && ended(host));
             named.active == volume && named.standby.is_some() && ended
         });
         drop(held);
@@ -620,7 +732,12 @@ impl Attacher for World {
         let (volume, instance) = (witness.volume(), witness.instance());
         self.record(Event::Detach(volume, instance));
         self.check_detach(witness);
-        self.detach_reply(volume, instance)
+        let reply = self.detach_reply(volume, instance);
+        let due = matches!(&self.faults.detached, Some(ListingHook(at, _)) if *at == volume);
+        if let Some(ListingHook(_, then)) = self.faults.detached.take_if(|_| due) {
+            then();
+        }
+        reply
     }
 
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {

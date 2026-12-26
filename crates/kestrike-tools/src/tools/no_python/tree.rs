@@ -268,7 +268,7 @@ pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
 /// exceeds `limit`. After Git starts, `Git::refused` attempts to stop the child and appends
 /// the reason of a failed attempt to the error.
 pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
-    held_within(start, args, limit, None)
+    held_within(start, args, limit, Bound::Free)
 }
 
 /// `output_of` runs Git with `args` and returns at most `most` bytes of standard output on
@@ -278,7 +278,14 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
 ///
 /// `output_of` returns an error if Git writes more than `most` bytes to standard output.
 pub fn output_of(start: Start<'_>, args: &[&str], most: u64) -> Result<Vec<u8>, String> {
-    held_within(start, args, STALL, Some(most))
+    held_within(start, args, STALL, Bound::Whole(most))
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    Free,
+    Whole(u64),
+    Ceiling(u64),
 }
 
 /// When `most < u64::MAX`, `capped` reads up to one extra byte so `held_within` can detect
@@ -294,12 +301,33 @@ fn capped(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn ceiled(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
+    let mut stream = stream.take(most.saturating_add(1));
+    let (mut bytes, mut piece) = (Vec::new(), [0_u8; 1 << 16]);
+    loop {
+        let read = match stream.read(&mut piece) {
+            Ok(0) => return Ok(bytes),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if bytes.try_reserve(read).is_err() {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        bytes.extend_from_slice(&piece[..read]);
+    }
+}
+
 fn held_within(
     start: Start<'_>,
     args: &[&str],
     limit: Duration,
-    most: Option<u64>,
+    bound: Bound,
 ) -> Result<Vec<u8>, String> {
+    let most = match bound {
+        Bound::Free => None,
+        Bound::Whole(most) | Bound::Ceiling(most) => Some(most),
+    };
     let name = command(args);
     let failed = |error: io::Error| format!("{name}: {error}");
     let child = start(args, false).map_err(failed)?;
@@ -312,9 +340,10 @@ fn held_within(
         let (send, taken) = mpsc::channel();
         let listing = send.clone();
         threaded(move || {
-            let read = match most {
-                Some(most) => capped(listed, most),
-                None => {
+            let read = match bound {
+                Bound::Whole(most) => capped(listed, most),
+                Bound::Ceiling(most) => ceiled(listed, most),
+                Bound::Free => {
                     let mut bytes = Vec::new();
                     listed.read_to_end(&mut bytes).map(|_| bytes)
                 }
@@ -371,7 +400,10 @@ pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 ///
 /// `entries` returns an error for a malformed record or a record that violates the order Git
 /// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
-/// stage 0 has one record, and the stages of an unmerged path ascend.
+/// stage 0 has one record, and the stages of an unmerged path ascend. `entries` also refuses a
+/// record at stage 0 whose path extends by `/` the path of a file, a link or a submodule at
+/// stage 0. For a commit, `entries` requires each record's name, relative to the deepest
+/// listed directory above it or to the root, to be a single path component.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -380,6 +412,10 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let mut found: Vec<Entry> = Vec::new();
     let mut last = b'0';
     let mut before: Vec<u8> = Vec::new();
+    // Each length cuts `before` at the path of a file, a link or a submodule at stage 0.
+    let mut files: Vec<usize> = Vec::new();
+    // Each length cuts `before` at the key of a listed directory of a commit.
+    let mut open: Vec<usize> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t');
         let tab = tab.ok_or_else(form)?;
@@ -418,6 +454,13 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             Some(_) => path.to_vec(),
             None => [path, b"/"].concat(),
         };
+        let shared = before.iter().zip(&key);
+        let shared = shared.take_while(|(one, other)| one == other).count();
+        files.retain(|&length| length <= shared);
+        open.retain(|&length| length <= shared);
+        let below = stage == b'0' && files.iter().any(|&length| key.get(length) == Some(&b'/'));
+        let name = path.get(open.last().copied().unwrap_or(0)..);
+        let direct = kind.is_none() || name.is_some_and(|name| !name.contains(&b'/'));
         let ordered = match (regular, found.last_mut()) {
             (Some(regular), Some(kept)) if before == key => {
                 let ascends = last != b'0' && last < stage;
@@ -433,11 +476,16 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             }
             (None, _) => true,
         };
-        if !ordered {
+        if !ordered || below || !direct {
             return Err(format!(
                 "the record of the path {} repeats a path or breaks Git's order",
                 preview(path, SHOWN)
             ));
+        }
+        match regular {
+            Some(_) if stage == b'0' => files.push(key.len()),
+            Some(_) => {}
+            None => open.push(key.len()),
         }
         last = stage;
         before = key;
@@ -753,14 +801,32 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     read_within(start, tree, STALL)
 }
 
-fn entered_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Vec<Entry>, String> {
+/// `LISTING` caps Git's listing output at 64 MiB for [`entered`].
+pub const LISTING: u64 = 64 << 20;
+
+fn entered_within(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    limit: Duration,
+    most: u64,
+) -> Result<Vec<Entry>, String> {
     let args = listing(tree)?;
-    let records = output_within(start, &args, limit)?;
+    let records = held_within(start, &args, limit, Bound::Ceiling(most))?;
     entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))
 }
 
+/// `entered` lists the entries of `tree` from at most [`LISTING`] bytes of Git's listing.
 pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
-    entered_within(start, tree, STALL)
+    entered_of(start, tree, LISTING)
+}
+
+/// `entered_of` lists the entries of `tree` from at most `most` bytes of Git's listing.
+///
+/// # Errors
+///
+/// `entered_of` returns an error if Git's listing exceeds `most` bytes.
+pub fn entered_of(start: Start<'_>, tree: Tree<'_>, most: u64) -> Result<Vec<Entry>, String> {
+    entered_within(start, tree, STALL, most)
 }
 
 /// `read_within` lists the entries of `tree` and reads each regular file from one
@@ -779,6 +845,8 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - A wait for a stream result, a batch reply or a child's exit exceeds `limit`.
 /// - A listing record is malformed or repeats a stage-0 path.
 /// - Listed paths, or the stages of an unmerged path, appear out of ascending order.
+/// - A record at stage 0 lies below the path of a file, a link or a submodule at stage 0.
+/// - A commit record's name, relative to its deepest listed directory or the root, holds `/`.
 /// - A listed path holds an empty, `.` or `..` component.
 /// - A listed id differs in length from the commit id that `tree` names.
 /// - The entry at [`LEFT_PATH`] is a link or a submodule.
@@ -787,7 +855,7 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
-    let listed = entered_within(start, tree, limit)?;
+    let listed = entered_within(start, tree, limit, LISTING)?;
     batched(start, listed, limit, true)
 }
 
@@ -809,7 +877,7 @@ pub fn compared(
     tree: Tree<'_>,
     shells: &BTreeSet<Vec<u8>>,
 ) -> Result<Held, String> {
-    let mut listed = entered_within(start, tree, STALL)?;
+    let mut listed = entered_within(start, tree, STALL, LISTING)?;
     listed.retain(|(path, _)| path == LEFT_PATH.as_bytes() || shells.contains(path));
     for (path, id) in &mut listed {
         if path.ends_with(b".sh") {
@@ -1084,6 +1152,7 @@ mod tests {
         let record = |(kind, path): &(&str, &str)| {
             let mode = match *kind {
                 "tree" => "040000",
+                "commit" => "160000",
                 _ => "100644",
             };
             format!("{mode} {kind} {id}\t{path}\0")
@@ -1092,6 +1161,73 @@ mod tests {
         let listed = entries(listing.as_bytes(), Tree::Commit(&id))?;
         let path = |(path, _): (Vec<u8>, _)| String::from_utf8_lossy(&path).into_owned();
         Ok(listed.into_iter().map(path).collect())
+    }
+
+    #[test]
+    fn a_commit_s_record_below_a_directory_follows_that_directory_s_record() {
+        for refused in [
+            &[("blob", "src"), ("blob", "src/a.rs")][..],
+            &[("blob", "src/a.rs")],
+            &[("tree", "a"), ("blob", "a/b/c")],
+            &[("tree", "a"), ("blob", "a/b"), ("blob", "c/d")],
+            &[
+                ("tree", "a"),
+                ("tree", "a/b"),
+                ("blob", "a/b/c"),
+                ("tree", "a/d/e"),
+            ],
+            &[("tree", "a"), ("blob", "ab/c")],
+            &[("blob", "a/x"), ("tree", "a")],
+        ] {
+            let sentence = committed(refused).expect_err("the record is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let nested = [
+            ("blob", "a-b"),
+            ("tree", "a"),
+            ("tree", "a/b"),
+            ("blob", "a/b/c"),
+            ("blob", "a/d"),
+            ("blob", "e"),
+        ];
+        assert_eq!(
+            committed(&nested),
+            Ok(["a-b", "a/b/c", "a/d", "e"].map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
+    fn a_commit_s_directory_at_a_file_s_path_is_refused() {
+        for refused in [
+            &[("blob", "src"), ("tree", "src"), ("blob", "src/a.rs")][..],
+            &[
+                ("blob", "src"),
+                ("blob", "src-x"),
+                ("tree", "src-y"),
+                ("blob", "src-y/z"),
+                ("blob", "src.rs"),
+                ("tree", "src"),
+                ("blob", "src/a.rs"),
+            ],
+            &[("tree", "a"), ("blob", "a/b"), ("tree", "a/b")],
+        ] {
+            let sentence = committed(refused).expect_err("the directory is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let apart = [
+            ("blob", "src-x"),
+            ("blob", "src.rs"),
+            ("tree", "src"),
+            ("blob", "src/a.rs"),
+        ];
+        let files = ["src-x", "src.rs", "src/a.rs"].map(str::to_owned);
+        assert_eq!(committed(&apart), Ok(files.to_vec()));
     }
 
     #[test]
@@ -1117,7 +1253,6 @@ mod tests {
             ][..],
             &[("tree", "src"), ("tree", "src"), ("blob", "src/b.rs")],
             &[("tree", "b"), ("tree", "a")],
-            &[("blob", "a/x"), ("tree", "a")],
             &[("tree", "a"), ("blob", "a.b")],
         ] {
             let sentence = committed(refused).expect_err("the order is refused");
@@ -1139,6 +1274,88 @@ mod tests {
         let listing: String = stages.iter().map(record).collect();
         let listed = entries(listing.as_bytes(), Tree::Staged)?;
         Ok(listed.into_iter().map(|(_, id)| id).collect())
+    }
+
+    fn indexed(records: &[(u8, &str)]) -> Result<Vec<String>, String> {
+        let id = "a".repeat(40);
+        let record = |(stage, path): &(u8, &str)| format!("100644 {id} {stage}\t{path}\0");
+        let listing: String = records.iter().map(record).collect();
+        let listed = entries(listing.as_bytes(), Tree::Staged)?;
+        let path = |(path, _): (Vec<u8>, _)| String::from_utf8_lossy(&path).into_owned();
+        Ok(listed.into_iter().map(path).collect())
+    }
+
+    #[test]
+    fn a_record_at_stage_0_below_the_path_of_a_file_at_stage_0_is_refused() {
+        let order = "repeats a path or breaks Git's order";
+        for (refused, named) in [
+            (&[("blob", "a"), ("tree", "a"), ("blob", "a/x")][..], "a"),
+            (&[("blob", "a"), ("blob", "a/x")], "a/x"),
+            (&[("commit", "a"), ("tree", "a"), ("blob", "a/x")], "a"),
+            (
+                &[
+                    ("blob", "a"),
+                    ("blob", "a-b"),
+                    ("blob", "a.b"),
+                    ("tree", "a"),
+                    ("blob", "a/x"),
+                ],
+                "a",
+            ),
+            (
+                &[
+                    ("tree", "b"),
+                    ("blob", "b/c"),
+                    ("blob", "b/c.d"),
+                    ("tree", "b/c"),
+                    ("blob", "b/c/d"),
+                ],
+                "b/c",
+            ),
+        ] {
+            let sentence = committed(refused).expect_err("the tree is refused");
+            let expected = format!("the record of the path {named} {order}");
+            assert_eq!(sentence, expected, "{refused:?}");
+        }
+        let beside = [
+            ("blob", "a"),
+            ("blob", "a-b"),
+            ("tree", "a-b.d"),
+            ("blob", "a-b.d/x"),
+            ("blob", "a.b"),
+            ("blob", "a0"),
+        ];
+        let files = ["a", "a-b", "a-b.d/x", "a.b", "a0"].map(str::to_owned);
+        assert_eq!(committed(&beside), Ok(files.to_vec()));
+        let sentence = indexed(&[(0, "a"), (0, "a/x")]).expect_err("the index is refused");
+        assert_eq!(sentence, format!("the record of the path a/x {order}"));
+        for unmerged in [
+            &[(2, "a"), (0, "a/x")][..],
+            &[(0, "a"), (3, "a/x")],
+            &[(1, "a"), (3, "a"), (2, "a/x")],
+        ] {
+            let both = ["a", "a/x"].map(str::to_owned);
+            assert_eq!(indexed(unmerged), Ok(both.to_vec()), "{unmerged:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_of_a_commit_stands_directly_in_the_directory_listed_last_above_it() {
+        let order = "repeats a path or breaks Git's order";
+        for (refused, named) in [
+            (&[("blob", "src/a.rs")][..], "src/a.rs"),
+            (&[("tree", "src"), ("blob", "src/sub/a.rs")], "src/sub/a.rs"),
+            (&[("tree", "a"), ("blob", "a/x"), ("blob", "b/y")], "b/y"),
+            (&[("tree", "a"), ("blob", "a/x"), ("blob", "a0/y")], "a0/y"),
+            (&[("tree", "a/b"), ("blob", "a/b/c")], "a/b"),
+        ] {
+            let sentence = committed(refused).expect_err("the listing is refused");
+            let expected = format!("the record of the path {named} {order}");
+            assert_eq!(sentence, expected, "{refused:?}");
+        }
+        let nested = ["src/a.rs", "src/sub/b.rs"].map(str::to_owned);
+        let staged = indexed(&[(0, "src/a.rs"), (0, "src/sub/b.rs")]);
+        assert_eq!(staged, Ok(nested.to_vec()));
     }
 
     #[test]
