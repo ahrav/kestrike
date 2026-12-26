@@ -43,7 +43,7 @@
 //! directory `requests.new` there. A start removes what an earlier start
 //! left of that directory, one that holds nothing or its socket alone, and
 //! refuses any other entry `requests.new`, with exit 1, as it stands. A start
-//! refuses as well, with exit 1 and every entry as it stands, a state
+//! refuses as well, with exit 1 and the records as they stand, a state
 //! directory whose whole `end` record names the stage a release held at:
 //! that record is the word of an unresolved stop, and a start begins there
 //! only once the record is gone. The lock file of `<dir>`, and of

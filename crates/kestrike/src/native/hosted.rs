@@ -123,7 +123,8 @@
 //!   unresolved, which a start that parks behind its end record publishes
 //!   with no `END` line:
 //!   a start that finds one is refused under its locks, ahead of the sweep
-//!   and the removal, and leaves every entry as it is. A start
+//!   and the removal, and leaves the records and their staged files as
+//!   they are. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -2312,7 +2313,7 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    // RECORDS: a whole end record whose release held is the one durable word of a stop that is unresolved, and a start that parks behind its end record publishes it with no `END` line. The removal below would take it, so a start that finds it is refused here, under its locks and ahead of the sweep, with every entry as it stands.
+    // RECORDS: a whole end record whose release held is the one durable word of a stop that is unresolved, and a start that parks behind its end record publishes it with no `END` line. The removal below would take it, so a start that finds it is refused here, under its locks and ahead of the sweep, with the records and their staged files as they stand.
     if let Ok(end) = End::read(state, trusted)
         && end.held != "none"
     {
@@ -2542,7 +2543,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
 ///
-/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values, and with the stage that refused where one did.
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values, and with its `failed` where that reads another value than `none`.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
@@ -2556,7 +2557,7 @@ pub(crate) fn check(
     let host = counts();
     let (code, cause) = match (&end, &host) {
         (Err(refused), _) => (Some(*refused), None),
-        // STATUS: a release that held is the record's own fact and the one answer that leaves a stop unresolved, so it stands ahead of every reason that reads the host's count: a count that is unread or unequal, as another user of hugepages leaves it, answers for no held release.
+        // STATUS: a release that held is the record's own fact and an answer that leaves a stop unresolved, so it stands ahead of every reason that reads the host's count: a count that is unread or unequal, as another user of hugepages leaves it, answers for no held release.
         (Ok(Ok(end)), _) if end.held != "none" => {
             let (held, rest) = clipped(&end.held, SHOWN);
             let held = held.escape_debug();
@@ -2617,10 +2618,10 @@ fn compared(end: &End, host: &Free) -> (Option<&'static str>, String) {
     }
 }
 
-/// What `check` says of the end record it judged: its `run`, its `word`, the stage that refused, where one
-/// did, and its verdict with the first fact of the start's rule that fails. The rule's fact names no stage:
-/// a start that reported no ready reads `ready went unreported` whichever stage refused it, so the stage
-/// stands beside it as the record holds it, clipped and escaped as a held stage is.
+/// What `check` says of the end record it judged: its `run`, its `word`, its `failed` where that reads
+/// another value than `none`, and its verdict with the first fact of the start's rule that fails. The rule's
+/// fact names no stage: a start that reported no ready reads `ready went unreported` whichever stage refused
+/// it, so `failed` stands beside it as the record holds it, clipped and escaped as a held stage is.
 fn judged(end: &End) -> String {
     let (run, word) = (&end.run, end.kind.word());
     let failed = match end.failed.as_str() {
