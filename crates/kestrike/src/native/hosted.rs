@@ -823,9 +823,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             );
         }
         // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
-        let millis = |text: &str| {
-            let deadline = number(text).map(Duration::from_millis);
-            deadline.filter(|deadline| config::watchable(*deadline))
+        let deadline = |text: &str| {
+            let millis = number(text).map(Duration::from_millis);
+            millis.filter(|deadline| config::watchable(*deadline))
         };
         let start = Start {
             state: words.path("--state")?,
@@ -851,8 +851,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             port: words.parsed("--port", number)?,
             hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
             budget: words.parsed("--engine-bytes", number)?,
-            recovery: words.parsed("--recovery-ms", millis)?,
-            teardown: words.parsed("--teardown-ms", millis)?,
+            recovery: words.parsed("--recovery-ms", deadline)?,
+            teardown: words.parsed("--teardown-ms", deadline)?,
             dma: words
                 .parsed("--no-iommu", |posture| match posture {
                     "allowed" => Some(true),
