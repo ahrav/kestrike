@@ -717,8 +717,23 @@ fn a_removal_that_returns_another_writer_s_file_and_fails_its_sync_reports_both(
         TAKING.set(Some(Box::new(arrive)));
         let failed = (RecordStep::DirectorySync, Scripted::Errno(errno));
         let remove = || remove_read(dir, "record", 8, |_| true);
+        let returned = {
+            let (record, arrived) = (record.clone(), arrived.clone());
+            move |step: RecordStep| {
+                if step == RecordStep::DirectorySync {
+                    let stands = std::fs::symlink_metadata(&record).ok();
+                    let stands = stands.map(|_| inode(&record));
+                    assert!(stands.is_some(), "the sync finds the name empty");
+                    assert_eq!(
+                        stands,
+                        arrived.get(),
+                        "the other writer's file, at its name"
+                    );
+                }
+            }
+        };
         let (removed, reached) =
-            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), remove);
+            super::owner_tests::scripted(vec![failed], Box::new(returned), remove);
         assert!(TAKING.take().is_none(), "premise: the file arrived");
         assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
         let refused = removed.unwrap_err();

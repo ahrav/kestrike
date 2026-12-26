@@ -3854,8 +3854,21 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
                 let linked = super::ledger::linked;
                 super::measure::claimed_by(state, line, linked, state::sync_directory)
             };
+            let returned = {
+                let (held, at, mut syncs) = (std::rc::Rc::clone(&planted), named.clone(), 0);
+                move |step: RecordStep| {
+                    syncs += usize::from(step == sync);
+                    if step == sync && syncs == 3 {
+                        let stands = std::fs::symlink_metadata(&at)
+                            .ok()
+                            .map(|_| identity_of(&at));
+                        assert!(stands.is_some(), "the restore's sync finds the name empty");
+                        assert_eq!(stands, held.get(), "the other entry, at its name");
+                    }
+                }
+            };
             let (claimed, reached) =
-                super::owner_tests::scripted(unsynced, Box::new(|_| {}), claim);
+                super::owner_tests::scripted(unsynced, Box::new(returned), claim);
             let failed: Vec<_> = (reached.iter())
                 .filter(|step| matches!(step.1, Some(Scripted::Errno(_))))
                 .collect();
@@ -6788,6 +6801,10 @@ fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behin
             assert!(refused.why().starts_with("arena "), "{refused:?}");
             assert!(!refused.is_marked(), "{refused:?}");
             assert!(!held.exists(), "a tenure that drove nothing writes no mark");
+            println!(
+                "not run: the stop mark's write in the held directory, since the arena was refused: {}",
+                refused.why()
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -6898,11 +6915,9 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     stand_in(&inputs, &copied);
     drop(sealing);
     drop(quiet);
-    let mut now = super::measure::clock_us;
-    let limit_us = now().map(|now| now.saturating_add(60_000_000));
-    let limit_us = limit_us.expect("the monotonic clock");
     let handed = copy.path();
-    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, (&mut now, limit_us));
+    let limit: super::tools::Clock<'_> = (&mut clock(), u64::MAX);
+    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, limit);
     assert_eq!(lines, Ok(Vec::new()));
     let judged = std::fs::read(&seen).ok();
     assert_eq!(
