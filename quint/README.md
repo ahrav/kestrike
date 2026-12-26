@@ -1954,7 +1954,8 @@ removing the landing's issuer check.
 `tenure-reclaim-afterDecidedPreempt` searches `reclaimSafety` for 10 turns of
 `reclaimStep` past a decision, at `EMAX = 5` and
 `REQUESTS = 5`, and its mutant, whose three waits are removed, breaks the
-property past that prefix. Its prefix is the second schedule's on the model
+property past that prefix. Its prefix reaches the second schedule's decision
+by a takeover in place of the transfer, on the model
 with `unfenced()`: `h2`'s takeover stops behind its Report #1 with `h1`'s
 key captured, `h1` takes the record back by a takeover and serves through
 its restart, the fence ends and marks `h2`'s entry under `h3`'s designation,
