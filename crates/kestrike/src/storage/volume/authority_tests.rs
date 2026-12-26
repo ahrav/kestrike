@@ -2311,11 +2311,15 @@ fn an_owner_poll_takes_no_pair_of_a_volume_record_that_names_another_shard() {
             true => Verdict::Continue,
             false => Verdict::Unobserved,
         };
-        for (kept, name) in [(unnamed, "no shard"), (own_name, "the session's shard")] {
+        let rows: [(Name, &str, Verdict); 2] = [
+            (unnamed, "no shard", Verdict::Deposed),
+            (own_name, "the session's shard", clean),
+        ];
+        for (kept, name, judged) in rows {
             let (verdict, pairs, _) = polled(kept, shard_read, true);
             assert_eq!(
                 (verdict, pairs),
-                (clean.clone(), full.clone()),
+                (judged, full.clone()),
                 "naming {name}, shard read {shard_read}: the record's pairs replace the held one"
             );
         }

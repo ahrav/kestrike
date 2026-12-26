@@ -357,7 +357,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
             matches!(record.state, VolumeState::Retired | VolumeState::Deleted)
         }),
     };
-    if deposed {
+    if deposed || volume.is_some_and(|record| record.shard.is_none()) {
         return Verdict::Deposed;
     }
     let request = |trigger: Trigger| {

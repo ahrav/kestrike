@@ -611,6 +611,7 @@
             "failover::poll_tests::a_second_host_id_under_a_recorded_key_is_unknown",
             "failover::poll_tests::a_transient_third_attachment_keeps_the_owner_serving",
             "failover::poll_tests::a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_and_the_spare",
+            "failover::poll_tests::a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_the_report",
             "failover::poll_tests::an_ended_attach_is_expected_state_at_the_owners_poll",
             "failover::poll_tests::an_ended_holder_withdraws_and_an_unbound_instance_retires",
             "failover::poll_tests::an_ended_owner_still_retires_on_an_earlier_trigger",
