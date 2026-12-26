@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -150,12 +150,15 @@ recorded as unread.
 ## Reading `owner-attach-ended` beside `need-fresh`
 
 The named owner of a shard whose attach of the active volume ended cannot restart: its restart refuses
-`Local::Ended`, and it parks and publishes no status. A planned transfer can commit to a target whose attach just
+`Local::Ended`, and it parks. On a shard of shared reach that park publishes no status. On a shard of single reach
+its entry reads check `local` with `next` `stop`
+([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). A planned transfer can commit to a target whose attach just
 ended, and a takeover leaves the same record: `transferred` and `taken_over` in `failover/flip.rs` both name the
 new owner, raise `E` by one and clear the standby. So the shard and volume records do not show which write named
 an owner whose attach has ended, and this guide routes the row by the state alone. In either case a third host
 recovers the shard through a fresh attach and takeover; its cost is the whole host's health bit
-([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)). No row names the parked owner. `owner-attach-ended`
+([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)). No row names the parked owner, but for `fresh-refused` on
+a parked fresh refusal of a shard of single reach. `owner-attach-ended`
 fires for its shard, and `need-fresh` fires beside it while `E` is above 0 and the record names no standby, or
 names one whose host reads lost, that holds no live attach of the active volume, or whose live attach of it holds
 no enrolled pair, since `need_of` (`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`)

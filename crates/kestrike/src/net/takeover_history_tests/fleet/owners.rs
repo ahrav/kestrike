@@ -329,6 +329,7 @@ where
         },
         arena: &grounds.buffers,
         clock: &grounds.fencer,
+        single: None,
     };
     let sources = host::Sources {
         client: &mut *client,
@@ -709,6 +710,7 @@ where
             connect,
             arena: &grounds.buffers,
             clock: &grounds.fencer,
+            single: None,
         };
         let waiting = host::incarnation::Waiting {
             stop: &stop,

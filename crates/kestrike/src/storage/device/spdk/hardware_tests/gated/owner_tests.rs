@@ -1001,14 +1001,18 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
     // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
     // connect: the count of the whole statement is the count of `Fencer::new(` there.
-    let handed_on = "device:Device{connect,arena,clock:&turns,},";
+    let handed_on = "device:Device{connect,arena,clock:&turns,single:None,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);
+    assert_eq!(whole.matches("Fencer::single_reach(").count(), 0);
     let incarnation = tokens(include_str!("../../../../../host/incarnation.rs")).concat();
-    let fenced = "letfencer=Fencer::new(gate,connect,inputs.limits(),arena,steps);";
+    let fenced = "Fencer::new(gate,connect,inputs.limits(),arena,steps)";
     assert_eq!(incarnation.matches(fenced).count(), 2);
     assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
+    let alone = "Fencer::single_reach(gate,&mapped,(connect,admit),arena)";
+    assert_eq!(incarnation.matches(alone).count(), 1);
+    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 1);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));

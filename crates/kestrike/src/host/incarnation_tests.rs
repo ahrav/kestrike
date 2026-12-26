@@ -91,6 +91,8 @@ mod unheld_park;
 
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
+#[path = "incarnation_single_reach_tests.rs"]
+mod single_reach;
 
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
@@ -830,6 +832,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             connect,
             arena: &arena,
             clock: &*steps,
+            single: None,
         },
         clock,
         recovery: &mut status,
@@ -1722,6 +1725,7 @@ fn begun(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
@@ -1900,6 +1904,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, now),
@@ -2477,6 +2482,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, &mut ticks),
@@ -5603,6 +5609,7 @@ fn started_under<R: HoldSource + HoldRecords>(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
@@ -5762,6 +5769,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || {
@@ -5990,6 +5998,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || 0),
@@ -6849,10 +6858,6 @@ enum Lands {
 /// where the shard record names another host owner by that read, written the same way: the name stands on a
 /// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
 /// host's agent counts, so the host reads healthy.
-///
-/// The last row is a restart that the reach check refuses ahead of its vetting step and of its sequence, over a
-/// shard record of single reach. The name lands in the caller's stop, the park's first role read returns it, and
-/// that park publishes a parked status too, with the label `refused`.
 #[test]
 fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -7010,6 +7015,10 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
         let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
         let expected = match publishes {
+            Some(Label::Refused) => {
+                let restart = RecoveryKind::Restart;
+                vec![vec![unheld_park::reach_parked(&holder, run(2), restart)]; 4]
+            }
             Some(label) => {
                 let parked = Status {
                     ended: Some(label),
@@ -7798,19 +7807,20 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
         ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
     };
     let (refused, retired) = (parked(Label::Refused), parked(Label::Retired));
+    let of_reach = |pid| unheld_park::reach_parked(&holder, run(pid), RecoveryKind::Fresh);
     let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
     let rows = [
         (
             Unserved::Reach,
             Stamp::Stays,
             &stops,
-            &[Some(refused); 4][..],
+            &[Some(of_reach(2)); 4][..],
         ),
         (
             Unserved::Reach,
             Stamp::Leaves,
-            &changed,
-            &[Some(refused); 2][..],
+            &stops,
+            &[Some(of_reach(2)); 4][..],
         ),
         (
             Unserved::PageCap,
@@ -7946,10 +7956,12 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
         let ending = next
             .ending
             .expect("a fresh role and a retired role end their incarnation");
+        let republished = (end == Unserved::Reach).then(|| of_reach(3));
         assert_eq!(
             (ending.exit, ending.left, again.take()),
-            (exit, Some(Exit::Stopped), vec![None; 4]),
-            "{row:?}: the next incarnation ends as the first did, and its park publishes nothing to its stop"
+            (exit, Some(Exit::Stopped), vec![republished; 4]),
+            "{row:?}: the next incarnation ends as the first did, and its park publishes a refusal of single \
+             reach alone to its stop"
         );
     }
 }
