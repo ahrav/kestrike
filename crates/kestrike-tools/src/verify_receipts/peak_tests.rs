@@ -260,6 +260,22 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
         ))
     );
     assert_eq!(unrun("ran-two-each", &twice, &again, true), None);
+    let header = "     Running tests/net_unit.rs (target/debug/deps/net_unit-9a)\n";
+    let both = format!("{twice}net_unit-9a\texit 0\t9\t9\n");
+    assert_eq!(
+        unrun(
+            "ran-crossed",
+            &both,
+            &format!("{RAN}{header}{header}"),
+            true
+        ),
+        Some(format!(
+            "{GAP}: peak-rss.txt names net_unit-1f in 2 rows, and the Running lines of the run \
+             name it 1 times"
+        ))
+    );
+    let level = format!("{again}{header}");
+    assert_eq!(unrun("ran-level", &both, &level, true), None);
     let colored = RAN.replace("     Running", "\u{1b}[1m\u{1b}[32m     Running\u{1b}[0m");
     assert_eq!(unrun("ran-colored", WITHIN, &colored, true), None);
     let returned = RAN.replace("test a::case ... ok\n", "test a::case ... ok\r");
@@ -297,8 +313,14 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
     assert_eq!(unrun("ran-edged", WITHIN, &edged, true), None);
     let words = format!("{RAN}Running the cases of a suite (net_unit-9a)\n");
     assert_eq!(unrun("ran-words", WITHIN, &words, true), None);
-    let stale = WITHIN.replace("net_unit-1f", "net_unit-9a");
-    assert!(unrun("ran-words-stale", &stale, &words, true).is_some());
+    let real = "     Running tests/net_unit.rs (target/debug/deps/net_unit-1f)\n";
+    assert_eq!(words.matches(real).count(), 1);
+    assert_eq!(
+        unrun("ran-words-stale", &stale, &words.replace(real, ""), true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of net_unit-9a, which no Running line of the run names"
+        ))
+    );
     let other = [RAN.as_bytes(), b"\xff\n"].concat();
     let scratch = Scratch::new("ran-undecoded");
     fs::write(scratch.0.join("peak-rss.txt"), WITHIN).expect("the record is written");
