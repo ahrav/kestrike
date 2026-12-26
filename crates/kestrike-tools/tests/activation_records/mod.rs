@@ -888,3 +888,113 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
 }
+
+/// A revision with a path behind a colon names an entry of a tree, and a submodule's entry
+/// names a commit, which can hold a runbook of its own. The tool refuses every revision that
+/// holds a colon, ahead of the first Git child it can start: in a copy of the tree below the
+/// repository's top, where that first child refuses the start, the colon is refused first.
+#[test]
+fn a_revision_with_a_colon_is_refused() {
+    let scratch = Runbooks::new("activation-records-colon");
+    let inner = scratch.repo.commit(&[(PATH, RUNBOOK)]);
+    scratch.repo.stage("160000", &inner, b"module");
+    let outer = scratch.repo.commit(&[(PATH, "no runbook\n")]);
+    let named = scratch.repo.git(&["rev-parse", &format!("{outer}:module")]);
+    assert_eq!(
+        named, inner,
+        "Git reads the submodule's entry as its commit"
+    );
+    let file = scratch.repo.temp.join("record.json");
+    fs::write(&file, FULL).expect("the record is written");
+    let copy = scratch.repo.repo.join("copy");
+    fs::create_dir(&copy).expect("the copy is made");
+    let check = |top: &std::path::Path, rev: &str| {
+        let mut command = scratch.repo.command(BINARY);
+        command
+            .arg(top)
+            .args([NAME, "check", "--record"])
+            .arg(&file);
+        command.args(["--commit", rev]);
+        if top == copy {
+            command.current_dir(top);
+        }
+        let run = finished(spawn_with_input(&mut command, ""));
+        (run.code, run.stdout, run.stderr)
+    };
+    let colon = |rev: &str| {
+        let reason = "holds a colon, and a path behind a colon names no commit";
+        let line =
+            format!("activation-records: the runbook is unread: --commit {rev:?} {reason}\n");
+        (Some(2), String::new(), line)
+    };
+    let top = scratch.repo.temp.as_path();
+    let (module, file_at) = (format!("{outer}:module"), format!("{outer}:{PATH}"));
+    let (module, file_at) = (module.as_str(), file_at.as_str());
+    let revs = [
+        module,
+        file_at,
+        "HEAD:docs",
+        "HEAD:",
+        ":0:module",
+        "no-such-ref:x",
+    ];
+    for rev in revs {
+        assert_eq!(check(top, rev), colon(rev), "{rev}");
+    }
+    assert_eq!(
+        check(top, &inner),
+        (Some(0), "handed over\n".to_owned(), String::new())
+    );
+    // Started in the copy, the tool's first Git child finds the repository above the copy and
+    // the start is refused; a revision with a colon is refused ahead of that child.
+    let (code, _, refusal) = check(&copy, "HEAD");
+    let above = "is not the top level of its repository";
+    assert!(code == Some(2) && refusal.contains(above), "{refusal}");
+    assert_eq!(check(&copy, "HEAD:module"), colon("HEAD:module"));
+}
+
+/// A stated limit of the record's form: a member the form does not name is not read. A signed
+/// member under `step_11` beside the unsigned member `step11` changes no pass under either
+/// check, and no reader of the record reads it: the record's other reader takes the marked
+/// step's member under `step11` alone.
+#[test]
+fn a_signed_member_under_another_key_is_unread_beside_an_unsigned_step11() {
+    let mut scratch = Runbooks::new("activation-records-other-key");
+    let signed = r#"{"step": 9, "record": "r", "decides": "d", "handed_to": ["approver"],
+        "signed_by": ["relay-agent", "build-agent"]}"#;
+    let beside = edited(FULL, &[(&["step_11"], Some(signed))]);
+    assert_eq!(beside.matches("relay-agent").count(), 1);
+    for (args, pass) in [(&[][..], "handed over\n"), (&["--partial"][..], ALL_CLOSED)] {
+        assert_eq!(passed(scratch.checked(RUNBOOK, &beside, args)), pass);
+        assert_eq!(passed(scratch.bound(APART, RUNBOOK, &beside, args)), pass);
+    }
+}
+
+/// The checkout's runbook and the fixture stand in the reader's one strict form as their files
+/// hold them, with their own line ends: the reader takes each, and reads from the checkout's
+/// runbook as many steps as its lines hold step headings and the one mark of its Effect items.
+#[test]
+fn the_checkouts_runbook_and_the_fixture_pass_unchanged() {
+    let fixture = read_runbook(RUNBOOK).expect("the fixture stands in the form");
+    let read = (fixture.revision, fixture.steps.len(), fixture.marked);
+    assert_eq!(read, (4, 9, 9));
+    assert_eq!(fixture.slots, ["escalation_owner", "approver"]);
+    let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
+    let runbook = read_runbook(&text).expect("the checkout's runbook stands in the form");
+    let headings = text.lines().filter(|line| line.starts_with("### Step "));
+    let effects = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("- **Effect:** ") && line.contains(MARK));
+    let effects: Vec<usize> = effects.map(|(at, _)| at).collect();
+    let [effect] = effects[..] else {
+        panic!("one Effect item holds the mark: {effects:?}");
+    };
+    let ahead = text
+        .lines()
+        .take(effect)
+        .filter(|line| line.starts_with("### Step "));
+    let counted = (runbook.steps.len(), usize::try_from(runbook.marked).ok());
+    assert_eq!(counted, (headings.count(), Some(ahead.count())));
+    assert!(!runbook.slots.is_empty());
+}
