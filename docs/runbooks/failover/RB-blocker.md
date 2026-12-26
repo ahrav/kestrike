@@ -1429,7 +1429,7 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   such tenure reserves a suffix in the record's chain, which only a Publish shortens: once the chain holds
   `MAX_CHAIN` (4) suffixes, the next tenure's suffix reservation is refused, its log stays closed, and it refuses
   every INVALIDATE as well as every FILL until a Publish commits (the row `chain-at-cap` of
-  [RB-route-recovery](RB-route-recovery.md), whose row `retention-damage` names the procedure for such tenures in
+  [RB-route-recovery](RB-route-recovery.md), whose row `retention-damage` names the escalation for such tenures in
   a row). A
   start that is refused for memory or for the entry bound is tried again each view period and ends no tenure. A
   start that ends before that Publish leaves the record naming the slot, and the
