@@ -12,7 +12,8 @@
 //! at `D`, a scenario sized `no_progress >= ceil(D / P) + k`,
 //! `same_time >= k` and `total >= ceil(D / P) + k` ends `Done` at `D`; an
 //! undersized one ends `Inconclusive` naming the limit with the
-//! deadline pending; an actor re-armed at `now` ends at the same-time limit;
+//! deadline pending; an actor re-armed at `now` ends at the same-time limit,
+//! which counts the turns at one time since progress last grew;
 //! and aggregate progress that rises every turn reaches the total limit
 //! while the per-actor counts name the starved actor.
 //!
@@ -299,7 +300,8 @@ fn a_stalled_actor_leaves_its_peers_advancing() {
 /// Total, same-time and no-progress limits, and a world with nothing
 /// runnable and nothing due, each end the run `Inconclusive` by name, never
 /// `Done`; turns that make no semantic progress are not progress, and a due
-/// time that does not move the clock is a defect.
+/// time that does not move the clock is a defect. The same-time limit ends
+/// an actor due at `now` whose turns raise no progress.
 #[test]
 fn every_limit_ends_the_run_inconclusive() {
     let mut long = Scripted::new(&[10], 100);
@@ -308,6 +310,7 @@ fn every_limit_ends_the_run_inconclusive() {
         End::Inconclusive(Limit::Total)
     );
     let mut busy = Scripted::new(&[0], 100);
+    busy.counts = false;
     assert_eq!(
         ran(
             &mut busy,
@@ -348,6 +351,23 @@ fn every_limit_ends_the_run_inconclusive() {
         End::Defect(Defect::Due { now: 0, due: 0 }),
         "a due time that does not move the clock is a world defect"
     );
+}
+
+/// An actor due at `now` whose every turn raises progress takes its hundred
+/// turns at time zero under a same-time limit of three and ends `Done`: a
+/// turn that raises progress starts the same-time count again. A controller
+/// that counts every turn at one time ends this run
+/// `Inconclusive(SameTime)` behind its third turn.
+#[test]
+fn turns_at_one_time_that_each_raise_progress_outlast_the_same_time_limit() {
+    let mut busy = Scripted::new(&[0], 100);
+    let limits = Limits {
+        same_time: 3,
+        ..LIMITS
+    };
+    assert_eq!(ran(&mut busy, 11, limits), End::Done);
+    assert_eq!(busy.taken, [100]);
+    assert!(busy.log.iter().all(|(now, _)| *now == 0), "{:?}", busy.log);
 }
 
 /// Clock moves that leave nothing runnable count toward the no-progress

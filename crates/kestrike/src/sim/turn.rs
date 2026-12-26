@@ -148,9 +148,12 @@ pub(crate) trait Hook {
 impl Hook for () {}
 
 /// The controller's limits, each at least one, each ending a run
-/// `Inconclusive` once it is reached: turns in all, turns at one time, or
-/// steps since progress last grew, where a step is a turn or a clock move
-/// that leaves nothing runnable.
+/// `Inconclusive` once it is reached: turns in all, turns at one time since
+/// progress last grew, or steps since progress last grew, where a step is a
+/// turn or a clock move that leaves nothing runnable. A turn that raises the
+/// world's progress starts the same-time count again, as a clock move does:
+/// turns at one time that keep raising progress do not reach `same_time`,
+/// and a spin at one time that raises none ends the run there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
     pub(crate) total: u64,
@@ -389,13 +392,13 @@ pub(crate) fn run_hooked(
             if let Some(defect) = world.defect() {
                 break End::Defect(defect);
             }
-            same_time += 1;
             let reached = world.progress();
             if reached > progress {
                 progress = reached;
-                idle = 0;
+                (idle, same_time) = (0, 0);
             } else {
                 idle += 1;
+                same_time += 1;
             }
         }
     };
