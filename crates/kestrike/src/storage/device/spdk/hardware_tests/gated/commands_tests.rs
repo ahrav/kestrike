@@ -1650,7 +1650,9 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
 struct Unlocked(std::path::PathBuf);
 
 fn unlocked() -> Unlocked {
-    Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700))
+    let dir = Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700));
+    crate::exact_child::report(&format!("ready {}", dir.display()));
+    dir
 }
 
 impl std::ops::Deref for Unlocked {
@@ -1686,13 +1688,13 @@ impl Drop for Unlocked {
     }
 }
 
-fn left_by(prefix: &str, pid: u32) -> Vec<String> {
-    let named = crate::scratch::named(prefix, pid, 0);
-    let (made, _) = named.rsplit_once('-').unwrap();
-    let made = format!("{made}-");
-    let entries = std::fs::read_dir(custody::states()).unwrap();
-    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
-    names.filter(|name| name.starts_with(&made)).collect()
+fn made_by(lines: &[String], prefix: &str) -> std::path::PathBuf {
+    let told = format!("{prefix} {}/{prefix}-", custody::states().display());
+    let mut made = (lines.iter()).filter_map(|line| Some(&line[line.find(&told)?..]));
+    let (Some(made), None) = (made.next(), made.next()) else {
+        panic!("premise: the child names the one directory it made: {lines:?}");
+    };
+    made[prefix.len() + 1..].into()
 }
 
 #[test]
@@ -1703,11 +1705,12 @@ fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case
         "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
     );
     let child = ExactChild::spawn(HELD, &[]).unwrap();
-    let pid = child.id();
     let outcome = child.finish(std::time::Instant::now() + 2 * WATCHDOG);
-    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
-    let left = left_by("ready", pid);
-    assert!(left.is_empty(), "the case removes its directory: {left:?}");
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let made = made_by(reports, "ready");
+    assert!(!made.exists(), "the case removes its directory: {made:?}");
 
     let made = RefCell::new(std::path::PathBuf::new());
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3042,6 +3045,7 @@ fn held_owner(row: Row) -> HeldRow {
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     let root = cycle.root.clone();
+    crate::exact_child::report(&format!("cycle {}", root.display()));
     let exercise = Exercise::read(&cycle.var()).unwrap();
     let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
@@ -3305,7 +3309,7 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
             Serves::Closes => Vec::new(),
         };
         let stream = (serves != Serves::Closes).then_some(writer);
-        for _ in 0..WRITES {
+        while counted.load(Ordering::Acquire) < WRITES {
             let Some(mut stream) = stream.as_ref() else {
                 break;
             };
@@ -3376,7 +3380,6 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         return;
     }
     let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
-    let pid = child.id();
     let outcome = child.finish(Instant::now() + Duration::from_secs(120));
     let Outcome::Failed { stdout, stderr, .. } = &outcome else {
         panic!("the child fails at its first row: {outcome:?}");
@@ -3390,11 +3393,8 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
     );
-    let left = left_by("cycle", pid);
-    assert!(
-        left.is_empty(),
-        "the failed row removes its cycle: {left:?}"
-    );
+    let made = made_by(stdout, "cycle");
+    assert!(!made.exists(), "the failed row removes its cycle: {made:?}");
 }
 
 #[test]
