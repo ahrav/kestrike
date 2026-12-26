@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -74,6 +74,15 @@ Behind a count that read the size a first open sets the tool syncs the device, a
 controller's `driver_override` and the controller's address to the `unbind` file of `nvme`
 (`Binder::move_to_vfio` in `bind/binder.rs`). Nothing between the count's last open and that write reads a
 process or the count again.
+
+The tool compares the logical block size and the size that the count read with those the second check resolved,
+and refuses with `Changed` on a difference, ahead of every driver write. From ahead of the second check's last
+resolution it holds the directory of the controller's PCI function open (`Binder::preflight`). It writes
+`driver_override` through that directory, so the write reaches the function that the check resolved or fails,
+and behind its bind to `vfio-pci` it refuses with `Changed` unless the controller's address still names that
+directory. The `unbind` and `bind` files of a driver take an address: a function that takes the controller's
+address between the override's write and the unbind can lose its kernel driver to the tool, which then fails at
+its `bind` step or refuses with `Changed`, and returns the function at the address to `nvme` in its rollback.
 
 The count does not judge:
 
@@ -1602,8 +1611,11 @@ What the read does not see:
     `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
     ended on a listing makes its other readings: where they find a use it ends as
     `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
-    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
-    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    that cause's line, each with no check made again. The tool reads its clock behind each wait, and where the
+    wait ended ahead of its 10 seconds, as where the host refuses the tool's `poll`, it makes no further check
+    and ends on the listing's line. So one of these two lines stands behind a check whose last try ended on a
+    listing: behind four whole checks, or behind fewer where a wait ended early, and the `asked again` lines
+    ahead of it (the item on `what=loops`) name
     the cause that ended each earlier check: the host still started a process inside every listing of a reading,
     the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
     step again once the starts have stopped.
@@ -2200,7 +2212,10 @@ What the read does not see:
     this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
-    `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
+    `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path;
+    with `api/token` as the path, the tool asked the service for a new session ahead of its first driver write,
+    as it does where the session in hand would end within 300 seconds, the request failed, and no device was
+    moved. Run
     step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run
     step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs.
     In a bind that takes the volume too, `Eni(Metadata("<path>"))` can come from the ENI's second check behind the

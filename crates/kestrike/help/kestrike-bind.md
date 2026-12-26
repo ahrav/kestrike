@@ -383,7 +383,9 @@ process (the two `listing` labels below). A check is made four times in
 all at the most, whatever mix of the three causes ended its tries, and
 the bind is then refused under the cause of the fourth. Ahead of a
 check made again behind a listing the tool waits 10 seconds, and behind
-a moved count it waits none. A check that waits longer leaves such an
+a moved count it waits none. It reads its clock behind that wait, and
+where the wait ended ahead of its 10 seconds the bind is refused under
+the listing's label with no further check. A check that waits longer leaves such an
 event more time to fall inside it, and a bind whose checks are made
 again holds its locks and its record for each of them and for each
 wait. Behind the bind, ahead of a refusal's line and beside a `bound`
@@ -455,7 +457,21 @@ afresh during the bind's last calls is not counted, nor is an open file
 beside which another process sets the device's block size between the
 bind's two claims, and the count reads neither of the namespace's two
 character devices. So nothing may start on the volume, or set its
-block size, while a bind of it runs.
+block size, while a bind of it runs. Where the count reads another
+logical block size or another size of the namespace than the second
+check resolved, the bind refuses with `Changed` before any driver
+write.
+
+From ahead of the second check's last resolution a bind holds the
+directory of the controller's PCI function open. It writes the
+function's driver override through that directory, so the write
+reaches the function that was resolved or fails with
+`override failed`, and behind its `bind` step it refuses with `Changed`
+unless the controller's address still names that directory. A driver's
+`unbind` and `bind` files take an address: a function that takes the
+controller's address between the override's write and the unbind can
+lose its kernel driver to the bind and gets it back in the bind's
+rollback.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -858,7 +874,10 @@ these codes:
   interface. `NextHop(<ip>)`: that next hop toward a peer stayed
   unresolved through the bind's rounds of solicitation.
   `Metadata("<path>")`: the instance metadata service
-  gave no answer for that path. `Duplicate`: more than one interface of
+  gave no answer for that path. `api/token` stands for a new session:
+  ahead of its first driver write a bind of an ENI asks the service for
+  one where its session would end within 300 seconds, and a request
+  that fails refuses the bind with no device moved. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
   `Attribute("<name>")`: the metadata's `mac`, `device-number`,
   `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the
@@ -878,7 +897,11 @@ these codes:
 - `Changed`: at a bind, the request named another controller once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its
-  driver or its override differs between the two checks; or the ENI,
+  driver or its override differs between the two checks; the count
+  behind the second check read another logical block size or another
+  size of the namespace than that check resolved; the controller's
+  address named another function behind the bind's driver writes than
+  the one the second check resolved; or the ENI,
   its driver or its network configuration differs from its first check.
   At a release, the device sits on a driver that a release does not
   unbind, or its driver could not be read.
