@@ -213,7 +213,7 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
         self.hub.borrow().transport.rx_ring()
     }
 
-    /// The count of the hub's transport, which the turn's one receive draws from. Every port of the hub reads this one count, whichever endpoint a frame was filed for, and a port's own receive hands over what that call filed.
+    /// The count of the hub's transport, which the turn's one receive draws from. Every port of the hub reads this one count, whichever endpoint a frame was filed for, and a port's own receive hands over what the turn's receive filed for its endpoint.
     fn rx_drawn(&self) -> u64 {
         self.hub.borrow().transport.rx_drawn()
     }
