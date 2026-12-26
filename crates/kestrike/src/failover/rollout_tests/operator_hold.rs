@@ -120,3 +120,26 @@ fn the_hold_alarm_runs_under_the_operator_s_hold_on_a_gate_with_no_wave() {
     let cleared = (State::Idle, Some(Reason::NoWave), false);
     assert_eq!(read(tick(&mut gate, &mut world, Vec::new())), cleared);
 }
+
+#[test]
+fn a_tick_refused_whole_under_the_operator_s_hold_reads_inventory_and_leaves_the_progress_halt_to_the_tick_that_grades()
+ {
+    use super::complete::{HELD, crowded, read};
+    let (mut gate, mut world, extra) = crowded();
+    let canary = gate.unreleased().next().copied().unwrap();
+    world.inputs.operator = true;
+    world.omitted.clone_from(&extra);
+    world.later(20_000);
+    let refused = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&refused), HELD);
+    assert_eq!(refused.admitted, []);
+    assert_eq!(gate.halt(), None);
+    let delivery = gate.deliverable(canary.id, &world.observation());
+    assert_eq!(delivery, Err(Reason::Inventory));
+    world.omitted.clear();
+    world.later(20);
+    let graded = tick(&mut gate, &mut world, Vec::new());
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    assert_eq!(read(&graded), halted);
+    assert_eq!(graded.admitted, []);
+}
