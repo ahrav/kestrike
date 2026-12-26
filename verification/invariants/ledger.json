@@ -498,82 +498,6 @@
       },
       "oracle": "The test sets NMIC bit 0 and independently specifies a SingleReach verdict for the clear control, SharedNamespace for the set case, and equality for the remaining slots.",
       "status": "open"
-    },
-    {
-      "id": "s4-nvme-no-mechanism-without-assumed-supplies",
-      "property": {
-        "text": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
-        "agreed": "panel",
-        "source": {
-          "kind": "catalog-record",
-          "ref": "single-reach-label-decides-every-open",
-          "path": "verification/obligations.json",
-          "commit": "7f901c208b3e67ff15b8c29eb15bc25b3a170441",
-          "quote": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism"
-        }
-      },
-      "kind": "harness",
-      "artifact": "source",
-      "statement": {
-        "path": "crates/kestrike/src/storage/device/acceptance_tests.rs",
-        "text": "fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {"
-      },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row s4-nvme-no-mechanism-without-assumed-supplies --job workspace --package kestrike --target storage_unit --test storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies",
-      "bounds": "One exact test, storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-label-decides-every-open are no part of its credit. No random seed. The four identity rows with supplies unassumed; the three single-reach rows again with that kind selected by assume_supplies. Seven records from the synthetic EBS Identify fixture (64 GiB, 512-byte logical blocks, 32-block unit, no volatile write cache, share_fits=true), and two further kind and PCI pairs outside the table, checked against the table with no record formed. The verdict is read in the crate's test build with no kind selected; no build outside the test build is made or run. Under the mutant the test fails at the assertion of crates/kestrike/src/storage/device/acceptance_tests.rs whose message reads `{at}: the table outside the assumed supplies`, which stood at line 237 when this row was last read; the mutant's expected text is a line that this assertion prints. The assertion compares the row's whole table of the four supplies' mechanisms, and not S4 alone. The mutant changes the case's own script, so it shows that the assertion can fail and no fault of the product being caught.",
-      "assumptions": [
-        "The crate test build can select assume_supplies on the calling thread. The test first uses its unselected state and then selects the current kind. In every non-test build assumed(kind) is false (acceptance.rs:329-332 at H), leaving no S4 mechanism on nvme or hdd there; at the enrollment the same holds for a build with neither cfg(test) nor the feature measure, and a build with that feature can select a kind through assume_label, which this row's test does not call; the build restriction is also recorded in docs/DECISIONS.md:375 at H (the entry of 2026-12-06 that begins \"No build outside the product crate's test build\")."
-      ],
-      "strength": "sampled",
-      "witness": {
-        "check": "Without assumed supplies the matching single-reach row must give S4 NoMechanism, mark the record unsupplied, and be unable to attach. The assumed-supplies control changes S4 to LabelAtOpen, covers an accepted record, and admits the row in the table.",
-        "expect": "storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies ... ok"
-      },
-      "mutant": {
-        "path": "crates/kestrike/src/storage/device/acceptance_tests.rs",
-        "old": "        let built = if single { local(None) } else { FULL };",
-        "new": "        let built = if single { local(None) } else { FULL }; let _wrong = (kind == DeviceKind::Nvme).then(|| super::acceptance::assume_supplies(kind));",
-        "expect": "nvme on 1d0f:cd01: the table outside the assumed supplies"
-      },
-      "oracle": "A literal table assigns no S4 mechanism to an unassumed single-reach row and LabelAtOpen to the same assumed row; the test separately insists on the NoMechanism verdict and unsupplied record.",
-      "status": "open"
-    },
-    {
-      "id": "s4-hdd-no-mechanism-without-assumed-supplies",
-      "property": {
-        "text": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
-        "agreed": "panel",
-        "source": {
-          "kind": "catalog-record",
-          "ref": "single-reach-label-decides-every-open",
-          "path": "verification/obligations.json",
-          "commit": "7f901c208b3e67ff15b8c29eb15bc25b3a170441",
-          "quote": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism"
-        }
-      },
-      "kind": "harness",
-      "artifact": "source",
-      "statement": {
-        "path": "crates/kestrike/src/storage/device/acceptance_tests.rs",
-        "text": "fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {"
-      },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row s4-hdd-no-mechanism-without-assumed-supplies --job workspace --package kestrike --target storage_unit --test storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies",
-      "bounds": "One exact test, storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-label-decides-every-open are no part of its credit. No random seed. The four identity rows with supplies unassumed; the three single-reach rows again with that kind selected by assume_supplies. Seven records from the synthetic EBS Identify fixture (64 GiB, 512-byte logical blocks, 32-block unit, no volatile write cache, share_fits=true), and two further kind and PCI pairs outside the table, checked against the table with no record formed. The verdict is read in the crate's test build with no kind selected; no build outside the test build is made or run. Under the mutant the test fails at the assertion of crates/kestrike/src/storage/device/acceptance_tests.rs whose message reads `{at}: the table outside the assumed supplies`, which stood at line 237 when this row was last read; the mutant's expected text is a line that this assertion prints. The assertion compares the row's whole table of the four supplies' mechanisms, and not S4 alone. The expected text names the first hdd identity of the identity table that the test walks, crate::bind::IDENTITIES, so a change of that table changes the text. The mutant changes the case's own script, so it shows that the assertion can fail and no fault of the product being caught.",
-      "assumptions": [
-        "The crate test build can select assume_supplies on the calling thread. The test first uses its unselected state and then selects the current kind. In every non-test build assumed(kind) is false (acceptance.rs:329-332 at H), leaving no S4 mechanism on nvme or hdd there; at the enrollment the same holds for a build with neither cfg(test) nor the feature measure, and a build with that feature can select a kind through assume_label, which this row's test does not call; the build restriction is also recorded in docs/DECISIONS.md:375 at H (the entry of 2026-12-06 that begins \"No build outside the product crate's test build\")."
-      ],
-      "strength": "sampled",
-      "witness": {
-        "check": "Without assumed supplies the matching single-reach row must give S4 NoMechanism, mark the record unsupplied, and be unable to attach. The assumed-supplies control changes S4 to LabelAtOpen, covers an accepted record, and admits the row in the table.",
-        "expect": "storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies ... ok"
-      },
-      "mutant": {
-        "path": "crates/kestrike/src/storage/device/acceptance_tests.rs",
-        "old": "        let built = if single { local(None) } else { FULL };",
-        "new": "        let built = if single { local(None) } else { FULL }; let _wrong = (kind == DeviceKind::Hdd).then(|| super::acceptance::assume_supplies(kind));",
-        "expect": "hdd on 1d0f:8061: the table outside the assumed supplies"
-      },
-      "oracle": "A literal table assigns no S4 mechanism to an unassumed single-reach row and LabelAtOpen to the same assumed row; the test separately insists on the NoMechanism verdict and unsupplied record.",
-      "status": "open"
     }
   ],
   "excluded": [
@@ -736,6 +660,16 @@
       "property": "  /// Recovery loads every eligible entry of the cut that no damaged unit holds.\n  val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))",
       "reason": "no-lane",
       "detail": "Row i6-ebs-model-warm-after-successor-crash of the cell I6 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of 12 actions, seed 81). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: preserve-takeover-chain-model. The case that checks the invariant in the lane: preserve-run-fencedCrash, quint verify with the TLC backend on quint/preserve.qnt at BOUND = 12 over its recipe of 12 actions under the model's premise END = true, with the invariant runSafety: the model's safety, a conjunction that names LossIsFaultLocal, and the recipe's end state (recovered == Set(1, 2), named == 0, ten == 3). The record holds no control. The control that declares the row's replacement, preserve-mutant-total-eviction, stands under another record, preserve-fault-local-loss-model. It waits for a control in the record itself that declares the row's replacement. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
+    },
+    {
+      "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
+      "reason": "hypothesis",
+      "detail": "S4 nvme workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the device table gives S4 of nvme on 1d0f:cd01 the label at open in every build, so the clause the row quotes no longer holds on nvme and the record no longer states it; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The record now states for nvme that S4 reads the label at open with no selection of the test build and that an attach authority is admitted for a single-reach row only under a crate test's selection of its kind, which storage::device::acceptance_tests::the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_there checks. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
+    },
+    {
+      "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
+      "reason": "hypothesis",
+      "detail": "S4 hdd workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the record's clause now names the two hdd rows alone, since S4 of the nvme row reads the label at open in every build, and the property the row quotes speaks of three single-reach rows; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The test that checks the hdd rows is storage::device::acceptance_tests::no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
     }
   ]
 }

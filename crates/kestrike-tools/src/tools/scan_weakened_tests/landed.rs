@@ -283,6 +283,11 @@ fn changes(environ: &Environ, head: &str) -> Result<Vec<(String, Vec<String>)>, 
 
 /// `nearest` returns `commit` with its `TABLE`, or, where `commit` has none, the first commit of
 /// [`changes`] behind it that has one. It returns `None` where no commit there has one.
+///
+/// # Errors
+///
+/// `nearest` returns an error if the search exhausts a shallow history without finding `TABLE`: a
+/// commit outside the clone can declare it.
 fn nearest(environ: &Environ, commit: &str) -> Result<Option<(String, Vec<Row>)>, Failure> {
     if let Some(rows) = built(environ, commit)? {
         return Ok(Some((commit.to_owned(), rows)));
@@ -291,6 +296,10 @@ fn nearest(environ: &Environ, commit: &str) -> Result<Option<(String, Vec<Row>)>
         if let Some(rows) = built(environ, &older)? {
             return Ok(Some((older, rows)));
         }
+    }
+    if shallow(environ)? {
+        let reason = "this shallow clone holds no TABLE at or behind it; fetch the whole history";
+        return Err(refusal(commit, reason));
     }
     Ok(None)
 }

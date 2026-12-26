@@ -163,7 +163,8 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
-    pub(super) spend: VecDeque<u32>,
+    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to `limit.min(qpair_cap())` of them. Each contributes one to the default return count; a scripted `rc` overrides that count.
+    pub(super) children: u32,
     pub(super) poll_returns: Vec<i32>,
     /// The I/O qpair's entry count.
     pub(super) entries: Option<u32>,
@@ -648,8 +649,8 @@ impl Scripted {
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
 // controller, namespace, qpair and PCI device pointers as opaque handles.
-// `Scripted::entering` blocks the calling thread on `paused` until the test
-// resumes the call.
+// On the next call matching the pause set by `Scripted::entering`, `record`
+// blocks the calling thread on `paused` until the test resumes the call.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
@@ -983,31 +984,33 @@ unsafe impl Native for Scripted {
         for (submission, status) in replay {
             run_io(submission, status);
         }
-        if let Some(cap) = SCRIPT.with_borrow_mut(|script| script.spend.pop_front()) {
-            let rc = i32::try_from(limit.min(cap)).unwrap();
-            within_the_cap(limit, rc);
-            SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
-            return answered(rc, Answer::Rc(rc));
-        }
-        let (scripted, ready): (Option<i32>, Vec<usize>) = SCRIPT.with_borrow_mut(|script| {
-            let (rc, runs) = script
-                .poll
-                .pop_front()
-                .map_or((None, true), |(rc, runs)| (Some(rc), runs));
-            let count = if runs {
-                let finished = script.finished.pop_front().unwrap_or(usize::MAX);
-                let reaped = if script.fanout {
-                    usize::MAX
-                } else {
-                    limit as usize
+        let budget = limit.min(qpair_cap());
+        let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
+            .with_borrow_mut(|script| {
+                let (rc, runs) = script
+                    .poll
+                    .pop_front()
+                    .map_or((None, true), |(rc, runs)| (Some(rc), runs));
+                let children = if runs { script.children.min(budget) } else { 0 };
+                script.children -= children;
+                let room = match children {
+                    0 => limit,
+                    _ => budget - children,
                 };
-                script.queued.len().min(reaped).min(finished)
-            } else {
-                0
-            };
-            (rc, script.queued.drain(..count).collect())
-        });
-        let reaped = ready.len().min(limit as usize);
+                let count = if runs {
+                    let finished = script.finished.pop_front().unwrap_or(usize::MAX);
+                    let reaped = if script.fanout {
+                        usize::MAX
+                    } else {
+                        room as usize
+                    };
+                    script.queued.len().min(reaped).min(finished)
+                } else {
+                    0
+                };
+                (rc, script.queued.drain(..count).collect(), children, room)
+            });
+        let reaped = ready.len().min(room as usize);
         for (position, &submission) in ready.iter().enumerate() {
             let raw = if position < reaped {
                 SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
@@ -1016,7 +1019,7 @@ unsafe impl Native for Scripted {
             };
             run_io(submission, Some(raw));
         }
-        let rc = scripted.unwrap_or(reaped as i32);
+        let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
         within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
         answered(rc, Answer::Rc(rc))
@@ -1308,17 +1311,21 @@ pub(super) fn limits(depth: u32) -> Limits {
     facts().limits(depth).unwrap()
 }
 
-fn within_the_cap(limit: u32, rc: i32) {
+fn qpair_cap() -> u32 {
     let entries = SCRIPT.with_borrow(|script| {
         (script.entries)
             .or(script.allocated.map(|allocated| allocated.0))
             .unwrap_or(facts().max_queue_size)
     });
-    let cap = completion_cap(entries);
+    completion_cap(entries)
+}
+
+fn within_the_cap(limit: u32, rc: i32) {
+    let cap = qpair_cap();
     let most = if limit == 0 { cap } else { limit.min(cap) };
     assert!(
         i64::from(rc) <= i64::from(most),
-        "a completion poll of limit {limit} on a qpair of {entries} entries returns at most {most}, and the script returns {rc}"
+        "a completion poll of limit {limit} on a qpair whose completion cap is {cap} returns at most {most}, and the script returns {rc}"
     );
 }
 
