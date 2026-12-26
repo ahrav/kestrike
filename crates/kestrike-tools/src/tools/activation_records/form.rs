@@ -1,19 +1,16 @@
-//! The pass that holds a runbook to its one strict form, line by line.
+//! The one pass that holds a runbook to its strict form, line by line.
 //!
-//! [`Pass::class`] takes a text's lines in order, gives each exactly one class ([`Line`]) and
-//! holds the line's text to the inline rows of the form. The form is the table of
-//! [`super::runbook`], and each refusal here names the construct of the row it applies. The pass
-//! keeps what the form says of more than one line: the part of the text a line stands in, the
-//! table that stands open with its count of cells, the names of the header table's rows, the
-//! count of steps, the labels of a step's items, the items that stand open with the column their
-//! text stands at, and a link's text that a line leaves open.
+//! [`Form::class`] takes a text's lines in order, gives each exactly one class ([`Line`]) and
+//! holds the line's text to the inline rows of the form. The form is the table of `form.md`,
+//! which [`super::runbook`] documents, and each refusal here names the construct of the row it
+//! applies.
 
 use std::collections::BTreeSet;
 
-use crate::readiness::EFFECT;
+use crate::readiness::{EFFECT, HEADER};
 
 /// The head of the header table.
-const HEAD: &str = "| Row | Content |";
+const HEAD: &str = HEADER[0];
 
 /// The name of the header table's row that holds the runbook's revision.
 pub(super) const REVISION: &str = "Revision";
@@ -62,12 +59,10 @@ enum Part {
     Steps,
 }
 
-/// A table that stands open: the count of its head's cells, the count of its lines so far and
-/// whether it is the header table.
+/// A table that stands open: the count of its head's cells and the count of its lines so far.
 struct Table {
     cells: usize,
     lines: usize,
-    header: bool,
 }
 
 /// An item that stands open in a step: the column its text stands at and, for a numbered item,
@@ -77,54 +72,47 @@ struct Open {
     number: Option<u64>,
 }
 
-/// What a line of text opens with where it stands first on its line.
-enum Marker<'a> {
-    None,
-    /// `- ` and the text behind it.
-    Bullet(&'a str),
-    /// `N. ` with its number and the text behind it.
-    Numbered(u64, &'a str),
-    /// A marker the form holds no item under, by its construct.
-    Refused(&'static str),
-}
-
-/// `marker` reads the list marker that `text` opens with: `-`, `+`, `*`, or a number with `.`
-/// or `)` behind it, as the word ahead of the first blank. The form's two markers stand with
-/// one blank and their text behind them, and a number is written as a page reads one: with at
-/// most nine digits, and here without a leading zero.
-fn marker(text: &str) -> Marker<'_> {
+/// `marker` reads the list marker that `text` opens with, as the word ahead of its first blank:
+/// none, `- ` with the text behind it, or `N. ` with its number and the text behind it. The
+/// form's two markers stand with one blank and their text behind them, and a number is written
+/// as a page reads one, with at most nine digits, and here without a leading zero.
+///
+/// # Errors
+///
+/// `marker` returns the construct of a marker the form holds no item under.
+fn marker(text: &str) -> Result<Option<(Option<u64>, &str)>, &'static str> {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
     let numbered = |close: char| {
         let digits = word.strip_suffix(close)?;
         let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
         plain.then_some(digits)
     };
-    let number = match word {
+    let digits = match word {
         "-" => None,
-        "+" | "*" => return Marker::Refused("the list marker `+` or `*`"),
-        _ if numbered(')').is_some() => return Marker::Refused("the list marker `N)`"),
+        "+" | "*" => return Err("the list marker `+` or `*`"),
+        _ if numbered(')').is_some() => return Err("the list marker `N)`"),
         _ => match numbered('.') {
             Some(digits) => Some(digits),
-            None => return Marker::None,
+            None => return Ok(None),
         },
     };
     if rest.is_empty() || rest.starts_with(' ') {
-        return Marker::Refused("a list marker with other than one blank and its text behind it");
+        return Err("a list marker with other than one blank and its text behind it");
     }
-    let counted = |digits: &str| {
-        let written = digits.len() <= 9 && !digits.starts_with('0');
-        digits.parse().ok().filter(|_| written)
+    let Some(digits) = digits else {
+        return Ok(Some((None, rest)));
     };
-    match number.map(counted) {
-        None => Marker::Bullet(rest),
-        Some(Some(number)) => Marker::Numbered(number, rest),
-        Some(None) => Marker::Refused("a list number with a leading zero or more than nine digits"),
+    let written = digits.len() <= 9 && !digits.starts_with('0');
+    match digits.parse().ok().filter(|_| written) {
+        Some(number) => Ok(Some((Some(number), rest))),
+        None => Err("a list number with a leading zero or more than nine digits"),
     }
 }
 
 /// `characters` refuses the first byte of `line` that no line of the form holds, a blank at the
-/// line's end, and a line that holds `-`, `=`, `*` or `_` alone. `tabled` is whether the line
-/// is a table's, which holds `|`.
+/// line's end, and a text that holds `-`, `=`, `*` or `_` alone, or `-` and `:` alone: such a
+/// line underlines a heading, draws a rule or delimits a table with no vertical bar. `tabled`
+/// is whether the line is a table's, which holds `|`.
 fn characters(line: &str, tabled: bool) -> Result<(), String> {
     for byte in line.bytes() {
         match byte {
@@ -142,13 +130,18 @@ fn characters(line: &str, tabled: bool) -> Result<(), String> {
     if line.ends_with(' ') {
         return Err("a blank at the line's end".to_owned());
     }
-    let mut marks = line.bytes().filter(|byte| *byte != b' ');
-    match marks.next() {
-        Some(first) if b"-=*_".contains(&first) && marks.all(|byte| byte == first) => {
-            Err("a line of `-`, `=`, `*` or `_` alone".to_owned())
-        }
-        _ => Ok(()),
+    let alone = |marks: &[u8]| {
+        line.bytes()
+            .all(|byte| byte == b' ' || marks.contains(&byte))
+    };
+    if !line.is_empty() && (alone(b"-:") || alone(b"=") || alone(b"*") || alone(b"_")) {
+        return Err(
+            "a line of `-`, `=`, `*` or `_` alone, or of `-` and `:` alone, at a line's \
+                    start or behind a list marker"
+                .to_owned(),
+        );
     }
+    Ok(())
 }
 
 /// `inline` holds `text`, one line's text or one cell's, to the inline rows of the form. `link`
@@ -158,7 +151,7 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
     let bytes = text.as_bytes();
     // A blank, or the text's start or end, stands at `side`.
     let spaced = |side: Option<u8>| side.is_none_or(|byte| byte == b' ');
-    // A blank, a punctuation mark, or the text's start or end, stands at `side`.
+    // A blank, a mark, or the text's start or end, stands at `side`.
     let edge = |side: Option<u8>| side.is_none_or(|byte| !byte.is_ascii_alphanumeric());
     let (mut at, mut strong) = (0, false);
     while let Some(&byte) = bytes.get(at) {
@@ -197,8 +190,8 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
                 (at, strong) = (at + 2, !strong);
                 continue;
             }
-            b'[' if !*link && !spaced(bytes.get(at + 1).copied()) => *link = true,
-            b']' if *link && !spaced(ahead) => {
+            b'[' if !*link => *link = true,
+            b']' if *link => {
                 let behind = text[at + 1..].strip_prefix('(');
                 let named = |name: &&str| {
                     let lettered =
@@ -213,6 +206,9 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
                 continue;
             }
             b'[' | b']' => return Err(BRACKET.to_owned()),
+            b' ' if ahead == Some(b' ') => {
+                return Err("two blanks in a row outside a code span".to_owned());
+            }
             b'=' | b'_' | b'{' | b'}' | b'$' | b'%' => {
                 return Err(format!("`{}` outside a code span", char::from(byte)));
             }
@@ -257,8 +253,8 @@ fn plain(text: &str, place: &str) -> Result<(), String> {
 /// `headed` holds a heading's text to plain text with no `#`, so that a page drops no closing
 /// hashes from it.
 fn headed(title: &str) -> Result<(), String> {
-    if title.is_empty() || title.starts_with(' ') || title.contains('#') {
-        return Err("a heading whose text is empty, opens with a blank or holds a `#`".to_owned());
+    if title.starts_with(' ') || title.contains('#') {
+        return Err("a heading whose text opens with a blank or holds a `#`".to_owned());
     }
     plain(title, "a heading")
 }
@@ -283,16 +279,18 @@ fn cells(line: &str) -> Result<Vec<&str>, String> {
     Ok(cells)
 }
 
-/// The pass over one runbook's lines. [`Pass::class`] takes each line in order, and
-/// [`Pass::end`] the text's end.
+/// The state of one pass over a runbook's lines: what the form says of more than one line.
+/// [`Form::class`] takes each line in order, and [`Form::ends_paragraph`] the text's end.
 #[derive(Default)]
-pub(super) struct Pass<'a> {
+pub(super) struct Form<'a> {
     part: Part,
     /// Whether the line above is empty.
     blank: bool,
     table: Option<Table>,
+    /// The names of the header table's rows.
     rows: BTreeSet<&'a str>,
     steps: u64,
+    /// The labels of the step's items.
     labels: BTreeSet<&'a str>,
     open: Vec<Open>,
     /// Whether the open item is an Effect item, which is one line.
@@ -301,7 +299,7 @@ pub(super) struct Pass<'a> {
     link: bool,
 }
 
-impl<'a> Pass<'a> {
+impl<'a> Form<'a> {
     /// `class` is the class of `line`, the next line of the text.
     ///
     /// # Errors
@@ -318,30 +316,11 @@ impl<'a> Pass<'a> {
         Ok(class)
     }
 
-    /// `end` refuses a text whose last line leaves a link's text or a table's head open, or
-    /// that ends ahead of its header table.
-    pub(super) fn end(&self) -> Result<(), String> {
-        match &self.table {
-            _ if self.link => Err(BRACKET.to_owned()),
-            Some(table) if table.lines < 2 => Err(UNDELIMITED.to_owned()),
-            None if matches!(self.part, Part::Title | Part::Header) => {
-                Err("a text that ends ahead of its header table".to_owned())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// `closed` refuses a line that is no further line of the paragraph above it where that
-    /// paragraph left a link's text open.
-    fn closed(&self) -> Result<(), String> {
-        if self.link {
-            return Err(
-                "a link's text that the line above opens and its paragraph does not \
-                        close"
-                    .to_owned(),
-            );
-        }
-        Ok(())
+    /// `ends_paragraph` refuses a link's text that the paragraph above leaves open: at a line
+    /// that is no further line of that paragraph, and at the text's end.
+    pub(super) fn ends_paragraph(&self) -> Result<(), String> {
+        let open = || "a link's text that its paragraph does not close".to_owned();
+        (!self.link).then_some(()).ok_or_else(open)
     }
 
     fn title(&mut self, line: &'a str) -> Result<Line<'a>, String> {
@@ -354,12 +333,12 @@ impl<'a> Pass<'a> {
 
     /// An empty line ends the table above it, and the header table's end opens the lead.
     fn empty(&mut self) -> Result<Line<'a>, String> {
-        self.closed()?;
+        self.ends_paragraph()?;
         if let Some(table) = self.table.take() {
             if table.lines < 2 {
                 return Err(UNDELIMITED.to_owned());
             }
-            if table.header {
+            if self.part == Part::Header {
                 self.part = Part::Lead;
             }
         }
@@ -373,8 +352,6 @@ impl<'a> Pass<'a> {
             return Err("a line behind a table that is neither empty nor a line of it".to_owned());
         }
         characters(line, tabled)?;
-        let text = line.trim_start_matches(' ');
-        let indent = line.len() - text.len();
         if tabled {
             return self.tabled(line);
         }
@@ -383,12 +360,11 @@ impl<'a> Pass<'a> {
                 "a line ahead of the header table that is neither empty nor its head `{HEAD}`"
             ));
         }
-        if text.starts_with('#') {
-            return self.heading(line);
-        }
-        match (self.part, indent) {
+        let text = line.trim_start_matches(' ');
+        match (self.part, line.len() - text.len()) {
+            _ if text.starts_with('#') => self.heading(line),
             (Part::Steps, 0) => self.item(line),
-            (Part::Steps, _) => self.further(indent, text),
+            (Part::Steps, indent) => self.further(indent, text),
             (_, 0) => self.paragraph(line),
             _ => Err("an indented line outside a step's item".to_owned()),
         }
@@ -397,10 +373,9 @@ impl<'a> Pass<'a> {
     /// A table's first line is its head, its second its delimiter, and each line behind them a
     /// row of the head's count of cells. The first table is the header table.
     fn tabled(&mut self, line: &'a str) -> Result<Line<'a>, String> {
-        self.closed()?;
-        let cells = cells(line)?;
+        self.ends_paragraph()?;
+        let (cells, header) = (cells(line)?, self.part == Part::Header);
         let Some(table) = &mut self.table else {
-            let header = self.part == Part::Header;
             if !self.blank {
                 return Err("a table with no empty line ahead of it".to_owned());
             }
@@ -412,11 +387,7 @@ impl<'a> Pass<'a> {
             }
             cells.iter().try_for_each(|cell| whole(cell))?;
             let (cells, lines) = (cells.len(), 1);
-            self.table = Some(Table {
-                cells,
-                lines,
-                header,
-            });
+            self.table = Some(Table { cells, lines });
             return Ok(Line::Table(None));
         };
         table.lines += 1;
@@ -432,7 +403,7 @@ impl<'a> Pass<'a> {
                 .then_some(Line::Table(None))
                 .ok_or_else(|| UNDELIMITED.to_owned());
         }
-        match (table.header, &cells[..]) {
+        match (header, &cells[..]) {
             (true, &[name, content]) => {
                 plain(name, "a header row's name")?;
                 if !self.rows.insert(name) {
@@ -454,7 +425,7 @@ impl<'a> Pass<'a> {
 
     /// A line that opens with `#` behind line 1 is the heading of the next step.
     fn heading(&mut self, line: &'a str) -> Result<Line<'a>, String> {
-        self.closed()?;
+        self.ends_paragraph()?;
         let number = self.steps + 1;
         let lead = format!("### Step {number}: ");
         let title = line.strip_prefix(&lead).ok_or_else(|| {
@@ -471,10 +442,8 @@ impl<'a> Pass<'a> {
     }
 
     fn paragraph(&mut self, line: &'a str) -> Result<Line<'a>, String> {
-        match marker(line) {
-            Marker::None => {}
-            Marker::Refused(construct) => return Err(construct.to_owned()),
-            Marker::Bullet(_) | Marker::Numbered(..) => return Err(MARGIN.to_owned()),
+        if marker(line)?.is_some() {
+            return Err(MARGIN.to_owned());
         }
         inline(line, &mut self.link)?;
         Ok(Line::Paragraph)
@@ -483,7 +452,7 @@ impl<'a> Pass<'a> {
     /// A line at a step's margin is an item line, `- **Label:** text`, whose label the step
     /// holds once. An Effect item is one line of capitals, digits, `-`, `,` and blanks.
     fn item(&mut self, line: &'a str) -> Result<Line<'a>, String> {
-        self.closed()?;
+        self.ends_paragraph()?;
         let named = |(label, text): &(&str, &str)| {
             let lettered = |byte: u8| byte.is_ascii_alphanumeric() || b" -".contains(&byte);
             let opened = label.starts_with(|first: char| first.is_ascii_alphabetic());
@@ -492,15 +461,11 @@ impl<'a> Pass<'a> {
         let parts = line.strip_prefix("- **");
         let parts = parts.and_then(|rest| rest.split_once(":** "));
         let Some((label, text)) = parts.filter(named) else {
-            return Err(match marker(line) {
-                Marker::None => {
-                    "a line at the margin of a step that is no item line `- \
-                                 **Label:** text`"
-                }
-                Marker::Refused(construct) => construct,
-                Marker::Bullet(_) | Marker::Numbered(..) => MARGIN,
-            }
-            .to_owned());
+            let construct = match marker(line)? {
+                Some(_) => MARGIN,
+                None => "a line at the margin of a step that is no item line `- **Label:** text`",
+            };
+            return Err(construct.to_owned());
         };
         if !self.labels.insert(label) {
             return Err(format!("the label `{label}` a second time in its step"));
@@ -524,12 +489,9 @@ impl<'a> Pass<'a> {
         Ok(Line::Item(label, text))
     }
 
-    /// A further line of an item stands at the column of an open item's text: 2 for the item
-    /// line's, and the marker's column and width for a nested item's. A line of text goes on
-    /// with the paragraph above it at the innermost column, or opens a paragraph behind an
-    /// empty line at any open one, which closes the items right of it. A nested marker stands
-    /// at an open column and opens an item of that column's item, and a numbered item counts
-    /// on from the numbered item ahead of it in its list, or from 1.
+    /// A further line of an item stands at the column of an open item's text, as the rows of
+    /// a list item and of a further line state. A line of text closes the items right of the
+    /// column it stands at, and a nested marker opens an item of that column's item.
     fn further(&mut self, indent: usize, text: &'a str) -> Result<Line<'a>, String> {
         let Some(innermost) = self.open.last().map(|open| open.column) else {
             return Err("a line of a step ahead of its first item".to_owned());
@@ -538,30 +500,25 @@ impl<'a> Pass<'a> {
             return Err("a further line of an Effect item, which is one line".to_owned());
         }
         let owner = self.open.iter().position(|open| open.column == indent);
-        let (number, rest) = match marker(text) {
-            Marker::None => {
-                let owner = owner.filter(|_| self.blank || indent == innermost);
-                let Some(owner) = owner else {
-                    return Err(match self.blank {
-                        true => format!(
-                            "a line behind an empty line at an indent of {indent}, where no \
-                             open item's text stands"
-                        ),
-                        false => format!(
-                            "a further line at an indent of {indent}, where the text above \
-                             it stands at {innermost}"
-                        ),
-                    });
-                };
-                self.open.truncate(owner + 1);
-                inline(text, &mut self.link)?;
-                return Ok(Line::Further(text));
-            }
-            Marker::Refused(construct) => return Err(construct.to_owned()),
-            Marker::Bullet(rest) => (None, rest),
-            Marker::Numbered(number, rest) => (Some(number), rest),
+        let Some((number, rest)) = marker(text)? else {
+            let owner = owner.filter(|_| self.blank || indent == innermost);
+            let Some(owner) = owner else {
+                return Err(match self.blank {
+                    true => format!(
+                        "a line behind an empty line at an indent of {indent}, where no open \
+                         item's text stands"
+                    ),
+                    false => format!(
+                        "a further line at an indent of {indent}, where the text above it \
+                         stands at {innermost}"
+                    ),
+                });
+            };
+            self.open.truncate(owner + 1);
+            inline(text, &mut self.link)?;
+            return Ok(Line::Further(text));
         };
-        self.closed()?;
+        self.ends_paragraph()?;
         let Some(owner) = owner else {
             return Err(format!(
                 "a list marker at an indent of {indent}, where no open item's text stands"
@@ -572,9 +529,11 @@ impl<'a> Pass<'a> {
         if number.is_some() && number != next {
             return Err("a numbered item that does not count on from 1 in its list".to_owned());
         }
-        if rest.starts_with('#') || !matches!(marker(rest), Marker::None) {
+        // The text behind a marker opens the item's first block, as a line's own text does.
+        if rest.starts_with('#') || !matches!(marker(rest), Ok(None)) {
             return Err("a heading or a second list marker behind a list marker".to_owned());
         }
+        characters(rest, false)?;
         self.open.truncate(owner + 1);
         self.open.push(Open {
             column: indent + text.len() - rest.len(),

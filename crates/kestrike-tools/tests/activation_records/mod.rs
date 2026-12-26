@@ -590,6 +590,10 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         let usage = "usage: activation-records [-h] {check} ...\n";
         let option = "--partial      check the steps";
         assert!(help.starts_with(usage) && help.contains(option), "{help}");
+        assert!(
+            help.contains("| Construct | Verdict |\n"),
+            "the help states the form"
+        );
     }
     let full = || {
         let full = fs::File::options().write(true).open("/dev/full");

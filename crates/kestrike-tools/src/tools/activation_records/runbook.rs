@@ -1,13 +1,10 @@
 //! The reader of a runbook: its header rows, its steps and the one step it marks for two persons.
 //!
 //! [`read`] takes a runbook in one strict form alone. It splits the text into lines ([`lines`]),
-//! has a [`Pass`] give every line one class and hold it to the form, over the whole text and
+//! has a [`Form`] give every line one class and hold it to the form, over the whole text and
 //! ahead of any reading, and builds its reading from the classified lines with no further cut
-//! of the raw text. A text outside the form is refused by `line N: ` and the construct. The form
-//! is narrower than Markdown so that, for a text the reader takes, the page that a renderer of
-//! CommonMark with GitHub's tables makes and the raw lines agree on the step headings, on each
-//! step's items and on the header table's rows: the reader reads as a step's text what the page
-//! shows as that step's text.
+//! of the raw text. A text outside the form is refused by `line N: ` and the construct, so the
+//! reader reads as a step's text what the rendered page shows as that step's text.
 //!
 #![doc = include_str!("form.md")]
 //!
@@ -25,7 +22,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use super::form::{EFFECT_ITEM, Line, Pass, REVISION};
+use super::form::{EFFECT_ITEM, Form, Line, REVISION};
 use crate::readiness::EFFECT;
 
 /// The word an Effect item holds for the step that two persons decide.
@@ -35,8 +32,8 @@ pub const MARK: &str = "TWO-PERSON-REQUIRED";
 const ACTION: &str = "Action";
 
 /// The most steps of a runbook and the most code spans of an Action item that [`read`] takes:
-/// each role slot is held to each other, so the second bound caps a reading at 256 comparisons
-/// a name.
+/// the checks walk a record's steps once for each step, and each role slot is held to each
+/// other, so the two bounds cap a check at 256 walks and a reading at 256 comparisons a name.
 const MOST: usize = 256;
 
 /// The count of lines that open with a name where one line must: zero, or two and more.
@@ -135,19 +132,8 @@ pub fn field_span(step: &str, field: &str) -> Result<Range<usize>, Opened> {
 /// behind it, and a carriage return alone, as a page's renderer ends a line. The last line
 /// needs no line end, and a text that ends with one holds no line behind it.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let (line, behind) = rest.split_at(rest.find(['\n', '\r']).unwrap_or(rest.len()));
-        let end = match behind.strip_prefix("\r\n") {
-            Some(_) => 2,
-            None => usize::from(!behind.is_empty()),
-        };
-        rest = &behind[end..];
-        Some(line)
-    })
+    let fed = text.strip_suffix('\n').unwrap_or(text).split('\n');
+    fed.flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
 }
 
 /// `classes` holds the whole of `text` to the strict form and returns, in order, the lines the
@@ -158,17 +144,20 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// `classes` returns `line N: ` and the construct of the first line the form refuses, N counted
 /// from 1.
 fn classes(text: &str) -> Result<Vec<Line<'_>>, String> {
-    let (mut pass, mut read, mut count) = (Pass::default(), Vec::new(), 0_usize);
+    let (mut form, mut read, mut count) = (Form::default(), Vec::new(), 0_usize);
+    let refused = |count: usize, construct: String| format!("line {count}: {construct}");
     for line in lines(text) {
         count += 1;
-        let class = pass.class(line);
-        match class.map_err(|construct| format!("line {count}: {construct}"))? {
+        match form
+            .class(line)
+            .map_err(|construct| refused(count, construct))?
+        {
             Line::Empty | Line::Title | Line::Paragraph | Line::Table(None) => {}
             class => read.push(class),
         }
     }
-    let end = pass.end();
-    end.map_err(|construct| format!("line {}: {construct}", count.max(1)))?;
+    form.ends_paragraph()
+        .map_err(|construct| refused(count, construct))?;
     Ok(read)
 }
 
@@ -349,11 +338,8 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
     }
     let slots = slots(&step.action)
         .map_err(|reason| format!("the Action item of step {marked}: {reason}"))?;
-    let steps = (1_u64..).zip(&steps);
-    let steps = steps.map(|(number, step)| Step {
-        number,
-        title: step.title,
-    });
+    let steps = (1_u64..).zip(steps.iter().map(|step| step.title));
+    let steps = steps.map(|(number, title)| Step { number, title });
     Ok(Runbook {
         revision,
         steps: steps.collect(),

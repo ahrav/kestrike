@@ -179,6 +179,16 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(taken, Ok((256, 9)));
     let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
+    // A role slot is a code span of the marked step's Action item, and of no other item.
+    let beside = changed(
+        "steps 1 to 8 hold with evidence.",
+        "steps 1 to 8 hold with evidence,\n  as `{witness}` saw.",
+    )
+    .replace(
+        "- **Evidence:** the signed record.",
+        "- **Evidence:** the signed record, which `{keeper}` holds\n  and `{auditor}` reads.",
+    );
+    assert_eq!(read(&beside).map(|runbook| runbook.slots), both);
     let unbound = changed("`{escalation_owner}` decides", "`ada` decides")
         .replace("`{approver}` rechecks", "`grace` rechecks");
     assert_eq!(
@@ -303,6 +313,7 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n  TWO-PERSON-REQUIRED\n", 69, "a further line of an Effect item"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n\n  TWO-PERSON-REQUIRED\n", 70, "a further line of an Effect item"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:** TWO-PERSON-REQUIRED\n", 69, "the label `Effect` a second time in its step"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Ef**fe**ct:** TWO-PERSON-REQUIRED\n", 69, UNOWNED),
         ("| Revision | 4 |", "| Revision | **4** |", 6, row),
         (repeat, "IRREVERSIBLE, **TWO-PERSON-REQUIRED** (step 9", 9, row),
         (repeat, "IRREVERSIBLE, `TWO-PERSON-REQUIRED` (step 9", 9, row),
@@ -366,14 +377,15 @@ fn crlf_and_lone_cr_line_ends_read_as_line_feeds() {
         let refusal = read(&marked);
         assert_eq!(refusal, Err("line 78: the mark `<`".to_owned()), "{end:?}");
     }
-    // The three line ends in one text, each ending one line in three.
-    let ends = ["\n", "\r\n", "\r"].into_iter().cycle();
-    let mixed: String = FIXTURE
-        .lines()
-        .zip(ends)
-        .flat_map(<[&str; 2]>::from)
-        .collect();
-    assert_eq!(read(&mixed).as_ref(), Ok(&plain));
+    // The three line ends in one text, each ending one line in three, in an order in which no
+    // two of them read as one line end around an empty line.
+    let mixed = |text: &str| -> String {
+        let ends = ["\r", "\r\n", "\n"].into_iter().cycle();
+        text.lines().zip(ends).flat_map(<[&str; 2]>::from).collect()
+    };
+    assert_eq!(read(&mixed(FIXTURE)).as_ref(), Ok(&plain));
+    let refusal = mixed(&marked);
+    assert_eq!(read(&refusal), Err("line 78: the mark `<`".to_owned()));
 }
 
 /// A `<` or a `>` is refused wherever it stands, in a code span too, by a line that names it.
@@ -432,7 +444,7 @@ fn an_indented_or_tabbed_or_other_heading_is_refused() {
     let (step, last) = ("### Step 9: Decide", "- **Evidence:** the signed record.");
     let other =
         "a line that opens with `#` and is neither line 1 nor `### Step 9: Title` at column 1";
-    let text = "a heading whose text is empty, opens with a blank or holds a `#`";
+    let text = "a heading whose text opens with a blank or holds a `#`";
     #[rustfmt::skip]
     refuses(&[
         (step, " ### Step 9: Decide", 74, other),
@@ -520,6 +532,7 @@ fn a_tilde_is_refused_wherever_it_stands() {
         ("### Step 9: Decide", "### Step 9: ~~Decide~~", 74, "the mark `~`"),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, ~~TWO-PERSON-REQUIRED~~\n", 76, "the mark `~`"),
         ("trusted clock\n\n", "trusted clock\n\n~~~\n", 68, "the mark `~`"),
+        ("# RB-activation: a fixture", "# RB-activation: ~a~ fixture", 1, "the mark `~`"),
     ]);
 }
 
@@ -576,6 +589,9 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         (lead, &format!("{lead}\n| Row | Content |\n| --- | --- |\n| Revision | 5 |\n"), 16, "a later table under the head `| Row | Content |`"),
         ("| Status | DRAFT |", "| **Revision** | 5 |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
+        ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
+        (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
+        ("| Row | Content |\n| --- | --- |\n", "| Row | Content |\n| --- |\n", 4, &cells(1, 2)),
     ]);
 }
 
@@ -590,7 +606,7 @@ fn a_links_text_runs_over_a_line_end_of_its_paragraph_and_its_destination_does_n
         " after a backoff ([the\n  guide](README.md#a-part)).",
     );
     assert_eq!(read(&wrapped).as_ref(), Ok(&plain));
-    let open = "a link's text that the line above opens and its paragraph does not close";
+    let open = "a link's text that its paragraph does not close";
     #[rustfmt::skip]
     refuses(&[
         (action, " after a backoff ([the guide](README.md\n  #a-part)).", 20, BRACKET),
@@ -598,7 +614,7 @@ fn a_links_text_runs_over_a_line_end_of_its_paragraph_and_its_destination_does_n
         (action, " after a backoff ([the", 21, open),
         (action, " after a backoff ([the\n\n  guide](README.md#a-part)).", 21, open),
         (action, " after a backoff ([the\n  - guide](README.md#a-part)).", 21, open),
-        ("- **Evidence:** the signed record.", "- **Evidence:** the signed [record", 80, BRACKET),
+        ("- **Evidence:** the signed record.", "- **Evidence:** the signed [record", 80, open),
         ("Effect item is not marked.", "Effect item is [not marked.", 15, open),
     ]);
 }
@@ -635,6 +651,8 @@ fn a_line_behind_an_empty_line_stands_at_the_column_of_an_open_items_text() {
         (DECIDES, " decides;\n  1. `{approver}` rechecks\n    each step.\n", 80, &further(4, 5)),
         (DECIDES, " decides;\n  1. `{approver}` rechecks\n    - each step.\n", 80, marker),
         (DECIDES, " decides;\n    - `{approver}` rechecks.\n", 79, marker),
+        (DECIDES, " decides;\n  - a reading\n    - a part\n\n  and signs.\n\n      `{approver}` rechecks.\n", 84, &behind(6)),
+        ("- **Evidence:** the signed record.", "  - a reading\n    - a part\n- **Evidence:** the signed record.\n\n      `{approver}` rechecks.", 84, &behind(6)),
     ]);
 }
 
@@ -717,10 +735,11 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 64] = [
+const TABLE: [(&str, bool, [&str; 5]); 72] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
+    ("a\u{7f}b", false, everywhere("a byte outside printable ASCII")),
     ("a\\b", false, everywhere("the mark `\\`")),
     ("&amp;", false, everywhere("the mark `&`")),
     ("<b>", false, everywhere("the mark `<`")),
@@ -740,6 +759,7 @@ const TABLE: [(&str, bool, [&str; 5]); 64] = [
     ("5%", false, spanless("`%` outside a code span")),
     ("x://y", false, spanless("`://` outside a code span")),
     ("www.x", false, spanless("`www.` outside a code span")),
+    ("a  b", false, spanless("two blanks in a row outside a code span")),
     ("\"quoted\"", false, ["", "", "", EFFECT_FORM, ""]),
     ("**bold**", false, marked_up("")),
     ("`code`", false, marked_up("")),
@@ -751,6 +771,8 @@ const TABLE: [(&str, bool, [&str; 5]); 64] = [
     ("** a**", false, marked_up(STAR)),
     ("**a", false, marked_up("a `**` that no second one on its line closes")),
     ("``code``", false, marked_up("two backticks in a row")),
+    ("`a``b`", false, marked_up("two backticks in a row")),
+    ("[a](`b`)", false, marked_up(BRACKET)),
     ("`odd", false, marked_up("a backtick that no second one on its line closes")),
     ("` padded `", false, marked_up(SPAN)),
     ("[a](b \"t\")", false, marked_up(BRACKET)),
@@ -777,6 +799,10 @@ const TABLE: [(&str, bool, [&str; 5]); 64] = [
     ("    code", true, lined(false, "a further line at an indent of 4, where the text above it stands at 2")),
     ("  ```", true, lined(false, "two backticks in a row")),
     ("  [x]: /u", true, lined(false, BRACKET)),
+    ("  - {a}", true, lined(false, "`{` outside a code span")),
+    ("  1. ---", true, lined(false, RULE)),
+    ("  :-:", true, [TABLED, RULE, RULE, RULE, RULE]),
+    (":--", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("  - nested", true, lined(false, "")),
     ("  1. first", true, lined(false, "")),
     ("  more text", true, lined(false, "")),
