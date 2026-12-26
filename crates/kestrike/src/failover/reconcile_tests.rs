@@ -11554,6 +11554,62 @@ fn a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_deta
     assert_eq!(relisted, Some((witness, stray)));
 }
 
+#[test]
+fn a_full_record_keeps_the_gone_entry_whose_instance_only_a_contradicted_row_holds() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::reconcile::{Binding, relist_ready};
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let (bystander, displaced) = (SPARE + 1, SPARE + 2);
+    let stray = instance_of_host(host(bystander));
+    let moved = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let ahead = [[(bystander, stray)].as_slice(), &[(OWNER, own); 13]].concat();
+    let mut held = around_the_owner_s_attach(&ahead, &[]);
+    held.push(EventKind::Attach, host(displaced), ERA).unwrap();
+    let pair = attach_pair(&held, displaced);
+    let held = held
+        .enroll(host(displaced), pair, &wide())
+        .unwrap()
+        .unwrap();
+    let held = ended(&held, displaced);
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    assert!(held.records_pair_of(host(displaced)));
+    let (witness, redundant) = (held.events[0].seq, held.events[1].seq);
+    let of_displaced = |instance| row(host(displaced), Some(instance));
+    let rows = [owner_peer()[0], of_displaced(stray)[0]];
+    let listing = [OWNER_INSTANCE.to_owned()];
+    let gate = StandbyGate::qualified();
+    let shed = |stated: &[Peer]| {
+        let store = seeded_with(held.clone());
+        let binding = Binding {
+            stated,
+            ..binding_of(STANDBY, &rows, Some(&listing[..]))
+        };
+        let recorded = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            held.volume,
+            host(STANDBY),
+            ERA,
+            &wide(),
+            &binding,
+        );
+        assert_eq!(recorded.map(drop), Ok(()));
+        let after = stored_volume(&store, held.volume);
+        assert_eq!(after.events.len(), MAX_EVENTS);
+        let kept = [witness, redundant].map(|seq| after.event(seq).is_some());
+        let relisted = relist_ready(&after, host(bystander), &rows, stated, stated);
+        (kept, relisted)
+    };
+    let held_by_row = ([false, true], None);
+    assert_eq!(shed(&[]), held_by_row);
+    assert_eq!(shed(&of_displaced(stray)), held_by_row);
+    let released = ([true, false], Some((witness, stray)));
+    assert_eq!(shed(&of_displaced(moved)), released);
+}
+
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live
 /// or ended entry conflicts with no write, and so does one whose binding of the owner's live entry repeats the new
 /// entry's instance, or names two instances for the owner.
@@ -15654,8 +15710,8 @@ fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
     let held = around_the_owner_s_attach(&[(STANDBY, theirs); 15], &[]);
     let entry = (host(STANDBY), theirs);
     let fence = (host(OWNER), &peers[..]);
-    let unread = shed_of(&held, entry, fence, Some(UNREAD));
+    let unread = shed_of(&held, entry, fence, Some(UNREAD), &[]);
     assert_eq!(unread, Err(ReconcileError::Conflict));
-    let read = shed_of(&held, entry, fence, Some(&[]));
+    let read = shed_of(&held, entry, fence, Some(&[]), &[]);
     assert_eq!(read.map(|shed| shed.gone.len()), Ok(2), "control");
 }

@@ -4170,7 +4170,13 @@ fn standby_successor(
     }
     let filled = bind_stated(held, host, binding)?;
     let entry = (host, binding.instance);
-    let shed = shed_of(&filled, entry, (owner, binding.unbound), binding.listing)?;
+    let shed = shed_of(
+        &filled,
+        entry,
+        (owner, binding.unbound),
+        binding.listing,
+        binding.stated,
+    )?;
     let next = successor(&filled, &shed.gone, entry, era).ok_or(CONFLICT)?;
     Ok((next, shed.gone.len()))
 }
@@ -4222,15 +4228,16 @@ fn shed_rank(
     filled: &VolumeRecord,
     at: usize,
     (host, instance): (Host, InstanceId),
-    rows: &[Peer],
+    (rows, stated): (&[Peer], &[Peer]),
 ) -> (bool, bool, usize) {
     let gone = &filled.events[at];
     let mut older = filled.events[..at].iter().rev();
     let older = older.find(|event| event.host == gone.host);
     let kept =
         older.is_some_and(|event| event.kind == EventKind::Gone && event.instance == gone.instance);
-    let names =
-        || relist_ready(filled, gone.host, rows, &[], &[]).is_some_and(|(seq, _)| seq == gone.seq);
+    let names = || {
+        relist_ready(filled, gone.host, rows, stated, &[]).is_some_and(|(seq, _)| seq == gone.seq)
+    };
     let witness = gone.host != host && gone.instance != Some(instance) && !kept && names();
     (filled.shed_closes(at, Some(host)), witness, at)
 }
@@ -4270,6 +4277,7 @@ pub(crate) fn shed_of(
     entry: (Host, InstanceId),
     (owner, rows): (Host, &[Peer]),
     listing: Option<&[String]>,
+    stated: &[Peer],
 ) -> Result<Shed, ReconcileError> {
     let least = usize::from(filled.events.len() >= MAX_EVENTS);
     if listing.is_some_and(|shown| !omits(shown, Some(entry.1))) {
@@ -4300,7 +4308,7 @@ pub(crate) fn shed_of(
     };
     let ranked = |rest: &VolumeRecord| {
         let mut order: Vec<usize> = sheddable(rest, entry.0, listing).collect();
-        order.sort_by_key(|&at| shed_rank(rest, at, entry, rows));
+        order.sort_by_key(|&at| shed_rank(rest, at, entry, (rows, stated)));
         order
             .into_iter()
             .map(|at| rest.events[at].seq)

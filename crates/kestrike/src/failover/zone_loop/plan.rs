@@ -1377,7 +1377,8 @@ impl<'a> Zone<'a> {
         listing: &[String],
     ) -> bool {
         let entry = (row.host, row.instance);
-        let shed = shed_of(filled, entry, (owner, &self.peers), Some(listing));
+        let stated = self.stated.rows();
+        let shed = shed_of(filled, entry, (owner, &self.peers), Some(listing), stated);
         shed.is_ok_and(|shed| !shed.roomy)
     }
 
