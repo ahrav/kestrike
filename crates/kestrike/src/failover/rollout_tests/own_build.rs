@@ -345,6 +345,20 @@ fn a_start_waits_for_each_fresh_build_to_read_the_requests_this_build_writes() {
             assert_eq!(admitted_pairs(&outcome), [], "{kind}: {fresh}");
         }
     }
+    let probed = with_row(target, Family::Probe, Versions::both(1, 9));
+    let refusal = FormatRefusal::PresentReads(Family::Probe);
+    assert_eq!(compatible(&present, &probed), Err(refusal));
+    let listed = Some(Detail::Incompatible {
+        host: host(1),
+        digest,
+        refusal,
+    });
+    for (command, kind) in commands() {
+        let outcome = decided(command, vec![(OLD, present), (NEW, probed)]);
+        let refused = [Decision::Refused(Reason::Incompatible)];
+        assert_eq!(outcome.decisions, refused, "{kind}");
+        assert_eq!(outcome.details, [listed], "{kind}");
+    }
 }
 
 const HELD: (State, Option<Reason>) = (State::Held, Some(Reason::OwnBuild));
