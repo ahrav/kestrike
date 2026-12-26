@@ -429,7 +429,7 @@ pub(crate) struct LinuxFacts<'h> {
     pub(crate) process: &'h mut Option<File>,
 }
 
-fn file_id(file: &File) -> Option<FileId> {
+pub(crate) fn file_id(file: &File) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().ok()?;
     Some(FileId {

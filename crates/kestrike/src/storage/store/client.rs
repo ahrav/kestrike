@@ -42,7 +42,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
-use super::{Instance, Item, Key, Outcome, Refusal, Store, Version, Write};
+use super::{AT_ONCE, Instance, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
@@ -618,7 +618,7 @@ impl Tracked for ShardRecord {
     /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
     fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
-        if !self.names_own_session() {
+        if !self.names_own_session() || !crate::storage::page_coverage::fence_fits(self.pages) {
             return Err(CodecError::Field);
         }
         match self.creatable() {
@@ -926,12 +926,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
-    /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
-    /// log write after the last read; the results return after that write completes. It is [`Client::read_until`]
-    /// under a caller that refuses no result. Once a result withdraws the client, every later key returns
-    /// [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the client before the unwind leaves
-    /// the call.
-    ///
     /// # Errors
     ///
     /// Each key's result carries [`Client::read`]'s errors. When the log fails to make the raised marks durable, the
@@ -941,9 +935,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.read_until(keys, |_| false)
     }
 
-    /// Reads `keys` in order as [`Client::read_all`] does and shows each result to `refuses` as its read returns,
-    /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
-    /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
+    /// `read_until` reads `keys` and shows each result to `refuses` in key order, ahead of the log write. The first
+    /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
+    /// those reads durable, including the refused result's mark,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
     /// refused one last. `refuses` sees the record a read returned, or the read's error, and no [`Read`]: no witness
     /// of a read stands ahead of the log write that makes its mark durable. What a caller decides from a record it
@@ -963,12 +957,36 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
-            for &key in keys {
-                let read = client.read_one(key);
-                let shown = read.as_ref().map(|(read, _)| read.value());
-                let refused = refuses(shown.map_err(|&error| error));
-                results.push(read);
-                if refused {
+            let mut ended = false;
+            let mut rest = keys;
+            while !rest.is_empty() {
+                // The loop judges each read of a key before it issues another read of that key.
+                let most = rest.len().min(AT_ONCE);
+                let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
+                let (group, later) = rest.split_at(repeat.unwrap_or(most));
+                rest = later;
+                let issued = client.admit().is_ok();
+                let mut items = match issued {
+                    true => whole(client.store.read_all(group), group.len()).into_iter(),
+                    false => Vec::new().into_iter(),
+                };
+                for &key in group {
+                    let item = items.next().unwrap_or(Err(Unavailable));
+                    if ended {
+                        if issued {
+                            let _ = client.available(&key, item);
+                        }
+                        continue;
+                    }
+                    let read = match issued {
+                        true => client.taken(key, item, R::decoded),
+                        false => Err(StoreError::Withdrawn),
+                    };
+                    let shown = read.as_ref().map(|(read, _)| read.value());
+                    ended = refuses(shown.map_err(|&error| error));
+                    results.push(read);
+                }
+                if ended {
                     break;
                 }
             }
@@ -1022,7 +1040,19 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
-        let Some(Item { version, value }) = self.read_store(&key)? else {
+        let read = self.store.read(&key);
+        self.taken(key, read, decode)
+    }
+
+    fn taken<R: Tracked>(
+        &mut self,
+        key: Key,
+        read: Result<Option<Item>, Unavailable>,
+        decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
+    ) -> Result<(Read<R>, bool), StoreError> {
+        let item = self.available(&key, read)?;
+        self.admit()?;
+        let Some(Item { version, value }) = item else {
             self.mark
                 .absent(key)
                 .map_err(|regression| self.regress(regression))?;
@@ -1160,10 +1190,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// Writes each `(read, next)` pair in order as [`Client::replace`] does, and makes every mark the acknowledged
-    /// writes raised durable with one log write after the last reply; the results return after that write completes.
-    /// Once a result withdraws the client, every later pair returns [`StoreError::Withdrawn`] at the client. A step
-    /// that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the call.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
+    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
+    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
+    /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
+    /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
+    /// call.
     ///
     /// # Errors
     ///
@@ -1174,13 +1207,63 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| {
-            writes
-                .into_iter()
-                .map(|(read, next)| client.replace_one(read, next))
-                .collect()
-        });
+        let results = self.batch(|client| client.exact_all(writes));
         self.settle(results)
+    }
+
+    /// Runs the steps of [`Client::replace_all`] that precede its log write, leaving raised marks in memory for
+    /// the settle step.
+    fn exact_all<'r, R: Tracked + 'r>(
+        &mut self,
+        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
+    ) -> Vec<Result<(Read<R>, bool), StoreError>> {
+        let mut writes = writes.into_iter().peekable();
+        let mut results = Vec::with_capacity(writes.size_hint().0);
+        let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
+        loop {
+            while issued.len() < AT_ONCE
+                && let Some((read, mut next)) =
+                    writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
+            {
+                let lent = self
+                    .permits(read, &next)
+                    .and_then(|()| self.same_store(read, &next))
+                    .and_then(|()| {
+                        next.lend(&read.key, sealed::Loan(()))
+                            .map_err(StoreError::Codec)
+                    });
+                match lent {
+                    Ok(value) => {
+                        let expect = read.version;
+                        issued.push((read.key, Write::Exact { expect, value }));
+                        passed.push((results.len(), next));
+                        results.push(Err(StoreError::Unknown));
+                    }
+                    Err(error) => results.push(Err(error)),
+                }
+            }
+            if issued.is_empty() {
+                debug_assert!(writes.peek().is_none(), "an empty group ends the input");
+                break;
+            }
+            let mut outcomes = match self.admit() {
+                Ok(()) => Some(whole(self.store.write_all(&issued), issued.len()).into_iter()),
+                Err(_) => None,
+            };
+            for ((key, write), (at, mut next)) in issued.drain(..).zip(passed.drain(..)) {
+                let judged = match &mut outcomes {
+                    Some(outcomes) => {
+                        let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
+                        self.judge(&key, &write, outcome)
+                    }
+                    None => Err(StoreError::Withdrawn),
+                };
+                let (Write::Create(value) | Write::Exact { value, .. }) = write;
+                next.restore(value, sealed::Loan(()));
+                results[at] = judged.and_then(|version| self.adopt(key, version, next));
+            }
+        }
+        results
     }
 
     /// `replace_one` leaves raised marks in memory for the settle step to persist.
@@ -1189,10 +1272,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
+        self.permits(read, &next)?;
+        self.exact_one(read, next)
+    }
+
+    fn permits<R: Tracked>(&self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
         self.admit()?;
         next.succeeds(&read.value).map_err(StoreError::Successor)?;
-        next.admits(&read.value).map_err(StoreError::Successor)?;
-        self.exact_one(read, next)
+        next.admits(&read.value).map_err(StoreError::Successor)
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
@@ -1206,11 +1293,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
-        self.namespaced(&next)?;
-        if read.instance != self.store.instance() {
-            self.withdraw(Alarm::Namespace);
-            return Err(StoreError::Namespace);
-        }
+        self.same_store(read, &next)?;
         let value = next
             .lend(&read.key, sealed::Loan(()))
             .map_err(StoreError::Codec)?;
@@ -1528,10 +1611,28 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         Ok(())
     }
 
+    fn same_store<R: Tracked>(&mut self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
+        self.namespaced(next)?;
+        if read.instance != self.store.instance() {
+            self.withdraw(Alarm::Namespace);
+            return Err(StoreError::Namespace);
+        }
+        Ok(())
+    }
+
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's
     /// record class.
     fn read_store(&mut self, key: &Key) -> Result<Option<Item>, StoreError> {
-        self.store.read(key).map_err(|_| {
+        let read = self.store.read(key);
+        self.available(key, read)
+    }
+
+    fn available(
+        &mut self,
+        key: &Key,
+        read: Result<Option<Item>, Unavailable>,
+    ) -> Result<Option<Item>, StoreError> {
+        read.map_err(|_| {
             self.tally.add(key, Tallied::Unavailable);
             StoreError::Unavailable
         })
@@ -1542,13 +1643,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// create commits at [`Version::FIRST`] and an exact-version write at the version after its condition's; a
     /// commit at any other version is a regression.
     fn submit(&mut self, key: &Key, write: &Write) -> Result<Version, StoreError> {
-        let version = match self.store.write(key, write) {
-            Outcome::Committed(version) => version,
+        let outcome = self.store.write(key, write);
+        self.judge(key, write, outcome)
+    }
+
+    /// If an earlier outcome withdraws the client, the client counts each later commit in the same
+    /// [`Store::write_all`] call as unknown.
+    fn judge(&mut self, key: &Key, write: &Write, outcome: Outcome) -> Result<Version, StoreError> {
+        let version = match outcome {
+            Outcome::Committed(version) if self.alarm == Alarm::Clear => version,
             Outcome::NotCommitted(refusal) => {
                 self.tally.add(key, Tallied::Refused);
                 return Err(StoreError::Refused(refusal));
             }
-            Outcome::Unknown => {
+            Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);
                 return Err(StoreError::Unknown);
             }
@@ -1671,6 +1779,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 }
 
+fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
+    if results.len() != asked {
+        results.clear();
+    }
+    results
+}
 #[cfg(test)]
 mod successor_control_tests;
 #[cfg(test)]

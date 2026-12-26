@@ -3,7 +3,7 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2, 3 and 4 and the
+//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
 //! volume decoder formats 2, 3 and 4. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
@@ -173,7 +173,7 @@ pub enum CodecError {
     Flag,
     /// A zero shard, generation, host, page count, cap or namespace, `E` above [`ATTEMPTS_MAX`], a spare equal to
     /// the active volume, a standby equal to the owner, a volume name outside the canonical grammar, a cut without a checkpoint or above
-    /// `LSN_LIMIT + 1`, an ancestry outside BOUNDED-MANIFEST, or a volume record's event, pair, fence or force mark
+    /// its version's bound, `NARROW_END` or `LSN_READ_LIMIT + 1`, an ancestry outside BOUNDED-MANIFEST, or a volume record's event, pair, fence or force mark
     /// outside its rules.
     Field,
     /// The value's digest does not match its body.
@@ -826,10 +826,7 @@ pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
-/// The highest shard version a successor write stores. `ShardRecord::format` gives a record of `Reach::Instance`
-/// or `Reach::Attached` format 4 and the successor rule keeps a record's reach, so a bump, a replace or a
-/// supersede over a stored single-reach record writes [`SINGLE_REACH_VERSION`].
-pub(crate) const SHARD_SUCCESSOR_MAX: u16 = SINGLE_REACH_VERSION;
+pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
 /// The version of a [`SHARD_MAX`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
@@ -1244,6 +1241,16 @@ fn wide(cut: u64, ancestry: &Ancestry) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static UNLIMITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static NARROW_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The last LSN this build's journal issues and the highest shard version its successor writes store.
+fn written() -> (u64, u16) {
+    #[cfg(test)]
+    if NARROW_WRITER.with(std::cell::Cell::get) {
+        return (NARROW_END - 1, SINGLE_REACH_VERSION);
+    }
+    (LSN_LIMIT, SHARD_SUCCESSOR_MAX)
 }
 
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
@@ -1299,7 +1306,7 @@ impl ShardRecord {
     }
 
     pub(crate) fn storable(&self) -> bool {
-        self.version() <= SHARD_SUCCESSOR_MAX
+        self.version() <= written().1
     }
 
     pub(crate) fn version(&self) -> u16 {
@@ -1314,8 +1321,9 @@ impl ShardRecord {
         if UNLIMITED.with(std::cell::Cell::get) {
             return Ok(());
         }
+        let (limit, _) = written();
         let ends = self.ancestry.as_slice().iter().map(|suffix| suffix.end);
-        if ends.chain([self.cut]).all(|end| end <= LSN_LIMIT + 1) {
+        if ends.chain([self.cut]).all(|end| end <= limit + 1) {
             return Ok(());
         }
         Err(PastLimit {
@@ -1323,7 +1331,7 @@ impl ShardRecord {
             generation: self.generation,
             session: self.current_session(),
             version: self.format().0,
-            limit: LSN_LIMIT,
+            limit,
         })
     }
 
@@ -3218,21 +3226,32 @@ mod tests {
             bytes[5] = 2;
             ShardRecord::decode(&bytes)
         };
-        let past = with(chain(&[suffix(10, 0, LSN_LIMIT + 2, LSN_LIMIT + 2)]));
+        let past = with(chain(&[suffix(10, 0, NARROW_END + 1, NARROW_END + 1)]));
         assert_eq!(
             (decode(past), narrowed(past)),
             (Ok(past), Err(CodecError::Field)),
-            "an end past LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
+            "an end past NARROW_END decodes under version 5 and refuses under version 2"
         );
         let past_cut = ShardRecord {
-            cut: LSN_LIMIT + 2,
+            cut: NARROW_END + 1,
             ancestry: Ancestry::default(),
             ..shard()
         };
         assert_eq!(
             (decode(past_cut), narrowed(past_cut)),
             (Ok(past_cut), Err(CodecError::Field)),
-            "a cut above LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
+            "a cut above NARROW_END decodes under version 5 and refuses under version 2"
+        );
+        let beyond = with(chain(&[suffix(10, 0, LSN_LIMIT + 2, LSN_LIMIT + 2)]));
+        let beyond_cut = ShardRecord {
+            cut: LSN_LIMIT + 2,
+            ancestry: Ancestry::default(),
+            ..shard()
+        };
+        assert_eq!(
+            (decode(beyond), decode(beyond_cut)),
+            (Err(CodecError::Field), Err(CodecError::Field)),
+            "an end and a cut past LSN_LIMIT + 1 refuse under version 5"
         );
         let whole = with(chain(&[suffix(10, 0, LSN_LIMIT + 1, LSN_LIMIT + 1)]));
         assert_eq!(

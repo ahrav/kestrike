@@ -315,6 +315,18 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
+pub(crate) const NEAR_CAP_ENTRIES: usize = 36;
+pub(crate) const NEAR_CAP_BYTES: u32 = 1_941;
+
+pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
+    let used = crate::storage::page_coverage::page_len(NEAR_CAP_ENTRIES) as u64;
+    let capacity = u64::from(NEAR_CAP_BYTES);
+    Twin {
+        fault: Gauge::known(used, capacity),
+        clean: Gauge::known(used - 1, capacity),
+    }
+}
+
 /// The gauge of invalidations at its bound of 64, and at none.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
     let bound = 64;
@@ -820,7 +832,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 81] = [
+    let rows: [(&'static str, Build); 82] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -911,6 +923,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     _ => exit_stuck().pick(f),
                 };
                 e.exit = Some(Exit { operation, status })
+            })
+        }),
+        ("coverage_page_near_cap", |row, f| {
+            entries(span(row), |_, e| {
+                e.coverage.largest = coverage_page_near_cap().pick(f)
             })
         }),
         ("coverage_saturated", |row, f| {

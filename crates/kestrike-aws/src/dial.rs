@@ -307,15 +307,7 @@ impl Resolver for Lookup {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let target = uri
-            .scheme()
-            .zip(uri.authority())
-            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
-            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
-        let found = match target.parse::<SocketAddr>() {
-            Ok(address) => vec![address],
-            Err(_) => self.found(target, timeout)?,
-        };
+        let found = self.addresses(uri, timeout)?;
         let mut addresses = self.empty();
         for address in config.ip_family().keep_wanted(found.into_iter()) {
             if addresses.try_push(address).is_err() {
@@ -330,7 +322,45 @@ impl Resolver for Lookup {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Shared(pub(crate) Arc<Lookup>);
+
+impl Resolver for Shared {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout)
+    }
+}
+
 impl Lookup {
+    pub(crate) fn kept_for(&self, uri: &Uri, left: Duration) -> Result<(), ureq::Error> {
+        let timeout = NextTimeout {
+            after: time::Duration::Exact(left),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        match self.addresses(uri, timeout)?.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(()),
+        }
+    }
+
+    fn addresses(&self, uri: &Uri, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
+        let target = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
+            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
+        match target.parse::<SocketAddr>() {
+            Ok(address) => Ok(vec![address]),
+            Err(_) => self.found(target, timeout),
+        }
+    }
+
     fn found(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
         let taken = {
             let mut kept = lock(&self.kept);

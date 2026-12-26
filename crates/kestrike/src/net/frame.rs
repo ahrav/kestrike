@@ -294,7 +294,7 @@ pub enum Status {
     InProgress = 25,
     /// The peer holds no PUT permission; the BEGIN acquired nothing.
     PermissionDenied = 26,
-    /// The key's fill serials are spent: no new attempt can start on it, unlike transient pressure.
+    /// Spent fill serials or a saturated coverage page cause the owner to refuse the key's BEGIN.
     AttemptExhausted = 27,
     /// A resent fragment's body differs from the bytes the owner holds for its index or, after the owner consumed that fragment, from the body the original frame's tag covers; the upload ends.
     ConflictingData = 28,

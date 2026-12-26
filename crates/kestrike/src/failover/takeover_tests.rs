@@ -4404,8 +4404,10 @@ fn a_page_cap_at_the_empty_page_passes_step_one() {
 
 #[test]
 fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap() {
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = restart_tests::store(shard_record(), with_c());
     let past = ending_at(shard_record(), LSN_LIMIT + 9);
     plant_chain(&store, &past);
@@ -4462,6 +4464,23 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
         .expect("a chain that ends at the last LSN's successor passes step 1");
     assert_eq!(taken.session().target(), own_target());
     assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+
+    drop(narrow);
+    let store = restart_tests::store(shard_record(), with_c());
+    plant_chain(&store, &past);
+    fence_owner(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect("this build takes the same chain over");
+    assert_eq!(taken.session().target(), own_target());
+    let written = shard_now(&store);
+    assert_eq!(
+        (written.version(), written.cut, written.ancestry),
+        (5, past.cut, past.ancestry),
+        "the compare-and-swap stores the chain in the wide version of the record's new length"
+    );
     assert_eq!(card.log, FULL);
 }
 

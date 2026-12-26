@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::os::order_loads;
-use super::clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
-use super::clock_writer::{ClockWriter, LinuxFacts, Writer, open_input};
+use super::clock::{
+    ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
+};
+use super::clock_writer::{ClockWriter, LinuxFacts, Writer, file_id, open_input};
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -73,6 +75,8 @@ pub(crate) trait Host {
     fn admits_none(&self) -> bool;
     fn opened(&self) -> bool;
     fn awaits(&self) -> bool;
+    /// `renamed` returns `true` if either configured path yields a different `Option<FileId>` than its held handle. A failed open, missing handle, or failed ID lookup yields `None`. A host without configured paths returns `false`.
+    fn renamed(&mut self) -> bool;
 }
 
 /// The segment's body fields, times in nanoseconds.
@@ -240,15 +244,7 @@ impl<H: Host> Reader<H> {
         attempts: u32,
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
-        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
-            return Err(SegmentV2Error::UnsupportedTarget);
-        }
-        if attempts == 0 {
-            return Err(SegmentV2Error::ZeroReadAttempts);
-        }
-        if bracket_limit_ns == 0 {
-            return Err(SegmentV2Error::ZeroBracketLimit);
-        }
+        admitted_settings(attempts, bracket_limit_ns)?;
         let admitting = host.writer() != ClockWriter::Target;
         let mut reader = Self {
             host,
@@ -513,6 +509,79 @@ fn pause(time: Duration) {
     std::thread::sleep(time);
 }
 
+fn admitted_settings(attempts: u32, bracket_limit_ns: u64) -> Result<(), SegmentV2Error> {
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        return Err(SegmentV2Error::UnsupportedTarget);
+    }
+    if attempts == 0 {
+        return Err(SegmentV2Error::ZeroReadAttempts);
+    }
+    if bracket_limit_ns == 0 {
+        return Err(SegmentV2Error::ZeroBracketLimit);
+    }
+    Ok(())
+}
+
+pub(crate) struct Wait {
+    bound_ns: u64,
+    width_ns: u64,
+    began: Option<u64>,
+    written: Option<u64>,
+    admitted: Option<u64>,
+    generation: Option<u16>,
+}
+
+impl Wait {
+    pub(crate) fn begin<H: Host>(reader: &mut Reader<H>, bound: Duration, width_ns: u64) -> Self {
+        let began = reader.host.clock(ClockId::Monotonic);
+        Self {
+            bound_ns: u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX),
+            width_ns,
+            began,
+            written: began,
+            admitted: began,
+            generation: None,
+        }
+    }
+
+    fn rounds(&self) -> u64 {
+        self.bound_ns / START_PAUSE.as_nanos() as u64 + 1
+    }
+
+    pub(crate) fn round<H: Host>(&mut self, reader: &mut Reader<H>) -> (Reading, bool) {
+        let reading = reader.read();
+        if self.meets(&reading) || reader.settled(&reading) {
+            return (reading, false);
+        }
+        let now = reader.host.clock(ClockId::Monotonic);
+        let seen = reader.snapshot.map(|(generation, ..)| generation);
+        if seen.is_some() && seen != self.generation {
+            self.generation = seen;
+            self.written = now;
+        }
+        if matches!(
+            reader.host.writer(),
+            ClockWriter::Target | ClockWriter::Admitted
+        ) {
+            self.admitted = now;
+        }
+        let since = |from: Option<u64>| from.zip(now).and_then(|(from, now)| now.checked_sub(from));
+        let lives = [self.written, self.admitted]
+            .into_iter()
+            .all(|shown| since(shown).is_some_and(|idle| idle < START_IDLE_NS));
+        let waiting = since(self.began).is_some_and(|waited| waited < self.bound_ns);
+        (reading, lives && waiting)
+    }
+
+    fn meets(&self, reading: &Reading) -> bool {
+        let inside = reading
+            .latest
+            .checked_sub(reading.earliest)
+            .is_some_and(|width| width <= self.width_ns);
+        reading.trust == Trust::Trusted && inside
+    }
+}
+
 pub(crate) fn opened_waiting<H: Host>(
     mut reader: Reader<H>,
     bound: Duration,
@@ -520,43 +589,119 @@ pub(crate) fn opened_waiting<H: Host>(
     mut stopped: impl FnMut() -> bool,
     width_ns: u64,
 ) -> Reader<H> {
-    let bound_ns = u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX);
-    let began = reader.host.clock(ClockId::Monotonic);
-    let rounds = bound_ns / START_PAUSE.as_nanos() as u64 + 1;
-    let (mut written, mut admitted) = (began, began);
-    let mut generation = None;
-    for _ in 0..rounds {
-        let reading = reader.read();
-        let inside = reading
-            .latest
-            .checked_sub(reading.earliest)
-            .is_some_and(|width| width <= width_ns);
-        if (reading.trust == Trust::Trusted && inside) || reader.settled(&reading) {
-            break;
-        }
-        let now = reader.host.clock(ClockId::Monotonic);
-        let seen = reader.snapshot.map(|(generation, ..)| generation);
-        if seen.is_some() && seen != generation {
-            generation = seen;
-            written = now;
-        }
-        if matches!(
-            reader.host.writer(),
-            ClockWriter::Target | ClockWriter::Admitted
-        ) {
-            admitted = now;
-        }
-        let since = |from: Option<u64>| from.zip(now).and_then(|(from, now)| now.checked_sub(from));
-        let lives = [written, admitted]
-            .into_iter()
-            .all(|shown| since(shown).is_some_and(|idle| idle < START_IDLE_NS));
-        let waiting = since(began).is_some_and(|waited| waited < bound_ns);
-        if !lives || !waiting || stopped() {
+    let mut wait = Wait::begin(&mut reader, bound, width_ns);
+    for _ in 0..wait.rounds() {
+        let (_, continues) = wait.round(&mut reader);
+        if !continues || stopped() {
             break;
         }
         pause(START_PAUSE);
     }
     reader
+}
+
+pub(crate) struct Awaited<H> {
+    reader: Reader<H>,
+    wait: Wait,
+    readied: bool,
+    read_at: Option<u64>,
+    met: bool,
+}
+
+impl<H: Host> Awaited<H> {
+    pub(crate) fn new(mut reader: Reader<H>, bound: Duration, width_ns: u64) -> Self {
+        let wait = Wait::begin(&mut reader, bound, width_ns);
+        Self {
+            reader,
+            read_at: wait.began,
+            wait,
+            readied: false,
+            met: false,
+        }
+    }
+
+    pub(crate) fn read(&mut self) -> StartReading {
+        let sample = self.reader.host.clock(ClockId::Monotonic);
+        let (reading, waits) = self.wait.round(&mut self.reader);
+        (self.read_at, self.met) = (sample, self.wait.meets(&reading));
+        self.readied |= self.met;
+        StartReading {
+            sample,
+            reading,
+            waits,
+        }
+    }
+
+    fn stands(&mut self) -> bool {
+        if self.reader.host.renamed() {
+            return false;
+        }
+        let now = match self.met {
+            true => return true,
+            false => self.reader.host.clock(ClockId::Monotonic),
+        };
+        let idle = (self.read_at.zip(now)).and_then(|(read_at, now)| now.checked_sub(read_at));
+        idle.is_some_and(|idle| idle <= START_IDLE_NS)
+    }
+
+    fn keeps(&self, read: &StartReading) -> bool {
+        read.waits || (self.wait.meets(&read.reading) && self.lives(read.sample))
+    }
+
+    fn lives(&self, sample: Option<u64>) -> bool {
+        let as_of = self.reader.snapshot.map(|(_, body, _)| body.as_of);
+        (sample.zip(as_of)).is_some_and(|(now, as_of)| now.saturating_sub(as_of) < START_IDLE_NS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_mut(&mut self) -> &mut H {
+        self.reader.host_mut()
+    }
+}
+
+pub(crate) struct Reopened<H, O> {
+    open: O,
+    held: Option<Awaited<H>>,
+}
+
+impl<H: Host, O: FnMut() -> Option<Awaited<H>>> Reopened<H, O> {
+    pub(crate) fn new(open: O) -> Self {
+        Self { open, held: None }
+    }
+
+    pub(crate) fn read(&mut self) -> StartReading {
+        if self.held.as_mut().is_some_and(|held| !held.stands()) {
+            self.held = None;
+        }
+        if let Some(held) = self.held.as_mut() {
+            let read = held.read();
+            if held.keeps(&read) {
+                return read;
+            }
+            let readied = held.readied;
+            self.held = None;
+            if !readied {
+                return read;
+            }
+        }
+        let Some(mut opened) = (self.open)() else {
+            return StartReading {
+                sample: None,
+                reading: Reading::untrusted(Untrusted::Missing),
+                waits: false,
+            };
+        };
+        let read = opened.read();
+        if opened.keeps(&read) {
+            self.held = Some(opened);
+        }
+        read
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_mut(&mut self) -> Option<&mut Awaited<H>> {
+        self.held.as_mut()
+    }
 }
 
 fn open_segment(segment: &Path) -> Option<File> {
@@ -646,6 +791,17 @@ impl Host for LinuxHost {
     fn awaits(&self) -> bool {
         let reopens = self.recorded.is_some() && self.paths.is_some();
         self.segment.is_some() && (self.marker.is_some() || reopens)
+    }
+
+    fn renamed(&mut self) -> bool {
+        let Some((segment, marker)) = &self.paths else {
+            return false;
+        };
+        let differs = |held: &Option<File>, named: Option<File>| {
+            held.as_ref().and_then(file_id) != named.as_ref().and_then(file_id)
+        };
+        differs(&self.segment, open_segment(segment))
+            || differs(&self.marker, open_input(marker, 0, true).ok())
     }
 }
 
@@ -778,6 +934,48 @@ impl SegmentV2 {
 }
 
 impl super::clock::sealed::Sealed for SegmentV2 {}
+
+type Opens = Box<dyn FnMut() -> Option<Awaited<LinuxHost>>>;
+
+pub struct StartClock {
+    scale: ClockScale,
+    reopened: Reopened<LinuxHost, Opens>,
+}
+
+impl StartClock {
+    pub fn new(
+        segment: &Path,
+        marker: &Path,
+        scale: ClockScale,
+        read_attempts: u32,
+        bracket_limit_ns: u64,
+        bound: Duration,
+        width_ns: u64,
+    ) -> Result<Self, SegmentV2Error> {
+        admitted_settings(read_attempts, bracket_limit_ns)?;
+        let (segment, marker) = (segment.to_path_buf(), marker.to_path_buf());
+        let open: Opens = Box::new(move || {
+            let reader =
+                SegmentV2::open(&segment, &marker, scale, read_attempts, bracket_limit_ns).ok()?;
+            Some(Awaited::new(reader.0, bound, width_ns))
+        });
+        Ok(Self {
+            scale,
+            reopened: Reopened::new(open),
+        })
+    }
+
+    pub fn provider(&self) -> ProviderShape {
+        ProviderShape {
+            scale: self.scale,
+            bytes: size_of::<SegmentV2>(),
+        }
+    }
+
+    pub fn read(&mut self) -> StartReading {
+        self.reopened.read()
+    }
+}
 
 impl PhysicalClock for SegmentV2 {
     fn scale(&self) -> ClockScale {

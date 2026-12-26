@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -202,7 +202,10 @@
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts. Issue no start and stop nothing for a unit that ended on such a line.
+      hosts. Issue no start and stop nothing for a unit that ended on such a line. A unit that reads `inactive`
+      behind a line of this branch, of the one above or of the one below has no restart of its own:
+      [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states its start, once the
+      line's party reports the cause ended.
     - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
       instance role's credentials failed before any request to the store, which no store outage gives
       ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
@@ -589,6 +592,10 @@ of each shard's generation above every generation issued before the restore.
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
+  Whoever writes that step (#5075) puts the raise of [Store restore](#store-restore) ahead of the first attach of
+  a volume and holds two things more in it. The restored table cannot show the highest generation that was ever
+  issued to a shard, so the step takes that number from another source or takes a jump that surely passes it. And
+  it shows that no volume was attached since the restore.
 - **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
   process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
   it. Under "not shown closed", nothing is claimed of the fleet: the escalation names each reconciler and each

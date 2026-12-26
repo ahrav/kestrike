@@ -46,6 +46,15 @@ use std::collections::VecDeque;
 
 use crate::net::ownership::Shard;
 
+pub(crate) fn past_cap(inherited: bool, (rows, slots): (u64, usize), entry_cap: u64) -> bool {
+    let replayed = if inherited {
+        rows.max(slots as u64)
+    } else {
+        rows
+    };
+    replayed > entry_cap
+}
+
 use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
@@ -322,12 +331,7 @@ impl SuffixLog {
     /// tenure it is also at least `slots`, the entries a replay keeps, which share no slot. False while admission
     /// is not open, when `record` refuses every change.
     pub fn past_entry_cap(&self, rows: u64, slots: usize) -> bool {
-        let replayed = if self.inherited {
-            rows.max(slots as u64)
-        } else {
-            rows
-        };
-        self.open.is_some() && replayed > self.entry_cap
+        self.open.is_some() && past_cap(self.inherited, (rows, slots), self.entry_cap)
     }
 
     /// Closes admission and drops the open block with every record in it; the sealed blocks keep draining through

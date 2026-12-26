@@ -321,6 +321,10 @@ impl Recorder {
         self.warm_decided = true;
     }
 
+    pub(super) fn warm_unfit(&mut self) {
+        self.report.cause = Some(LoadCause::Limit);
+    }
+
     pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>, reason: Option<ClockReason>) {
         if self.warm_loaded {
             self.report.cause = cause;
