@@ -1,0 +1,379 @@
+//! The covering rule on real mounts, for layouts that a table fixture
+//! cannot make: a link of `proc` that leads to a held file, a base held
+//! on the lower of two mounts stacked at one place, and a parent step
+//! that enters a mount on the thread's root directory.
+//!
+//! Each layout runs in a forked copy that enters user, process and mount
+//! namespaces of its own and forks the first process of its PID
+//! namespace. That process mounts a `tmpfs` as its root directory with a
+//! fresh `proc` below it, changes root into it and judges over its own
+//! mount table, through [`Host::system`] or a host whose `proc` base a
+//! layout spells. The kernel's answer for each refused spelling is held
+//! beside the rule's: a plain read by that spelling gives the text of a
+//! file mounted over the boot ID, where the boot ID by its own path reads
+//! as the kernel's. Each refusal is held to its reason by the error's
+//! text.
+
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+};
+use super::fixture::{not_run, run_body, temp_base};
+use super::host::Host;
+use crate::scratch::own_dir;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The boot ID's path under the copy's `proc`, and that path below a base.
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+const BELOW: &str = "sys/kernel/random/boot_id";
+/// The text of the file `/cover`, which each layout mounts over a boot ID.
+const COVER: &str = "the text of a file mounted over the boot ID";
+
+/// Exit codes of the copies, beside [`NO_MOUNT`] and [`MOUNT_FAILED`].
+const NO_NAMESPACE: i32 = 30;
+const NO_LAYOUT: i32 = 31;
+const NO_COVER: i32 = 32;
+const OWN_PATH_UNREAD: i32 = 33;
+const READ_COVER: i32 = 34;
+const READ_OTHER: i32 = 35;
+const CONTROL_UNREAD: i32 = 36;
+const REFUSED_OTHERWISE: i32 = 37;
+
+/// The refusal of an entry that a mount covers, and of one whose lookup
+/// the kernel shows to pass a link to a held place.
+const COVERED: &str = "a mount covers the entry";
+const HELD: &str = "the entry's lookup passes a link that leads to a held place";
+
+/// Makes `root` the calling process's root directory: a `tmpfs` mounted
+/// there, with a fresh `proc` at `/proc` and the file `/cover` that holds
+/// [`COVER`]. Returns the boot ID that `proc` shows ahead of every other
+/// mount of a layout.
+fn rooted(root: &Path) -> Result<String, i32> {
+    mount_code(Path::new("none"), root, c"tmpfs", 0)?;
+    let made =
+        fs::create_dir(root.join("proc")).is_ok() && fs::write(root.join("cover"), COVER).is_ok();
+    if !made {
+        return Err(NO_LAYOUT);
+    }
+    mount_code(Path::new("proc"), &root.join("proc"), c"proc", 0)?;
+    let path = CString::new(root.as_os_str().as_bytes()).map_err(|_| NO_LAYOUT)?;
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return Err(NO_LAYOUT);
+    }
+    plain(BOOT_ID)
+        .filter(|boot| !boot.is_empty() && boot != COVER)
+        .ok_or(NO_LAYOUT)
+}
+
+/// The exit code of `layout`, run in the first process of user, process
+/// and mount namespaces of its own with the root directory [`rooted`]
+/// makes in a scratch directory. `layout` takes the boot ID `rooted`
+/// returns. A fresh `proc` shows the processes of the namespace its
+/// mounter is in, so the copy that unshares forks the process that mounts.
+fn outcome_of(layout: impl FnOnce(&str) -> i32) -> i32 {
+    let dir = own_dir(&temp_base(), "bind-real-mounts", 0o700);
+    let root = dir.join("root");
+    fs::create_dir(&root).unwrap();
+    let outcome = in_a_copy(|| {
+        if own_user_namespace(libc::CLONE_NEWPID | libc::CLONE_NEWNS).is_err() {
+            return NO_NAMESPACE;
+        }
+        in_a_copy(|| match rooted(&root) {
+            Ok(boot) => layout(&boot),
+            Err(code) => code,
+        })
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    outcome
+}
+
+fn bound(source: &str, over: &str) -> Result<(), i32> {
+    mount_code(Path::new(source), Path::new(over), c"", libc::MS_BIND)
+}
+
+fn fresh_proc(over: &str) -> Result<(), i32> {
+    mount_code(Path::new("proc"), Path::new(over), c"proc", 0)
+}
+
+/// The trimmed text a read of `path` gives with no rule asked.
+fn plain(path: impl AsRef<Path>) -> Option<String> {
+    (fs::read_to_string(path).ok()).map(|text| text.trim().to_owned())
+}
+
+/// Judges a copy's exit code for `layout`. A host that refuses the
+/// namespaces or a mount in them makes no layout, and the case is not run.
+fn settled(outcome: i32, layout: &str) {
+    match outcome {
+        0 => {}
+        NO_NAMESPACE => not_run(
+            "this host refuses user, process and mount namespaces of its own, or their ID maps",
+        ),
+        NO_MOUNT => not_run("this host refuses a mount in namespaces of its own"),
+        MOUNT_FAILED => {
+            panic!("premise: a mount of {layout} fails with an error other than a refusal")
+        }
+        NO_LAYOUT => panic!("premise: a step of {layout} other than a mount failed"),
+        NO_COVER => panic!(
+            "premise: under {layout}, a plain read by the refused spelling gives the text of the \
+             file mounted over the boot ID, a descriptor's link prints the path it was opened \
+             by, and the boot ID by its own path reads as the kernel's"
+        ),
+        OWN_PATH_UNREAD => {
+            panic!("under {layout}, the boot ID by its own path did not read as the kernel's")
+        }
+        CONTROL_UNREAD => {
+            panic!("under {layout}, the control's spelling did not read as the kernel's")
+        }
+        REFUSED_OTHERWISE => {
+            panic!("under {layout}, the entry was refused for another reason than the layout's")
+        }
+        READ_COVER => panic!(
+            "under {layout}, the rule passed the entry, whose read gives the text of the file \
+             mounted over the boot ID"
+        ),
+        READ_OTHER => panic!("under {layout}, the rule passed the entry"),
+        code => panic!("under {layout}, the copy exited {code}"),
+    }
+}
+
+/// The code of the rule's answer for `entry`, which a layout expects
+/// refused with the error text `why`.
+fn refused(host: &Host, entry: &Path, why: &str) -> i32 {
+    match host.kernel(entry) {
+        Err(refusal) if refusal.to_string() == why => 0,
+        Err(_) => REFUSED_OTHERWISE,
+        Ok(shown) if plain(shown).as_deref() == Some(COVER) => READ_COVER,
+        Ok(_) => READ_OTHER,
+    }
+}
+
+/// The mount that hides the file mount over the boot ID from the table's
+/// lookup, while a descriptor opened ahead of it holds that file.
+#[derive(Clone, Copy)]
+enum Hidden {
+    /// The bind of `proc/sys` on itself, the layout the rule admits.
+    ByTheBind,
+    /// A second whole `proc` mounted on the first.
+    ByASecondProc,
+}
+
+/// A file mounted over the boot ID and a descriptor opened on it, then the
+/// mount of `hidden`. The entry is the descriptor's link below
+/// `proc/thread-self/fd`, which prints the boot ID's own path and leads to
+/// the file mounted over it.
+fn through_a_descriptor_link(boot: &str, hidden: Hidden) -> i32 {
+    let held = || -> Result<File, i32> {
+        bound("/cover", BOOT_ID)?;
+        let held = File::open(BOOT_ID).map_err(|_| NO_LAYOUT)?;
+        match hidden {
+            Hidden::ByTheBind => bound("/proc/sys", "/proc/sys")?,
+            Hidden::ByASecondProc => fresh_proc("/proc")?,
+        }
+        Ok(held)
+    };
+    let held = match held() {
+        Ok(held) => held,
+        Err(code) => return code,
+    };
+    let link = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
+    let printed = fs::read_link(&link).ok();
+    if plain(&link).as_deref() != Some(COVER) || printed.as_deref() != Some(Path::new(BOOT_ID)) {
+        return NO_COVER;
+    }
+    let host = Host::system();
+    if host.kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+        return OWN_PATH_UNREAD;
+    }
+    // Under the bind the cover rules refuse the link by its absolute text,
+    // ahead of the probe; under the second `proc` they pass it, and the
+    // probe alone refuses.
+    let why = match hidden {
+        Hidden::ByTheBind => COVERED,
+        Hidden::ByASecondProc => HELD,
+    };
+    refused(&host, &link, why)
+}
+
+/// A lookup through a descriptor link is refused where the link leads to
+/// a file that a later mount hides from the table's lookup. The link
+/// prints the boot ID's own path, and the kernel follows it to the file
+/// the descriptor holds. Under a second `proc` on the first, which hides
+/// the lower mount's file mount, the cover rules pass the printed path and
+/// the probe refuses the entry on the kernel's word. Under the bind of
+/// `proc/sys` on itself, which hides the file mount below it, the cover
+/// rules refuse the link by its absolute text. The boot ID by its own
+/// path reads under both layouts.
+#[test]
+fn a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused() {
+    run_body(
+        "bind::identity_real_mounts_tests::a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused",
+        CHILD_DEADLINE,
+        || {
+            for (hidden, layout) in [
+                (Hidden::ByTheBind, "the bind of proc/sys on itself"),
+                (Hidden::ByASecondProc, "a second proc mounted on the first"),
+            ] {
+                let outcome = outcome_of(|boot| through_a_descriptor_link(boot, hidden));
+                settled(outcome, layout);
+            }
+        },
+    );
+}
+
+/// How a base is spelled so that it stands on the lower of two `proc`
+/// mounts stacked at `/proc`, where its canonical name is `/proc`.
+#[derive(Clone, Copy)]
+enum Held {
+    /// `.`, with the working directory set to the lower mount's root
+    /// ahead of the upper mount.
+    WorkingDirectory,
+    /// The link of a descriptor opened on the lower mount's root ahead of
+    /// the upper mount.
+    Descriptor,
+}
+
+/// A file mounted over the boot ID of the first `proc`, the working
+/// directory and a descriptor set on that mount's root, then a second
+/// `proc` mounted on the first. The entry is the boot ID below the base
+/// that `held` spells, which stands on the lower mount. With the working
+/// directory set again, on the upper mount's root, the base `.` reads.
+fn below_a_held_lower_base(boot: &str, held: Held) -> i32 {
+    let stacked = || -> Result<File, i32> {
+        bound("/cover", BOOT_ID)?;
+        std::env::set_current_dir("/proc").map_err(|_| NO_LAYOUT)?;
+        let root = File::open("/proc").map_err(|_| NO_LAYOUT)?;
+        fresh_proc("/proc")?;
+        Ok(root)
+    };
+    let root = match stacked() {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    let base = match held {
+        Held::WorkingDirectory => PathBuf::from("."),
+        Held::Descriptor => PathBuf::from(format!("/proc/thread-self/fd/{}", root.as_raw_fd())),
+    };
+    let entry = base.join(BELOW);
+    if plain(&entry).as_deref() != Some(COVER) || plain(BOOT_ID).as_deref() != Some(boot) {
+        return NO_COVER;
+    }
+    if Host::system().kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+        return OWN_PATH_UNREAD;
+    }
+    let host = Host {
+        proc: base,
+        ..Host::system()
+    };
+    let answered = refused(&host, &entry, COVERED);
+    if answered != 0 || !matches!(held, Held::WorkingDirectory) {
+        return answered;
+    }
+    if std::env::set_current_dir("/proc").is_err() {
+        return NO_LAYOUT;
+    }
+    if host.kernel_text(&entry).as_deref() == Some(boot) {
+        0
+    } else {
+        CONTROL_UNREAD
+    }
+}
+
+/// A base held on the lower of two `proc` mounts stacked at one place
+/// answers for no entry. The table names the upper mount on top at the
+/// base's canonical name, and hides the lower mount's file mount over the
+/// boot ID from its lookup, while a read through a base spelled as the
+/// working directory or through a descriptor's link starts on the lower
+/// mount and reaches that file. The rule holds the base as spelled to the
+/// directory of its canonical name by mount ID, so each such base counts
+/// as covered. The boot ID below `/proc` reads, and so does the boot ID
+/// below the working directory once that directory is the upper mount's
+/// root. The base spelled through a descriptor's link has no such
+/// control: the probe refuses every entry below it.
+#[test]
+fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
+    run_body(
+        "bind::identity_real_mounts_tests::a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry",
+        CHILD_DEADLINE,
+        || {
+            for (held, layout) in [
+                (
+                    Held::WorkingDirectory,
+                    "two stacked proc mounts, the working directory on the lower",
+                ),
+                (
+                    Held::Descriptor,
+                    "two stacked proc mounts, a descriptor on the lower",
+                ),
+            ] {
+                let outcome = outcome_of(|boot| below_a_held_lower_base(boot, held));
+                settled(outcome, layout);
+            }
+        },
+    );
+}
+
+/// The boot ID spelled through a parent step that reaches the thread's
+/// root directory.
+const STEPPED: &str = "/proc/../proc/sys/kernel/random/boot_id";
+
+/// A `tmpfs` mounted on the root directory behind the change of root,
+/// with a second `proc` inside it and a file mounted over that mount's
+/// boot ID. A lookup from the root directory starts below the `tmpfs`,
+/// and the step up of [`STEPPED`] to that directory enters it: `/..`
+/// names its root, where the layout makes its entries. [`STEPPED`] reads
+/// ahead of the `tmpfs`, with no mount on the root directory.
+fn through_a_parent_step_to_the_root(boot: &str) -> i32 {
+    let host = Host::system();
+    if host.kernel_text(Path::new(STEPPED)).as_deref() != Some(boot) {
+        return CONTROL_UNREAD;
+    }
+    let stacked = || -> Result<(), i32> {
+        mount_code(Path::new("none"), Path::new("/"), c"tmpfs", 0)?;
+        let made = fs::create_dir("/../proc").is_ok() && fs::write("/../cover", COVER).is_ok();
+        if !made {
+            return Err(NO_LAYOUT);
+        }
+        fresh_proc("/../proc")?;
+        bound("/../cover", "/../proc/sys/kernel/random/boot_id")
+    };
+    if let Err(code) = stacked() {
+        return code;
+    }
+    if plain(STEPPED).as_deref() != Some(COVER) || plain(BOOT_ID).as_deref() != Some(boot) {
+        return NO_COVER;
+    }
+    if host.kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+        return OWN_PATH_UNREAD;
+    }
+    refused(&host, Path::new(STEPPED), COVERED)
+}
+
+/// An entry that names a parent step is refused where a mount stands on
+/// the thread's root directory. The rule steps a `..` back lexically and
+/// keeps the mount on the root directory, with every mount attached to
+/// it, out of its candidates, while the kernel's step up to that
+/// directory enters the mount and reaches the file mounted over the boot
+/// ID of the `proc` inside it. The same entry reads with no mount on the
+/// root directory, and the boot ID spelled as a descent reads with one.
+#[test]
+fn an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused() {
+    run_body(
+        "bind::identity_real_mounts_tests::an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused",
+        CHILD_DEADLINE,
+        || {
+            let outcome = outcome_of(through_a_parent_step_to_the_root);
+            settled(
+                outcome,
+                "a tmpfs on the root directory with a second proc inside it",
+            );
+        },
+    );
+}

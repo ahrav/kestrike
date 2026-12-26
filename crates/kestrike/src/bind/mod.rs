@@ -337,6 +337,8 @@ mod held_sysfs_tests;
 mod host;
 mod identity;
 #[cfg(test)]
+mod identity_real_mounts_tests;
+#[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
 mod identity_thread_view_tests;
