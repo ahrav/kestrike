@@ -51,7 +51,9 @@ use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
-use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
+use super::statistics::{
+    LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
+};
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
 };
@@ -336,8 +338,10 @@ pub(crate) struct DriverWitness {
 /// A request SPDK accepted stays allocated until the controller detached, because SPDK may still write its page or run its callback.
 enum LogPage {
     None,
-    /// SPDK accepted the command and its callback has not been observed.
-    Outstanding(NonNull<AdminRequest<PAGE_LEN>>),
+    /// SPDK accepted the command and its callback has not been observed. Its outcome is published with the
+    /// receipt, which the consumption ahead of its submit returned; an abandonment that finds a request
+    /// coalesced behind the command publishes the later consumption's receipt in its place.
+    Outstanding(NonNull<AdminRequest<PAGE_LEN>>, StatisticsReceipt),
     /// The statistics page was published, and the driver's own read of the Changed Namespace List behind it is
     /// outstanding.
     Listing(NonNull<AdminRequest<PAGE_LEN>>),
@@ -349,7 +353,7 @@ impl LogPage {
     fn request(&self) -> Option<NonNull<AdminRequest<PAGE_LEN>>> {
         match self {
             Self::None => None,
-            Self::Outstanding(request) | Self::Listing(request) | Self::Abandoned(request) => {
+            Self::Outstanding(request, _) | Self::Listing(request) | Self::Abandoned(request) => {
                 Some(*request)
             }
         }
@@ -402,7 +406,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     address: String,
     /// The namespace whose EBS statistics page the driver reads.
     nsid: u32,
-    /// The request flag and latest reading every [`StatisticsHandle`] shares.
+    /// The request flag, the receipts and the latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
     /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
@@ -2119,12 +2123,14 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
+    /// A driver that left `State::Running` answers `DeviceGone` for its outstanding command and its pending requests ([`abandon_statistics`](Self::abandon_statistics)).
+    /// A stopped driver's call finds neither: the quiesce that proved the stop abandoned the command, and behind `Shared::stop` a request sets no flag and publishes its own `DeviceGone`, so the call consumes no request and publishes nothing.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
             self.abandon_statistics();
             return;
         }
-        if let LogPage::Outstanding(request) | LogPage::Listing(request) = self.log_page {
+        if let LogPage::Outstanding(request, _) | LogPage::Listing(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
             // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request, a kept Host Identifier request and the staging cell, and the driver holds no reference into any of them.
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
@@ -2139,7 +2145,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 return;
             }
             self.take_log_page(request);
-        } else if self.statistics.take_request() {
+        } else if let Some(answered) = self.statistics.take_request() {
             let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
             // SAFETY: the request was just allocated and stays live.
             let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
@@ -2149,7 +2155,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 N::get_log_page(ctrlr, LOG_PAGE, nsid, payload, len, callback, arg)
             });
             if rc == 0 {
-                self.log_page = LogPage::Outstanding(request);
+                self.log_page = LogPage::Outstanding(request, answered);
                 if self.state != State::Running {
                     self.abandon_statistics();
                 } else {
@@ -2163,26 +2169,31 @@ impl<N: Native> SpdkDisk<'_, N> {
             if gone {
                 self.failed(ControllerEvent::Reset, Some(-rc));
             }
-            // `take_request` consumed the request flag, so this branch answers the request itself.
+            // `take_request` consumed the request flag, so this branch answers the request itself, with the
+            // consumption's receipt.
             let failure = if self.state == State::Running {
                 StatisticsFailure::Refused(rc)
             } else {
                 self.gone_failure()
             };
-            self.statistics.publish(Err(failure));
+            self.statistics.publish(answered, Err(failure));
         }
     }
 
     /// Publishes the outstanding log-page command's outcome once its callback ran, inside the submit or a later admin
     /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
-    /// the page's place.
+    /// the page's place. The page's outcome is published with the receipt its consumption returned, which ends
+    /// the requests it answers; the list read answers no request, publishes nothing and ends none.
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
             return;
         };
-        let listing = matches!(self.log_page, LogPage::Listing(_));
+        let answered = match self.log_page {
+            LogPage::Outstanding(_, answered) => Some(answered),
+            _ => None,
+        };
         self.log_page = LogPage::None;
         // SAFETY: The callback has completed, and the driver exclusively owns the request allocated with `Box`.
         let request = unsafe { Box::from_raw(request.as_ptr()) };
@@ -2191,18 +2202,18 @@ impl<N: Native> SpdkDisk<'_, N> {
             self.failed(event, None);
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
-        if listing {
+        let Some(answered) = answered else {
             if !(read && list_spares(&request.payload, self.nsid)) {
                 self.failed(ControllerEvent::Reset, None);
             }
             return;
-        }
+        };
         let outcome = if read {
             parse(&request.payload).map_err(StatisticsFailure::Parse)
         } else {
             Err(StatisticsFailure::Status(status))
         };
-        self.statistics.publish(outcome);
+        self.statistics.publish(answered, outcome);
         self.read_changed_list();
     }
 
@@ -2257,12 +2268,14 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Publishes `DeviceGone` once for the outstanding command, which also answers the requests coalesced behind it, or once per pending request flag.
     /// An outstanding read of the Changed Namespace List owes no reading of its own: its statistics page was
     /// published, so it is abandoned and the pending request flag alone is answered.
+    /// The publication carries the receipt of the latest request it answers, the outstanding command's or that of
+    /// a request coalesced behind it, so every request it answers reads ended. An abandoned request stays
+    /// allocated until the detach, whatever its receipt reads.
     fn abandon_statistics(&mut self) {
         let owed = match self.log_page {
-            LogPage::Outstanding(request) => {
+            LogPage::Outstanding(request, answered) => {
                 self.log_page = LogPage::Abandoned(request);
-                self.statistics.take_request();
-                true
+                Some(self.statistics.take_request().unwrap_or(answered))
             }
             LogPage::Listing(request) => {
                 self.log_page = LogPage::Abandoned(request);
@@ -2270,8 +2283,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
             LogPage::None | LogPage::Abandoned(_) => self.statistics.take_request(),
         };
-        if owed {
-            self.statistics.publish(Err(self.gone_failure()));
+        if let Some(answered) = owed {
+            self.statistics.publish(answered, Err(self.gone_failure()));
         }
     }
 
