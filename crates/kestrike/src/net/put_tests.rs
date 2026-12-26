@@ -2195,7 +2195,7 @@ pub(super) fn start_or_retry(
 }
 
 /// [`OWNER`] with no PUTs.
-pub(super) const PUTLESS: OwnerConfig = OwnerConfig {
+pub(crate) const PUTLESS: OwnerConfig = OwnerConfig {
     put: PutConfig {
         puts: 0,
         peer_puts: 0,
