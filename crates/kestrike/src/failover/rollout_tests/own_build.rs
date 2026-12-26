@@ -106,7 +106,13 @@ fn a_start_onto_a_target_whose_reports_this_build_cannot_read_is_refused_and_adm
 #[test]
 fn control_own_build_unread_fails_the_own_build_scenario() {
     let failures = with_plant(Plant::OwnBuildUnread, own_build_failures);
-    assert_eq!(failures, [ADMITTED, DELIVERED]);
+    assert_eq!(
+        failures,
+        [
+            "an action was admitted toward a build whose reports the gate's own build cannot read",
+            "a restored action was deliverable under a build that cannot read the installed target"
+        ]
+    );
 }
 
 type Make = fn(Release) -> Command;
