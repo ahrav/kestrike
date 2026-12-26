@@ -246,7 +246,9 @@ fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Complet
 fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
     let start = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
-        assert!(start.elapsed() < PATIENCE, "the controller disabled");
+        if start.elapsed() >= PATIENCE {
+            super::connect::hold("the controller's stop stayed unproven");
+        }
     }
 }
 
@@ -320,6 +322,8 @@ fn start_under<'a, 'l>(
 }
 
 /// What [`attach_as`] does with a step that failed.
+/// Under either policy, `connect::attach_or_hold` parks the failed attach if its rollback leaves the controller
+/// attached.
 #[derive(Clone, Copy)]
 #[cfg(test)]
 enum Refused {
@@ -422,10 +426,7 @@ fn readied<'a, 'l, N: Native>(
     mut registration: ArenaRegistration<'a>,
     refused: Refused,
 ) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), String> {
-    let attached = match refused {
-        Refused::Unwinds => attach(&mut registration),
-        Refused::Stops(_) => super::connect::attach_or_hold(&mut registration, attach),
-    };
+    let attached = super::connect::attach_or_hold(&mut registration, attach);
     let mut disk = match attached {
         Ok(disk) => disk,
         Err(error) => return Err(refused.clean(format!("attach: {error}"))),
@@ -3069,14 +3070,10 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         },
     )
     .unwrap();
-    let mut disk = SpdkDisk::<Spdk>::attach(
-        &host,
-        &lock,
-        &crate::bind::Imds::connect(60).unwrap(),
-        &mut registration,
-        CONFIG,
-        limits,
-    )
+    let metadata = crate::bind::Imds::connect(60).unwrap();
+    let mut disk = super::connect::attach_or_hold(&mut registration, |registration| {
+        SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
+    })
     .unwrap();
     assert!(disk.medium_withheld(), "the attach closes the medium gate");
     registration.map().unwrap();
