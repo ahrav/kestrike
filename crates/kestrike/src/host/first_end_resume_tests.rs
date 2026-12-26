@@ -496,3 +496,109 @@ fn a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that
     assert_eq!(fence_of(&volume, 0), 0);
     drop(ended);
 }
+
+struct Unavailing {
+    plane: crate::failover::sim::Plane,
+    store: Shared,
+}
+
+impl crate::failover::attachments::ControlPlane for Unavailing {
+    fn attachments(
+        &mut self,
+        volume: &crate::failover::records::VolumeId,
+    ) -> Result<Vec<String>, crate::failover::attachments::Unlisted> {
+        self.store
+            .schedule(crate::storage::store::sim::Arm::Unavailable);
+        self.plane.attachments(volume)
+    }
+}
+
+#[test]
+fn a_page_read_of_the_resume_that_fails_over_a_usable_client_parks_unheld_with_the_bare_restart_s_refusal_and_status()
+ {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    let park = |resumes: bool| {
+        let name = match resumes {
+            true => "the switch set",
+            false => "the bare restart",
+        };
+        let volume = first_start_ending(Behind::Bump, 2);
+        let own = fresh_tests::own();
+        let (disk, control) = host_over(&volume.registry, &volume.media, own);
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let mut attempts = RecoveryStatus::NO_ATTEMPT;
+        let mut refusals = Refusals::default();
+        let mut client = client(&volume.store);
+        let mut listing = Unavailing {
+            plane: fresh_tests::plane(),
+            store: volume.store.clone(),
+        };
+        let (issued, asked) = (commands(&volume.registry).len(), requests(&volume));
+        let _resuming = resumes.then(Resuming::set);
+        let recovery = recover(
+            &HostGate::qualified(),
+            (Role::Restart, reached_over(&volume.store)),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client,
+                local: &mut owner_records(&volume.setup),
+                plane: &mut listing,
+                refusals: &mut refusals,
+            },
+            fencer_of(disk, own, &arena, &clock),
+            Box::new(crate::storage::gate_fixture::ZeroClock),
+            (&mut attempts, 0),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("{name}: the recovery acquired a tenure");
+        };
+        assert!(!client.withdrawn(), "{name}: the client stays usable");
+        let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
+        assert_eq!(ended.exit, parked, "{name}");
+        assert_eq!(
+            ended.cause,
+            Some(super::super::cause::Cause::Restart(Check::Unheld)),
+            "{name}"
+        );
+        assert_eq!(
+            super::super::recover_tests::class_of(ended.refusal),
+            Some((RecoveryCheck::Unheld, RecoveryNext::Hold)),
+            "{name}"
+        );
+        let part = attempts.recovery(0);
+        assert_eq!(
+            (part.kind, part.outcome, part.check),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Unheld)
+            ),
+            "{name}"
+        );
+        let run = (7, super::super::link::Incarnation::new(1).unwrap());
+        let key = (&fresh_tests::holder(), shard(), run);
+        let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
+        assert!(status.is_some(), "{name}: the parked status is built");
+        assert_eq!(commands(&volume.registry)[issued..], ["report"], "{name}");
+        let now = requests(&volume);
+        let pages = [now[2] - asked[2], now[3] - asked[3]];
+        assert_eq!(refusals, Refusals::default(), "{name}");
+        assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 1, "{name}");
+        assert_eq!(fence_of(&volume, 0), 0, "{name}");
+        drop(ended);
+        (part, status, pages)
+    };
+    let (bare_part, bare_status, bare_pages) = park(false);
+    let (part, status, pages) = park(true);
+    assert_eq!(
+        (bare_pages, pages),
+        ([0, 0], [1, 0]),
+        "the resume's admission read page 0 once, and the bare restart read no page"
+    );
+    assert_eq!(
+        (part, status),
+        (bare_part, bare_status),
+        "the hold on a failed page read publishes the bare restart's refusal and parked status"
+    );
+}
