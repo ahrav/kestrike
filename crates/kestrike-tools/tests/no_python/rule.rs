@@ -2949,16 +2949,22 @@ fn the_lists_of_a_use_with_a_repetition_are_charged_to_the_source_s_room() {
     assert_eq!(launches(source, all - 1), None);
 }
 
-/// The lists that the reader makes for a declaration whose value the first search finds no
-/// literal for, and for a start behind a receiver that is no path, are lists of the
-/// source's room. The first source declares a constant whose type holds a binding in angle
-/// brackets and starts the interpreter by it. Its 26 pieces take the first request of 32
+/// The lists that the reader makes for a declaration whose first search ends at the `=` of
+/// a binding, and for a start behind a receiver that is no path, are lists of the source's
+/// room, and no other declaration asks for them. The first source declares a constant
+/// whose type holds a binding in angle brackets and starts the interpreter by it. Its 26
+/// pieces take the first request of 32
 /// slots of four words. The first search for the constant's value takes 32 entries of one
 /// word and 32 more each for the braces and for the round brackets that wait; the second
 /// takes as many again and 32 for the square brackets that wait, since the `>` of the type
 /// stands as one in its view. The matching takes 32 slots of two words and the piece that
 /// opens each group 32 of one, the constant 32 slots of three words, the names 32 of two,
-/// and the finding 32 offsets of one word and 32 lines of two. In the second source a
+/// and the finding 32 offsets of one word and 32 lines of two. The second source declares
+/// a static of a generic type whose value is a call, beside a start by a literal: its
+/// first search ends at the declaration's own `=`, and its 26 pieces, one search, one
+/// constant and one finding take the same requests less the second search, the matching,
+/// the openers and the names. A reader that searches a second time for every declaration
+/// whose value is no literal gives no list at that limit. In the third source a
 /// function pointer stands ahead of a list that the count of `<` and `>` alone ends by a
 /// miscount, and no line is drawn. Its 37 pieces take the reader's second request, 63
 /// slots of four words; the matching takes 64 slots of two words, and the piece that opens
@@ -2976,6 +2982,11 @@ fn the_lists_of_a_second_search_and_of_a_miscounted_list_are_charged_to_the_sour
     let all = (32 * 4 + searches + lists) * word;
     assert_eq!(launches(bound, all), Some(vec![line]));
     assert_eq!(launches(bound, all - 1), None);
+    let plain = b"static M: Foo<u8> = make();\nfn run() {\n    Command::new(\"python3\");\n}\n";
+    let start: &[u8] = b"    Command::new(\"python3\");";
+    let all = (32 * 4 + 32 * 3 + 32 * 3 + 32 * (1 + 2)) * word;
+    assert_eq!(launches(plain, all), Some(vec![start]));
+    assert_eq!(launches(plain, all - 1), None);
     let miscounted =
         b"fn run() {\n    <fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>(\"python3\");\n}\n";
     let all = (63 * 4 + 64 * 2 + 64 + 64) * word;

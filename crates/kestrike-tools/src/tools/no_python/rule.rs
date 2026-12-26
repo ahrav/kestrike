@@ -734,13 +734,17 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   that names the interpreter counts as the constant's, beside the value behind the
 ///   group. A brace of
 ///   another kind that
-///   stands in the type outside square brackets and outside such a group ends that search.
-///   Where it ends at no literal with a `;` behind it, the value is searched a second time
-///   with each group in angle brackets passed, from a `<` to the `>` that closes it by the
-///   reading with the brackets and the arrow. The `=` of a binding, as in
-///   `<dyn Iterator<Item = &'static str> as Iterator>::Item`, and the brace of a const
-///   argument, as in `Name<{ N }>`, stand in such a group, and the value behind the type
-///   is the constant's. A name that a `use` renames
+///   stands in the type outside square brackets and outside such a group, as that of a
+///   const argument in `Name<{ N }>`, ends the
+///   search for the value, and a start by such a constant passes. Where the search ends at
+///   the `=` of a binding in the type's angle brackets, as in
+///   `<dyn Iterator<Item = &'static str> as Iterator>::Item`, the value is searched a
+///   second time with each group in angle brackets passed, from a `<` to the `>` that
+///   closes it by the reading with the brackets and the arrow, and the value behind the
+///   type is the constant's. The `=` of a binding is one directly behind a word that
+///   stands directly behind a `<` or a `,`, with no literal and `;` behind it. A binding
+///   whose name bears a generic list of its own, as `Gat<'a> = X`, is not taken for one,
+///   and a start by such a constant passes. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
@@ -846,7 +850,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
 /// that declares one, with the `]`, `}` and `)` marks that wait for the piece that opens their
 /// group, and records a second time, with each group in angle brackets passed, for a source
-/// with a declaration whose value the first search finds no literal for, its renamed
+/// with a declaration whose first search ends at the `=` of a binding, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
 /// with a repetition and the stack of its open repetitions, the matching of its brackets,
 /// which [`matched`] makes for a source with a start, with a `$(` in a `use` that asks
@@ -928,8 +932,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // at the first declaration: a source that declares no constant asks for none.
     let mut stops: Option<Vec<usize>> = None;
     // Where that search ends from each piece with each group in angle brackets passed, which
-    // `valued` records over a second view of the pieces at the first declaration whose value
-    // the first search finds no literal for.
+    // `valued` records over a second view of the pieces at the first declaration whose
+    // first search ends at the `=` of a binding.
     let mut passed: Option<Vec<usize>> = None;
     // The piece that opens the group which each piece closes, by the reading with the brackets
     // and the arrow, and the count of the pieces for a piece that closes none. `opening`
@@ -1209,14 +1213,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // interpreter stands as the constant's own: the reader expands no macro, and
                 // a constant that it refused by that reading stays refused. `valued` records
                 // where the search ends from each piece, once for every constant of the
-                // source. Where that search finds no literal with a `;` behind it, the value
-                // is read from a second record, which `valued` makes over a view of the
-                // pieces in which each `<` that the matching closes, by its reading with the
-                // brackets and the arrow, and the `>` that closes it stand as `[` and `]`:
-                // that search passes a type's angle brackets as it passes square ones, so
-                // the `=` of a binding and the brace of a const argument inside them end
-                // none. A declaration whose first search finds a literal is read by it
-                // alone.
+                // source. Where that search ends at the `=` of a binding in the type's angle
+                // brackets, the value is read from a second record, which `valued` makes
+                // over a view of the pieces in which each `<` that the matching closes, by
+                // its reading with the brackets and the arrow, and the `>` that closes it
+                // stand as `[` and `]`: that search passes a type's angle brackets as it
+                // passes square ones. The `=` of a binding stands directly behind a word
+                // that stands directly behind a `<` or a `,`, and no literal with a `;`
+                // stands behind it: a `=` with such a literal is read by the first search
+                // alone, as every other declaration is, and nearly every source asks for
+                // no second record.
                 if !mark(name + 1, b':') || (mark(name + 2, b':') && !mark(name + 3, b':')) {
                     continue;
                 }
@@ -1230,10 +1236,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     stops = Some(valued(pieces.len(), kind, interpreter, &mut room)?);
                 }
                 let mut ends = stops.as_ref()?;
-                let stands = mark(ends[name], b'=')
-                    && text(ends[name] + 1).is_some()
-                    && mark(ends[name] + 2, b';');
-                if !stands {
+                let first = ends[name];
+                let bound = mark(first, b'=')
+                    && matches!(at(first - 1), Some(Piece::Word(_)))
+                    && (mark(first - 2, b'<') || mark(first - 2, b','))
+                    && !(text(first + 1).is_some() && mark(first + 2, b';'));
+                if bound {
                     if passed.is_none() {
                         // The matching is made here where no reader has asked for it.
                         group(&mut groups, &mut room, name, true)?;
