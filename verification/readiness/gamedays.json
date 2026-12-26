@@ -489,7 +489,7 @@
     "a staging artifact with an incompatible format set: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
-    "the command that prints a build's declared format set, which RB-rollback step 1 compares: TBD - BLOCKS EXECUTION",
+    "the access to each build's `kestrike-inspect` file and the read that binds a listed or reported build to the build whose `kestrike-inspect` printed a set, which RB-rollback step 1's comparison of declared format sets needs: TBD - BLOCKS EXECUTION",
     "the readback that shows a host's report fresh in the gate's view of the zone at a tick, with the digest it names, which the reach's showing ahead of the first submission reads at every tick that can take the command: TBD - BLOCKS EXECUTION",
     "the readback of a gate command's decision, which holds the refusal RB-rollback step 2 reads: TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids, which the abort's `Abandon` names (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",

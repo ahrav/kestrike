@@ -43,6 +43,7 @@ pub(crate) struct Case {
     pub(crate) grace: Option<u64>,
     /// The number of rounds the crashed host stays down in the restart scenario.
     pub(crate) down: Option<u64>,
+    pub(crate) rerun: Option<u64>,
     /// The member the restart scenario crashes.
     pub(crate) member: Option<usize>,
     pub(crate) plain: bool,
@@ -120,6 +121,10 @@ pub(super) fn silent() -> bool {
 
 pub(super) fn down() -> Option<u64> {
     with(|case| case.down).flatten()
+}
+
+pub(super) fn rerun() -> Option<u64> {
+    with(|case| case.rerun).flatten()
 }
 
 pub(super) fn member() -> Option<usize> {

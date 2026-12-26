@@ -2574,6 +2574,17 @@ fn the_end_faults_name_a_cells_shard_by_its_row_under_reordered_histories() {
     let mut cut = report.clone();
     cut.evidence.histories.remove(beside);
     assert_eq!(cut.end_faults(), oracles::EndFaults::default());
+    assert_eq!(oracles::unexcused(&cut), None);
+    let settled = &mut cut.evidence.settled[beside];
+    assert_eq!(
+        (settled.shard.get(), settled.served, settled.blocker),
+        (
+            BESIDE,
+            true,
+            Some(crate::failover::zone_loop::status::Blocker::VolumeImpaired)
+        )
+    );
+    settled.served = false;
     let lapsed = format!("shard {BESIDE} VolumeImpaired");
     assert_eq!(
         oracles::unexcused(&cut),
