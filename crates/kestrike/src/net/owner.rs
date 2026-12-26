@@ -268,7 +268,7 @@ pub enum OwnerError {
         replies: u32,
         peer_followers: u32,
     },
-    /// Joins are on and `lookup_work` lies below `minimum`, the least work under which a GET's lookup proves its key missing and its join over the storage's largest fill table succeeds. Under less no GET joins a fill of that table's shard: the join of a joinable fill there runs out of the work unless a busy gate or a reached cap refuses it first, and the GET then ends `Missing` behind its proved miss. With `F` the records of that table and `D` the index's depth, `minimum` is `F + 14 + 15 (1 + D)`, the least proved miss and the least join over the table:
+    /// Joins are on and `lookup_work` lies below `minimum`, the least work under which a GET's lookup proves its key missing and its join over the storage's largest fill table succeeds. Under less no GET joins a fill of that table's shard: the join of a joinable fill there runs out of the work unless a busy or poisoned gate, a malformed table or a reached cap ends it first, and the GET then ends `Missing` behind its proved miss. With `F` the records of that table and `D` the index's depth, `minimum` is `F + 14 + 15 (1 + D)`, the least proved miss and the least join over the table:
     /// - the miss's guard bundle (6) and hash pass (1), one attempt's scan bound of `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two comparisons of the bracket that confirms absence: `11 + 15 (1 + D)`;
     /// - the join's one gate try, one visit for each record of the table, one comparison for the key's own upload and one update of the fill's observer count: `F + 3`.
     ///

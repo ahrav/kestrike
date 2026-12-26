@@ -495,7 +495,9 @@ impl<P: Platform> Storage<P> {
     /// Owner start compares its `lookup_work` against it. The bound is the
     /// least: a retried attempt, a candidate of the key's chain, a busy gate,
     /// a further record of the key's fingerprint and the mapping walk behind
-    /// a departed publication each spend more.
+    /// a departed publication each spend more. Over an index that keeps no
+    /// fill table nothing joins either, and the figure, `14 + 15 (1 + D)`,
+    /// lies below the cost of any hit.
     pub(crate) fn join_minimum(&self) -> Option<usize> {
         let geometry = self.index_geometry()?;
         let miss = AHEAD + (1 + geometry.depth()) + (geometry.chain_pairs() + 2) + 2;

@@ -418,6 +418,10 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
             let mut expected = [0; 3];
             expected[at] = if at == 2 { 2 } else { 1 };
             assert_eq!(counted, expected, "cap {at}");
+            assert_eq!(
+                report.work_exhausted, 0,
+                "cap {at}: a cap refused, no budget"
+            );
             finish_upload(&mut scene, put, &object);
             let (outcome, bytes) = collect(&mut scene, 1, first);
             assert_eq!(outcome, Some(Outcome::Complete), "cap {at}");
@@ -704,7 +708,10 @@ fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
         assert_eq!(outcome, Some(Outcome::Missing));
         let report = scene.owner.report().parked;
         assert_eq!(report.joined, 0);
-        assert_eq!(report.work_exhausted, 0, "a miss with no join to fund");
+        assert_eq!(
+            report.work_exhausted, 0,
+            "the poisoned gate ends the join within its work"
+        );
         assert_eq!(scene.owner.report().defects, 0);
     });
 }
