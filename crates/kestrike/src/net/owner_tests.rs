@@ -2444,8 +2444,9 @@ fn slow_peer_delays_no_other_peer(
         None,
         "the slow transfer still waits on its application"
     );
+    let report = owner.serve_report();
     assert!(
-        owner.serve_report().retries > 0,
+        report.retries > 0 || report.tail_probes > 0,
         "the owner retransmitted toward the slow peer"
     );
     drop(leases);

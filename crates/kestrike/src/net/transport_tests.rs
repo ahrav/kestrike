@@ -570,8 +570,122 @@ fn the_simulator_decides_empty_and_refused_calls_before_drawing_a_fault() {
     assert_eq!(net.borrow().report(1).errors, 1);
 }
 
+/// The last DATA fragment of a transfer lost in flight leaves no fragment above the client's base, so no receipt mask names it. The owner timed its peer's receipt on the transfer's first window, so it resends the fragment as a tail probe, and the transfer completes inside the owner's retry interval with no retry on either side.
+#[test]
+fn a_lost_last_fragment_is_recovered_by_a_tail_probe_before_any_retry() {
+    let source = object(100_000, 5);
+    let last = (source.len() as u32).div_ceil(8192) - 1;
+    let (mut owner, mut client, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let dropped = std::cell::Cell::new(0);
+    let Exchange {
+        outcome,
+        bytes,
+        turns,
+        serve,
+        fetch,
+        ..
+    } = exchange_hooked(
+        &mut owner,
+        &mut client,
+        &source,
+        |turn| {
+            net.borrow_mut().advance(turn);
+            turn * 100
+        },
+        100_000,
+        |_| {
+            // The last fragment's first send toward the client is lost; every later datagram arrives.
+            if dropped.get() == 0 {
+                net.borrow_mut().retain(1, |datagram| {
+                    let data = datagram[10] == Kind::Data as u8;
+                    let index = u32::from_be_bytes([
+                        datagram[96],
+                        datagram[97],
+                        datagram[98],
+                        datagram[99],
+                    ]);
+                    if data && index == last {
+                        dropped.set(dropped.get() + 1);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        },
+    );
+    assert_eq!(dropped.get(), 1, "the fragment was in flight once");
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert_eq!(bytes, source);
+    // The probe's wait is twice the receipt time the order of each round gives, so the bound and the counts are the listed order's.
+    if crate::sim::round::legacy() {
+        assert!(
+            turns * 100 < SERVE.retry_us,
+            "completed in {turns} turns, inside the owner's retry interval"
+        );
+        assert_eq!(serve.retries, 0, "{serve:?}");
+        assert_eq!(serve.tail_probes, 1, "{serve:?}");
+        assert_eq!(serve.hole_resends, 1, "{serve:?}");
+        assert_eq!(fetch.ack_retries, 0, "{fetch:?}");
+        assert_eq!(fetch.gap_acks, 0, "{fetch:?}");
+    }
+}
+
+/// A COMPLETE lost in flight leaves the client holding every fragment. It repeats its final ACK a gap's wait later, the owner replays the COMPLETE it cached, and the transfer completes inside the owner's retry interval with no retry on either side.
+#[test]
+fn a_lost_complete_is_recovered_by_a_repeated_final_ack_before_any_retry() {
+    let source = object(60_000, 6);
+    let (mut owner, mut client, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let dropped = std::cell::Cell::new(0);
+    let Exchange {
+        outcome,
+        bytes,
+        turns,
+        serve,
+        fetch,
+        ..
+    } = exchange_hooked(
+        &mut owner,
+        &mut client,
+        &source,
+        |turn| {
+            net.borrow_mut().advance(turn);
+            turn * 100
+        },
+        100_000,
+        |_| {
+            // The first COMPLETE toward the client is lost; every later datagram arrives.
+            if dropped.get() == 0 {
+                net.borrow_mut().retain(1, |datagram| {
+                    if datagram[10] == Kind::Complete as u8 {
+                        dropped.set(dropped.get() + 1);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        },
+    );
+    assert_eq!(dropped.get(), 1, "the COMPLETE was in flight once");
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert_eq!(bytes, source);
+    // An order that turns the owner behind the client's receive lengthens each step, so the bound and the counts are the listed order's.
+    if crate::sim::round::legacy() {
+        assert!(
+            turns * 100 < SERVE.retry_us,
+            "completed in {turns} turns, inside the owner's retry interval"
+        );
+        assert_eq!(serve.retries, 0, "{serve:?}");
+        assert_eq!(serve.replays, 1, "{serve:?}");
+        assert_eq!(fetch.ack_retries, 0, "{fetch:?}");
+    }
+}
+
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_dead_owner_ends_the_fetch_explicitly,
+    a_lost_complete_is_recovered_by_a_repeated_final_ack_before_any_retry,
+    a_lost_last_fragment_is_recovered_by_a_tail_probe_before_any_retry,
     one_lost_fragment_is_recovered_from_the_receipt_mask_before_any_retry,
     the_cores_complete_over_the_simulator_under_each_fault_class,
 );

@@ -10,6 +10,7 @@
 //! - The receipt base is the count of contiguous fragments received under the bound manifest, and every ACK names it; only fragments below the base are handed to the application, in order.
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
+//! - A request that holds every fragment of its manifest and no COMPLETE repeats its final ACK once, [`TAIL_ACK_US`] past its last progress and ahead of its first retry, outside the retry count: no fragment stands above its base, so no gap ACK asks for a final ACK or a COMPLETE the network lost. The owner takes the repeat as the final ACK it missed, or answers it with the COMPLETE it cached.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
 //! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. Progress is an answer. The owner's PARKED frame is one too: a PARKED frame that names an undecided request, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
@@ -36,6 +37,9 @@ pub const GAP_WAIT_US: u64 = 500;
 
 /// Microseconds a gap may stand after a gap ACK before the request queues another, so a lost gap ACK or a lost resend costs about this long rather than a retry interval.
 pub const GAP_ACK_US: u64 = 1_000;
+
+/// Microseconds a request that holds every fragment of its manifest waits for COMPLETE, behind its last progress, before it repeats its receipt: the wait a gap stands ahead of its first gap ACK. A lost final ACK or a lost COMPLETE leaves no fragment above the base, so no gap names it; the repeat is the client's half of the tail loss probe of TCP's RACK-TLP (RFC 8985).
+pub const TAIL_ACK_US: u64 = GAP_WAIT_US;
 
 /// Timing of the client's retries and its window.
 ///
@@ -453,6 +457,8 @@ pub struct Fetch {
     gap_reported: bool,
     /// The next ACK carries the receipt mask.
     gap_ack_due: bool,
+    /// The request repeated its final receipt once ahead of its retries; see [`tail_due`](Self::tail_due).
+    tail_asked: bool,
     /// When the caller intended the request to arrive, which precedes its admission when the caller lagged.
     intended_us: u64,
     /// The `now_us` of the request's admission, held until [`FetchCore::taken`] times the request's first taken GET
@@ -506,6 +512,15 @@ impl Fetch {
             .map(|since| since.saturating_add(wait))
     }
 
+    /// When a request that holds every fragment and no COMPLETE repeats its receipt: [`TAIL_ACK_US`] past its last progress, once, and only ahead of its first retry. `None` while a fragment is owed, once the request asked, and once it is decided.
+    fn tail_due(&self) -> Option<u64> {
+        let whole = self
+            .manifest
+            .is_some_and(|manifest| self.base == manifest.count());
+        (whole && self.outcome.is_none() && !self.tail_asked && self.attempts == 0)
+            .then(|| self.progress_us.saturating_add(TAIL_ACK_US))
+    }
+
     /// Whether a frame under `session` names this request: it repeats the wire ID, peer, session epoch and key.
     fn names(&self, session: Admitted, header: &Header) -> bool {
         self.wire == header.request
@@ -552,14 +567,15 @@ impl Fetch {
         self.advertised.saturating_sub(self.seen_to) <= self.burst
     }
 
-    /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release, and otherwise the earliest of its deadline, its retry and its next gap ACK.
+    /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release, and otherwise the earliest of its deadline, its retry, its next gap ACK and its tail receipt.
     fn timer(&self, retry_us: u64) -> u64 {
         let timer = if self.held_back() {
             self.deadline_us
         } else {
             self.deadline_us.min(self.retry_from_progress(retry_us))
         };
-        self.gap_due().map_or(timer, |due| timer.min(due))
+        let timer = self.gap_due().map_or(timer, |due| timer.min(due));
+        self.tail_due().map_or(timer, |due| timer.min(due))
     }
 
     /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -916,6 +932,7 @@ impl<'p> FetchCore<'p> {
                     gap_us: None,
                     gap_reported: false,
                     gap_ack_due: false,
+                    tail_asked: false,
                     intended_us,
                     admitted_us: Some(now_us),
                     decided_us: 0,
@@ -1328,7 +1345,7 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Advances timers at `now_us`: a deadline ends the request and queues CANCEL `TimedOut` for the next `poll`; a silent request resends its GET before START or its ACK after it, at most `attempts` times, then ends.
+    /// Advances timers at `now_us`: a deadline ends the request and queues CANCEL `TimedOut` for the next `poll`; a request that holds every fragment and no COMPLETE repeats its final ACK once; a silent request resends its GET before START or its ACK after it, at most `attempts` times, then ends.
     #[inline]
     pub fn tick(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
         self.check_pair(requests);
@@ -1338,7 +1355,7 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// The scan stays out of line to keep [`tick`](Self::tick)'s fast path compact when `now_us` precedes the timers' floor. It ends requests at their deadline, and with `retries` it also runs due gap ACKs and retries.
+    /// The scan stays out of line to keep [`tick`](Self::tick)'s fast path compact when `now_us` precedes the timers' floor. It ends requests at their deadline, and with `retries` it also runs due gap ACKs, due tail receipts and retries.
     #[inline(never)]
     fn tick_timers(&mut self, requests: &mut ClientRequests<'p>, now_us: u64, retries: bool) {
         let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
@@ -1369,10 +1386,17 @@ impl<'p> FetchCore<'p> {
                 self.report.gap_acks += 1;
                 self.marked.set(id.slot());
             }
+            // A request that holds every fragment and no COMPLETE repeats its receipt once: the owner answers a final ACK it missed with COMPLETE, and one it took with the COMPLETE it cached.
+            let tail_due = fetch.tail_due().is_some_and(|due| now_us >= due);
+            if tail_due {
+                fetch.ack_due = true;
+                fetch.tail_asked = true;
+                self.marked.set(id.slot());
+            }
             if fetch.held_back() || now_us < fetch.retry_from_progress(retry_us) {
                 debug_assert!(
-                    gap_due,
-                    "a timer before the deadline is a due gap ACK or retry"
+                    gap_due || tail_due,
+                    "a timer before the deadline is a due gap ACK, tail receipt or retry"
                 );
                 self.timers.set(slot, Some(fetch.timer(retry_us)));
                 continue;

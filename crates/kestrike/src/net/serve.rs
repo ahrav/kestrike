@@ -13,6 +13,7 @@
 //! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
+//! - A request that waits on a receipt, with no first send its grant and its manifest admit and nothing queued to resend, probes its tail once a wait and ahead of its first retry: twice its peer's smoothed receipt time, and at least [`TAIL_PROBE_US`], past the later of its last START or DATA send and its last progress, it sends the START no receipt answered again, or behind an answered START queues the last fragment it sent as a hole. A client that lacks that fragment takes it, one that lacks an earlier fragment then holds one above its base and names the holes in a gap ACK, and one that holds them all repeats its receipt. A peer's receipt is timed by an ACK whose base covers the request's last send while the request resent nothing since its last progress, and a peer with no timed receipt draws no probe. A probe leaves the retry count and the retry's time as they were, and a request's due time is at most the probe it still owes.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
@@ -47,6 +48,9 @@ pub const HOLE_GUARD_US: u64 = 500;
 
 /// Doublings of [`HOLE_GUARD_US`] while a request's receipt base stands, which bring the guard to 128 ms. A client names its standing holes every millisecond, and a request whose DATA leaves on several flows goes on receiving fragments from the others while one flow delivers nothing; the doubling spaces the resends into that flow up to 128 ms apart, so they add little to the load of a flow that is already failing.
 pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
+
+/// The least wait before a request probes its tail, in microseconds: the wait [`HOLE_GUARD_US`] gives a hole round, short against the retry interval. A request probes [`probe_wait`] past the later of its last START or DATA send and its last progress: twice its peer's smoothed receipt time and at least this. A client names a hole only below a fragment it holds, so a train whose last fragments, START or receipt were lost shows the owner nothing; the probe is the tail loss probe of TCP's RACK-TLP (RFC 8985), whose wait is twice the smoothed round trip.
+pub const TAIL_PROBE_US: u64 = 500;
 
 /// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
 pub const DATA_BURST: usize = 8;
@@ -339,7 +343,7 @@ pub struct Serve<C> {
     next: u32,
     /// The next fragment of a retransmission round; at `next` when none is under way.
     resend: u32,
-    /// Fragments the client's receipt mask showed missing below one it holds, bit `i` for fragment `base + i`; each is resent ahead of new fragments and its bit cleared at staging.
+    /// Fragments the client's receipt mask showed missing below one it holds, and the fragment a tail probe queued, bit `i` for fragment `base + i`; each is resent ahead of new fragments and its bit cleared at staging.
     holes: u64,
     /// When the last hole round was queued.
     holes_at_us: u64,
@@ -350,6 +354,10 @@ pub struct Serve<C> {
     complete_due: bool,
     error_due: Option<Status>,
     progress_us: u64,
+    /// When the request's latest START or DATA frame was staged, a resend included.
+    sent_us: u64,
+    /// The request probed its tail since its last progress and its last first send; see [`probe_at`](Self::probe_at).
+    probed: bool,
     /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
     answered_us: u64,
     attempts: u32,
@@ -477,6 +485,19 @@ impl<C> Serve<C> {
         self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count))
     }
 
+    /// When a request that waits on a receipt probes its tail: `wait`, its peer's [`probe_wait`], past the later of its last START or DATA send and its last progress. `None` while its peer has no timed receipt, while it waits on no receipt, once it probed and until its next progress or first send, behind its first retry, while its grant and its manifest leave it a first send, while it has a START, a hole or a retransmission round queued, and while a hole round stands since its receipt base last advanced, which the client's gap ACKs then repeat.
+    fn probe_at(&self, wait: Option<u64>) -> Option<u64> {
+        let count = self.manifest.map_or(0, |manifest| manifest.count());
+        let quiet = !self.start_due
+            && self.holes == 0
+            && self.hole_rounds == 0
+            && self.resend >= self.next
+            && self.next >= count.min(self.granted);
+        let wait = wait?;
+        (self.awaits_receipt() && !self.probed && self.attempts == 0 && quiet)
+            .then(|| self.sent_us.max(self.progress_us).saturating_add(wait))
+    }
+
     /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
     fn retry_from_progress(&self, retry_us: u64) -> u64 {
         self.progress_us
@@ -497,8 +518,10 @@ pub struct ServeReport {
     pub errors: u64,
     /// ACKs rejected as stale.
     pub stale_acks: u64,
-    /// Fragments resent from hole rounds.
+    /// Fragments resent from hole rounds and from tail probes.
     pub hole_resends: u64,
+    /// Tail probes queued: each resends a START no receipt answered, or the last fragment sent of a request whose receipt base stands below it; a probe's fragment counts in [`hole_resends`](Self::hole_resends) once sent.
+    pub tail_probes: u64,
     /// The egress shaper's rate at the report, in bytes per second.
     pub shaped_bytes_per_s: u64,
     /// Replies dropped because the reply queue was full. An INVALIDATED that a full ring refuses is not among them, whether the owner keeps it or drops it with its asker's ended session.
@@ -568,7 +591,7 @@ enum Source {
         /// The request's `next` and `resend` before staging.
         prior_next: u32,
         prior_resend: u32,
-        /// The fragment came from a hole round, which cleared its hole bit and left `next` and `resend` as they were.
+        /// The fragment came from a hole round or a tail probe, which cleared its hole bit and left `next` and `resend` as they were.
         hole: bool,
         /// The crc32c of the fragment's payload, from the retained chunks.
         body_crc: u32,
@@ -601,6 +624,8 @@ pub struct ServeCore {
     /// One bit per peer, set exactly while the peer's ring queues an entry, so a reply round visits only those peers.
     reply_busy: Box<[u64]>,
     turns: Box<[u8]>,
+    /// Each peer's smoothed receipt time in microseconds, zero until one is timed: the time from a request's last START or DATA send to the ACK whose base covers it, taken only from a request that resent nothing since its last progress, and folded in at one eighth a sample. A peer's retirement clears it.
+    receipts: Box<[u32]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
     /// The first request slot the next data round visits.
@@ -674,6 +699,7 @@ impl ServeCore {
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
             .checked_add(usize::from(peers) * size_of::<u8>())?
+            .checked_add(usize::from(peers) * size_of::<u32>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
@@ -773,6 +799,7 @@ impl ServeCore {
             put_results: 0,
             reply_busy: vec![0; Self::ready_words(u32::from(peers))].into_boxed_slice(),
             turns: vec![0; usize::from(peers)].into_boxed_slice(),
+            receipts: vec![0; usize::from(peers)].into_boxed_slice(),
             reply_cursor: 0,
             cursor: 0,
             open_burst: None,
@@ -1061,6 +1088,8 @@ impl ServeCore {
                 complete_due: false,
                 error_due: None,
                 progress_us: now_us,
+                sent_us: 0,
+                probed: false,
                 answered_us: 0,
                 attempts: 0,
                 ended: false,
@@ -1637,6 +1666,23 @@ impl ServeCore {
         }
         let progressed =
             header.index > serve.base || !serve.start_acked || header.grant > serve.granted;
+        // A receipt that covers the request's last send, with no resend since its last progress, times the peer's receipt.
+        let timed = (header.index > serve.base || !serve.start_acked)
+            && header.index == serve.next
+            && !serve.start_due
+            && !serve.probed
+            && serve.attempts == 0
+            && serve.hole_rounds == 0;
+        if timed {
+            let sample = now_us
+                .saturating_sub(serve.sent_us)
+                .clamp(1, u64::from(u32::MAX)) as u32;
+            let smoothed = &mut self.receipts[usize::from(session.peer.0)];
+            *smoothed = match *smoothed {
+                0 => sample,
+                held => (held - held / 8).saturating_add(sample / 8).max(1),
+            };
+        }
         // Progress at a time earlier than the last, or after retries that lengthened the wait, moves the retry earlier, possibly before the current due time, so the due time is lowered to it.
         let earlier = progressed && (now_us < serve.progress_us || serve.attempts > 0);
         serve.start_acked = true;
@@ -1653,6 +1699,7 @@ impl ServeCore {
         if progressed {
             serve.progress_us = now_us;
             serve.attempts = 0;
+            serve.probed = false;
         }
         let guard = HOLE_GUARD_US << serve.hole_rounds;
         if reported > serve.base && now_us >= serve.holes_at_us.saturating_add(guard) {
@@ -1664,10 +1711,15 @@ impl ServeCore {
         if serve.base == manifest.count() && serve.read_complete {
             serve.complete_due = true;
         }
+        // Progress that leaves sent fragments unacknowledged restarts the tail probe's wait.
+        let probe_at = serve.probe_at(probe_wait(self.receipts[usize::from(session.peer.0)]));
         self.mark(table);
         self.set_holding(usize::from(table.slot()), holding);
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
+        }
+        if let Some(at) = probe_at {
+            self.arm(table, at);
         }
         (!progressed).then_some(table)
     }
@@ -1899,7 +1951,7 @@ impl ServeCore {
     }
 
     /// Lowers request `id`'s due time, and the tick bound, to at most `at_us`.
-    /// Admission, a duplicate's tightened deadline, an ACK whose progress moves the retry earlier, and a disarmed request starting a wait on a receipt call this.
+    /// Admission, a duplicate's tightened deadline, an ACK whose progress moves the retry earlier, a disarmed request starting a wait on a receipt, and a send or a receipt that leaves a tail probe owed call this.
     #[inline]
     fn arm(&mut self, id: RequestId, at_us: u64) {
         self.tick_due_us = self.tick_due_us.min(at_us);
@@ -1907,7 +1959,7 @@ impl ServeCore {
         *due = (*due).min(at_us);
     }
 
-    /// Advances timers at `now_us`: deadlines end requests `TimedOut`, and stalled requests retry from their base or end after their last attempt; a cached terminal past its horizon is ignored where it is read.
+    /// Advances timers at `now_us`: deadlines end requests `TimedOut`, a request whose tail probe is due queues it, and stalled requests retry from their base or end after their last attempt; a cached terminal past its horizon is ignored where it is read.
     /// A tick before the bound returns at once.
     #[inline]
     pub fn tick<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, now_us: u64) {
@@ -1917,7 +1969,7 @@ impl ServeCore {
         }
     }
 
-    /// Ends or retries every request whose deadline or retry is due at `now_us`, sets each visited request's next due time, and sets the tick bound to the earliest due time.
+    /// Ends or retries every request whose deadline or retry is due at `now_us`, queues the tail probe of every request whose probe is due, sets each visited request's next due time, and sets the tick bound to the earliest due time.
     fn expire<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, now_us: u64) {
         let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
         let end = requests.table().high_water() as usize;
@@ -1945,6 +1997,18 @@ impl ServeCore {
                 serve.holes = 0;
                 self.report.retries += 1;
             }
+            // A tail probe resends the START no receipt answered, or queues the last fragment sent as a hole: a client that lacks it takes it, one that lacks an earlier fragment names that one in a gap ACK, and one that holds them all repeats its receipt.
+            let wait = probe_wait(self.receipts[usize::from(serve.peer.0)]);
+            let probed = !retried && serve.probe_at(wait).is_some_and(|at| now_us >= at);
+            if probed {
+                serve.probed = true;
+                if serve.start_acked {
+                    serve.holes |= 1 << (serve.next - 1 - serve.base).min(u64::BITS - 1);
+                } else {
+                    serve.start_due = true;
+                }
+                self.report.tail_probes += 1;
+            }
             // A request waiting on nothing keeps its retry from its last progress in the due time until that passes, then disarms.
             let retry_at = serve.retry_from_progress(retry_us);
             self.due[slot] = match serve.retry_at(retry_us) {
@@ -1955,7 +2019,10 @@ impl ServeCore {
                     serve.deadline_us
                 }
             };
-            if retried {
+            if let Some(at) = serve.probe_at(wait) {
+                self.due[slot] = self.due[slot].min(at);
+            }
+            if retried || probed {
                 self.mark(id);
             }
         }
@@ -2034,6 +2101,7 @@ impl ServeCore {
             self.queued -= len;
             self.reply_heads[usize::from(peer.0)] = (0, 0);
             self.turns[usize::from(peer.0)] = 0;
+            self.receipts[usize::from(peer.0)] = 0;
             self.reply_busy[usize::from(peer.0) / 64] &= !(1 << (peer.0 % 64));
         }
     }
@@ -2417,6 +2485,7 @@ impl ServeCore {
             }
             Next::Start => {
                 serve.start_due = false;
+                serve.sent_us = now_us;
                 Source::Start(id)
             }
             Next::Complete => {
@@ -2443,6 +2512,7 @@ impl ServeCore {
                     None => (0, None),
                 };
                 let (prior_next, prior_resend) = (serve.next, serve.resend);
+                serve.sent_us = now_us;
                 if hole {
                     serve.holes &= !(1 << (index - serve.base));
                 } else if index == serve.next {
@@ -2450,6 +2520,7 @@ impl ServeCore {
                     let arms = serve.disarmed && serve.start_acked && serve.base == serve.next;
                     serve.next += 1;
                     serve.resend = serve.next;
+                    serve.probed = false;
                     if arms {
                         serve.disarmed = false;
                         let retry_at = serve.retry_from_progress(self.config.retry_us);
@@ -2471,6 +2542,10 @@ impl ServeCore {
                 }
             }
         };
+        // A START or DATA send moves the tail probe's wait, so the due time covers the probe it may still owe.
+        if let Some(at) = serve.probe_at(probe_wait(self.receipts[usize::from(peer.0)])) {
+            self.arm(id, at);
+        }
         self.stage(Staged {
             peer,
             epoch,
@@ -2545,6 +2620,7 @@ impl Clone for ServeCore {
             put_results,
             reply_busy,
             turns,
+            receipts,
             reply_cursor,
             cursor,
             open_burst,
@@ -2585,6 +2661,7 @@ impl Clone for ServeCore {
             put_results: *put_results,
             reply_busy: reply_busy.clone(),
             turns: turns.clone(),
+            receipts: receipts.clone(),
             reply_cursor: *reply_cursor,
             cursor: *cursor,
             open_burst: *open_burst,
@@ -2629,6 +2706,7 @@ impl std::fmt::Debug for ServeCore {
             put_results,
             reply_busy,
             turns,
+            receipts,
             reply_cursor,
             cursor,
             open_burst,
@@ -2666,6 +2744,7 @@ impl std::fmt::Debug for ServeCore {
             .field("put_results", put_results)
             .field("reply_busy", reply_busy)
             .field("turns", turns)
+            .field("receipts", receipts)
             .field("reply_cursor", reply_cursor)
             .field("cursor", cursor)
             .field("open_burst", open_burst)
@@ -3088,7 +3167,7 @@ enum Next {
         index: u32,
         offset: u64,
         len: u32,
-        /// The fragment comes from a hole round.
+        /// The fragment comes from a hole round or a tail probe.
         hole: bool,
     },
 }
@@ -3147,6 +3226,12 @@ fn next_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
         cover(serve.held_chunks(), &(offset..offset + u64::from(len)))?;
     }
     Some(next)
+}
+
+/// The wait before a request probes its tail, from its peer's smoothed receipt time `receipt_us`: twice that time and at least [`TAIL_PROBE_US`], or `None` while the peer has no timed receipt, so a peer's first requests probe nothing.
+#[inline(always)]
+fn probe_wait(receipt_us: u32) -> Option<u64> {
+    (receipt_us != 0).then(|| (2 * u64::from(receipt_us)).max(TAIL_PROBE_US))
 }
 
 /// The queued holes after the base advanced by `by` fragments: bit `i` moves to `i - by`, and the bits the base passed drop.

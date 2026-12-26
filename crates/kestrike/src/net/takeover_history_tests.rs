@@ -2934,6 +2934,16 @@ impl<'w> Serving<'w> {
         self.turn += 1;
     }
 
+    /// Turns the owner alone, at most `rounds` rounds, until its reply's START and DATA wait on the link toward the client. A longer wait adds the START the owner's tail probe resends where no receipt answers the first.
+    fn step_until_reply(&mut self, rounds: usize) {
+        for _ in 0..rounds {
+            if self.net.borrow().pending(0) >= 2 {
+                return;
+            }
+            self.step_without_client();
+        }
+    }
+
     /// One round: the link, the client, the device, the owner. Returns the round's time in microseconds.
     fn step(&mut self) -> u64 {
         let now = self.begin_round();
@@ -5201,9 +5211,7 @@ fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_
             let mut get = c.ask(1, &[first(1)]);
             c.step();
             assert_eq!(c.observe(world, &mut get), None);
-            for _ in 0..8 {
-                c.step_without_client();
-            }
+            c.step_until_reply(8);
             let (queued, held) = hold_replies(c, |kind, _| kind == Kind::Data);
             let wire = c.client.get_wire(get.id).expect("a live GET");
             let reply = [Kind::Start, Kind::Data].map(|kind| (kind, wire));
@@ -5344,9 +5352,7 @@ fn a_get_that_ended_behind_a_data_its_client_admitted_ahead_of_its_start_reads_a
         let mut get = c.ask(1, &[first(1)]);
         c.step();
         assert_eq!(c.observe(world, &mut get), None);
-        for _ in 0..8 {
-            c.step_without_client();
-        }
+        c.step_until_reply(8);
         let (queued, held) = hold_replies(c, |kind, _| kind == Kind::Start);
         let wire = c.client.get_wire(get.id).expect("a live GET");
         let reply = [Kind::Start, Kind::Data].map(|kind| (kind, wire));

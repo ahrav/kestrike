@@ -13,7 +13,7 @@ use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
 use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{
     Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome, Releases,
+    FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome, Releases, TAIL_ACK_US,
 };
 use super::frame::{Header, Kind, Status, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -953,7 +953,7 @@ fn seeded_faults_still_deliver_exact_bytes_of_one_version() {
     assert!(retried > 0, "lossy runs recovered through owner retries");
 }
 
-/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START and its unacknowledged last fragment, whose duplicate queues the final ACK again, and a resent final ACK replays the cached COMPLETE.
+/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START, and a client that holds every fragment and no COMPLETE repeats its final ACK once ahead of every retry, which the owner takes as the one it missed or answers with the COMPLETE it cached.
 #[test]
 fn lost_final_controls_are_recovered() {
     let objects = [object(9, 3, 30_000)];
@@ -970,9 +970,12 @@ fn lost_final_controls_are_recovered() {
         match lose {
             Lose::Get => assert!(run.get_retries > 0),
             Lose::Start => assert!(run.owner_retries > 0 || run.get_retries > 0),
-            // The owner resends its last fragment, and the duplicate queues the final ACK again.
-            Lose::FinalAck => assert!(run.owner_retries > 0),
-            Lose::Complete => assert!(run.ack_retries > 0),
+            // The repeated receipt goes out a gap's wait behind the last fragment, so neither core reaches a retry.
+            Lose::FinalAck | Lose::Complete => assert_eq!(
+                (run.owner_retries, run.ack_retries, run.get_retries),
+                (0, 0, 0),
+                "{lose:?}"
+            ),
         }
     }
 }
@@ -2767,6 +2770,63 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
     );
     while client.take(id).is_some() {}
     assert_eq!(client.outcome(id), None);
+}
+
+/// A request that holds every fragment of its manifest and no COMPLETE repeats its final ACK once, [`TAIL_ACK_US`] behind its last fragment: no fragment stands above its base, so no gap ACK asks for what was lost. The repeat spends no retry, and the first retry keeps its time.
+#[test]
+fn a_whole_request_without_complete_repeats_its_final_ack_once() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 8, 16);
+    client.tick(0);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 2 * 8192);
+    client.start(SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    // One fragment is still owed, so a silence of the wait repeats nothing.
+    client.tick(TAIL_ACK_US);
+    let first = last_sent(&mut client, TAIL_ACK_US);
+    assert_eq!((first.kind, first.index), (Kind::Ack, 1));
+    client.tick(2 * TAIL_ACK_US);
+    assert_eq!(
+        client.poll(2 * TAIL_ACK_US, 4, |_| true),
+        0,
+        "a fragment is owed"
+    );
+    // The second fragment is the last: from here the request holds its whole manifest.
+    let whole = 2 * TAIL_ACK_US + 100;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 1, whole);
+    let last = last_sent(&mut client, whole);
+    assert_eq!((last.kind, last.index, last.offset), (Kind::Ack, 2, 0));
+    client.tick(whole + TAIL_ACK_US - 1);
+    assert_eq!(client.poll(whole + TAIL_ACK_US - 1, 4, |_| true), 0);
+    client.tick(whole + TAIL_ACK_US);
+    let repeat = last_sent(&mut client, whole + TAIL_ACK_US);
+    assert_eq!(
+        (repeat.kind, repeat.index, repeat.offset),
+        (Kind::Ack, 2, 0)
+    );
+    assert_eq!(client.report().ack_retries, 0, "the repeat spends no retry");
+    // One repeat a request: the next ACK is the first retry's, a retry interval behind the last fragment.
+    let retry = whole + FETCH.retry_us;
+    client.tick(retry - 1);
+    assert_eq!(client.poll(retry - 1, 4, |_| true), 0, "one repeat");
+    client.tick(retry);
+    let retried = last_sent(&mut client, retry);
+    assert_eq!((retried.kind, retried.index), (Kind::Ack, 2));
+    assert_eq!(client.report().ack_retries, 1);
+    client.check_timers();
+    let complete = Header {
+        kind: Kind::Complete,
+        index: start.count,
+        ..start
+    };
+    client.complete(SESSION, &complete);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
 }
 
 /// When START binds held fragments above a missing base fragment, the gap opens at the START, and its gap ACK is due [`GAP_WAIT_US`] later.

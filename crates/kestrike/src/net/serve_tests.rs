@@ -8,8 +8,8 @@ use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
     Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
-    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
-    take_send_visits,
+    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, TAIL_PROBE_US,
+    next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -1050,6 +1050,84 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     }
     assert_eq!(errors, 1, "exactly one terminal");
     assert!(core.is_ended(other));
+}
+
+/// A request probes its tail once a wait, at twice its peer's receipt time behind the later of its last send and its last progress, and ahead of its retry: it resends the START no receipt answered, and behind an answered START the last fragment it sent. A receipt time below half of [`TAIL_PROBE_US`] probes at that least wait, and a peer whose receipt was never timed is probed at no wait.
+#[test]
+fn a_silent_tail_is_probed_once_at_twice_the_peer_s_receipt_time() {
+    let config = ServeConfig {
+        retry_us: 10_000,
+        ..CONFIG
+    };
+    let mut budget = EngineBudget::new(1 << 20);
+    let table = RequestTable::new(4, 2, 2);
+    let mut core = Core::<Chunk>::new(config, table, 2, 128, 0, 4, &mut budget).unwrap();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    let flight = [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)];
+    let serve = |core: &mut Core<Chunk>, peer: Admitted, request: &Header, now_us: u64| {
+        core.release_drained(|_| true);
+        let GetOutcome::Read { id, .. } = core.get(peer, request, now_us) else {
+            panic!("a new request");
+        };
+        core.read_started(id);
+        let body = payload(2 * 8192).into();
+        core.chunk(id, manifest, 0..2 * 8192, body, &[], now_us);
+        core.read_done(id, ReadEnd::Complete(manifest), now_us);
+        assert_eq!(kinds(&poll(core, now_us)), flight);
+    };
+    // The peer's first request is answered 400 microseconds behind its flight, which times the peer's receipt.
+    let first = get(5, 0, 4);
+    serve(&mut core, session(4), &first, 0);
+    core.ack(session(4), &ack(&first, &manifest, 2, 6), 400);
+    assert_eq!(kinds(&poll(&mut core, 400)), [(Kind::Complete, 2)]);
+    // Its second request's whole flight is lost. The probe waits twice the receipt time and resends the START alone.
+    let second = get(5, 1, 4);
+    serve(&mut core, session(4), &second, 1_000);
+    core.tick(1_799);
+    assert!(poll(&mut core, 1_799).is_empty(), "inside twice 400");
+    core.tick(1_800);
+    assert_eq!(kinds(&poll(&mut core, 1_800)), [(Kind::Start, 0)]);
+    core.tick(9_000);
+    assert!(poll(&mut core, 9_000).is_empty(), "one probe a wait");
+    // The START's receipt is progress that leaves both fragments unacknowledged: the next wait runs from it and probes the last fragment sent.
+    core.ack(session(4), &ack(&second, &manifest, 0, 4), 9_100);
+    core.tick(9_899);
+    assert!(poll(&mut core, 9_899).is_empty(), "inside twice 400");
+    core.tick(9_900);
+    assert_eq!(kinds(&poll(&mut core, 9_900)), [(Kind::Data, 1)]);
+    core.tick(10_999);
+    assert!(poll(&mut core, 10_999).is_empty(), "one probe a wait");
+    let report = core.report();
+    assert_eq!(
+        (report.tail_probes, report.hole_resends, report.retries),
+        (2, 1, 0)
+    );
+    // A receipt that follows a probe times nothing, so the peer's receipt time stands at 400.
+    core.ack(session(4), &ack(&second, &manifest, 2, 6), 10_999);
+    assert_eq!(kinds(&poll(&mut core, 10_999)), [(Kind::Complete, 2)]);
+    let third = get(5, 2, 4);
+    serve(&mut core, session(4), &third, 12_000);
+    core.tick(12_799);
+    assert!(poll(&mut core, 12_799).is_empty(), "still twice 400");
+    core.tick(12_800);
+    assert_eq!(kinds(&poll(&mut core, 12_800)), [(Kind::Start, 0)]);
+    // Another peer's receipt was never timed: its silent flight draws no probe, at the least wait or long past it.
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(4)
+    };
+    let untimed = get(6, 0, 4);
+    serve(&mut core, other, &untimed, 13_000);
+    for now_us in [13_000 + TAIL_PROBE_US, 21_000] {
+        core.tick(now_us);
+        assert!(poll(&mut core, now_us).is_empty(), "no timed receipt");
+    }
+    assert_eq!(core.report().tail_probes, 3);
+    core.check_indexes();
 }
 
 /// A receipt mask resends exactly the holes below the highest held fragment, once per guard interval: a repeated mask within the interval resends nothing, a mask after it resends the holes still open, a mask naming an unsent fragment is stale, and the base passing a hole drops it. The slow retry still restarts from the base and clears the queued holes.

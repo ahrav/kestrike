@@ -16977,9 +16977,7 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
             let world = &mut fleet.cells[at].world;
             serving.step();
             assert_eq!(serving.observe(world, &mut flight.get), None);
-            for _ in 0..8 {
-                serving.step_without_client();
-            }
+            serving.step_until_reply(8);
             let (queued, held) = hold_replies(serving, |kind, _| kind == Kind::Data);
             assert_eq!(
                 (queued.len(), held.len()),
