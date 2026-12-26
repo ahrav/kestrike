@@ -646,8 +646,9 @@ mod scope {
 
         /// [`device_unformatted`](Self::device_unformatted) under
         /// `authority`: the call polls nothing, so a volume whose authority
-        /// starts ahead of the fencing boundary stays there until its
-        /// owner's polls run the attach gate. Its control is registered.
+        /// starts ahead of the fencing boundary stays there at least until
+        /// later polls of the volume, direct or through an owner, run the
+        /// attach gate. Its control is registered.
         pub(crate) fn device_unformatted_under<'s>(
             self,
             storage: &'s Storage<TestPlatform>,
