@@ -101,7 +101,8 @@ Pull requests and pushes to `main` run, in dependency order:
    the whole executable, which the entry of 2026-12-23 under "Tests"
    holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
    of the lane on the same day. That run of the lane used four Cargo
-   jobs at the commit that added the setting, its record's row of
+   jobs and four test threads on an aarch64 host, at the commit that
+   added the setting, its record's row of
    `net_unit` holds 2,577,500 KiB as the process's own peak, and it
    ended at exit 1 on two other suites.
    Where
