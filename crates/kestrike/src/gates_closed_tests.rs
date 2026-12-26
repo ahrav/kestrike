@@ -3174,7 +3174,7 @@ fn each_planted_opening_fails_its_own_clause() {
         (
             BIND_MOD,
             SHELL_DECLARED,
-            "pub mod supervise;",
+            "// #[cfg(any(test, kestrike_lab))]\npub mod supervise;",
             SHELL_FINDING,
         ),
         (
