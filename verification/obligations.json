@@ -12052,6 +12052,8 @@
         "hardware_lane::judge::tests::a_log_that_holds_two_starts_of_a_case_credits_no_pair",
         "hardware_lane::judge::tests::one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ",
         "hardware_lane::judge::tests::a_log_kept_to_its_own_role_s_lines_leaves_its_receipt_alone_refused",
+        "hardware_lane::judge::tests::each_log_is_held_on_its_own_to_a_peer_s_whole_exit_event",
+        "hardware_lane::judge::tests::three_receipts_of_two_runs_earn_no_credit_and_one_with_a_defect_takes_no_part",
         "hardware_lane::judge::tests::a_log_is_held_to_every_case_a_peer_records"
       ],
       "controls": [
