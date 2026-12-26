@@ -1047,7 +1047,7 @@ The rules below state what each part shows and where the edit stops:
   `version` equal to the file's `version`, and its `zone` equals the file's `zone`. Its tick read the file
   behind the lock: its `tick` reads two or more above the `tick` of the first document that part 2 read
   under the lock, under one `run.invocation`, since the tick one above that first document can have read
-  the file ahead of the lock. Reread the document for such a `tick` for at most two tick periods, or for the
+  the file ahead of the lock. Reread the document for such a `tick` for at most three tick periods, or for the
   timeout of the step that called for this proof where that is longer. Each reread is part 2's second
   command, run again. Take every value from one read of a
   document, since a second read can meet a later tick's document. Where one of the four is not shown inside
@@ -1155,10 +1155,13 @@ The rules below state what each part shows and where the edit stops:
   started again and counts its ticks from 1: the baseline orders none of its
   documents, and the Repair rule below reads a new run. Every other refusal
   changes nothing: read the next tick's document.
-  One deadline holds for every reread of this section: two tick periods behind the reading of part 5's
+  One deadline holds for every reread of this section: three tick periods behind the reading of part 5's
   clock, or the timeout of the step that called for this proof where that is longer: a shorter timeout, as
   one tick, bounds the admission of a good file alone, and the document two above the baseline can come later
-  than that. At the deadline release `{directory_lock}`, change nothing, and escalate to the contact that the
+  than that. Three periods leave room for that document where each tick ends inside its period: a period
+  spaces the starts of two ticks and a tick publishes its document at its end, so the document two above the
+  baseline is published up to two periods and that tick's own duration behind the baseline's read. At the
+  deadline release `{directory_lock}`, change nothing, and escalate to the contact that the
   runbook's Escalation row names, with the baseline, the counts and the last document.
   The rule for a refused file acts on `directory_read` alone, in a document that counts. The unit: take
   `ActiveState` and `InvocationID` in one reply of

@@ -1086,7 +1086,7 @@
     its start: repair only where that path equals `{directory_file}` and the path the repair names, and where it
     differs repair nothing, leave the unit running and escalate to `{escalation_owner}` and
     `{escalation_security}` with the line and both paths. This branch runs
-    no part 5, so its wait starts at the read of the baseline and ends two tick periods behind it: with no
+    no part 5, so its wait starts at the read of the baseline and ends three tick periods behind it: with no
     such document then, repair nothing, release `{directory_lock}`, leave the unit running and escalate to
     `{escalation_owner}` with the baseline and the last document. The lock is held through the restore.
     With no copy of an admitted content the repair has no

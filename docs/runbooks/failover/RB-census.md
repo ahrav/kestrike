@@ -411,7 +411,7 @@
   `{directory_file}`: change nothing and escalate to `{escalation_owner}` with the path printed. The journal's
   line `tick <n>: directory file <path>: ...` whose `<n>` is the document's `tick` is evidence of the cause
   and decides nothing. One deadline holds for the wait for a document that counts and for each reread for
-  another `directory_version`: two tick periods behind the baseline. Then release `{directory_lock}`, change
+  another `directory_version`: three tick periods behind the baseline. Then release `{directory_lock}`, change
   nothing, and escalate to `{escalation_owner}` with the baseline and the last document. Where a document
   two or more above the baseline reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: read
