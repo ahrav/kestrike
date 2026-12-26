@@ -145,11 +145,12 @@
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
   and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
   rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
-  candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the edit and open an
-  escalation to `{escalation_owner}` with the line: the directory's host numbers run out, and this runbook holds
-  no step that frees one. The count 2,560 is assumed. It is the bound less the host numbers that a fleet adds in
-  90 days where it lists 512 hosts and replaces each once in 30 days: 4,096 less three times 512. A fleet that
-  adds more host numbers in 30 days opens the escalation from the bound less three times that number.
+  candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
+  edit and open an escalation to `{escalation_owner}` with the line: the directory's host numbers run out, and
+  this runbook holds no step that frees one. The count 2,560 is assumed. It is the bound less the host numbers
+  that a fleet adds in 90 days where it lists 512 hosts and replaces each once in 30 days: 4,096 less three
+  times 512. A fleet that adds more host numbers in 30 days opens the escalation from the bound less three times
+  that number.
 - **Expected invariant:** the next document's `directory_version` reads the new version.
 - **Timeout:** one tick.
 - **Deviation:** a refusal: follow the README's rule.
