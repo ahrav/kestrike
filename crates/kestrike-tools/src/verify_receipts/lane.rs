@@ -117,11 +117,13 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
     })
 }
 
-/// The workspace lane's test build disables these `kestrike` features. [`cfg_holds`] reads
-/// `feature = "<name>"` as false for each name in this list.
-pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
+/// The workspace lane's test build disables these features, each named with the directory of the
+/// package that declares it. [`cfg_holds`] reads `feature = "<name>"` as false in a predicate of
+/// that package.
+pub(super) const LANE_FEATURES_OFF: [(&str, &str); 1] = [("kestrike", "measure")];
 
-/// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
+/// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute of the
+/// package whose directory is `krate`, holds in
 /// the lane's test build on a host of `arch`. A predicate holds or fails where its parts
 /// decide it, whatever an option the tables hold no value for would add: `any(test, kani)`
 /// holds, and `all(miri, feature = "wide")` does not.
@@ -131,9 +133,9 @@ pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
 /// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
 /// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`], `target_arch` and
-/// `feature` when its value appears in [`LANE_FEATURES_OFF`], of a predicate that the options
-/// with a value leave undecided.
-pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
+/// `feature` when [`LANE_FEATURES_OFF`] holds its value for `krate`, of a predicate that the
+/// options with a value leave undecided.
+pub fn cfg_holds(krate: &str, predicate: &str, arch: Arch) -> Result<bool, Fault> {
     let formula = weighed(predicate)?;
     let known = move |name: &str, value: Option<&str>| match value {
         None => LANE_OPTIONS
@@ -141,7 +143,9 @@ pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
             .find(|(option, _)| *option == name)
             .map(|&(_, held)| held),
         Some(value) if name == "target_arch" => Some(value == arch.name()),
-        Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&value) => Some(false),
+        Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&(krate, value)) => {
+            Some(false)
+        }
         Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
     };
     if let Some(held) = cfg_weigh(&formula, known) {
@@ -188,7 +192,8 @@ fn commentless(text: &str) -> String {
     live
 }
 
-/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. A direct
+/// Returns whether every `cfg` attribute in `attributes`, a run of the package whose directory
+/// is `krate`, holds on a host of `arch`. A direct
 /// `cfg` attribute is found on the masked code of `attributes`, where each comment and each
 /// literal is blank: its `#`, an inner attribute's `!`, its `[`, the word and the parenthesis
 /// that opens its predicate, with blanks between them. The text of an attribute inside a
@@ -208,7 +213,7 @@ fn commentless(text: &str) -> String {
 /// for a run that names `cfg` and holds one of those marks in its masked code: the lexer
 /// reads each as white space, so one can stand between the tokens of a `cfg` that the
 /// patterns then do not find. A mark inside a literal or a comment is no code.
-pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+pub fn attributes_hold(krate: &str, attributes: &str, arch: Arch) -> Result<bool, Fault> {
     let named = attributes.contains("cfg");
     if !named && !attributes.contains("target_arch") {
         return Ok(true);
@@ -258,7 +263,7 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         // text's last character where the parenthesis never closes.
         rest.push_str(&searched[at..opened.start()]);
         at = end;
-        held = cfg_holds(&live[opened.end()..last], arch)?;
+        held = cfg_holds(krate, &live[opened.end()..last], arch)?;
         if !held {
             // The build drops the item at its first `cfg` that fails, so the read ends there.
             at = searched.len();
@@ -485,6 +490,7 @@ type Read = Result<Option<Rc<ScopeViews>>, Fault>;
 
 /// One build a placed read of the admission asks: the test build on a host of `arch` that the
 /// citing lane runs, as `mode` names it.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Build {
     pub arch: Arch,
@@ -493,6 +499,7 @@ pub(super) struct Build {
 
 /// The kind of build a lane's command compiles its tests in. Each sets the options of
 /// [`LANE_OPTIONS`] as the workspace lane has them, but for the options it is named for.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Mode {
     /// The workspace lane's test build, which the lanes that name no build of their own run.
@@ -511,23 +518,28 @@ pub(super) enum Mode {
 }
 
 /// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
+#[cfg(target_os = "linux")]
 static GATE_ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*{}", &ATTRIBUTE[1..])));
 
 /// The head of a direct `cfg` attribute in masked code, through the parenthesis that opens its
 /// predicate.
+#[cfg(target_os = "linux")]
 static GATE_CFG: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 
 /// The tail of a direct `cfg` attribute behind its predicate.
+#[cfg(target_os = "linux")]
 static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){SPACE}*\]\z")));
 
 /// The `cfg` that the build script of a package sets for a build under address sanitizer,
 /// by the package's directory: each flag is its own package's, and the build of another
 /// package declares none of it.
+#[cfg(target_os = "linux")]
 pub(super) const SANITIZED: [(&str, &str); 2] =
     [("kestrike", "kestrike_asan"), ("spdk-sys", "spdk_sys_asan")];
 
+#[cfg(target_os = "linux")]
 impl Build {
     /// The name a reader keeps this build's scopes under.
     pub(super) fn name(self) -> &'static str {
@@ -646,6 +658,7 @@ pub struct LaneRoot<'a> {
     siblings: Option<&'a Siblings>,
     directory: &'a Path,
     source: &'a Path,
+    krate: &'a str,
     scopes: RefCell<HashMap<(Vec<String>, Arch), Read>>,
     declared: RefCell<Declared>,
 }
@@ -660,9 +673,17 @@ impl<'a> LaneRoot<'a> {
             siblings: None,
             directory,
             source,
+            krate: "",
             scopes: RefCell::new(HashMap::new()),
             declared: RefCell::new(Declared::default()),
         }
+    }
+
+    /// The root uses `krate` as the package directory name for lookups in
+    /// [`LANE_FEATURES_OFF`].
+    pub(super) fn of_package(mut self, krate: &'a str) -> Self {
+        self.krate = krate;
+        self
     }
 
     /// This root as `root` holds it beside its text: each span of the text that holds the
@@ -718,7 +739,7 @@ impl<'a> LaneRoot<'a> {
             if unbuilt(run.masked()) {
                 return Some(false);
             }
-            let held = attributes_hold(run.code(), arch);
+            let held = attributes_hold(self.krate, run.code(), arch);
             held.map_err(|fault| refused = Some(fault)).ok()
         };
         let declared = &mut self.declared.borrow_mut();
@@ -812,7 +833,7 @@ impl<'a> LaneRoot<'a> {
             }
             let mut any = false;
             for (attributes, test, unbuilt) in declared {
-                let held = !unbuilt && attributes_hold(attributes, arch)?;
+                let held = !unbuilt && attributes_hold(self.krate, attributes, arch)?;
                 any = held && (kind == Kind::Mod || test) || any;
             }
             if !any {

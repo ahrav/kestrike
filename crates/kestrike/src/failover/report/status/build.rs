@@ -37,9 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
-    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
-    verdict_at,
+    ALARMS, Alarmed, Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX,
+    HoldAlarm, LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart,
+    closed_at, health_at, need_at, verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
@@ -56,7 +56,9 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
 use crate::failover::zone_loop::plan::need_of;
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
+use crate::failover::zone_loop::status::{
+    Blocker, EnrollPhase, ShardState, ShardStatus, ZoneStatus,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
@@ -88,9 +90,33 @@ pub struct Memory {
     /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether a tick whose volume
     /// listing failed has read the shard since.
     lost: BTreeMap<Shard, (VolumeId, bool)>,
+    /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
+    /// alarm beginning.
+    standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
 }
 
 impl Memory {
+    /// A failed shard read leaves the shard's service status unknown, so the caller passes `judged` as false.
+    pub(crate) fn alarmed(
+        &mut self,
+        (reason, shard): (Alarmed, Shard),
+        (tick, now_us): (u64, u64),
+        judged: bool,
+    ) {
+        self.events.alarmed(reason);
+        let standing = &mut self.standing[at(ALARMS, reason)];
+        let stood = standing.get(&shard).filter(|stood| stood.stands(tick));
+        let due = |stood: &&Stood| judged && now_us.saturating_sub(stood.risen_us) >= STANDING_US;
+        let kept = stood
+            .filter(|stood| !due(stood))
+            .map(|stood| stood.risen_us);
+        if kept.is_none() {
+            self.events.began(reason);
+        }
+        let risen_us = kept.unwrap_or(now_us);
+        standing.insert(shard, Stood { tick, risen_us });
+    }
+
     /// Counts a report the loop refused from `host` with `error` once per run of equal refused reports: a refused
     /// report whose digest equals the one the memory holds for the host counts nothing, and [`Memory::forget`] ends
     /// the run. The digest covers the length and every
@@ -121,6 +147,23 @@ impl Memory {
     pub(crate) fn track(&mut self, zone: &[Host]) {
         self.refused
             .retain(|host, _| zone.binary_search(host).is_ok());
+    }
+}
+
+/// An alarm begins again only after 30 consecutive ticks without it.
+pub const CLEAR_TICKS: u64 = 30;
+/// A standing alarm qualifies for another counted beginning one hour after its last counted beginning.
+pub const STANDING_US: u64 = 3_600_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct Stood {
+    tick: u64,
+    risen_us: u64,
+}
+
+impl Stood {
+    fn stands(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.tick) <= CLEAR_TICKS
     }
 }
 
@@ -203,6 +246,10 @@ fn entry_class(entry: &VolumeEntry) -> Class {
         | (None, Some(Phase::Withdrawn | Phase::Closing)) => Class::Withdrawn,
         _ => Class::Recovering,
     }
+}
+
+pub(crate) fn serves(entry: &VolumeEntry) -> bool {
+    !entry.withheld && entry_class(entry) == Class::Served
 }
 
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
@@ -290,13 +337,16 @@ impl<'a> Builder<'a> {
             flags,
             census,
             store: StoreState::of(store.0, store.1),
-            events: memory.events,
             ..ZonePart::blank(zone)
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
-        part.gate_state = zone_status.gate.map(|(state, _)| state);
-        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
+        if let Some(gate) = &zone_status.gate {
+            (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
+            if gate.hold_alarm {
+                part.gate_hold_alarm = HoldAlarm::Raised;
+            }
+        }
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();
         let mut builder = Self {
@@ -402,6 +452,10 @@ impl<'a> Builder<'a> {
         }
         if let Some(blocker) = status.blocker {
             count_one(&mut self.part.blockers[blocker.position()]);
+        }
+        if let Some(unserved) = status.unserved.filter(|unserved| unserved.past) {
+            let at = (self.part.tick, self.clock.now_us);
+            (self.memory).alarmed((Alarmed::Unserved, status.shard), at, unserved.judged);
         }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
@@ -551,9 +605,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The shard's class (ONE-CLASSIFICATION): the survey's fixed classes first; then a lost owner reads `Fresh`;
-    /// then, while the owner's report is fresh, a held restart's diagnostic entry in it ([`held_entry`]) reads
-    /// `Blocked` and otherwise the owner's entry at the record's tenure decides; every other shard reads `Silent`.
+    /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
+    /// `Blocked` where the row is `StandbyUnknown` with `LossUnconfirmed` or `Protected` with `NoEligibleHost`, and
+    /// `Fresh` otherwise. Then, while the owner's report is fresh, a held restart's diagnostic entry in it
+    /// ([`held_entry`]) reads `Blocked` and otherwise the owner's entry at the record's tenure decides; every other
+    /// shard reads `Silent`.
     fn class(&self, status: &ShardStatus, records: Option<&ShardRecords>) -> Class {
         if let Some(class) = status.state.class() {
             return class;
@@ -564,7 +620,15 @@ impl<'a> Builder<'a> {
         let owner = records.record.owner;
         let seen = self.hosts.get(&owner);
         if seen.is_some_and(|seen| seen.verdict == HostEvidence::Lost) {
-            return Class::Fresh;
+            let stranded = matches!(
+                (status.state, status.blocker),
+                (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed))
+                    | (ShardState::Protected, Some(Blocker::NoEligibleHost))
+            );
+            return match stranded {
+                true => Class::Blocked,
+                false => Class::Fresh,
+            };
         }
         let Some(report) = seen.and_then(|seen| seen.fresh) else {
             return Class::Silent;
@@ -631,6 +695,10 @@ impl<'a> Builder<'a> {
     pub fn finish(mut self) -> ZonePart {
         let mut part = self.part;
         let now_us = self.clock.now_us;
+        for standing in &mut self.memory.standing {
+            standing.retain(|_, stood| stood.stands(part.tick));
+        }
+        part.events = self.memory.events;
         self.rows
             .sort_by_key(|row| (core::cmp::Reverse(row.age_us), row.shard));
         part.omitted = self.rows.len().saturating_sub(MAX_ROWS) as u32;

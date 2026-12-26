@@ -28,8 +28,10 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Reason, Release,
+    State, Versions, Wave,
 };
+use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
@@ -38,6 +40,7 @@ use crate::net::ownership::Shard;
 use crate::storage::EngineBudget;
 
 use super::super::{ROUND_US, Serving};
+use super::hosts::Scenario;
 use super::reconcile::loop_now;
 use super::{Fleet, FleetDuties, Live};
 
@@ -65,6 +68,11 @@ pub(crate) const RETRIED: usize = 0;
 const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
+/// For [`Scenario::HandoffWave`], `behind_due` uses this many rounds as the minimum age of a released transfer in
+/// the reconciler's zone.
+pub(crate) const BEHIND_ROUNDS: u64 = 300;
+/// A host of [`Scenario::HandoffWave`] sets its agent's staleness bound to this many rounds.
+pub(crate) const STALE_ROUNDS: u64 = 3;
 
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
@@ -79,6 +87,7 @@ pub(crate) fn bounds(hosts: u8) -> Bounds {
         rounds(400),
         rounds(40),
         0,
+        u64::MAX,
     );
     bounds.expect("the wave's gate bounds")
 }
@@ -92,6 +101,22 @@ pub(crate) fn release() -> Release {
         policy: 0,
         colors: COLORS.to_vec(),
         formats: vec![(DIGEST, FormatSet::current())],
+    }
+}
+
+pub(crate) fn release_sealing(schema: u16) -> Release {
+    let current = FormatSet::current();
+    let (low, high) = current.versions(Family::Report).reads;
+    let schema = u32::from(schema);
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Report.position()] = Versions {
+        reads: (low.min(schema), high.max(schema)),
+        writes: (schema, schema),
+    };
+    let set = FormatSet::new(rows).expect("a set that reads what it writes");
+    Release {
+        formats: vec![(DIGEST, set)],
+        ..release()
     }
 }
 
@@ -151,7 +176,8 @@ fn open(
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let started_s = STARTED_S + record.opens;
-    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, started_s);
+    let opened =
+        zone_loop.open_deploy(&gate, bounds(hosts), deadline, started_s, Predecessor::Read);
     opened.expect("the deploy phase opens");
     let handed = record.handed.clone();
     let rebuilt = zone_loop.rebuild_deploy(record.log.clone(), Vec::new(), handed, now);
@@ -221,6 +247,7 @@ struct Controller {
     handed: bool,
     /// Whether a fault cell's controller abandoned the resumed handoff.
     abandoned: bool,
+    refused: bool,
 }
 
 /// What the waves of a run did, which the wave scenario's checks read: the requests the sink routed; each admission
@@ -289,6 +316,10 @@ pub(crate) struct WaveLog {
     pub(crate) owners: Vec<(u64, u32, u64, u32)>,
     /// Each transfer a deploy phase released, in the order its gate released them.
     pub(crate) released: Vec<Released>,
+    pub(crate) refusals: Vec<(u64, u16, Reason, Option<Detail>)>,
+    pub(crate) resealed: u32,
+    pub(crate) admissions: Vec<crate::failover::rollout::Action>,
+    pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -754,7 +785,9 @@ impl<'c> Fleet<'c> {
         use super::hosts::WaveCase;
         if self.config.scenario.hands_off().is_some() {
             self.control_handoff(r);
-            return;
+            if !self.behind_due(r) {
+                return;
+            }
         }
         let Some((hosts, case)) = self.config.scenario.wave() else {
             return;
@@ -825,7 +858,7 @@ impl<'c> Fleet<'c> {
             until_us,
         };
         let started = zone_loop.command(Command::Start {
-            release: release(),
+            release: self.sealing.map_or_else(release, release_sealing),
             authorization,
         });
         started.expect("the deploy phase queues the start");
@@ -838,12 +871,52 @@ impl<'c> Fleet<'c> {
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
     }
 
+    pub(super) fn sealed_for(
+        &mut self,
+        host: Host,
+        mut bytes: Vec<u8>,
+        read: Option<&crate::failover::report::HostReport>,
+    ) -> Vec<u8> {
+        let Some(schema) = self.sealing else {
+            return bytes;
+        };
+        let restarted = |log: &WaveLog| log.restarted.iter().any(|&(_, on, ..)| on == host.get());
+        let Some(report) = read.filter(|_| restarted(&self.waves.log.borrow())) else {
+            return bytes;
+        };
+        self.waves.log.borrow_mut().resealed += 1;
+        if schema == 7 {
+            let writer = (host, &super::hosts::host_key(host), report.writer.boot);
+            let slot = (report.sequence, report.sealed_at_us);
+            return crate::failover::report::form_tests::sealed_7(
+                writer,
+                &report.host,
+                &report.entries,
+                slot,
+            );
+        }
+        bytes[4..6].copy_from_slice(&schema.to_be_bytes());
+        bytes
+    }
+
+    /// `behind_due` returns true only for [`Scenario::HandoffWave`], and only when a released transfer in reconciler
+    /// `r`'s zone is at least [`BEHIND_ROUNDS`] rounds old.
+    fn behind_due(&self, r: usize) -> bool {
+        let zone = self.reconcilers[r].zone.0;
+        let round = self.round - self.host_start;
+        let behind = matches!(self.config.scenario, Scenario::HandoffWave { .. });
+        let log = self.waves.log.borrow();
+        let mut released = log.released.iter().filter(|row| row.zone == zone);
+        behind && released.any(|row| round >= row.round + BEHIND_ROUNDS)
+    }
+
     /// The planned handoff's controller before reconciler `r`'s actuation: once every owner has acknowledged its
     /// workload and every zone has left its warm-up, it queues a `Handoff` of
     /// [`HANDED`](super::hosts::HANDED) at its record's tenure on each tick until the gate's outcome admits it.
     fn control_handoff(&mut self, r: usize) {
         use crate::failover::rollout::{Decision, Reason};
-        let fault = self.config.scenario.handoff_fault();
+        let scenario = self.config.scenario;
+        let fault = scenario.handoff_fault();
         let zone = self.reconcilers[r].zone;
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let record = self.record_now(super::hosts::HANDED);
@@ -867,7 +940,9 @@ impl<'c> Fleet<'c> {
             let abandoned = zone_loop.command(Command::Abandon { id: handoff_id() });
             abandoned.expect("the deploy phase queues the abandon");
         }
-        if controller.handed || !booted {
+        let since = self.round - self.host_start;
+        let early = matches!(scenario, Scenario::HandoffWave { round } if since < u64::from(round));
+        if controller.handed || !booted || early {
             return;
         }
         let queued = zone_loop.command(Command::Handoff {
@@ -1015,7 +1090,8 @@ impl<'c> Fleet<'c> {
         let halted = |actor: &super::reconcile::ReconcilerActor, state: Option<State>| {
             state == Some(State::Halted) && self.waves.halted.contains(&actor.zone.0)
         };
-        if self.config.scenario.hands_off().is_some() {
+        let behind = matches!(self.config.scenario, Scenario::HandoffWave { .. });
+        if self.config.scenario.hands_off().is_some() && !behind {
             // A store-down cell's run lasts until its outage has ended.
             if super::handoff_faults::down_open(&self.waves.fault) {
                 return false;
@@ -1034,7 +1110,8 @@ impl<'c> Fleet<'c> {
             let state = (actor.zone_loop.as_ref())
                 .and_then(|l| l.deployed())
                 .map(|outcome| outcome.state);
-            (last && state == Some(State::Done)) || halted(actor, state)
+            let refused = started.is_some_and(|c| c.refused);
+            (last && state == Some(State::Done)) || halted(actor, state) || refused
         })
     }
 
@@ -1171,6 +1248,13 @@ impl<'c> Fleet<'c> {
         let mut armed = Vec::new();
         let wave_log = self.waves.log.clone();
         let mut log = wave_log.borrow_mut();
+        for (decision, detail) in outcome.decisions.iter().zip(&outcome.details) {
+            if let Decision::Refused(reason) = decision {
+                log.refusals.push((round, zone.0, *reason, *detail));
+                let wave = self.config.scenario.wave().is_some();
+                self.waves.controllers.entry(zone.0).or_default().refused |= wave;
+            }
+        }
         if let Ok(view) = &survey.observation().zone {
             for index in 0..log.transfers.len() {
                 let transfer = log.transfers[index];
@@ -1288,6 +1372,7 @@ impl<'c> Fleet<'c> {
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
+                log.admissions.push(*action);
                 let target_state = (survey.observation().zone.as_ref().ok())
                     .and_then(|view| view.hosts.iter().find(|seen| seen.entry.host == target))
                     .map(|seen| seen.entry.state);
@@ -1345,6 +1430,11 @@ impl<'c> Fleet<'c> {
         // The transfers the zone's gate lists unreleased after this tick, each with its target and the round of the
         // tick that first listed it. A transfer the tick before listed and this one does not left flight.
         let gate = (self.reconcilers[r].zone_loop.as_ref()).and_then(|zone_loop| zone_loop.gate());
+        let transfers = (gate.into_iter().flat_map(|gate| gate.unreleased()))
+            .filter(|action| crate::failover::rollout::grade::target(action).is_some());
+        log.unreleased.retain(|(of, _)| *of != zone.0);
+        log.unreleased
+            .extend(transfers.map(|action| (zone.0, *action)));
         let before = self.waves.flying.remove(&zone.0).unwrap_or_default();
         let flying: BTreeMap<u32, (u64, u64)> = (gate.into_iter())
             .flat_map(|gate| gate.unreleased())
@@ -1579,6 +1669,35 @@ pub(crate) fn witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
         });
         witnesses.push((retried, super::hosts::WAVE_RETRIED));
     }
+    witnesses
+}
+
+/// `behind_witnesses` returns the handoff witnesses unchanged when `log.transfers` is empty.
+/// Otherwise, `behind_witnesses` checks restarts for admissions after the first transfer's round.
+pub(crate) fn behind_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
+    use super::hosts::{COLOR_ADVANCED, WAVE_DONE, WAVE_RESTARTS};
+    let log = &report.waves;
+    let mut witnesses = handoff_witnesses(report);
+    let Some(transfer) = log.transfers.first() else {
+        return witnesses;
+    };
+    let restarts: Vec<&(u64, u16, u64, u32)> = (log.admitted.iter())
+        .filter(|&&(round, ..)| round > transfer.round)
+        .collect();
+    let restarted = |&&(_, zone, host, shard): &&(u64, u16, u64, u32)| {
+        (log.restarted.iter()).any(|&(of, by, at, _)| (of, by, at) == (zone, host, shard))
+    };
+    let last_color = COLORS[COLORS.len() - 1].0;
+    let advanced = (log.colors.iter()).any(|&(.., color)| color == last_color);
+    let done = (log.states.last()).is_some_and(|(_, _, state, _)| *state == State::Done);
+    witnesses.extend([
+        (
+            !restarts.is_empty() && restarts.iter().all(restarted),
+            WAVE_RESTARTS,
+        ),
+        (advanced, COLOR_ADVANCED),
+        (done, WAVE_DONE),
+    ]);
     witnesses
 }
 
@@ -1919,9 +2038,11 @@ pub(crate) fn fault_witnesses(
     let mut witnesses = vec![(met, FAULT_MET)];
     match fault {
         HandoffFault::Refused => {
-            // The tenure's ledger bound the one request `Stale`, and the reports show no exit status.
-            let stale = log.bound == [crate::failover::planned::Binding::Stale];
-            witnesses.push((stale && statuses().next().is_none(), REQUEST_REFUSED));
+            // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger
+            // for each.
+            let stale = crate::failover::planned::Binding::Stale;
+            let refused = log.bound.len() > 1 && log.bound.iter().all(|bound| *bound == stale);
+            witnesses.push((refused && statuses().next().is_none(), REQUEST_REFUSED));
         }
         HandoffFault::Deadline
         | HandoffFault::Unpublished

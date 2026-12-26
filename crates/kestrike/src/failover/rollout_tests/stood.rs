@@ -265,7 +265,7 @@ fn a_successor_reads_a_handed_length_against_its_own_progress_bound() {
     world.later(7_000);
     let counted = tick(&mut earlier, &mut world, Vec::new());
     assert_eq!(read(&counted), (State::Verifying, None));
-    let mut tighter = Gate::new(Bounds::new(1, 1, 10, 5_000, 5_000, 100, 0).unwrap());
+    let mut tighter = Gate::new(Bounds::new(1, 1, 10, 5_000, 5_000, 100, 0, u64::MAX).unwrap());
     tighter
         .rebuild(earlier.logged(), [], earlier.handover(), world.now_us)
         .unwrap();

@@ -75,7 +75,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::GateReading;
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -229,11 +229,12 @@ pub enum Blocker {
     /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
     /// of a successor, until the record names another standby.
     StandbySilent,
+    ForeignVolume,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -257,6 +258,7 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::ForeignVolume,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -284,6 +286,7 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            foreign_volume,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -306,6 +309,7 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::ForeignVolume => foreign_volume,
         }
     }
 }
@@ -364,6 +368,16 @@ impl VerdictCounts {
     }
 }
 
+/// The clock of one shard's time without service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unserved {
+    pub counted_us: u64,
+    /// Whether the shard is down and `counted_us` exceeds the unserved bound.
+    pub past: bool,
+    /// Whether this survey read the shard.
+    pub judged: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStatus {
     pub shard: Shard,
@@ -380,6 +394,8 @@ pub struct ShardStatus {
     pub exposure_us: Option<u64>,
     /// The open exposure is strictly past `standby_target_us`.
     pub overdue: bool,
+    /// `Some` means the loop holds a clock for the shard.
+    pub unserved: Option<Unserved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,7 +424,7 @@ pub struct ZoneStatus {
     /// `None` without one.
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
-    pub gate: Option<(State, Option<Reason>)>,
+    pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
     pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.

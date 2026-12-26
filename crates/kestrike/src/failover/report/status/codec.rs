@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use super::events::at;
 use super::part::{
     ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
-    ExceptionRow, Flags, GENERATION_MAX, HEALTHS, LSN_END_LIMITS, LSN_END_MAX, NEEDS, OUTCOMES,
-    RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby,
-    VERDICTS, ZonePart,
+    ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS,
+    LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS,
+    STORE_ALARMS, Standby, VERDICTS, ZonePart,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -20,7 +20,7 @@ use crate::failover::report::{
     Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit, authenticated, field,
     flag, flagged, take_writer,
 };
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::Shard;
@@ -28,10 +28,10 @@ use crate::net::ownership::Shard;
 const MAGIC: &[u8; 4] = b"RSTS";
 const DOMAIN: &[u8; 16] = b"ebs-recon-status";
 const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
-/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, twenty
+/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, the survey
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
-/// attach ended, the count of shards enrolling past the stuck bound and the step alarms by reason.
+/// attach ended, the count of shards enrolling past the stuck bound and two alarm counts by reason.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -53,13 +53,13 @@ const COUNTS: usize = CLASSES.len()
     + ATTACHES.len()
     + RECLAIMS.len()
     + 3
-    + ALARMS.len();
+    + 2 * ALARMS.len();
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
-/// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 2 + 1;
+/// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 599 && ROW_LEN == 14 && super::MAX_LEN == 16_832);
+const _: () = assert!(PART_LEN == 620 && ROW_LEN == 14 && super::MAX_LEN == 17_168);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -280,27 +280,20 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.coded(&State::ALL, &mut part.gate_state)?;
     f.coded(&Reason::ALL, &mut part.gate_reason)?;
     field(paired(part.gate_state, part.gate_reason))?;
+    f.label(HOLD_ALARMS, &mut part.gate_hold_alarm)?;
+    field(part.gate_hold_alarm == HoldAlarm::Clear || part.gate_state == Some(State::Held))?;
     f.count(&mut part.owners_ended)?;
     field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)?;
     f.count(&mut part.enrolling_past)?;
     field(part.enrolling_past <= part.standby[at(STANDBYS, Standby::Enrolling)])?;
-    f.counts(&mut part.events.alarms)
+    f.counts(&mut part.events.alarms)?;
+    f.counts(&mut part.events.begun)
 }
 
-/// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
-/// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
-/// `Verifying` reads with or without a reason. `HostMove` and `Owns` are command-only reasons. `Inventory` reads
-/// beside `Held` alone, where `Gate::advance` holds on a candidate or a retry that the check refused `Inventory`.
-/// `paired` admits `OperatorHold` beside `Held`, the state `Gate::advance` returns with a zone hold's reason.
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
-    match (state, reason) {
-        (None, reason) => reason.is_none(),
-        (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(state), Some(Reason::Inventory | Reason::OperatorHold)) => state == State::Held,
-        (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns)) => false,
-        (Some(State::Held | State::Halted), reason) => reason.is_some(),
-        (Some(State::Admitting | State::Done), reason) => reason.is_none(),
-        (Some(State::Verifying), _) => true,
+    match state {
+        None => reason.is_none(),
+        Some(state) => published(state, reason),
     }
 }
 

@@ -59,7 +59,7 @@ step, names no created volume and makes its shard no issuer in the zone's eviden
 device of a `Reach::Instance` shard out of the zone's evidence while the provider's volume listing holds no row
 for it, so that absence leaves every other shard's judgement complete; a listed row under its name counts like
 any other volume of the zone. The active volume of a `Reach::Attached` shard counts like any other volume of the zone: while
-it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms.
+it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms. A retained single-reach loss keeps its volume listed in `error` for as long as its record stands, so the hold of a later loss beside it has no end by itself: step 4's release ends it.
 
 A displaced volume that a crash left recorded active and named by no shard counts beside every later loss of the
 zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md). A volume
