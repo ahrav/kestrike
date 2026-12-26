@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -19,6 +19,13 @@
 | Evidence | The alarm record, the fields read and what step G3 keeps, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
+
+A restart over a lost or stalled volume holds, and the owner's host then reports itself unhealthy. A stall under
+a serving owner holds nothing and leaves the bit true ([RB-hold-device](RB-hold-device.md)). The standbys of an
+unhealthy host take over the held shard and keep each other shard of that host whose tenure the host's unhealthy
+heartbeat lists on an active volume: it lists each tenure whose last Report is younger than the restart grace.
+One heartbeat holds 128 entries, so on a host that serves more tenures the ones it leaves out move with the held
+shard, and every shard of the host moves once its heartbeats stop.
 
 ## Decision table
 

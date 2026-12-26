@@ -1486,9 +1486,7 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
 
 /// On the impaired-brief fleet, the agent on the stalled cell's holder observes three runs of the cell's
 /// process: the boot run serves, the restart behind the stall holds, and its successor recovers and serves.
-/// On each run's first observed turn, the agent receives `Starting` before the fleet-generated phase:
-/// `Serving`, `Held`, and `Recovering`, respectively. The restart's `Starting` status carries no exit label.
-/// The successor's first observed `Starting`, `Recovering`, and `Serving` statuses each carry `Ended::Held`.
+/// The restart's `Starting` status carries the exit-label value `None`.
 #[test]
 fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes_for_the_run_that_turn()
  {
@@ -1520,14 +1518,14 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
         Phase::Serving,
         Phase::Starting,
         Phase::Held,
+        Phase::Withdrawn,
         Phase::Starting,
-        Phase::Recovering,
         Phase::Serving,
     ];
     assert_eq!(phases, expected, "{order:?}");
-    let (boot, held, successor) = (order[0].1, order[2].1, order[4].1);
+    let (boot, held, successor) = (order[0].1, order[2].1, order[5].1);
     assert!(boot.1 < held.1 && held.1 < successor.1, "{order:?}");
-    for starting in [0, 2, 4] {
+    for starting in [0, 2] {
         let (announced, built) = (order[starting], order[starting + 1]);
         assert_eq!(
             (announced.0, announced.1),
@@ -1535,11 +1533,11 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
             "one turn holds both statuses of one run: {order:?}"
         );
     }
-    assert_eq!(order[6].1, successor, "{order:?}");
+    let (stopped, started, served) = (order[4], order[5], order[6]);
+    assert_eq!((stopped.0, stopped.1), (started.0, held), "{order:?}");
+    assert!(served.1 == successor && served.0 > started.0, "{order:?}");
     let labels: Vec<Option<Ended>> = order.iter().map(|&(.., label)| label).collect();
     let held_label = Some(Ended::Held);
-    let expected = [
-        None, None, None, held_label, held_label, held_label, held_label,
-    ];
+    let expected = [None, None, None, held_label, None, held_label, held_label];
     assert_eq!(labels, expected, "{order:?}");
 }

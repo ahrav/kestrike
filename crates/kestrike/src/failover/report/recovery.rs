@@ -199,6 +199,11 @@ impl RecoveryStatus {
         }
     }
 
+    /// `started_us` returns the `now_us` value recorded when the last attempt began.
+    pub fn started_us(&self) -> Option<u64> {
+        self.last.map(|attempt| attempt.started_us)
+    }
+
     /// The age is absent when `now_us` reads before the last attempt's start.
     pub fn recovery(&self, now_us: u64) -> Recovery {
         let Some(attempt) = self.last else {
