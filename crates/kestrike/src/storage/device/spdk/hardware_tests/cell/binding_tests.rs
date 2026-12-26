@@ -11930,6 +11930,16 @@ const LENT_TO: &str = "a handoff on another mount";
 
 const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// `unexecutable` retries with `MFD_CLOEXEC` alone on `EINVAL` for compatibility with kernels that reject `MFD_NOEXEC_SEAL`.
+fn unexecutable(
+    mut create: impl FnMut(libc::c_uint) -> io::Result<std::fs::File>,
+) -> io::Result<std::fs::File> {
+    match create(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(libc::MFD_CLOEXEC),
+        created => created,
+    }
+}
+
 /// `namespaced` returns `Err` with a skip reason if `probe` exits with status 1 or fails to start with `NotFound` or `PermissionDenied`.
 ///
 /// # Panics
@@ -11938,12 +11948,14 @@ const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
 fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> Result<(), String> {
     use super::units::Ran;
     use std::os::unix::fs::FileExt;
-    let erred = super::tools::anonymous(libc::MFD_CLOEXEC).unwrap();
+    let erred = unexecutable(super::tools::anonymous).unwrap();
     probe.stderr(erred.try_clone().unwrap());
     let said = || {
         let mut bytes = [0u8; 4096];
-        let read = erred.read_at(&mut bytes, 0).unwrap_or(0);
-        String::from_utf8_lossy(&bytes[..read]).trim().to_owned()
+        match erred.read_at(&mut bytes, 0) {
+            Ok(read) => String::from_utf8_lossy(&bytes[..read]).trim().to_owned(),
+            Err(error) => format!("its error stream is unread: {:?}", error.kind()),
+        }
     };
     let absent = |why: &str| {
         [": NotFound", ": PermissionDenied"]
@@ -12034,6 +12046,7 @@ fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_pr
         "the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_program_alone",
     );
     const ROOTLESS: &str = "KESTRIKE_CELL_CASE_PROBE_ROOTLESS";
+    const ABSENT: &str = "/kestrike-cell-case/absent";
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let ended = |probe: Command, limit: Duration| {
         let limited = std::panic::AssertUnwindSafe(|| namespaced(probe, limit));
@@ -12051,10 +12064,16 @@ fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_pr
         "the unshare probe: unfinished at the limit".to_owned(),
     ));
     let limit = Duration::from_secs(1);
-    assert_eq!(
-        ended(stalled, limit),
-        unfinished,
-        "a probe that outlasts its limit"
+    let started = std::rc::Rc::new(std::cell::Cell::new(None));
+    let hooked = started.clone();
+    let hook = move || hooked.set(Some(std::time::Instant::now()));
+    super::units::SPAWN_GUARDED.set(Some(Box::new(hook)));
+    let limited = ended(stalled, limit);
+    let ran = started.get().map(|started| started.elapsed());
+    assert_eq!(limited, unfinished, "a probe that outlasts its limit");
+    assert!(
+        ran.is_some_and(|ran| ran < Duration::from_secs(10)),
+        "the limited probe's time behind its start hook, with a sleeper of 30 s: {ran:?}"
     );
     let signalled = ended(shell("kill -9 $$"), PROBE);
     let killed = Err(Some("the unshare probe: signal: 9 (SIGKILL): ".to_owned()));
@@ -12073,13 +12092,25 @@ fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_pr
     let admitted = namespaced(Command::new("true"), PROBE);
     assert_eq!(admitted, Ok(()), "a probe that exits 0");
     if std::env::var_os(ROOTLESS).is_some() {
+        let temporary = std::env::var_os("TMPDIR").map(PathBuf::from);
+        let found = temporary.as_deref().map(std::fs::symlink_metadata);
+        let found = found.map(|found| found.map(drop).map_err(|error| error.kind()));
+        assert_eq!(
+            (std::env::var_os("HOME"), temporary, found),
+            (
+                None,
+                Some(PathBuf::from(ABSENT)),
+                Some(Err(io::ErrorKind::NotFound))
+            ),
+            "premise: the marked process has no home, and its temporary directory's path names no entry"
+        );
         return;
     }
     let scratch = Scratch::new();
     let said = scratch.path().join("stderr");
     let mut rootless = super::tools_tests::launcher(NAME, &said);
     rootless.env(ROOTLESS, "1").env_remove("HOME");
-    rootless.env("TMPDIR", "/kestrike-cell-case/absent");
+    rootless.env("TMPDIR", ABSENT);
     let limit = super::tools_tests::CHILD_WAIT;
     let ran = super::units_tests::ran_within(NAME, rootless, true, limit);
     let said = super::tools_tests::error_stream(&said);
@@ -12089,6 +12120,38 @@ fn the_namespace_probe_ends_at_its_limit_and_skips_for_a_refusal_or_an_absent_pr
         passed,
         "the probe's rows with no temporary directory and no home: {status:?}\n{printed}\n{said}"
     );
+}
+
+#[test]
+fn the_probe_s_error_stream_is_requested_once_more_without_the_seal_flag_behind_einval_alone() {
+    const SEALED: libc::c_uint = libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL;
+    type Row = (
+        Option<i32>,
+        &'static [libc::c_uint],
+        Result<(), Option<i32>>,
+    );
+    let rows: [Row; 3] = [
+        (None, &[SEALED], Ok(())),
+        (Some(libc::EINVAL), &[SEALED, libc::MFD_CLOEXEC], Ok(())),
+        (Some(libc::EACCES), &[SEALED], Err(Some(libc::EACCES))),
+    ];
+    for (refused, asked, made) in rows {
+        let mut calls = Vec::new();
+        let create = |flags: libc::c_uint| {
+            calls.push(flags);
+            match refused.filter(|_| calls.len() == 1) {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => std::fs::File::open("/dev/null"),
+            }
+        };
+        let found = unexecutable(create).map(drop);
+        let found = found.map_err(|error| error.raw_os_error());
+        assert_eq!(
+            (found, calls.as_slice()),
+            (made, asked),
+            "a first request refused with {refused:?}"
+        );
+    }
 }
 
 #[test]
