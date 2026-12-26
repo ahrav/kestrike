@@ -229,7 +229,10 @@ fn a_failed_read_returns_the_store_error_and_no_role() {
 }
 
 pub(super) fn inputs() -> Inputs {
-    inputs_of(owner_host())
+    let fixed = inputs_of(owner_host());
+    let window = crate::failover::single_reach::WINDOW_MAX_US;
+    let bounds = crate::storage::gate_fixture::bounds_with(limits(), window, 0);
+    Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).unwrap()
 }
 
 /// The fresh path's own pair, [`fresh_tests::own`]: its local record holds the key of the owner's attach, entry 0

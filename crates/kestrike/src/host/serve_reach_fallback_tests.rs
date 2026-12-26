@@ -240,7 +240,7 @@ fn risen<R>(
 fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record_carried() {
     use crate::failover::fresh::tests as fresh_tests;
     use crate::failover::records::VolumeRecord;
-    use crate::failover::single_reach::tests::{created, instance, single};
+    use crate::failover::single_reach::tests::{created, first_generation, instance, single};
     use crate::storage::store::Key;
     let layout_of = |world: &World| {
         let record = shard_now(&world.store).1;
@@ -271,7 +271,7 @@ fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record
             layout: spanning,
             ..fresh_tests::volume_record()
         };
-        let record = single(fresh_tests::shard_record(0), instance());
+        let record = first_generation(single(fresh_tests::shard_record(0), instance()));
         let store = created(record, |shared| fresh_tests::store(shared, volume));
         let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
         (World::over(store), media, "a fresh activation")

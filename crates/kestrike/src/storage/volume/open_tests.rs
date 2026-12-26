@@ -394,6 +394,10 @@ const ROWS: &[(&str, &str)] = &[
         "SingleReachCheck::PastLimit",
         "a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call",
     ),
+    (
+        "SingleReachCheck::Window",
+        "a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected",
+    ),
     ("SingleReachCheck::Fresh", "single_reach_check_fresh_at_e_zero"),
     ("SingleReachCheck::Restart", "single_reach_check_restart_above_e_zero"),
     ("SingleReachCheck::Volume", "single_reach_check_volume_on_a_retired_volume"),
@@ -761,6 +765,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
             Check::PastLimit(crate::failover::restart::tests::past_limit(3)),
             "SingleReachCheck::PastLimit shard=7 generation=3 session=12884901894 version=5 limit=4294967294",
         ),
+        single(Check::Window(10_000_001), "SingleReachCheck::Window window_us=10000001"),
         single(Check::Volume(Trigger::VolumeState), "SingleReachCheck::Volume trigger=VolumeState"),
         single(Check::Exhausted(SessionRefusal::AttemptsExhausted), "SingleReachCheck::Exhausted refusal=AttemptsExhausted"),
         single(Check::Local(Local::Absent), "SingleReachCheck::Local local=Absent"),

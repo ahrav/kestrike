@@ -1615,12 +1615,12 @@ fn labeled(record: &ShardRecord, reach: Reach) -> bool {
 
 fn single_store(reach: Reach) -> Shared {
     use crate::failover::fresh::tests as fresh;
-    use crate::failover::single_reach::tests::{created, single};
+    use crate::failover::single_reach::tests::{created, first_generation, single};
     let volume = crate::failover::records::VolumeRecord {
         layout: layout(),
         ..fresh::volume_record()
     };
-    let record = single(fresh::shard_record(0), reach);
+    let record = first_generation(single(fresh::shard_record(0), reach));
     created(record, |shared| fresh::store(shared, volume))
 }
 

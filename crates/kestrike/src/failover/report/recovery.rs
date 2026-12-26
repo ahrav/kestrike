@@ -313,6 +313,7 @@ fn single_reach_check(
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
+        C::Window(_) => (R::Window, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),

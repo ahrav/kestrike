@@ -73,6 +73,11 @@
 //!   session of another generation, an odd epoch, and an epoch outside `2..=2E`
 //!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
 //!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
+//! - WindowCeiling: each sequence refuses `SingleReachCheck::Window` in its record step when the serving window of
+//!   its bounds exceeds `WINDOW_MAX_US`
+//!   (`tests::a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected`).
+//! - GenerationWait: the attach gate records the last close of an unlabeled tenure above generation 1 at
+//!   `GENERATION_WAIT_US` past its own clock reading (`storage::volume::fence`).
 
 use sha2::{Digest, Sha256};
 
@@ -98,6 +103,22 @@ use crate::storage::store::{
     Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
 };
 use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
+
+/// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with.
+pub const WINDOW_MAX_US: u64 = 10_000_000;
+
+/// GenerationWait: how far past its gate's clock reading, in microseconds, an unlabeled tenure above generation 1
+/// records its last close.
+pub const GENERATION_WAIT_US: u64 = 2 * WINDOW_MAX_US;
+
+/// The wait's length assumes that each serving clock runs within this many parts per million of true time.
+const CLOCK_RATE_PPM: u64 = 226_000;
+
+// Under that assumption the wait on the fastest clock outlasts the longest window on the slowest one.
+const _: () = assert!(
+    GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
+        > WINDOW_MAX_US * (1_000_000 + CLOCK_RATE_PPM)
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Statement {
@@ -142,6 +163,7 @@ pub enum SingleReachCheck {
     Deposed,
     Reach(Reach),
     PastLimit(PastLimit),
+    Window(u64),
     Fresh,
     Restart,
     Volume(Trigger),
@@ -243,6 +265,7 @@ pub struct Restart<'a> {
     pub reach: Reach,
     pub execution: Execution,
     pub peers: &'a [Peer],
+    pub bounds: Bounds,
     pub intervals: usize,
 }
 
@@ -282,7 +305,8 @@ impl Restart<'_> {
         local: &impl HoldSource,
         device: &mut impl Device,
     ) -> Result<(Acquired<Restarted>, Enrolled), Refused> {
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let window = self.bounds.window();
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, window)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
         let refuse = |check| Refused {
@@ -408,6 +432,7 @@ fn records<S: Store, L: WatermarkLog>(
     shard: Shard,
     holder: &Holder,
     reach: Reach,
+    window: u64,
 ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
     let refuse = |check| Refused {
         check,
@@ -429,6 +454,9 @@ fn records<S: Store, L: WatermarkLog>(
     }
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
+    }
+    if window > WINDOW_MAX_US {
+        return Err(refuse(SingleReachCheck::Window(window)));
     }
     Ok((shard, volume))
 }
@@ -513,7 +541,8 @@ impl Fresh {
         local: &mut impl HoldRecords,
         device: &mut impl Device,
     ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let window = self.bounds.window();
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, window)?;
         let record = *shard.value();
         let read = Target::of(&record);
         let refuse = |check| Refused {

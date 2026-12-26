@@ -983,6 +983,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
             C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
+            C::Window(_) => (RecoveryCheck::Window, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),

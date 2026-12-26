@@ -1717,6 +1717,7 @@ pub(crate) fn single_exit(
         },
         C::Volume(_)
         | C::PastLimit(_)
+        | C::Window(_)
         | C::Exhausted(_)
         | C::SuffixOnly
         | C::Origin

@@ -241,7 +241,7 @@ coded!(MetadataOutcome:
     wraps Unfenced, Unloadable
 );
 coded!(SingleReachCheck:
-    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Fresh, Restart, Volume(trigger), AttachPending,
+    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Window(window_us), Fresh, Restart, Volume(trigger), AttachPending,
     Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
     Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
