@@ -2631,7 +2631,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     });
 }
 
-/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values, and with the stage that refused where one did.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2850,9 +2850,18 @@ fn check_states_the_cause_of_each_reason_code_it_decides() {
     let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
     std::fs::write(&end, refused).unwrap();
     let unmet = format!(
-        "check:start: the end record names run={RUN} word=serve ok=false (a served start names a stage that refused): a served start names a stage that refused, with the host's count, {ten}, as its third count"
+        "check:start: the end record names run={RUN} word=serve failed=Stations ok=false (a served start names a stage that refused): a served start names a stage that refused, with the host's count, {ten}, as its third count"
     );
     stated(&served, free(10), &unmet);
+    // A start that reported no ready reads the same fact whichever stage refused it, so the line holds the stage beside it. A line with no stage reads the same for a refusal at the port's attach and for one at the arena.
+    let unready = other("ready=true", "ready=false")
+        .replacen("failed=none", "failed=PortAttach", 1)
+        .replace("ok=true", "ok=false");
+    std::fs::write(&end, unready).unwrap();
+    let unreported = format!(
+        "check:start: the end record names run={RUN} word=serve failed=PortAttach ok=false (ready went unreported): ready went unreported, with the host's count, {ten}, as its third count"
+    );
+    stated(&served, free(10), &unreported);
     let held_back = other("held=none", "held=Undo").replace("ok=true", "ok=false");
     std::fs::write(&end, held_back).unwrap();
     let release = format!(
@@ -2914,7 +2923,7 @@ fn check_states_the_cause_of_each_reason_code_it_decides() {
 
     let failed = scratch("cause-failed");
     run_start("start-fail", &failed, UNROUTED, (None, None), &three, true);
-    let judged = format!("the end record names run={RUN} word=start-fail ok=true");
+    let judged = format!("the end record names run={RUN} word=start-fail failed=Stations ok=true");
     stated(&failed, free(10), &format!("check: ok: {judged}: {equal}"));
     let _ = std::fs::remove_dir_all(&failed);
 }

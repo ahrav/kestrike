@@ -2542,7 +2542,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
 ///
-/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values, and with the stage that refused where one did.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
@@ -2617,11 +2617,24 @@ fn compared(end: &End, host: &Free) -> (Option<&'static str>, String) {
     }
 }
 
+/// What `check` says of the end record it judged: its `run`, its `word`, the stage that refused, where one
+/// did, and its verdict with the first fact of the start's rule that fails. The rule's fact names no stage:
+/// a start that reported no ready reads `ready went unreported` whichever stage refused it, so the stage
+/// stands beside it as the record holds it, clipped and escaped as a held stage is.
 fn judged(end: &End) -> String {
     let (run, word) = (&end.run, end.kind.word());
+    let failed = match end.failed.as_str() {
+        "none" => String::new(),
+        stage => {
+            let (stage, rest) = clipped(stage, SHOWN);
+            format!(" failed={}{rest}", stage.escape_debug())
+        }
+    };
     match end.unmet() {
-        None => format!("the end record names run={run} word={word} ok=true"),
-        Some(unmet) => format!("the end record names run={run} word={word} ok=false ({unmet})"),
+        None => format!("the end record names run={run} word={word}{failed} ok=true"),
+        Some(unmet) => {
+            format!("the end record names run={run} word={word}{failed} ok=false ({unmet})")
+        }
     }
 }
 
