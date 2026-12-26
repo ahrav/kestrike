@@ -11,7 +11,7 @@ use std::thread;
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
-use super::{State, StateError, WATERMARK};
+use super::{State, StateError, WATERMARK, linked};
 use crate::fixture::Scratch as Fixture;
 
 static SPAWNING: Mutex<()> = Mutex::new(());
@@ -331,6 +331,14 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
 }
 
 #[test]
+fn a_look_admits_a_watermark_file_with_one_link_alone() {
+    let told = [0, 1, 2].map(|links| linked(links).map_err(|error| error.to_string()));
+    let lost = "the watermark file lost its last name while the start read it";
+    let second = "the watermark file has more than one hard link";
+    assert_eq!(told, [Err(lost.to_owned()), Ok(()), Err(second.to_owned())]);
+}
+
+#[test]
 fn init_records_the_empty_watermark_once() {
     let scratch = Counted::new("init");
     let path = scratch.path().join("state");
@@ -473,13 +481,8 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
-/// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
-/// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
-/// service's user at the displaced name stands byte for byte under its inode. Beside a watermark of the third
-/// format, which the open's reload converts, the reload refuses with an exit text that names the entry, and
-/// both files stand as they stood.
 #[test]
-fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
+fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_watermark_lacks() {
     use std::os::unix::fs::OpenOptionsExt;
     const THIRD: &[u8] =
         include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
@@ -509,7 +512,12 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
         "the open beside the entry at the displaced name"
     );
     let mut log = opened.unwrap().log().unwrap();
-    assert_eq!(log.reload().unwrap(), Watermark::default());
+    let refused = log.reload().map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(ErrorKind::AlreadyExists),
+        "beside an empty watermark"
+    );
     let left = (
         fs::read(&displaced).ok().map(|held| held == THIRD),
         fs::metadata(&displaced)
@@ -523,17 +531,23 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
     );
     drop(log);
 
-    fs::remove_file(path.join(WATERMARK)).unwrap();
-    put(WATERMARK);
     let mut log = State::open(&path).unwrap().log().unwrap();
     let refused = log.reload().unwrap_err();
     let text = crate::run::Exit::State(StateError::Io(refused)).to_string();
     let named = "the displaced name \"watermark.displaced\" holds an entry, and this write \
                  changed nothing";
     assert!(text.starts_with(named), "{text}");
-    for name in [WATERMARK, "watermark.displaced"] {
-        assert!(fs::read(path.join(name)).unwrap() == THIRD, "{name}");
-    }
+    drop(log);
+    assert!(
+        fs::read(&displaced).unwrap() == THIRD,
+        "the entry behind the refusals"
+    );
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    put(WATERMARK);
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    let converted = log.reload().map(drop).map_err(|error| error.kind());
+    assert_eq!(converted, Ok(()), "beside a watermark of the same marks");
+    assert!(!displaced.exists(), "the reload removed its second copy");
     assert!(!path.join("watermark.tmp").exists());
 }
 
@@ -608,7 +622,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
 }
 
 #[test]
-fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+fn the_start_s_look_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
     let scratch = Counted::new("linked-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
@@ -616,12 +630,12 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     let log = State::open(&path).unwrap().log().unwrap();
     assert_eq!(
-        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        (log.looked().err()).map(|error| crate::run::Exit::State(error).to_string()),
         Some("the watermark file has more than one hard link".to_owned())
     );
     fs::remove_file(&second).unwrap();
     assert!(
-        log.unshared().is_ok(),
+        log.looked().is_ok(),
         "control: the watermark under one name"
     );
 }
@@ -896,11 +910,11 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     let source = other.join(WATERMARK);
     fs::hard_link(&source, other.join("second")).unwrap();
     let log = State::open(&state).unwrap().log().unwrap();
-    let plain = log.unshared().map_err(|error| error.to_string());
+    let plain = log.looked().map(drop).map_err(|error| error.to_string());
     let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
     };
-    let covered = log.unshared().map_err(|error| error.to_string());
+    let covered = log.looked().map(drop).map_err(|error| error.to_string());
     let refusal = "the file watermark stands on another mount than its directory";
     assert_eq!(
         (plain, covered),
