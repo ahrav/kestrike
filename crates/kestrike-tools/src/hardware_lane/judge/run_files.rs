@@ -134,7 +134,9 @@
 //! role's lines, is refused, though its run was whole. The rule holds the exit events the
 //! receipts record to each log and does not show that a role's transcripts came from the run of
 //! those events, so a receipt of another run that is given this run's start and exit events as
-//! its own is not told apart.
+//! its own is not told apart. Two runs whose recorded exit events equal each other in every
+//! member, as the same readings behind two boots of one host would give them, are not told
+//! apart.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -401,7 +403,9 @@ impl Judgment {
     /// its own role's lines, is refused, though its run was whole. The rule holds the exit
     /// events the receipts record to each log and does not show that a role's transcripts came
     /// from the run of those events, so a receipt of another run that is given this run's start
-    /// and exit events as its own is not told apart.
+    /// and exit events as its own is not told apart. Two runs whose recorded exit events equal
+    /// each other in every member, as the same readings behind two boots of one host would give
+    /// them, are not told apart.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
         if whole.len() < 2 {

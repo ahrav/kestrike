@@ -291,7 +291,9 @@ const OPTIONS: [Opt; 5] = [
 /// role's lines, is refused, though its run was whole. The rule holds the exit events the
 /// receipts record to each log and does not show that a role's transcripts came from the run of
 /// those events, so a receipt of another run that is given this run's start and exit events as
-/// its own is not told apart. A profile that the receipts' own values
+/// its own is not told apart. Two runs whose recorded exit events equal each other in every
+/// member, as the same readings behind two boots of one host would give them, are not told
+/// apart. A profile that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
