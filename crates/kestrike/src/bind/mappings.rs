@@ -1401,10 +1401,10 @@ impl Mappings {
     /// successful rename, and it returns no file. The inner result is the answer of `confirmed` behind the
     /// rename. A look at the record's name that read another file than the returned one gives the error that
     /// carries [`Unconfirmed::Installed`], whether or not the directory's open or sync failed as well.
-    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], also where
-    /// the look failed too. Where the look failed and the sync passed, the inner result is the look's own
-    /// error, `NotFound` for an absent name included, which carries neither cause. The look says what it read
-    /// at the record's name at that moment, and not what the name holds when the call returns.
+    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], and
+    /// [`Unlooked`] where the look failed too. Where the look failed and the sync passed, the inner result is
+    /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
+    /// what it read at the record's name at that moment, and not what the name holds when the call returns.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn write_kept_answered(
         path: &Path,
@@ -1415,10 +1415,7 @@ impl Mappings {
         let directory = HeldDirectory::open(parent)?;
         let file = Self::installed_in(&directory, name, bytes, false, None)?;
         let installed = directory.links(name, &file);
-        let opened = step(RecordStep::DirectoryOpen, move || directory.readable());
-        let ran = opened.is_ok();
-        let synced = Self::synced(opened).map_err(|failed| Unsynced::error(failed, ran));
-        Ok((file, Self::confirmed(installed, synced)))
+        Ok((file, Self::settled(directory, installed)))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
