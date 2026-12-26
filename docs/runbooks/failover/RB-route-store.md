@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -306,7 +306,8 @@ Take a running-file record of the unit as
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 defines it, the SHA-256 of `/proc/PID/exe` read as `{reconciler_user}` between two equal replies of
 `systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, and read the `--version` answer
-in the record of that step's status reader entry that names the same SHA-256. Compare the `reads=` range of its
+in the record of that step's status reader entry that names the same SHA-256. Without that invocation's
+`status_schema=` line the reading serves this comparison alone and is filed as no running-file record. Compare the `reads=` range of its
 `family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with each record's
 `format:` line. A format above that range fits a whole record that takes no repair: the shard stays unread
 until a reconciler executable whose range holds the format runs in the zone, and its install enters by that
