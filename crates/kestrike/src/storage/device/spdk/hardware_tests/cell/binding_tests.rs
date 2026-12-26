@@ -1911,8 +1911,9 @@ const REPLACEMENTS: [(&str, &str, &str); 67] = [
             "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
         ),
         concat!(
-            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a\n",
-            "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`. For a format 3 record it checks the\n",
+            "/// stored boot ID with `boot_id` and the stored instance ID with `instance_id` before `standing`, and returns\n",
+            "/// `Ok(Some(serial))` when both pass and `standing` admits the record. It returns `Err` for every other record.\n",
         ),
     ),
     (
@@ -2075,6 +2076,10 @@ const REPLACEMENTS: [(&str, &str, &str); 67] = [
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)\n",
             "}\n",
             "\n",
+            "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
+            "    bind::staged_record(name)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
@@ -2146,6 +2151,10 @@ const REPLACEMENTS: [(&str, &str, &str); 67] = [
         concat!(
             "pub(crate) fn staging_refused(_error: &io::Error) -> bool {\n",
             "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
+            "    name.strip_suffix(b\".tmp\")\n",
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
@@ -3896,6 +3905,7 @@ const TREESUM: &str = r#"treesum="$(sha256sum Cargo.lock)""#;
 const DIGESTED: &str = r#"test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }"#;
 const SUMS: &str = r#"sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt""#;
 const DIGESTS: [&str; 5] = [LOCKSUM, LISTSUM, TREESUM, DIGESTED, SUMS];
+const SAME_LOCK: &str = r#"test "${locksum%% *}" = "${treesum%% *}" || { printf 'Cargo.lock holds other bytes than the kept lock of %s behind its compare\n' "$kind" >&2; false; }"#;
 const CONTINUED: &str = "  --message-format=json-render-diagnostics | bound)\"";
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
@@ -3949,7 +3959,7 @@ const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '
 const PINNED: &str = r#"test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; }"#;
 const KEEP: &str = r#"test -z "$aside" || { earlier="$(mktemp -u "$kind/measure.XXXXXX")"; ln -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const REFUSE: &str = r#"test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#;
-const RENAMED: &str = r#"renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?"#;
+const RENAMED: &str = r#"renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?"#;
 const CLEARED_LATER: &str =
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed placed renamed left";
 const CLEANED: &str = "cargo clean --locked --release -p kestrike";
@@ -4510,6 +4520,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend(["locked", held_tree, both]);
     }
     keys.extend(DIGESTS);
+    if first {
+        keys.push(SAME_LOCK);
+    }
     keys.extend([
         r#"if regular "$copy" "$kept" "$pair"; then"#,
         "  (cd \"$kind\" && sha256sum -- \"${copy##*/}\" \"${kept##*/}\" | cmp -s -- - \"${pair##*/}\") \\",
@@ -4727,6 +4740,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "a command stands between the working copy's compare and the digests".to_owned(),
         );
     }
+    if first && prior(SAME_LOCK) != Some(SUMS) {
+        return Err("a command stands between the digests and the working copy's".to_owned());
+    }
     Ok(())
 }
 
@@ -4840,6 +4856,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (format!("{LISTSUM}\n").as_str(), "", key),
         (format!("{TREESUM}\n").as_str(), "", key),
         (format!("{DIGESTED}\n").as_str(), "", key),
+        (format!("{SAME_LOCK}\n").as_str(), "", key),
+        (
+            "test \"${locksum%% *}\" = \"${treesum%% *}\" || {",
+            "test \"${locksum%% *}\" = \"${treesum%% *}\" || true || {",
+            key,
+        ),
+        (
+            format!("{SAME_LOCK}\n").as_str(),
+            format!("sync\n{SAME_LOCK}\n").as_str(),
+            "a command stands between the digests and the working copy's",
+        ),
         (
             format!("{LOCKSUM}\n{LISTSUM}\n").as_str(),
             format!("{LOCKSUM} {LISTSUM}\n").as_str(),
@@ -5288,13 +5315,18 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (CHECKED[2], "test -n \"$symbols\"", key),
         (REFUSE, ":", key),
         (
-            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
             "renamed=0; mv -n -T -- \"$staged\" \"$copy\" || renamed=$?\n",
             key,
         ),
         (
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || :\n",
+            key,
+        ),
+        (
+            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
             "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || renamed=$?\n",
-            "renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" rename-noreplace \"$staged\" \"$copy\" || :\n",
             key,
         ),
         ("placed=1 staged=\n", "staged=\n", key),
@@ -6152,14 +6184,19 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let second = "overlaid\nconfigured \"$tree\" \"$start\"\n";
     let copy = [HELD_COPY, "\n"].concat();
     let copy = copy.as_str();
+    let same = [SAME_LOCK, "\n"].concat();
+    let same = same.as_str();
     assert_eq!(tail(first).matches(LISTING).count(), 1);
     assert_eq!(tail(first).matches(second).count(), 1);
     assert_eq!(tail(first).matches(copy).count(), 1);
+    assert_eq!(tail(first).matches(same).count(), 1);
+    assert_eq!(tail(later).matches(same).count(), 0);
     let own = "\nlocked\nconfigured \"$root\" \"$head\"\n";
     assert_eq!(tail(later).matches(own).count(), 1);
     assert_eq!(tail(first).matches(UNITS).count(), 4);
     let folded = (tail(first).replacen(LISTING, "", 1).replacen(second, "", 1))
         .replacen(copy, "", 1)
+        .replacen(same, "", 1)
         .replace("$start-$head", "$head-$head")
         .replace(UNITS, "")
         .replacen(" --lib -- storage::", " --test cell_unit -- storage::", 1)
@@ -18639,6 +18676,38 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
             "rustc",
             Some(
                 "units: line 1 sets a feature or a joined cfg other than the feature measure: "
+                    .to_owned(),
+            ),
+        ),
+        (
+            "a second feature written with spaces on the library's line",
+            format!(
+                "{}{bin}",
+                lib.replacen(
+                    " --cfg 'feature=\"measure\"'",
+                    " --cfg 'feature=\"measure\"' --cfg 'feature = \"extra\"'",
+                    1
+                )
+            ),
+            "rustc",
+            Some(
+                "units: line 1 sets a feature or a joined cfg other than the feature measure: "
+                    .to_owned(),
+            ),
+        ),
+        (
+            "a second feature behind a space on the binary's line",
+            format!(
+                "{lib}{}",
+                bin.replacen(
+                    " --cfg 'feature=\"measure\"'",
+                    " --cfg 'feature=\"measure\"' --cfg ' feature=\"extra\"'",
+                    1
+                )
+            ),
+            "rustc",
+            Some(
+                "units: line 2 sets a feature or a joined cfg other than the feature measure: "
                     .to_owned(),
             ),
         ),

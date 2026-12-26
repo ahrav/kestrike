@@ -49,6 +49,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
+| `staged_record` | the record writer's reading of a staging name: the suffix `.tmp` in any ASCII case, past bytes outside ASCII and ahead of trailing periods | the literal suffix `.tmp`, the one staging name the start commit's writer makes |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
 | `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it; under it the discard renames the mappings record to `cell-discard`, reads the entry there and, where that entry is no copy of the admitted record, renames it back where the mappings name is free; under it the owner lock's acquire reads the entry at `cell-discard` and renames one that decodes as a mappings record back where the mappings name is free; and the readers that hold no owner lock read a record at `cell-discard` under the state path they are given while the mappings name is free | the lock's state path, which the tenure's store recovery (`recover_store`), those reads and those renames take |
@@ -389,7 +390,8 @@ crate's name. It ends the block unless the stream holds exactly one running line
 of `kestrike_measure`, each opening with the program `compiler` checked, written unquoted, and the words
 `--crate-name` and the crate, each holding one `--crate-name` word, each naming the option once, read as words in
 the spellings above, as the words `-C` and `codegen-units=1`, and holding the words `--cfg` and
-`feature="measure"`, and neither holding the word `--test`. A quoted path's text is part of that path's word and
+`feature="measure"`, and neither holding the word `--test`. It refuses a line that holds a `--cfg=` word, or a
+`--cfg` word ahead of another word that sets `feature`, with or without spaces around the name. A quoted path's text is part of that path's word and
 counts as none of these words. It refuses a line that holds either crate name argument and opens as no running
 line, and a running line that holds a control byte, as the first block's does; its refusal names the counts of
 the two compiler lines and of those at one unit with the feature, and on a pass it prints nothing. It reads the
@@ -471,9 +473,11 @@ function of the two crates, where only an `STT_FUNC` row whose section index nam
 with `SHF_EXECINSTR` counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
 takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`, whose last component
-before its hash it reads as the item. It refuses as a
+before its hash it reads as the item. It reads a name that opens with `_ZN` as a legacy Rust name only where
+its last component, at the name's end or ahead of such a suffix, is a hash, `h` and 16 hex digits: a `_ZN`
+name with no such hash is read as no Rust name, as a C++ name is, and passes this reading. It refuses as a
 Rust name it cannot read a legacy name that holds `$LT$`, the form in which that mangling writes an impl type or
-a generic argument, a legacy name whose last component is no hash `h` and 16 hex digits or that holds more than 500
+a generic argument, or that holds more than 500
 components or more than 1 MiB of their text, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
 entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers, of
 constants' digits and of base-62 numbers, its backrefs' reads included. On a pass it prints one line, the
@@ -899,6 +903,7 @@ listsum="$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind
 treesum="$(sha256sum Cargo.lock)"
 test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }
 sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt"
+test "${locksum%% *}" = "${treesum%% *}" || { printf 'Cargo.lock holds other bytes than the kept lock of %s behind its compare\n' "$kind" >&2; false; }
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
@@ -1025,7 +1030,7 @@ units() {
       u = 0; unit = 0; featured = 0; tested = 0
       for (i = 1; i <= k; i++) { if (w[i] == "--test") tested = 1
         if (w[i] == "--cfg" && i < k && w[i + 1] == "feature=\"measure\"") featured = 1
-        else if ((w[i] == "--cfg" && i < k && w[i + 1] ~ /^feature=/) || w[i] ~ /^--cfg=/) {
+        else if ((w[i] == "--cfg" && i < k && w[i + 1] ~ /^ *feature *=/) || w[i] ~ /^--cfg=/) {
           print "units: line " NR " sets a feature or a joined cfg other than the feature measure: " $0 > "/dev/stderr"; bad++ }
         if (w[i] ~ /^(-[A-Za-z]*C|--C|--codegen)$/ && i < k && w[i + 1] ~ /^codegen[-_]units=/) {
           u++; unit = (w[i] == "-C" && w[i + 1] == "codegen-units=1"); i++ }
@@ -1276,7 +1281,7 @@ chmod 0644 /dev/fd/4
 exec 4< /dev/fd/4
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
-renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?
+renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH timeout -k 5 300 bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?
 left=0; owned "$staged" "$made" || left=$?
 if test "$renamed" != 0 && test "$left" != 1; then
   if test -e "$copy" || test -L "$copy"; then printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2
@@ -1384,7 +1389,10 @@ here-string on descriptor 3, so the tree's listing reaches `cmp` as the block's 
 NUL byte, and with one line end behind its last line. At its second read each publishing block takes the
 SHA-256 of the output of `lock` into `locksum`, that of the output of `listing` into `listsum` and that of
 the tree's own `Cargo.lock` into `treesum`, and prints the three at its end; the first block compares
-the output of `lock` with its working copy ahead of them. Each start of the tool opens both files anew and
+the output of `lock` with its working copy ahead of them. `treesum` is a second read of that working copy,
+so the first block ends behind the three, with
+`Cargo.lock holds other bytes than the kept lock of <kind> behind its compare`, unless `locksum` and `treesum`
+name one digest. Each start of the tool opens both files anew and
 holds them to the receipt, whichever file it writes, so a file of other bytes that stands at either name at
 a later start ends the block there, at the tool's line. The one copy of a kept file that a block keeps
 between two starts is a further tree's working copy `Cargo.lock`, which its second read compares with the
@@ -2156,8 +2164,10 @@ as no pair.
   of its count and symbols files and the line that ignores the twelve signals, and ahead of any rename, it ends,
   with a line that names the final name, where an entry stands there, a link included: it keeps no earlier copy
   aside and puts none back. It then renames the staging name to the final name with the tool `rename-noreplace`
-  of `crates/kestrike-tools`, run as `bash scripts/tool.sh rename-noreplace` behind the removal of
-  `CARGO_RESOLVER_LOCKFILE_PATH` from its environment, whose one `renameat2` call with `RENAME_NOREPLACE` is its
+  of `crates/kestrike-tools`, run as `timeout -k 5 300 bash scripts/tool.sh rename-noreplace` behind the removal of
+  `CARGO_RESOLVER_LOCKFILE_PATH` from its environment: the launcher builds the tools under Cargo's lock while the
+  block ignores the twelve signals, so the limit of 300 seconds, with a kill 5 seconds behind it, bounds that
+  start, and a start that the limit ends exits other than 0. The tool's one `renameat2` call with `RENAME_NOREPLACE` is its
   only call that changes a directory: the rename replaces no entry that has come to stand at the final name behind
   the check, on any file system, and it leaves no staging name to remove behind a publish. The tool exits 0 where
   that call renamed, 1 where an entry stands at the final name, and 2 at every other failure, a kernel or file
@@ -2231,8 +2241,9 @@ as no pair.
   it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory
   between the two is not seen.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
-  eight: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
-  `measure::built_at_the_shipped_tick`, `measure::measure` and `merge::merge`. A later tree's ignored listing
+  nine: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
+  `measure::built_at_the_shipped_tick`, `measure::measure`, `merge::merge` and
+  `plan_tests::composed::measure::measure`. A later tree's ignored listing
   may hold cases the start form lacks. This tree builds the commands
   of `cell/` in the library's executable and every case of `cell/`, the commands among them, in `cell_unit`,
   so the later block runs the `cell::` cases with `--test cell_unit` in both builds, and its `--lib` builds
