@@ -65,6 +65,9 @@ pub enum EnvError {
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
     Config,
+    /// When the caller requests the native log, capture stream failure aborts initialization before the first
+    /// native step.
+    Capture,
     /// A pre-init hook failed with this code; SPDK's environment init never ran.
     PreInit(i32),
     /// SPDK's environment init failed with this code.
@@ -80,7 +83,7 @@ impl EnvError {
     /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
     pub(crate) fn probed(self) -> bool {
         match self {
-            Self::AlreadyInitialized | Self::Config | Self::PreInit(_) => false,
+            Self::AlreadyInitialized | Self::Config | Self::Capture | Self::PreInit(_) => false,
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
     }
@@ -252,6 +255,8 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
+    /// A `true` result means the capture stream is open and [`init`](Self::init) returns the native log in memory.
+    fn captures(&mut self) -> bool;
     /// Writes `log`, the native log an init returned, to the process's
     /// error stream. The write waits on that stream's reader without
     /// bound.
@@ -297,6 +302,10 @@ impl EnvSteps for Native {
             sys::spdk_sys_log_disable_syslog();
             sys::spdk_env_init(opts)
         })
+    }
+
+    fn captures(&mut self) -> bool {
+        captured().is_some()
     }
 
     fn replay(&mut self, log: &str) {
@@ -589,6 +598,9 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
+        if kept.is_some() && !steps.captures() {
+            return Err(EnvError::Capture);
+        }
         let reservation = match reserved.and_then(Option::take) {
             Some(reservation) => {
                 // The unsafe init below rests on the reservation being of the latch these steps initialize under.
