@@ -1215,7 +1215,13 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         };
         assert_eq!(verdict(started), Some(Verdict::Advance), "naming {named:?}");
         if started == 2 {
-            assert_eq!(verdict(1), None, "naming {named:?}: shard 1 has no line");
+            let own: Vec<_> = (outcomes.iter())
+                .filter(|outcome| outcome.step.shard() == shard(1))
+                .collect();
+            assert!(
+                own.is_empty(),
+                "naming {named:?}: an outcome of the named shard: {own:?}"
+            );
         }
         let census = census_of(cell.store()).unwrap();
         assert_eq!(
