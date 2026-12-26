@@ -2961,7 +2961,11 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
                     refused(storage, volume, control, (outcome, before));
                 }
                 let warm = volume.recovery_record().warm;
-                (outcome, warm.cause, (warm.installed, warm.omitted, warm.expired))
+                (
+                    outcome,
+                    warm.cause,
+                    (warm.installed, warm.omitted, warm.expired),
+                )
             },
         )
     };
