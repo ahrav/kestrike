@@ -40,7 +40,7 @@ const BANNER: &str = "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (carg
 
 /// `tools_in` writes `scripts/tool.sh` under `top`, a stand-in that starts [`BINARY`] with `top` as
 /// its checkout, and returns `top`.
-fn tools_in(top: PathBuf) -> PathBuf {
+pub(super) fn tools_in(top: PathBuf) -> PathBuf {
     made(&top.join("scripts"));
     executable(
         &top.join("scripts/tool.sh"),

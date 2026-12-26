@@ -54,9 +54,10 @@ const LIVE: [Wait; 13] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 10] = [
+const ENDED: [Wait; 11] = [
     Wait::ListingUnread,
     Wait::ListingLate,
+    Wait::StandbyUnlisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -248,6 +249,7 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 Wait::DetachLingers,
                 Wait::WriteUnanswered,
                 Wait::ListingLate,
+                Wait::StandbyUnlisted,
             ];
             let sends = sends.contains(&wait);
             assert_eq!(
@@ -255,6 +257,18 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 ended && sends,
                 "{row}: the detaches"
             );
+            if ended && wait == Wait::StandbyUnlisted {
+                let release = Step::ReleaseAttach {
+                    shard: shard(1),
+                    host,
+                };
+                let unlisted = Verdict::Wait(Reason::Unlisted);
+                let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+                assert!(
+                    first_at(&seen, waits).is_some(),
+                    "{row}: the release waits on the survey's listing, ahead of the mark's write"
+                );
+            }
             case.hold(wait, false);
             let fenced = |cell: &Cell| cell.volume(1).fenced(host);
             let seen = run(&mut case.cell, Some(standby), TICKS, fenced);

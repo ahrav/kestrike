@@ -249,7 +249,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
     Slip::joined(parts)
 }
 
-const FRESH: &str = "name a --state-dir that root alone owns and can write, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run, as kestrike-bind --help states";
+const FRESH: &str = "name a --state-dir that root alone owns and can write, and of mode 0700 where it exists, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run, as kestrike-bind --help states";
 
 const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
 
@@ -327,6 +327,11 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         }
         StateDirFault::Untrusted(PathFault::Proc) | StateDirFault::Create(_) => None,
     }
+}
+
+fn state_dir_refused(arguments: &Arguments, error: &io::Error) -> Option<Slip> {
+    let release = matches!(arguments.action, Action::Release);
+    state_dir_slip(&arguments.state_dir, release, error)
 }
 
 fn lines_of(file: impl std::fmt::Display) -> String {
@@ -548,39 +553,42 @@ fn identity_rows(fact: fn(&'static str, (u16, u16)) -> String) -> String {
     rows.join(", ")
 }
 
+fn held_elsewhere(device: &str, restored: &str, arguments: &Arguments) -> String {
+    let others = match arguments.others.is_empty() {
+        true => String::new(),
+        false => format!(
+            "; look in the directories this command gave as --other-state-dir: {}",
+            arguments.others_named()
+        ),
+    };
+    format!(
+        "where a bind under another state directory holds the {device}, that bind stands, and \
+         kestrike-bind --release --state-dir <that directory>, with --other-state-dir for each \
+         other owner's state directory, once its owner confirms the binding and its dataplane \
+         has stopped, and with the record unchanged and every other bind, release and client \
+         start kept off that directory from the confirmation until the release takes its lock, \
+         returns {restored}; where the confirmation or that hold cannot be kept, release nothing \
+         and escalate with this output to the owner of the host's bindings{others}"
+    )
+}
+
 fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
     let looked_up = arguments.looked_up();
     match error {
-        IdentityError::NotFound => {
-            let others = match arguments.others.is_empty() {
-                true => String::new(),
-                false => format!(
-                    "; look in the directories this command gave as --other-state-dir: {}",
-                    arguments.others_named()
-                ),
-            };
-            Slip::of(
-                format!(
-                    "no controller on the kernel's nvme driver, which /sys/class/nvme lists, \
-                     carries the serial {looked_up}"
-                ),
-                format!(
-                    "give the --volume, and for an instance storage disk the --serial, of a \
-                     volume attached to this instance; or, where a bind under another state \
-                     directory holds the volume, that bind stands, and kestrike-bind --release \
-                     --state-dir <that directory>, with --other-state-dir for each other owner's \
-                     state directory, once its owner confirms the binding and its dataplane has \
-                     stopped, and with the record unchanged and every other bind, release and \
-                     client start kept off that directory from the confirmation until the \
-                     release takes its lock, returns the controller to nvme; where the \
-                     confirmation or that hold cannot be kept, release nothing and escalate with \
-                     this output to the owner of the host's bindings{others}"
-                ),
-            )
-        }
+        IdentityError::NotFound => Slip::of(
+            format!(
+                "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries \
+                 the serial {looked_up}"
+            ),
+            format!(
+                "give the --volume, and for an instance storage disk the --serial, of a volume \
+                 attached to this instance; or, {}",
+                held_elsewhere("volume", "the controller to nvme", arguments)
+            ),
+        ),
         IdentityError::Duplicate => Slip::of(
             format!("more than one NVMe controller carries the serial {looked_up}"),
-            "give the --kind and --serial that one controller alone reports",
+            format!("find why more than one controller reports that serial, or {ESCALATE}"),
         ),
         IdentityError::KindModel {
             kind,
@@ -784,7 +792,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "the instance metadata lists no interface {eni}, or no network device of this host \
                  carries its MAC"
             ),
-            "give the --eni of an interface attached to this instance",
+            format!(
+                "give the --eni of an interface attached to this instance; or, {}",
+                held_elsewhere("interface", "the interface to ena", arguments)
+            ),
         ),
         EniError::Primary => Slip::of(
             format!("--eni {eni} is the instance's primary interface, device 0 of network card 0"),
@@ -1249,17 +1260,18 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
             "where a mount covers /sys/module or the mount table cannot be read, run the release \
              in the host's own mount namespace; where the record's wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
-             bindings; otherwise first have each other binding of this host whose release \
-             passes under the loaded modules released by its owner, once its dataplane has \
-             stopped, then load the modules that manifest approves from \
-             the approving deployment's files, whose SHA-256 and srcversion match their lines, \
-             each in place of a loaded one of another srcversion, unload every other of vfio, \
-             vfio_pci_core and vfio_pci, and run this release again with the same --state-dir \
-             and --other-state-dir arguments, with every other bind, release and client start \
-             kept off the directory until it takes its lock; where such a binding cannot be released, as where \
-             its dataplane runs, or the modules cannot be returned to the ones that manifest \
-             approves, escalate with this output to the owner of the host's bindings; in each \
-             case leave the record {} in place",
+             bindings; otherwise first have every other binding of this host released by its \
+             owner, once its dataplane has stopped, and keep every bind and client start off \
+             this host until the modules that manifest approves stand, then load those modules \
+             from the approving deployment's files, whose SHA-256 and srcversion match their \
+             lines, each in place of a loaded one of another srcversion, unload every other of \
+             vfio, vfio_pci_core and vfio_pci, and run this release again with the same \
+             --state-dir and --other-state-dir arguments, with every other bind, release and \
+             client start kept off the directory until it takes its lock; where another binding \
+             cannot be released, as where its dataplane runs or its own release refuses, where \
+             that hold cannot be kept, or where the modules cannot be returned to the ones that \
+             manifest approves, escalate with this output to the owner of the host's bindings; \
+             in each case leave the record {} in place",
             arguments.record()
         ),
     };
@@ -1584,8 +1596,7 @@ fn main() -> ExitCode {
     // could swap in a planted lock or mappings file, or redirect its creation.
     if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
         eprintln!("kestrike-bind: {error}");
-        let release = matches!(arguments.action, Action::Release);
-        explain(state_dir_slip(&arguments.state_dir, release, &error));
+        explain(state_dir_refused(&arguments, &error));
         return ExitCode::FAILURE;
     }
     let binder = Binder {
@@ -1909,9 +1920,10 @@ mod tests {
             let first = format!("kestrike-bind: {error}");
             printed(first, state_dir_slip(Path::new(STATE), false, &error))
         };
-        let fresh = "name a --state-dir that root alone owns and can write, which the tool creates \
-                     with mode 0700 where it is absent; for a volume that an owner attaches, name \
-                     one outside /run and /var/run, as kestrike-bind --help states";
+        let fresh = "name a --state-dir that root alone owns and can write, and of mode 0700 where \
+                     it exists, which the tool creates with mode 0700 where it is absent; for a \
+                     volume that an owner attaches, name one outside /run and /var/run, as \
+                     kestrike-bind --help states";
         let cases: [(PathFault, &[&str], &[&str]); 6] = [
             (
                 PathFault::Owner(1000),
@@ -2052,8 +2064,9 @@ mod tests {
             let bound = bound.expect("premise: a slip at a bind");
             assert!(
                 bound.remedy.contains(
-                    "which the tool creates with mode 0700 where it is absent; for a volume \
-                     that an owner attaches, name one outside /run and /var/run"
+                    "and of mode 0700 where it exists, which the tool creates with mode 0700 \
+                     where it is absent; for a volume that an owner attaches, name one outside \
+                     /run and /var/run"
                 ),
                 "{fault:?}: {bound:?}"
             );
@@ -2090,6 +2103,31 @@ mod tests {
             "name the --state-dir by an absolute path whose links all resolve"
         );
         assert_eq!(bound.cause, released.cause);
+    }
+
+    #[test]
+    fn a_refused_state_directory_takes_its_remedy_from_the_request_s_action() {
+        let error = refused_at(STATE, StateDirFault::Untrusted(PathFault::Unread));
+        let rows = [
+            (
+                release_request(&[]),
+                "give --state-dir the directory that holds this binding's record",
+            ),
+            (
+                bind_request(&[]),
+                "name a --state-dir that root alone owns and can write",
+            ),
+        ];
+        for (arguments, remedy) in rows {
+            let slip = state_dir_refused(&arguments, &error);
+            let slip = slip.expect("premise: a slip for a directory that could not be opened");
+            assert_eq!(
+                slip.cause,
+                "the state directory /run/kb could not be opened, or its file system type or \
+                 metadata read"
+            );
+            assert!(slip.remedy.starts_with(remedy), "{slip:?}");
+        }
     }
 
     fn manifest_lines(error: &WcError) -> Vec<String> {
@@ -2708,10 +2746,10 @@ mod tests {
             &[
                 "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
-                "otherwise first have each other binding of this host whose release passes under the loaded modules released by its owner, once its dataplane has stopped, then load the modules that manifest approves",
+                "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
                 "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
-                "where such a binding cannot be released, as where its dataplane runs, or the modules cannot be returned to the ones that manifest approves, escalate",
+                "where another binding cannot be released, as where its dataplane runs or its own release refuses, where that hold cannot be kept, or where the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
         );
@@ -2724,7 +2762,7 @@ mod tests {
             "the record's entry is read ahead of an unload: {recorded:#?}"
         );
         assert!(
-            at("first have each other binding") < at("then load the modules"),
+            at("first have every other binding") < at("then load those modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
         );
     }
@@ -3205,7 +3243,10 @@ mod tests {
                 &stated,
                 "kestrike-bind: identity: duplicate",
                 &["more than one NVMe controller", "AWS1"],
-                &["give the --kind and --serial"],
+                &[
+                    "find why more than one controller reports that serial, or escalate with this \
+                   output to the owner of the host's bindings",
+                ],
             ),
             (
                 IdentityError::KindModel {
@@ -3553,12 +3594,21 @@ mod tests {
     #[test]
     fn an_eni_refusal_names_the_eni_or_peer_to_correct() {
         let eni = eni_request();
+        let held = "give the --eni of an interface attached to this instance; or, where a bind under \
+                    another state directory holds the interface, that bind stands, and \
+                    kestrike-bind --release --state-dir <that directory>, with --other-state-dir \
+                    for each other owner's state directory, once its owner confirms the binding \
+                    and its dataplane has stopped, and with the record unchanged and every other \
+                    bind, release and client start kept off that directory from the confirmation \
+                    until the release takes its lock, returns the interface to ena; where the \
+                    confirmation or that hold cannot be kept, release nothing and escalate with \
+                    this output to the owner of the host's bindings";
         let cases: [(EniError, &str, &[&str], &[&str]); 3] = [
             (
                 EniError::NotFound,
                 "kestrike-bind: Eni(NotFound)",
                 &["lists no interface eni-0123456789abcdef0"],
-                &["give the --eni"],
+                &[held],
             ),
             (
                 EniError::Primary,

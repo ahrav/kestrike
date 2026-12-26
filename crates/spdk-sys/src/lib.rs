@@ -43,8 +43,11 @@
 //!   --without-ublk --without-aio-fsdev --without-fc --without-vtune
 //! make DPDKBUILD_FLAGS=-Denable_driver_sdk=true DPDK_DRIVERS="bus bus/pci bus/vdev mempool/ring \
 //!   net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm"
-//! sudo make install
+//! sudo make install setup_cmd=true
 //! ```
+//!
+//! With `setup_cmd=true` the install step of SPDK's `python/Makefile` runs
+//! `true`, so `make install` starts no pip and installs no Python package.
 //!
 //! `DPDK_DRIVERS` adds the ENA PMD to SPDK's default DPDK driver set, and the
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
@@ -59,8 +62,10 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -111,7 +116,7 @@
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
-//! place of `--prefix=/usr/local`, installed with `make install`, and
+//! place of `--prefix=/usr/local`, installed with `make install setup_cmd=true`, and
 //! selected through
 //! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. Its
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
@@ -120,7 +125,7 @@
 //! # Address-sanitized install
 //!
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
-//! beside the other options above, installed with `make install` and
+//! beside the other options above, installed with `make install setup_cmd=true` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
 //! records `-lasan` in its DPDK link metadata. Configured with
 //! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:

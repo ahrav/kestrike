@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use kestrike_tools::gameday::{FILE_LIMIT, Refusal};
 use kestrike_tools::host_stop::{
-    Departure, Number, Request, check_reviewed, check_stopped, encoded, read_bytes, steps_tail,
+    Departure, Number, Request, check_reviewed, check_stopped, encoded, kept_outside,
+    package_placed, read_bytes, steps_tail,
 };
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
@@ -333,6 +334,46 @@ const REFUSED: &[Refused] = &[
         Place::Outside,
         "injection/abort.json is dated before the stop it would close",
     ),
+    (
+        "other steps and an abort dated before the stop",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["steps"], value(r#""restart it""#)),
+        Place::Outside,
+        OTHERS,
+    ),
+    (
+        "an abort dated before the stop and a review dated before that abort",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("104")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
+    (
+        "an abort dated before the stop and a review dated after restore's start",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("200.5")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
+    (
+        "the form's reviewer and an extra key",
+        same,
+        |r| {
+            set(r, &["reviewer"], value(r#""<the reviewer's name>""#));
+            set(r, &["note"], value(r#""x""#));
+        },
+        Place::Outside,
+        "the reviewed record holds the keys ['abort_sha256', 'note', 'reviewer', 'steps', 'time'], not \
+      ['abort_sha256', 'reviewer', 'steps', 'time']",
+    ),
+    (
+        "the form's reviewer between white space, under an abort off the layout",
+        |a| set(a, &["note"], value(r#""x""#)),
+        |r| set(r, &["reviewer"], value(r#"" <the reviewer's name>\t""#)),
+        Place::Outside,
+        "the reviewed record's reviewer is the form's placeholder <the reviewer's name>: fill in the \
+      reviewer's name",
+    ),
 ];
 
 const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration steps were done";
@@ -420,7 +461,7 @@ fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed()
 
 #[test]
 fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refusal() {
-    let rows: [Unreviewable; 6] = [
+    let rows: [Unreviewable; 8] = [
         (
             "an abort off the layout",
             |a| set(a, &["note"], value(r#""x""#)),
@@ -447,6 +488,22 @@ fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refus
             "an abort dated before the stop",
             |a| set(a, &["time"], value("104.5")),
             "injection/abort.json is dated before the stop it would close",
+        ),
+        (
+            "a digest cut short in an abort dated before the stop",
+            |a| {
+                detail(a, |d| d[..d.len() - 1].to_owned());
+                set(a, &["time"], value("104.5"));
+            },
+            UNPINNED,
+        ),
+        (
+            "a guardrail with another cause in an abort dated before the stop",
+            |a| {
+                set(a, &["guardrail"], value(r#""any generation change""#));
+                set(a, &["time"], value("104.5"));
+            },
+            GUARDRAIL,
         ),
     ];
     let none = "; restore prints no form of that record, since ";
@@ -883,6 +940,88 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         *refusal.message(),
         "injection/stopped.json is not strict JSON: expected a value at byte 0"
     );
+}
+
+#[test]
+fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellings() {
+    use std::os::unix::fs::symlink;
+    let scratch = scratch("two-spellings");
+    let resolved = scratch.0.join("evidence");
+    std::fs::create_dir(&resolved).expect("the evidence directory is made");
+    symlink(&scratch.0, scratch.0.join("through")).expect("the link is made");
+    let named = scratch.0.join("through/evidence");
+    std::fs::write(resolved.join("package.json"), b"{}").expect("the copy is written");
+    symlink("package.json", resolved.join("again.json")).expect("the link is made");
+    let away = write(&scratch, "away.json", b"{}");
+    symlink(&away, resolved.join("out.json")).expect("the link is made");
+    let inside = " lies inside the evidence directory, where the judge admits no file outside its \
+                  layout; keep it outside";
+    let through = " is named by a path that leads through an entry of the evidence directory, \
+                   where the judge admits no entry outside its layout; name it by a path that \
+                   stays outside, and remove that entry where the judge's layout does not hold it";
+    std::fs::create_dir(resolved.join("kept")).expect("the entry is made");
+    symlink(&resolved, scratch.0.join("alias")).expect("the link is made");
+    for top in [&resolved, &named] {
+        let refusal = kept_outside(&named, &[(&top.join("out.json"), "the record")])
+            .expect_err("a link inside the directory that leads out of it");
+        assert_eq!(*refusal.message(), format!("the record{inside}").as_str());
+        let refusal = package_placed(&named, &top.join("again.json"))
+            .expect_err("a link inside the directory that leads to its copy");
+        assert_eq!(*refusal.message(), format!("the package{inside}").as_str());
+        package_placed(&named, &top.join("package.json")).expect("the directory's copy");
+        let out = top.join("kept/../../away.json");
+        let refusal = kept_outside(&named, &[(&out, "the record")])
+            .expect_err("a path through an entry of the directory and out of it");
+        assert_eq!(*refusal.message(), format!("the record{through}").as_str());
+        for back in ["kept/../package.json", "kept/../../alias/package.json"] {
+            let refusal = package_placed(&named, &top.join(back))
+                .expect_err("a path through an entry of the directory to its copy");
+            assert_eq!(
+                *refusal.message(),
+                format!("the package{inside}").as_str(),
+                "{back}"
+            );
+        }
+    }
+    kept_outside(&named, &[(&away, "the record")]).expect("a file outside");
+    package_placed(&named, &scratch.0.join("alias/package.json"))
+        .expect("a link outside the directory that leads to its copy");
+}
+
+#[test]
+fn a_path_longer_than_the_system_opens_is_refused_ahead_of_the_prefix_walk() {
+    let scratch = scratch("long-paths");
+    let evidence = scratch.0.join("evidence");
+    std::fs::create_dir_all(evidence.join("kept")).expect("the directories are made");
+    std::fs::write(evidence.join("package.json"), b"{}").expect("the copy is written");
+    let away = write(&scratch, "away.json", b"{}");
+    let padded = |path: &std::path::Path, length: usize| {
+        let name = path.to_str().expect("a case's path is UTF-8");
+        let filler = length - name.len();
+        let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+        PathBuf::from(format!("/{steps}{}", &name[1..]))
+    };
+    let longest = padded(&away, 4095);
+    assert_eq!(longest.as_os_str().len(), 4095);
+    std::fs::read(&longest).expect("the system opens a path of 4095 bytes");
+    kept_outside(&evidence, &[(&longest, "the record")]).expect("a path of 4095 bytes");
+    let long = padded(&away, 4096);
+    std::fs::read(&long).expect_err("the system opens no path of 4096 bytes");
+    let refused = |what: &str| {
+        format!(
+            "{what} has a path of 4096 bytes, and the system opens a path of at most 4095 bytes"
+        )
+    };
+    for what in ["the operator file", "the snapshot", "the reviewed record"] {
+        let refusal = kept_outside(&evidence, &[(&long, what)]).expect_err("a path of 4096 bytes");
+        assert_eq!(*refusal.message(), refused(what).as_str());
+    }
+    let refusal = package_placed(&evidence, &long).expect_err("a path of 4096 bytes");
+    assert_eq!(*refusal.message(), refused("the package").as_str());
+    let through = padded(&evidence.join("kept/../../away.json"), 4096);
+    let refusal = kept_outside(&evidence, &[(&through, "the record")])
+        .expect_err("a path of 4096 bytes through an entry of the directory");
+    assert_eq!(*refusal.message(), refused("the record").as_str());
 }
 
 /// The end of an abort's detail is the SHA-256 of the steps' UTF-8 bytes, outer white space and a

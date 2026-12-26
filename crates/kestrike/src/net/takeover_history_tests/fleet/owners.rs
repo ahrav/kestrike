@@ -959,7 +959,8 @@ impl Fleet<'_> {
             None => cell.world.fence_tenure(tenure),
         }
         let host = self.topology.members[cell.holder].host;
-        self.activations.push((at, tenure, host));
+        self.activations
+            .push((at, tenure, host, super::BringUp::Rising));
         cell.world.served += 1;
         let registry = Rc::clone(&cell.world.reservation);
         let mut serving = Serving::started(
@@ -1089,7 +1090,7 @@ impl Fleet<'_> {
                 .filter(|serving| serving.tenure == tenure && !fenced);
             let Some(serving) = held else {
                 if fenced {
-                    self.cells[at].fenced_rising.push(tenure);
+                    self.brought_up(at, tenure, super::BringUp::Fenced);
                 }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);
@@ -1180,7 +1181,9 @@ impl Fleet<'_> {
                     let other = (0..self.topology.members.len())
                         .find(|&other| other != member && other != owner)
                         .expect("a third host");
-                    (self.activations).push((at, tenure, self.topology.members[other].host));
+                    let other = self.topology.members[other].host;
+                    self.activations
+                        .push((at, tenure, other, super::BringUp::Rising));
                     self.log.twin_started += 1;
                     self.planted = true;
                 }

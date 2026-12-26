@@ -8,9 +8,9 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text. Four names of
+citation of one of the three resolves in the tree that holds the citing text. Two names of
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
-`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
+`ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
 resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
@@ -192,8 +192,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
   reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
   read the receipt ahead of the hold can commit until then. Where it does, the hold is lost: the shard stands on
-  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
-  the loss by name (`ReconcileError::HoldLost`).
+  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler whose
+  write-back finds the flip reports the loss by name (`ReconcileError::HoldLost`). A reconciler that stops between
+  the two writes reports nothing, and a later one reads the receipt as an earlier replacement's.
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
   the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
   volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any

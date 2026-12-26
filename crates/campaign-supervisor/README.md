@@ -1978,8 +1978,11 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    histories with another `expected` value; calibration runs only the
    `control` profiles that step 5's profiles declare. The sweep runs
    failing histories as controls; ordinary campaign admission rejects
-   them. The command prints one JSON line, and
-   the worker's listing is its `capabilities` field.
+   them. The command prints one JSON line with `class`, `reason` and
+   `capabilities`, and the worker's listing is its `capabilities` field.
+   Where the class is no pass, as for a refused archive, the command also
+   writes `campaign sim: <reason>` to standard error, so the refusal shows
+   behind the pipe.
 
    ```sh
    campaign sim capabilities --archive "$ARCHIVE" --artifacts "$SIM" | jq -r .capabilities | grep '^profile:'
@@ -2529,6 +2532,86 @@ per directory. When a measurement finds a directory nested 64 levels deep
 or fails otherwise, `collect` exits 4, before its deletions for the first
 measurement and after them for the second.
 
+## Hardware runs
+
+`campaign hardware run` starts one hardware sweep or one FIS episode on
+this host under a wall clock and records it under the state directory's
+`hardware/` entry. `campaign hardware dispose` records the disposition a
+held run takes before another run starts. `campaign hardware --help`
+prints both forms. [Hardware and FIS](../../docs/agents/ci.md#hardware-and-fis)
+states what the two children do and what their host needs.
+
+```sh
+# A sweep of the roles of one hardware profile.
+campaign hardware run --state "$STATE" --profile clockbound-host \
+  --wall 300 --grace 30
+# An FIS episode under an operator contract.
+campaign hardware run --state "$STATE" --profile fis-read-latency \
+  --operator "$KESTRIKE_FIS_OPERATOR" --wall 3600
+# The disposition of held run 3.
+campaign hardware dispose --state "$STATE" --run 3 \
+  --evidence "group 4242 ended and its marker removed"
+```
+
+Without `--operator`, `run` starts `bash <--lane> hardware-lane sweep`
+for the profile's roles. With it, `run` starts
+`bash <--fis> fis-controller episode` for an FIS profile.
+
+| Option | Value | Default | Use |
+| --- | --- | --- | --- |
+| `--state` | directory | required | the state directory |
+| `--profile` | name | required | a profile of `--manifest` for a sweep, of `--fis-manifest` for an episode |
+| `--wall` | seconds | required | the time the child may run before `run` sends it SIGTERM |
+| `--grace` | seconds | required for a sweep, 900 for an episode | the time the child has to end behind that signal |
+| `--operator` | file | none | the FIS operator contract; its presence makes the run an episode |
+| `--platform` | row | `KESTRIKE_HARDWARE_PLATFORM` | the manifest's platform row for this host |
+| `--manifest` | file | `scripts/hardware-profiles.json` | the hardware manifest |
+| `--fis-manifest` | file | `scripts/fis-profiles.json` | the FIS manifest of an episode |
+| `--lane` | file | `scripts/tool.sh` | the launcher of `hardware-lane` |
+| `--fis` | file | `scripts/tool.sh` | the launcher of `fis-controller` |
+| `--custody` | rooted directory | `/var/tmp/kestrike-hardware-custody` | the custody directory the child uses and `run` reads behind it |
+| `--cargo` | program | `cargo` | a sweep's Cargo |
+| `--environment` | `ROLE=FILE` | none; repeats | the rooted environment file of one role of a sweep |
+| `--fleet` | file | none | refused: the hardware lane holds no fleet command |
+
+`dispose` takes `--state`, `--run` with the run's number and `--evidence`
+with a text of printable ASCII.
+
+`run` prints the run's record as one JSON line and keeps it under
+`hardware/runs/<number>/` with the child's `stdout` and `stderr`. The
+record's `class` states the outcome, and the exit follows it: 0 says that
+the run's cases passed. `KESTRIKE_HARDWARE_ROLES`, where it is set and not
+empty, limits a sweep to the roles it names: exit 0 covers those roles
+alone, and the run's `stdout` lists each other role as `unrun`.
+
+| Class | The run | Exit of `run` |
+| --- | --- | --- |
+| `completed` | the child exited 0 | 0 |
+| `uncredited` | the child exited 1 | 1 |
+| `rejected` | the child exited 2 | 1 |
+| `interrupted` | the child exited 5, or exited with a code other than 0, 1 and 4 behind a stop | 1 |
+| `infrastructure` | the child exited with any other code, the 127 of a launcher that is absent included | 1 |
+| `gated` | the manifest does not support the platform row on this machine, or the profile does not run on it; no child starts | 1 |
+| `held` | the child exited 4, ended by a signal or had not ended at the grace; or the custody directory holds a `.json` entry or cannot be read behind the run; or the supervisor ended behind the child's start | 4 |
+| `unrun` | the supervisor ended before the child started | 1; no `run` prints this class, which a later command records for the run |
+
+A refusal of the arguments or of an input exits 2 and prints no record.
+While a held run has no disposition, `run` starts no child, exits 4 and
+names the held run and the `dispose` command on standard error. A
+disposition records its text and changes nothing on the host, so release
+the host first:
+
+1. Read `stdout` and `stderr` under the held run's directory.
+2. End what the child left running. A child that had not ended at the
+   grace still runs, and so does the child of a supervisor that was
+   killed; the record's `argv` is its command line.
+3. Clear the custody directory as the child's text says.
+4. Run `campaign hardware dispose` with the run's number and what you
+   confirmed.
+
+The first disposition of a run stands; a later one exits 0 with
+`"recorded":false` and keeps the first text.
+
 ## Runbook
 
 Here `in_flight` is the running-attempt charge from step 3, and `retained`
@@ -2630,7 +2713,7 @@ records and probes subtract from both, as step 3 states.
 | Code | Meaning |
 | --- | --- |
 | 0 | success |
-| 1 | `sweep`'s root holds a missed control run, from this sweep or an earlier one of the root, and the totals it prints carry `alarm`; or a profile of the root whose class is not control, a history that expects a failure included, has 64 runs or more and none counted under `pass` or `caught`, and the totals carry `no_pass`; or a profile has at least 64 covered passes and zero reaching passes for a required event, and the totals carry `unreached`; or the root's counts set `restarts` to 20 or more, a profile with 64 runs or more has a planned crash window with a zero total or a total that sums distinct counted rows under a shortened name or `other`, and the totals carry `no_window`; or `fuzz`'s run missed its planted control, and the record it prints has the `ending` `control missed`. No other command exits 1: `calibrate` reports its outcome in the record's `verdict` field, and `dispatch` failures appear in `campaign findings` |
+| 1 | `sweep`'s root holds a missed control run, from this sweep or an earlier one of the root, and the totals it prints carry `alarm`; or a profile of the root whose class is not control, a history that expects a failure included, has 64 runs or more and none counted under `pass` or `caught`, and the totals carry `no_pass`; or a profile has at least 64 covered passes and zero reaching passes for a required event, and the totals carry `unreached`; or the root's counts set `restarts` to 20 or more, a profile with 64 runs or more has a planned crash window with a zero total or a total that sums distinct counted rows under a shortened name or `other`, and the totals carry `no_window`; or `fuzz`'s run missed its planted control, and the record it prints has the `ending` `control missed`; or `hardware run` recorded a run whose class is neither `completed` nor `held`, as [Hardware runs](#hardware-runs) lists. No other command exits 1: `calibrate` reports its outcome in the record's `verdict` field, and `dispatch` failures appear in `campaign findings` |
 | 2 | arguments or an input record were refused |
 | 3 | another controller holds the state directory, or another sweep holds the sweep's root, or another sweep or a fuzz run holds its cgroup root |
 | 4 | a record or the store is held, or `admit`, `calibrate`, `collect` or `dispatch` reached the scan bound or `backlog`, or `dispatch` exhausted an artifact limit after an empty completed collect pass; `dispatch` records the attempts it was running before it exits. Inspect before retrying |

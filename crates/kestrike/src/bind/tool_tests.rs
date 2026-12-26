@@ -22,7 +22,9 @@ use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
-use crate::sim::chaos_guard_tests::{Function, closing, enclosing, functions, test_only};
+use crate::sim::chaos_guard_tests::{
+    Function, closing, enclosing, excludes_without_test, functions, left_out,
+};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -1132,7 +1134,7 @@ pub(crate) fn errno_action(errno: libc::c_int) -> u32 {
 
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
-pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
+pub(crate) fn refuse(call: libc::c_long, errno: libc::c_int) {
     filter(call, None, errno_action(errno));
 }
 
@@ -1678,7 +1680,7 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
 /// `inline_test_modules` returns token ranges for test-only inline
 /// modules, each from its first attribute to its closing brace.
 fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
-    let (gated, _) = test_only(source, tokens);
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
     let module = |range: &Range<usize>| {
         let mut at = range.start;
         while tokens.get(at) == Some(&"#") {
@@ -1716,6 +1718,16 @@ fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
     sites
 }
 
+/// `tokens` must be slices of `source` and contain a `mod name;` declaration.
+fn declared_under_test(source: &str, tokens: &[&str], name: &str) -> bool {
+    let declared = tokens
+        .windows(3)
+        .position(|window| window == ["mod", name, ";"])
+        .expect("the module's declaration");
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
+    gated.iter().any(|range| range.contains(&declared))
+}
+
 /// The cases' seccomp filter installer, whose module `mod.rs` declares
 /// under `cfg(test)`, calls the `syscall` wrapper.
 const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
@@ -1735,15 +1747,24 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         .find(|(path, _)| path == "mod.rs")
         .expect("the module tree");
     let tree_tokens = tokens(tree);
-    let declared = tree_tokens
-        .windows(3)
-        .position(|window| window == ["mod", "seccomp", ";"])
-        .expect("the installer's declaration");
-    let (gated, _) = test_only(tree, &tree_tokens);
     assert!(
-        gated.iter().any(|range| range.contains(&declared)),
+        declared_under_test(tree, &tree_tokens, "seccomp"),
         "mod.rs declares the installer's module outside `cfg(test)`"
     );
+    for (gate, test_alone) in [
+        ("test", true),
+        ("all(test, unix)", true),
+        ("any(test, feature = \"measure\")", false),
+        ("feature = \"measure\"", false),
+        ("not(test)", false),
+    ] {
+        let planted = format!("#[cfg({gate})]\nmod seccomp;\n");
+        assert_eq!(
+            declared_under_test(&planted, &tokens(&planted), "seccomp"),
+            test_alone,
+            "{gate}"
+        );
+    }
     const CALL: &str = "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }";
     let planted = [
         ("storage/planted_call.rs", CALL.to_owned(), Some("planted")),
@@ -1767,6 +1788,16 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
             "storage/planted_inline.rs",
             format!("#[cfg(all(test, unix))]\npub(crate) mod tests {{ {CALL} }}"),
             None,
+        ),
+        (
+            "storage/planted_measure.rs",
+            format!("#[cfg(any(test, feature = \"measure\"))]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_feature.rs",
+            format!("#[cfg(feature = \"measure\")]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
         ),
         ("storage/planted_tests.rs", CALL.to_owned(), None),
         ("storage/planted_tests/case.rs", CALL.to_owned(), None),
@@ -3113,6 +3144,48 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
                      polls, each answered by the kernel"
                 );
             });
+        },
+    );
+}
+
+#[test]
+fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
+        CHILD_DEADLINE,
+        || {
+            let silent = Duration::from_millis(5500);
+            let rows = [
+                ("open", spawn_sh("read line; exec sleep 5.5")),
+                (
+                    "closed",
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
+                ),
+            ];
+            let replies = Mutex::new(Replies::default());
+            let seen = scripted(&replies, &[POLL], || {
+                rows.map(|(pipes, tool)| {
+                    Replies::set(&replies, &[]);
+                    let pid = tool.id();
+                    let mut running = Running::new(tool);
+                    let fed = Instant::now();
+                    running.feed("go\n");
+                    await_state(pid, Some("sleep"), 'S');
+                    let ran = running.run().map_err(|error| error.to_string());
+                    (pipes, ran, fed.elapsed(), Replies::seen(&replies, POLL))
+                })
+            });
+            let wrong: Vec<_> = (seen.iter())
+                .filter(|(_, ran, took, polls)| {
+                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
+                })
+                .collect();
+            assert!(
+                wrong.is_empty(),
+                "(the output pipes, the run's answer, its time from the input, its polls): a \
+                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
+                 which waits a second at most: {wrong:?}"
+            );
         },
     );
 }

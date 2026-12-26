@@ -325,6 +325,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
+///
+/// Through `start_up`, `bring_up` returns [`Exit::Held`] at the tenure's target for a volume label other than `Labeled::Shared` when `records` is `None` or the tenure's enrollment supplies no read that names the tenure.
+/// Through `turn_up`, `bring_up` returns [`Exit::Fault`] with the error's `StoreClass` as its text when a turn's due `Renewal::read` returns a `StoreError` other than `StoreError::Unavailable`.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -468,6 +471,7 @@ pub(crate) enum Rising {
     Short(Exit),
 }
 
+/// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,

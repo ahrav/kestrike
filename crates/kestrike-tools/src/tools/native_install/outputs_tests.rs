@@ -189,6 +189,9 @@ fn tree(label: &str) -> Tree {
 fn the_answer_is_each_output_that_no_record_names_in_byte_order() {
     let tree = tree("outputs-unnamed");
     assert_eq!(tree.answer(), Ok(format!("{UNNAMED}\n")));
+    tree.record("twin", &format!("{HEAD}Output: {KEPT}\n"));
+    let twice = tree.answer();
+    assert_eq!(twice, Ok(format!("{UNNAMED}\n")), "two records name {KEPT}");
     tree.output("00000000000000a9");
     assert_eq!(tree.answer(), Ok(format!("00000000000000a9\n{UNNAMED}\n")));
     fs::remove_file(tree.generated.join("installs/.hidden")).unwrap();

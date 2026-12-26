@@ -3638,54 +3638,6 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_is_refused_with_the_ope
     );
 }
 
-/// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
-/// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
-/// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
-///
-/// # Errors
-///
-/// `read_lease` propagates `F_SETOWN` errors and `F_SETLEASE` errors other than `EINVAL` and `EAGAIN`. After the
-/// retry window, it also propagates `EAGAIN` on file systems other than NFS and SMB.
-fn read_lease(file: &fs::File) -> std::io::Result<bool> {
-    let begun = Instant::now();
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease type.
-    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) } != 0 {
-        let error = std::io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINVAL) => return Ok(false),
-            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Some(libc::EAGAIN) => {
-                return if on_a_network_file_system(file)? {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            _ => return Err(error),
-        }
-    }
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(true)
-}
-
-/// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
-fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
-    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
-    let (read, kind) = unsafe {
-        let mut status: libc::statfs = std::mem::zeroed();
-        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
-    };
-    if read != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
-}
-
 /// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
 /// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
 #[test]
@@ -3702,7 +3654,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             seeded.write_all(b"a leased receipt").unwrap();
             drop(seeded);
             let leased = fs::File::open(&receipt).unwrap();
-            let granted = read_lease(&leased);
+            let granted = crate::lease::granted(&leased, libc::F_RDLCK);
             if !matches!(granted, Ok(true)) {
                 drop(leased);
                 remove(&state);
@@ -3746,6 +3698,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3753,6 +3706,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),

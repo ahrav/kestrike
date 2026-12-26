@@ -1154,6 +1154,7 @@ fn served_configs() -> Vec<(String, Config)> {
             "planned-handoff-ended".to_string(),
             Config::planned_handoff_ended(1),
         ),
+        ("handoff-wave".to_string(), Config::handoff_wave(1, 20)),
     ];
     served.extend(cases.map(|case| (format!("{case:?}"), Config::wave_case(1, case))));
     let faults = super::handoff_faults::HandoffFault::all();
@@ -1173,7 +1174,7 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
     let served = served_configs();
     assert_eq!(
         served.len(),
-        8 + super::handoff_faults::HandoffFault::all().len()
+        9 + super::handoff_faults::HandoffFault::all().len()
     );
     for (name, config) in served {
         assert!(config.scenario.plans(), "{name}");

@@ -52,6 +52,7 @@ pub mod replace;
 mod silent;
 pub mod sources;
 pub mod status;
+mod unserved;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
 pub struct ZoneLoop<S, L> {
@@ -88,6 +89,10 @@ pub struct ZoneLoop<S, L> {
     ticks: u64,
     counted_us: Option<u64>,
     observed_us: Option<u64>,
+    /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
+    /// call. The next `observe` call consumes the timestamp.
+    ended_us: Option<u64>,
+    surveyed: Option<u64>,
     /// The tick number of the last survey `actuate` admitted.
     actuated: u64,
     requests: actuate::Requests,
@@ -131,6 +136,7 @@ pub struct ZoneLoop<S, L> {
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
+    page_zero: actuate::PageZero,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
@@ -172,6 +178,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ticks: 0,
             counted_us: None,
             observed_us: None,
+            ended_us: None,
+            surveyed: None,
             volumes,
             runs: BTreeMap::new(),
             issuers: std::collections::BTreeSet::new(),
@@ -203,6 +211,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
+            page_zero: actuate::PageZero::new(),
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,
@@ -220,6 +229,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Tick {
         let survey = self.survey(directory, sources, now_us);
+        let page_zero = std::mem::take(&mut self.page_zero);
         let (alarm, tally) = self.reconciler.store_state();
         let tally = tally.since(&self.opened);
         let zone = self.bounds.config().zone;
@@ -246,6 +256,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clock,
         );
         builder.errored(self.volumes.errored(self.ticks));
+        builder.page_zero(page_zero);
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
         let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {

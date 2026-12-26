@@ -8,6 +8,7 @@ const SEEDS: u64 = 160;
 const STEPS: usize = 28;
 const FIRST: &str = "the first gate";
 const REOPENED: &str = "the gate of a reopen ahead of its first tick";
+const UNREAD: &str = "the first gate, behind an open that presumes its halt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -27,6 +28,7 @@ enum Step {
         row: usize,
         full: bool,
     },
+    Cold(usize),
     Refuse(usize),
     InPlace(usize),
     Clear(u32),
@@ -46,6 +48,7 @@ enum Step {
     Hold(bool),
     Crowd(bool),
     Removed(u32),
+    Linger(bool),
     Wait,
 }
 
@@ -53,6 +56,7 @@ enum Step {
 struct Shape {
     crowded: bool,
     logged: usize,
+    presumed: bool,
 }
 
 struct Draw(u64);
@@ -109,7 +113,9 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
-        96..=99 => Step::Hold(draw.below(2) == 0),
+        88..=89 => Step::Cold(row),
+        96 => Step::Linger(at.is_multiple_of(2)),
+        97..=99 => Step::Hold(draw.below(2) == 0),
         _ => Step::Wait,
     }
 }
@@ -223,7 +229,11 @@ fn history(seed: u64) -> (Shape, Vec<Timed>) {
     let mut draw = Draw(seed);
     let crowded = seed % 16 == 15;
     let (logged, mut timed) = opening(seed, crowded);
-    let shape = Shape { crowded, logged };
+    let shape = Shape {
+        crowded,
+        logged,
+        presumed: seed % 16 == 8,
+    };
     let steps = if crowded { STEPS / 3 } else { STEPS };
     let spans = [1, 20, 20, 120];
     let left = |draw: &mut Draw| (draw.below(10) == 0).then(|| draw.below(3) as usize);
@@ -265,13 +275,18 @@ fn succeed(
     bounds: Bounds,
     now_us: u64,
     log: Vec<Action>,
+    unread: bool,
 ) -> Result<(Gate, Gate), RebuildError> {
     let moves: Vec<(Host, MoveId)> = (source.host_moves())
         .map(|moving| (moving.host, moving.id))
         .collect();
     let mut kept = source.clone().parted(now_us);
-    kept.rebuild(log.clone(), moves.clone(), None, now_us)?;
     let mut successor = Gate::new(bounds);
+    if unread {
+        kept.presume();
+        successor.presume();
+    }
+    kept.rebuild(log.clone(), moves.clone(), None, now_us)?;
     successor.rebuild(log, moves, source.handover(), now_us)?;
     Ok((kept, successor))
 }
@@ -320,7 +335,7 @@ fn skewed(
     if (by_log, ids(&alone), alone.halt()) != (Ok(()), logged, None) {
         return Err(format!("the log alone reads {by_log:?}"));
     }
-    let taken = succeed(record, bounds, now_us, Vec::new());
+    let taken = succeed(record, bounds, now_us, Vec::new(), false);
     taken
         .map(Some)
         .map_err(|error| format!("the record alone reads {error:?}"))
@@ -405,6 +420,12 @@ impl Run {
                     }
                 }
             }
+            Step::Cold(row) => {
+                if let Some(action) = pick(row) {
+                    world.complete(&action);
+                    world.entry(action.shard.0.get()).retention = None;
+                }
+            }
             Step::Refuse(row) => {
                 if let Some(action) = pick(row).filter(|action| action.release().is_none()) {
                     let refused = ExitStatus::Restarting(Restart::TransferRefused);
@@ -435,13 +456,22 @@ impl Run {
                 false => world.omitted.clear(),
             },
             Step::Removed(at) => return vec![removal(world, at)],
+            Step::Linger(waiting) => {
+                let status = match waiting {
+                    true => ExitStatus::Waiting,
+                    false => ExitStatus::Withdrawn,
+                };
+                if let Some((_, left)) = world.departed.last_mut() {
+                    left.exit = left.exit.map(|exit| Exit { status, ..exit });
+                }
+            }
             Step::Wait => {}
         }
         Vec::new()
     }
 }
 
-fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
+fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<String> {
     let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 30, u64::MAX).unwrap();
     let mut world = World::new();
     world.put(shard_record(6, 2, Some(3)));
@@ -454,6 +484,9 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
         .map(|&(id, at)| logged(&world, id, at))
         .collect();
     let mut gate = Gate::new(bounds);
+    if shape.presumed {
+        gate.presume();
+    }
     gate.rebuild(log, [], None, world.now_us).unwrap();
     let mut run = Run {
         world,
@@ -468,7 +501,8 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
         let commands = run.commands(step, &gate);
         let observation = run.world.observation();
         let earlier = gate.clone();
-        let (outcome, ..) = answer(&mut gate, &observation, commands.clone());
+        let (outcome, _, halt) = answer(&mut gate, &observation, commands.clone());
+        latched.extend(halt.filter(|reason| !latched.contains(reason)));
         run.admitted.extend(&outcome.admitted);
         for pair in &mut pairs {
             let kept = answer(&mut pair.kept, &observation, commands.clone());
@@ -500,10 +534,13 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
         let ticked = (pairs.iter())
             .find(|pair| pair.born + 1 == at && pair.of == FIRST)
             .map(|pair| pair.successor.clone());
-        let mut sources = vec![(FIRST, gate.clone(), left)];
-        sources.extend(ticked.map(|gate| ("a successor behind its first tick", gate, None)));
+        let mut sources = vec![(FIRST, gate.clone(), left, false)];
+        if at % 3 == 0 {
+            sources.push((UNREAD, gate.clone(), None, true));
+        }
+        sources.extend(ticked.map(|gate| ("a successor behind its first tick", gate, None, false)));
         match left.map(|left| reopened(&gate, bounds, now_us, left)) {
-            Some(Ok(reopen)) => sources.extend(reopen.map(|gate| (REOPENED, gate, None))),
+            Some(Ok(reopen)) => sources.extend(reopen.map(|gate| (REOPENED, gate, None, false))),
             Some(Err(error)) => {
                 return Some(format!(
                     "the first rebuild behind a reopen at step {at} is refused {error:?}"
@@ -512,8 +549,14 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
             None => {}
         }
         let mut unticked = None;
-        for (of, source, left) in sources {
-            match succeed(&source, bounds, now_us, logged_without(&source, left)) {
+        for (of, source, left, unread) in sources {
+            match succeed(
+                &source,
+                bounds,
+                now_us,
+                logged_without(&source, left),
+                unread,
+            ) {
                 Ok((kept, successor)) => {
                     unticked = unticked.or((of == FIRST).then(|| successor.clone()));
                     pairs.push(Pair {
@@ -531,7 +574,7 @@ fn run(shape: Shape, steps: &[Timed]) -> Option<String> {
             }
         }
         if let Some(source) = unticked {
-            match succeed(&source, bounds, now_us, source.logged()) {
+            match succeed(&source, bounds, now_us, source.logged(), false) {
                 Ok((kept, successor)) => pairs.push(Pair {
                     born: at,
                     of: "a successor ahead of its first tick",
@@ -556,7 +599,7 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
         for at in (0..steps.len()).rev() {
             let mut fewer = steps.clone();
             fewer.remove(at);
-            if let Some(again) = run(shape, &fewer) {
+            if let Some(again) = run(shape, &fewer, &mut Vec::new()) {
                 (steps, found) = (fewer, again);
             }
         }
@@ -571,7 +614,7 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
 fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_from_then_on() {
     for seed in 0..SEEDS {
         let (shape, steps) = history(seed);
-        if let Some(found) = run(shape, &steps) {
+        if let Some(found) = run(shape, &steps, &mut Vec::new()) {
             let (steps, found) = shrunk(shape, steps, found);
             panic!(
                 "seed {seed}, {shape:?}, shrunk to {} steps {steps:?}:\n{found}",
@@ -579,4 +622,22 @@ fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_fr
             );
         }
     }
+}
+
+#[test]
+fn a_gate_latches_the_reason_halted_only_where_its_open_presumed_the_halt() {
+    let (mut presumed, mut read) = (Vec::new(), Vec::new());
+    for seed in 0..SEEDS {
+        let (shape, steps) = history(seed);
+        let latched = match shape.presumed {
+            true => &mut presumed,
+            false => &mut read,
+        };
+        assert_eq!(run(shape, &steps, latched), None, "seed {seed}");
+    }
+    assert!(presumed.contains(&Reason::Halted), "{presumed:?}");
+    for reason in [Reason::StoreRegression, Reason::Takeover] {
+        assert!(read.contains(&reason), "{reason:?}: {read:?}");
+    }
+    assert!(!read.contains(&Reason::Halted), "{read:?}");
 }

@@ -184,6 +184,8 @@ mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
+mod fill_claim_tests;
+#[cfg(test)]
 mod former_core_lease_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
