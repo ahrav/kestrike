@@ -896,6 +896,11 @@ impl Host {
         })
     }
 
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        self.shown_text(&entry, ID_BYTES).ok()
+    }
+
     fn instance_and_boot_by<E>(
         &self,
         read: impl Fn(&Path) -> Result<String, E>,

@@ -33,7 +33,7 @@ use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
-use kestrike::failover::zone_loop::observe::{Observation, Source};
+use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
 use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
@@ -72,6 +72,7 @@ pub fn name(state: &ShardState) -> &'static str {
         ShardState::Closed => "Closed",
         ShardState::StandbyUnknown => "StandbyUnknown",
         ShardState::StandbySilent => "StandbySilent",
+        ShardState::StandbyUnhealthy => "StandbyUnhealthy",
         ShardState::OwnerUnknown => "OwnerUnknown",
         ShardState::VolumeImpaired => "VolumeImpaired",
         ShardState::LossUnconfirmed => "LossUnconfirmed",
@@ -123,6 +124,7 @@ fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, V
         | ShardState::Closed
         | ShardState::StandbyUnknown
         | ShardState::StandbySilent
+        | ShardState::StandbyUnhealthy
         | ShardState::OwnerUnknown
         | ShardState::VolumeImpaired
         | ShardState::LossUnconfirmed
@@ -242,8 +244,8 @@ impl DirectoryRead {
         }
     }
 
-    pub fn observed(observation: &Observation) -> Self {
-        match &observation.zone {
+    pub fn observed(zone: &Result<ZoneView, Source>) -> Self {
+        match zone {
             Ok(view) => Self::Admitted(view.directory.version()),
             Err(Source::Succession(refusal)) => Self::Succession(*refusal),
             Err(source @ Source::Directory) => Self::Check(format!("{source:?}")),

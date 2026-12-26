@@ -45,6 +45,33 @@ fn an_id_file_replaced_behind_the_mount_table_s_judgment_is_not_the_text_read() 
 }
 
 #[test]
+fn the_instance_id_alone_is_the_text_its_mount_check_saw() {
+    let fixture = Fixture::new(512);
+    let recorded = fixture.host.instance_and_boot().map(|(id, _)| id);
+    assert!(recorded.is_some(), "premise");
+    let entry = fixture.root.join(IDS[0]);
+    let planted = entry.with_extension("planted");
+    fs::write(&planted, "another\n").unwrap();
+    let swap = {
+        let entry = entry.clone();
+        move |judged: &Path| {
+            if judged == entry && planted.exists() {
+                fs::rename(&planted, &entry).unwrap();
+            }
+        }
+    };
+    JUDGED.set(Some(Box::new(swap)));
+    let shown = fixture.host.shown_instance();
+    JUDGED.set(None);
+    assert_eq!(
+        fs::read_to_string(&entry).unwrap(),
+        "another\n",
+        "the swap ran"
+    );
+    assert_eq!(shown, recorded);
+}
+
+#[test]
 fn the_running_host_s_ids_read_as_the_plain_read_where_the_mount_table_passes_them() {
     let host = Host::system();
     let passed = IDS.iter().all(|file| {
