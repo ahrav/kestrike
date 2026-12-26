@@ -6174,9 +6174,88 @@ fn a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_att
         assert_eq!(sealed, age, "{row}");
     }
     let mut agent = synced(&records, &[]);
+    for now in [10, 20] {
+        at(&mut agent, now, &[]);
+    }
+    let waits = waiting(target, refused, Some(REPORT_US));
+    assert_eq!(sampled(&mut agent, REPORT_US, waits), None);
+    for now in [30, 40] {
+        let votes = dead_votes(&agent);
+        at(&mut agent, now, &votes);
+    }
+    at(&mut agent, 50, &[]);
+    let kept = sampled(&mut agent, 2 * REPORT_US, waits);
+    let aged = ATTEMPT_US + REPORT_US;
+    assert_eq!(kept, Some(aged), "behind the new agent's own nomination");
+    let mut agent = synced(&records, &[]);
     assert_eq!(seals(&mut agent, REPORT_US, target, refused), None);
     let running = seals(&mut agent, 2 * REPORT_US, target, RecoveryOutcome::Running);
     assert_eq!(running, Some(ATTEMPT_US));
+}
+
+#[test]
+fn a_seal_past_the_last_status_s_life_holds_no_entry_and_a_fresh_refusal_ages_to_the_seal() {
+    const WINDOW: u64 = STALE_US / 3;
+    const SAMPLED: u64 = WINDOW / 4;
+    const PUBLISHES: u64 = 5;
+    const SEALS: u64 = 10;
+    let mut watch = bounds();
+    let (detect, arbiter) = (&mut watch.detect, &mut watch.arbiter);
+    for of in [
+        &mut detect.h,
+        &mut detect.jitter,
+        &mut detect.peer_grace,
+        &mut detect.dwell,
+        &mut arbiter.h,
+        &mut arbiter.holder_grace,
+        &mut arbiter.dwell,
+    ] {
+        *of *= WINDOW / H;
+    }
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let placement = placement();
+    for lag in 0..PUBLISHES {
+        let peers = [11, 21, 22].map(host);
+        let mut agent = Agent::new(
+            &HostGate::qualified(),
+            (host(OWN), BOOT, 500),
+            watch,
+            keys(host(OWN), &peers),
+            reporting(host(OWN), SEALS * WINDOW),
+        )
+        .unwrap();
+        let mut seals = Vec::new();
+        for window in 0..=6 * SEALS {
+            let now = window * WINDOW;
+            let sampled_us = now.checked_sub(SAMPLED);
+            let waits = [waiting(target, RecoveryOutcome::Refused, sampled_us)];
+            let publishes = (window + lag).is_multiple_of(PUBLISHES);
+            let votes = dead_votes(&agent);
+            let out = agent.turn(
+                now,
+                Inputs {
+                    statuses: if publishes { &waits } else { &[] },
+                    probes: &slices(&votes),
+                    clock: clock(now),
+                    sync: (window == 0).then_some(Synced {
+                        records: &records,
+                        placement: &placement,
+                    }),
+                    ..Inputs::NONE
+                },
+            );
+            if let Some(report) = out.report.filter(|_| window > 0) {
+                let report = Reader::default().accept(&report, reader_key).unwrap();
+                let entry = report.entries.first();
+                seals.push((window, entry.map(|entry| entry.recovery.age_us)));
+            }
+        }
+        let age_us = ATTEMPT_US + SAMPLED + lag * WINDOW;
+        let entry = (lag * WINDOW <= STALE_US).then_some(Some(age_us));
+        let expected: Vec<_> = (1..=6).map(|at| (at * SEALS, entry)).collect();
+        assert_eq!(seals, expected, "{lag} windows behind the last status");
+    }
 }
 
 pub(crate) fn unheld_parked(shard: u32) -> Status {
