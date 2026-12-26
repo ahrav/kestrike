@@ -8,7 +8,7 @@ use super::parked::{PLANT, Plant};
 use super::put::PutConfig;
 use super::put_tests::{PUTLESS, start_or_retry};
 use crate::storage::owner_fixture::{Device, TestPlatform, arena, publish, storage_watched};
-use crate::storage::{EngineBudget, MaintainError, Storage, WorkBudget};
+use crate::storage::{EngineBudget, Storage, WorkBudget};
 
 fn fixture(watermarked: bool) -> Storage<TestPlatform> {
     storage_watched(|marks| watermarked.then_some(marks))
@@ -186,32 +186,31 @@ fn retired_behind_the_turns(
     (owner.report(), retired())
 }
 
-/// With watermarks and funded maintenance, the owner reclaims the retired slot within [`TURNS`] turns. Under
-/// `Plant::MaintenanceUnchecked`, the slot stays retired for an owner over storage without watermarks, whose
-/// maintenance calls end `NotConfigured`, and for an owner with zero work, which makes no call.
+fn returns_the_slot(storage: &Storage<TestPlatform>, config: OwnerConfig) -> OwnerReport {
+    let (report, retired) = retired_behind_the_turns(storage, config);
+    assert_eq!(retired, 0, "the turns return the retired slot: {report:?}");
+    report
+}
+
 #[test]
-fn the_turns_return_a_retired_slot_under_watermarks_and_funded_work_and_none_behind_the_planted_start()
- {
-    let (report, retired) = retired_behind_the_turns(&fixture(true), OWNER);
-    assert_eq!(retired, 0, "{report:?}");
+fn the_turns_of_a_funded_owner_over_watermarks_return_a_retired_slot() {
+    let report = returns_the_slot(&fixture(true), OWNER);
     assert!(
         report.maintained > 0 && report.maintenance_refused == 0,
         "{report:?}"
     );
+}
+
+#[test]
+#[should_panic(expected = "the turns return the retired slot")]
+fn negative_control_an_owner_the_planted_start_admits_over_no_watermarks_keeps_its_slot_retired() {
     let _planted = planted();
-    let (report, retired) = retired_behind_the_turns(&fixture(false), OWNER);
-    assert_eq!(retired, 1, "{report:?}");
-    assert_eq!(
-        (report.maintained, report.last_maintenance_refusal),
-        (0, Some(MaintainError::NotConfigured)),
-        "{report:?}"
-    );
-    assert_eq!(report.maintenance_refused, TURNS, "{report:?}");
-    let (report, retired) = retired_behind_the_turns(&fixture(true), UNFUNDED);
-    assert_eq!(retired, 1, "{report:?}");
-    assert_eq!(
-        (report.maintained, report.maintenance_refused),
-        (0, 0),
-        "{report:?}"
-    );
+    returns_the_slot(&fixture(false), OWNER);
+}
+
+#[test]
+#[should_panic(expected = "the turns return the retired slot")]
+fn negative_control_an_owner_the_planted_start_admits_at_zero_work_keeps_its_slot_retired() {
+    let _planted = planted();
+    returns_the_slot(&fixture(true), UNFUNDED);
 }

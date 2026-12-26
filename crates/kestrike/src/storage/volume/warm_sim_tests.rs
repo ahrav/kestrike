@@ -310,8 +310,119 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
     )
 }
 
+/// The predicate treats `main` and names containing the test-path separator `::` as case-thread names.
+fn on_a_case_thread() -> bool {
+    let thread = std::thread::current();
+    thread
+        .name()
+        .is_some_and(|name| name == "main" || name.contains("::"))
+}
+
+/// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
 pub(crate) fn never_maintained() -> bool {
+    assert!(
+        on_a_case_thread(),
+        "the composed fixture is built on a case's own thread, where its guard stands"
+    );
     CALLER_NEVER_MAINTAINS.get()
+}
+
+/// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
+const HOLDERS: [(&str, &str); 14] = [
+    (
+        "host/duties_capture_tests.rs",
+        "a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_and_takes_a_returned_unit_again",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replay_that_excludes_nothing_fails_the_warm_sweep",
+    ),
+    (
+        "host/duties_power_cut_tests.rs",
+        "control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
+    ),
+    (
+        "net/takeover_history_tests/closed_end.rs",
+        "a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
+    ),
+    (
+        "net/takeover_history_tests/closed_end.rs",
+        "a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one",
+    ),
+    (
+        "net/takeover_history_tests/failed_tail.rs",
+        "control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced",
+    ),
+    (
+        "net/takeover_history_tests/readmitted.rs",
+        "a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none",
+    ),
+];
+
+/// `holders_in` attributes each call of `caller_never_maintains` to the nearest preceding function whose `fn`
+/// starts immediately after a newline. It returns an empty name when no such function precedes the call.
+fn holders_in(text: &str) -> Vec<&str> {
+    let call = concat!("caller_never_maintains", "(");
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices(call) {
+        let ahead = &text[..at];
+        if ahead.ends_with("fn ") {
+            continue;
+        }
+        let opened = ahead.rfind("\nfn ").map(|line| line + 4);
+        let name = opened.map(|from| &ahead[from..]);
+        found.push(name.and_then(|name| name.split('(').next()).unwrap_or(""));
+    }
+    found
+}
+
+#[test]
+fn the_guard_of_an_unmaintained_owner_has_its_fourteen_holders_and_no_other() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
+    let mut held: Vec<(&str, &str)> = (sources.iter())
+        .flat_map(|(path, text)| {
+            holders_in(text)
+                .into_iter()
+                .map(|name| (path.as_str(), name))
+        })
+        .collect();
+    held.sort_unstable();
+    assert_eq!(held, HOLDERS);
+    let planted = concat!(
+        "\nfn another_case() {\n    let _never = caller_never_maintains",
+        "(\"\");\n}\n"
+    );
+    assert_eq!(holders_in(planted), ["another_case"]);
 }
 
 /// Target retired allowance for [`owner_marks`], in units, before the largest-charge and `room` bounds apply.

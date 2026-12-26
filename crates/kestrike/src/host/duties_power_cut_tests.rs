@@ -483,6 +483,30 @@ struct Run<'r> {
     taken: Rc<RefCell<Option<Left>>>,
 }
 
+thread_local! {
+    static POOL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
+    POOL.set((0, 0));
+    let ran = run();
+    (ran, POOL.get())
+}
+
+fn rewritten(control: &crate::storage::device::sim::SimControl) -> u64 {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every write");
+    let payload = layout().units * IO_UNIT as u64;
+    let mut starts: Vec<u64> =
+        crate::storage::owner_fixture::captured_writes_from(&capture, payload)
+            .map(|(_, device)| device.start())
+            .collect();
+    let writes = starts.len();
+    starts.sort_unstable();
+    starts.dedup();
+    (writes - starts.len()) as u64
+}
+
 fn tenure(
     volume: (Shared, Media),
     start: &Held,
@@ -569,6 +593,7 @@ fn tenure(
             let turned = Cell::new(None::<u64>);
             let windowed = Cell::new(None::<u64>);
             let mut turns = 0;
+            let mut retired = 0;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -657,6 +682,11 @@ fn tenure(
                             last.borrow()
                         )));
                     }
+                    let ledger = storage.pool_report().and_then(|report| report.ledger);
+                    let now_retired = ledger.map_or(retired, |ledger| ledger.slots.retired);
+                    let (returned, again) = POOL.get();
+                    POOL.set((returned + retired.saturating_sub(now_retired) as u64, again));
+                    retired = now_retired;
                     tick_fills(storage, now);
                     publications.set(published(&duties));
                     covers_acked
@@ -779,6 +809,10 @@ fn tenure(
                     exit
                 },
             );
+            if PLANTED.get() != Some(Planted::Overflow) {
+                let (returned, again) = POOL.get();
+                POOL.set((returned, again + rewritten(&stage.rounds.control)));
+            }
             if let Some(failure) = failure.take() {
                 return Err(failure);
             }
@@ -3384,31 +3418,42 @@ pub(crate) fn single_reach_cuts(
     Ok(lines)
 }
 
-const INSTANCE_COUNTS: [&str; 5] = [
-    " 27 short of the ledger and 20 over a durable floor;",
-    " 76 that changed payload bytes under a waiting two-unit write;",
-    " 70 behind an acknowledged cover;",
-    " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-    " chain 8 cuts, 1 over a ledger;",
-];
-
-const ATTACHED_COUNTS: [&str; 5] = [
-    " 14 short of the ledger and 12 over a durable floor;",
-    " 18 that changed payload bytes under a waiting two-unit write;",
-    " 45 behind an acknowledged cover;",
-    " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-    " chain 8 cuts, 1 over a ledger;",
-];
-
 #[test]
-fn a_maintained_single_reach_sweep_restarts_on_a_durable_prefix_at_each_count_of_the_pinned_lines()
-{
-    for (kind, counts) in [(INSTANCE, INSTANCE_COUNTS), (ATTACHED, ATTACHED_COUNTS)] {
-        let cuts = single_reach(kind, 1).unwrap_or_else(|failure| panic!("{failure}"));
-        let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
-        for reached in counts {
-            assert!(line.contains(reached), "{reached}: {line}");
-        }
+fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_and_takes_a_returned_unit_again()
+ {
+    let swept = |kind| {
+        let (line, pool) = pooled(|| {
+            let cuts = single_reach(kind, 1).unwrap_or_else(|failure| panic!("{failure}"));
+            let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
+            line
+        });
+        let counts = line
+            .rsplit_once("; identity ")
+            .map(|(counts, _)| counts.to_owned());
+        (counts.expect("the line ends in its identity"), pool)
+    };
+    for kind in [INSTANCE, ATTACHED] {
+        let name = named(kind);
+        let (maintained, (returned, again)) = swept(kind);
+        let (unmaintained, idle) = {
+            let _never = crate::storage::warm_sim::caller_never_maintains(
+                "the half of the comparison whose owner makes no maintenance call",
+            );
+            swept(kind)
+        };
+        assert_eq!(
+            maintained, unmaintained,
+            "{name}the counts of the two halves"
+        );
+        assert!(
+            returned > 0 && again > 0,
+            "{name}maintained: {returned} slots returned, {again} payload units written again"
+        );
+        assert_eq!(
+            idle,
+            (0, 0),
+            "{name}unmaintained: slots returned, units written again"
+        );
     }
 }
 
@@ -3423,8 +3468,13 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let identity = " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40";
-    for reached in INSTANCE_COUNTS.into_iter().chain([identity]) {
+    for reached in [
+        " 27 short of the ledger and 20 over a durable floor;",
+        " 76 that changed payload bytes under a waiting two-unit write;",
+        " 70 behind an acknowledged cover;",
+        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
+    ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
 }
@@ -3440,8 +3490,13 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let identity = " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57";
-    for reached in ATTACHED_COUNTS.into_iter().chain([identity]) {
+    for reached in [
+        " 14 short of the ledger and 12 over a durable floor;",
+        " 18 that changed payload bytes under a waiting two-unit write;",
+        " 45 behind an acknowledged cover;",
+        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
+    ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
 }

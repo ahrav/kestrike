@@ -200,9 +200,7 @@
 //!   is an object no fill of this storage places, so both then stand above what a stored object charges.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
-//! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
-//!   without watermarks and beside a maintenance work of zero, so a composition that takes its caps elsewhere
-//!   than [`Plan::owner`] is not turned back.
+//! - [`Plan::owner`] governs starts initiated by the plan.
 //! - No run on a device has shown the terms.
 
 use std::fmt;

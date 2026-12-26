@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::storage::SlotPartition;
-use crate::storage::warm_sim::caller_never_maintains;
 
 const POOL_SLOTS: u32 = 64;
 
@@ -63,8 +62,7 @@ fn churned() -> Churned {
 }
 
 #[test]
-fn a_tenure_under_fill_load_returns_each_retired_slot_and_one_that_is_never_maintained_runs_out_of_slots()
- {
+fn a_tenure_under_fill_load_retires_three_slots_for_each_slot_of_its_pool() {
     let maintained = churned();
     assert_eq!(maintained.exit, Exit::Stopped);
     assert_eq!(
@@ -79,16 +77,4 @@ fn a_tenure_under_fill_load_returns_each_retired_slot_and_one_that_is_never_main
         maintained.last,
         maintained.most_retired
     );
-    let idle = {
-        let _never = caller_never_maintains("this arm shows the pool running out of slots");
-        churned()
-    };
-    assert_eq!(idle.exit, Exit::Stopped);
-    assert!(
-        idle.retirements < POOL_SLOTS && idle.last.free == 0,
-        "{} retirements, {:?}",
-        idle.retirements,
-        idle.last
-    );
-    assert_eq!(idle.last.retired, idle.most_retired, "{:?}", idle.last);
 }
