@@ -2478,15 +2478,19 @@ What the read does not see:
   and its start time, and whether it attaches through the wrapper that holds custody, as the Action states;
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
-- **Action:** read the owner's lines at the print of the refusal. A custody notice in them ends the step at
+- **Action:** read the owner's lines at once, and at the same minute ask the owner's operator for the
+  confirmation and the account below: the step has one clock, which runs from the print of the refusal, and
+  the words are asked beside the reads and not behind them. A custody notice in the lines ends the step at
   once, by the Deviation's first clause, with what is in hand: no second read is waited for, and the record
   reads `not taken, custody notice` in the place of each read that was not made. Behind a first read that
   counted and holds no custody notice, make the timed reads below, and one release only on the word of all of
   them; the reads of
   the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. A read that
-  was not made is no read that found nothing. A read counts only where it completed within `{bind_wait}` of
-  its first start, on the operator's clock, with an output that is whole and is this owner's: a read that was
-  not made, that has not completed by then, that printed an error or a diagnostic or printed in part, or whose
+  was not made is no read that found nothing. A read counts only where it was started no earlier than it is
+  due and completed inside its bound of the step's clock, as the Timeout states them, with an output that is
+  whole and is this owner's: a read that was
+  not made, that was started early or has not completed by its bound, that printed an error or a diagnostic or
+  printed in part, or whose
   target is not shown to be the invocation the Target proof names, shows nothing, and the Deviation's clause on
   such a read holds. First, the
   owner's lines: its whole error stream from its start, or its unit's journal of the present boot, read at the
@@ -2582,7 +2586,8 @@ What the read does not see:
   it names, where step
   3's verified result stands and its record is vouched unreplaced, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
-  of a lock's holder, each at status 1, and where the confirmation and the account came within `{bind_wait}`,
+  of a lock's holder, each at status 1, and where the confirmation and the account came inside the clock's
+  bound,
   each whole and
   with no veto: apply the Entry
   conditions' rule
@@ -2592,15 +2597,21 @@ What the read does not see:
 - **Expected invariant:** step 3's verified result stands for this binding, each read counts, neither read of
   the owner's lines
   holds a custody notice, the second read shows no
-  owner process of the shard, the owner's operator's confirmation and account come within `{bind_wait}` with
+  owner process of the shard, the owner's operator's confirmation and account come inside the clock's bound
+  with
   no veto, and the release prints
   `released` and exits 0 within `{bind_wait}`.
-- **Timeout:** `{bind_wait}`, on the operator's clock, each a wait of its own: from the print of the refusal
-  to the second read, which is made only behind a first read that holds no custody notice; from the first
-  start of each read to its completion; from the print of the refusal to
-  the owner's operator's confirmation and account; and from the start of the
-  release's
-  command to its return.
+- **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
+  its unit. At entry: the first read of the lines, and the requests for the confirmation and the account.
+  At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
+  processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
+  behind the print: the first read, the second read and the read of the processes complete, and the
+  confirmation and the account given. A bound that is missed, a read started ahead of its due time and a
+  print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
+  and on a word that did not come. The hold on new starts that the account states stays in force through the
+  release's return, whatever the clock reads. The release has a wait of its own: `{bind_wait}` from the start
+  of its
+  command to its confirmed return.
 - **Deviation:** each outcome of the reads and of the release has one clause below, and none has two. A clause
   that names no custody notice and no owner process holds only where every read counted, as the Action states.
   - A custody notice in the owner's lines, at either read of them, or an owner process of the shard that the
@@ -2616,7 +2627,9 @@ What the read does not see:
     notice at the first read no second read is waited for, and the record reads `not taken, custody notice`
     in its place.
   - Neither a custody notice nor an owner process in what was read, and a read that shows nothing: a read of
-    the lines or of the processes that was not made, did not complete within `{bind_wait}` of its first start,
+    the lines or of the processes that was not made, was started ahead of its due time, did not complete
+    inside its bound of the step's clock, has a bound that cannot be told since the time of the refusal's
+    print is not known,
     printed an error, a diagnostic or a part, or whose target is not shown, as where the owner's operator
     cannot name the invocation's PID and start time or the lines were not kept. Nothing is shown given up.
     Leave the bind and every process as they are, run no release, start no new bind, and escalate to
@@ -2636,7 +2649,7 @@ What the read does not see:
     owner's lines, the reads of this step and what step 3 recorded.
   - No custody notice and no owner process, a refusal this step makes a release for, step 3's verified result,
     and a veto, or a confirmation or an account that did not come whole
-    within `{bind_wait}`: the owner attaches outside the wrapper that holds custody (`attach_or_hold`),
+    inside the clock's bound: the owner attaches outside the wrapper that holds custody (`attach_or_hold`),
     as a case of the hardware lane does, or its path is not known; the owner's process ended by a panic or was
     killed; the owner recorded a stop as unproven; the detach is not known; an earlier invocation's custody is
     not shown ended, whatever its exit, or an escalation of its custody stands open; a launcher is not
@@ -2685,8 +2698,8 @@ What the read does not see:
     refused release nor one that printed `released` shows whether the owner ended: this step's reads, the
     confirmation and the account bear on that.
 - **Retry or reconcile:** the reads repeat freely, and a later read that holds a custody notice or shows an
-  owner process takes its clause. A read that shows nothing is made again only inside its bound, which runs
-  from its first start; behind that bound its clause holds, and a later read lifts it no more than it lifts a
+  owner process takes its clause. A read that shows nothing is made again only inside its bound of the step's
+  clock; behind that bound its clause holds, and a later read lifts it no more than it lifts a
   veto. The release is run once: behind each of its outputs this step runs no second
   release.
 - **Rollback or roll-forward:** where no release was run, the step changed nothing. Behind a release that
