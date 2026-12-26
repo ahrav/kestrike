@@ -655,6 +655,47 @@ fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_ke
     }
 }
 
+#[test]
+fn an_end_whose_nomination_expires_inside_the_tick_leaves_the_tick_s_write_to_the_next_step() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap();
+    let (silent_us, tick_us) = (bounds.silent_us(), bounds.config().tick_us);
+    let mut cell = Cell::with(6, 2, true, bounds);
+    cell.fixture.waiting = true;
+    cell.run_until(160, |cell| enrolled(cell) && cell.designated());
+    let owner = cell.shard(1).owner;
+    let standby = cell.shard(1).standby.unwrap();
+    let other = cell.shard(2);
+    let layout = cell.bounds.config().replacement;
+    super::replace::open_with(&mut cell, &other, layout, true);
+    (cell.fixture.world).volume(other.active, super::observe::error());
+    let receipt = Key::Replacement(super::actuate::shard(2));
+    cell.faults.borrow_mut().unwritten.push(receipt);
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let second =
+        |outcomes: &[Outcome]| super::turns::replace_of(outcomes, 2).map(|step| step.verdict);
+    let failing = (0..20).any(|_| second(&cell.tick().1) == unknown);
+    assert!(failing, "shard 2's issue write fails");
+    let age_us = silent_us - tick_us / 2;
+    let entry = nomination(&cell, Some(age_us));
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert!(plans_end(&survey, owner));
+    let budget_us = silent_us - held_of(&survey, standby) - age_us;
+    assert!(budget_us + 1 < tick_us, "{budget_us}");
+    cell.stall_us = Some(budget_us + 1);
+    let outcomes = cell.actuate(&survey);
+    let moved = |outcome: &Outcome| {
+        matches!(outcome.step, Step::End { host, .. } if host == owner)
+            && outcome.verdict == Verdict::Wait(Reason::Moved)
+    };
+    assert!(outcomes.iter().any(moved), "{outcomes:?}");
+    assert_eq!(second(&outcomes), unknown, "{outcomes:?}");
+}
+
 fn held_of(survey: &Survey, host: Host) -> u64 {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);

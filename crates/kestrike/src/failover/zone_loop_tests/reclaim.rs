@@ -192,6 +192,7 @@ fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
     let sent = Sent {
         at_us: resent,
         returned_us: None,
+        undated: false,
     };
     cell.zone.detached.insert(pair, sent);
     cell.zone.clean.retain(|(_, held, _), _| *held != volume(1));

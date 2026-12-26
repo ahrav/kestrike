@@ -270,6 +270,7 @@ fn a_detach_request_of_the_owners_instance_that_returned_this_round_writes_no_ma
     let sent = Sent {
         at_us: now_us,
         returned_us: Some(now_us),
+        undated: false,
     };
     fence.cell.zone.detached.insert(entry, sent);
     let outcomes = fence.cell.actuate(&survey);
@@ -290,6 +291,7 @@ fn a_detach_request_of_the_owners_instance_with_no_survey_behind_it_writes_no_ma
     let sent = Sent {
         at_us: now_us,
         returned_us: None,
+        undated: false,
     };
     fence.cell.zone.detached.insert(entry, sent);
     let outcomes = fence.cell.actuate(&survey);

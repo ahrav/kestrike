@@ -101,3 +101,36 @@ fn an_attach_whose_clock_reads_below_the_entry_reading_sends_no_request() {
     let refused = outcomes.iter().filter(|step| step.verdict == late).count();
     assert!(refused >= 1, "{outcomes:?}");
 }
+
+#[test]
+fn a_reading_that_steps_back_behind_a_late_reading_sends_no_request() {
+    let (mut cell, _, _) = two_attaches_requesting();
+    let before = cell.attach_calls().len();
+    let survey = cell.survey();
+    let tick_us = cell.bounds.config().tick_us;
+    cell.script = vec![Some(tick_us), Some(tick_us - S)];
+    let outcomes = cell.actuate(&survey);
+    assert_eq!(cell.attach_calls().len(), before, "{outcomes:?}");
+    let late = Verdict::Wait(Reason::Overrun);
+    let refused = outcomes.iter().filter(|step| step.verdict == late).count();
+    assert_eq!(refused, 2, "{outcomes:?}");
+}
+
+#[test]
+fn an_attach_whose_return_reading_fails_or_steps_back_waits_a_settle_time_behind_the_next_survey() {
+    for back in [None, Some(0)] {
+        let (mut cell, _, _) = two_attaches_requesting();
+        let config = cell.bounds.config().clone();
+        assert_eq!(config.attach_settle_us, config.tick_us);
+        let survey = cell.survey();
+        cell.script = vec![Some(S), back, Some(S), back];
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 2, "{back:?}");
+        cell.after_actuate();
+        cell.now_us += 2 * config.tick_us;
+        let (_, outcomes) = cell.tick();
+        assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 0, "{back:?}");
+        let (_, outcomes) = cell.tick();
+        assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 2, "{back:?}");
+    }
+}

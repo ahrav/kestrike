@@ -4082,6 +4082,50 @@ fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its
     assert_eq!(to, [host(2)]);
 }
 
+#[test]
+fn a_first_copy_leaves_ahead_of_an_older_action_s_resend() {
+    let mut cell = shared_candidate();
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    let config = cell.bounds.config().clone();
+    let period_us = config.report_period_us + config.tick_us;
+    let resend_us = u64::from(deadline().get()).max(period_us);
+    let sent_us = cell.now_us - config.tick_us;
+    while cell.now_us + config.tick_us < sent_us + resend_us {
+        turn_over(&mut cell, None);
+    }
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    assert!(cell.now_us >= sent_us + resend_us);
+    cell.call_us = config.tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, second.owner]);
+    cell.call_us = 0;
+    turn_over(&mut cell, None);
+    let resent = cell.fixture.world.requests.last().map(|(to, _)| *to);
+    assert_eq!(cell.fixture.world.requests.len(), 3);
+    assert_eq!(resent, Some(cell.shard(1).owner));
+}
+
 /// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
 fn restart_in_place(cell: &mut Actuated, number: u32) {
     let record = cell.shard(number);
@@ -5095,27 +5139,73 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     let progress =
         |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     // An admission at T sends its first copy at T + 10 s, and the resend interval of this loop is 20 s.
-    let refused = (zone.fixture.zone).open_served(&gate, progress(30 * S), deadline(), 100);
+    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S), deadline(), 100);
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
-    let opened = (zone.fixture.zone).open_served(&gate, progress(31 * S), deadline(), 100);
+    let opened = (zone.fixture.zone).open_served(&gate, progress(41 * S), deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let mut ticks = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         zone.step();
         let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
         ticks.push((zone.requests().len(), halted));
     }
+    let resent = [
+        (0, false),
+        (1, false),
+        (1, false),
+        (2, false),
+        (2, false),
+        (2, true),
+    ];
     assert_eq!(
-        ticks,
-        [(0, false), (1, false), (1, false), (2, false), (2, true)],
-        "the resend leaves on the last tick inside the progress bound"
+        ticks, resent,
+        "the resend of a copy that returns at once leaves one tick inside the progress bound"
     );
+}
+
+#[test]
+fn an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_tick_fits_the_progress_bound()
+ {
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let progress =
+        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S), deadline(), 100);
+    assert_eq!(refused, Err(OpenRefusal::RetryWindow));
+    let opened = (zone.fixture.zone).open_served(&gate, progress(41 * S), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    let mut ticks = Vec::new();
+    for _ in 0..6 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S - 1));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+        let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
+        ticks.push((zone.requests().len(), halted));
+    }
+    let resent = [
+        (0, false),
+        (1, false),
+        (1, false),
+        (1, false),
+        (2, false),
+        (2, true),
+    ];
+    assert_eq!(ticks, resent);
 }
 
 impl Zone {
