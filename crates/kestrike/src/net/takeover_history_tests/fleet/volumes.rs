@@ -968,11 +968,12 @@ impl Fleet<'_> {
         // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat.
         let serves = live[at].is_some() && self.cells[at].holder == member;
         let returns = self.returns.contains(&(at, member));
-        let parked = self.parked_on(at).contains(&member);
-        if self.hosts[member].up != Up::Running || serves || returns || parked {
+        if self.hosts[member].up != Up::Running || serves || returns {
             self.log.rerun_dropped += 1;
             return Ok(());
         }
+        // Under the plant a restart cell's queued rerun runs no incarnation. The plant changes the run where it
+        // drops a rerun the three tests above admit.
         if self.config.scenario.restart_cell().is_some()
             && self.config.planted(super::Plant::DroppedRerun)
         {
@@ -1061,6 +1062,10 @@ impl Fleet<'_> {
         member: usize,
     ) -> Result<Restarted, Stopped> {
         if self.hosts[member].up != Up::Running {
+            return Ok(Restarted::Held);
+        }
+        // A parked process is the member's running process for the shard.
+        if self.parked_on(at).contains(&member) {
             return Ok(Restarted::Held);
         }
         // A live tenure of the cell is another holder's, which this incarnation deposes when it ends or acquires
