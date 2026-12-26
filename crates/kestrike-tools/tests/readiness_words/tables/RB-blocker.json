@@ -1749,7 +1749,7 @@
    "region": [{"section": "## A single-reach device that is not the recorded one"},
               {"after": "A third cause reads the same code"},
               {"before": "The entry reads the same for the three causes"}],
-   "in": ["The recorded device can come to hold them where a root write of an earlier format lands late",
+   "in": ["The recorded device can come to hold two nominal roots of two IDs where a root write of an earlier format lands late",
           "No measurement on a device shows such a landing.",
           "Under a committed label the open takes the label's root where both nominal slots hold valid roots, exactly one carries the label's format ID and its generation and root sequence are strictly greater than the other's",
           "a warm open goes on to its load, and a cold open whose session stands above the generation of the label's root resets under the label's ID, the lower root's slot first; neither holds the bring-up or asks for an operator",
