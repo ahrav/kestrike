@@ -831,8 +831,10 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
     assert_eq!(
         error,
         format!(
-            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
+             reserve 4 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
     );

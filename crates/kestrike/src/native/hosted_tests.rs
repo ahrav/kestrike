@@ -1979,7 +1979,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
         let shown = run_in(kind, &start, &held(&state), script, &two, true);
         assert!(!shown.ok && !shown.reported, "{asked}");
         let sentence = format!(
-            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, or raise that limit, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
         );
         let said = shown.said.first().expect("the failed start's line");
         assert!(said.starts_with(&sentence), "{said}");
