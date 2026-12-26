@@ -1390,9 +1390,7 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
         );
     }
     let (next, _) = restart_falling(store, media, over, 2);
-    if matches!(next, Opened::Short { .. }) {
-        marks.push("HELD: the restart behind the drop ended short of Live".to_owned());
-    }
+    marks.extend(behind_drop(&next));
     Reopened {
         opened: next,
         refused: true,
@@ -1400,6 +1398,21 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
         refusal,
         text,
         marks,
+    }
+}
+
+fn behind_drop(next: &Opened) -> Vec<String> {
+    match next {
+        Opened::Short { .. } => {
+            vec!["HELD: the restart behind the drop ended short of Live".to_owned()]
+        }
+        Opened::Live { warm, named, .. } => {
+            let kept = (*named == Named::Checkpoint).then(|| {
+                "KEPT: the restart behind the drop read a record that names a checkpoint".to_owned()
+            });
+            kept.into_iter().chain(path_mark(*warm, *named)).collect()
+        }
+        Opened::Panicked(_) => Vec::new(),
     }
 }
 
@@ -2144,7 +2157,9 @@ fn sweep_open(
                     if odd || shown != *expected {
                         marks.push(format!("SERVED: the restart serves {:?}", shown.keys()));
                     }
-                    marks.extend(path_mark(warm, named));
+                    if !dropped {
+                        marks.extend(path_mark(warm, named));
+                    }
                 }
                 Opened::Short { exit, outcome } => {
                     if dropped {
@@ -2424,10 +2439,10 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
-                    marks.extend(path_mark(warm, named));
                     if dropped {
                         marks.extend(cold_mark(&served));
                     } else {
+                        marks.extend(path_mark(warm, named));
                         marks.extend(
                             judged
                                 .into_iter()
@@ -2557,7 +2572,9 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
-                    marks.extend(path_mark(warm, named));
+                    if !dropped {
+                        marks.extend(path_mark(warm, named));
+                    }
                     let shown: Held = (served.iter())
                         .filter_map(|(n, got)| match got {
                             Got::Bytes(bytes) => Some((*n, bytes.clone())),
@@ -3358,6 +3375,28 @@ fn control_a_fallback_that_keeps_the_checkpoint_on_the_first_refusal_fails_each_
         for row in dropped {
             assert!(row.marks.iter().any(|mark| mark == kept), "{row:?}");
         }
+    }
+}
+
+#[test]
+fn control_a_restart_behind_a_drop_that_read_a_named_record_is_marked_whatever_it_serves() {
+    let live = |warm, named| Opened::Live {
+        reason: String::new(),
+        warm,
+        named,
+        installed: String::new(),
+        served: KEYS.map(|n| (n, Got::Missing)).collect(),
+    };
+    let kept = "KEPT: the restart behind the drop read a record that names a checkpoint";
+    let cold = "PATH: the restart opened cold where the record it read asks a warm open";
+    let warm = "PATH: the restart opened warm where the record it read asks a cold open";
+    for (next, marks) in [
+        (live(false, Named::Nothing), vec![]),
+        (live(true, Named::Checkpoint), vec![kept]),
+        (live(false, Named::Checkpoint), vec![kept, cold]),
+        (live(true, Named::Nothing), vec![warm]),
+    ] {
+        assert_eq!(behind_drop(&next), marks, "{next:?}");
     }
 }
 
