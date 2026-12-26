@@ -1741,6 +1741,66 @@ fn a_failing_transport_ends_the_opening() {
     assert!(matches!(refused, Err(super::client::ClientError::Batch)));
 }
 
+/// A transport that counts each drop of itself in the cell it borrows, and sends and receives nothing.
+pub(super) struct Counting<'c>(pub(super) &'c Cell<u32>);
+
+impl Drop for Counting<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+impl Datagrams<'_> for Counting<'_> {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'p>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn reclaim(&mut self) {}
+
+    fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+}
+
+/// A refused initialization keeps the transport it was given: while the refusal of a zero batch lives, the transport has not dropped.
+#[test]
+fn a_refused_initialization_returns_the_transport_it_was_given() {
+    let pool = receive_pool();
+    let releases = releases();
+    let memory = ClientMemory {
+        receive: &pool,
+        releases: &releases,
+        requests: RequestTable::new(8, 1, 8),
+        sources: Box::default(),
+        routes: routes(),
+    };
+    let zero = ClientConfig { batch: 0, ..CONFIG };
+    let drops = Cell::new(0);
+    let refused = Client::initialize(
+        zero,
+        memory,
+        Counting(&drops),
+        &keys(),
+        1,
+        &mut EngineBudget::new(1 << 24),
+    );
+    assert!(refused.is_err(), "a zero batch is refused");
+    assert_eq!(
+        drops.get(),
+        0,
+        "the refusal holds the transport it was given"
+    );
+}
+
 /// A replayed READY of the active session, arriving while a fresh session opens, leaves the opening under way.
 #[test]
 fn a_replayed_ready_leaves_an_opening_alone() {
