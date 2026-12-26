@@ -196,6 +196,8 @@ fn hold_name(record: &LocalRecord) -> String {
 /// Checks that the state directory is a 0700 directory of this process's
 /// user that passes `private_canonical`, with a canonical form outside
 /// `/run` and `/var/run`, and returns that user's ID when [`durable_type`] accepts the file system type result.
+/// The returned descriptor refers to the same open directory as the descriptor used for the identity and file
+/// system type checks.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
 /// The held descriptor ties the file system type check to the checked directory even if `state_dir` changes after
@@ -205,13 +207,16 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// The state directory check can report `OverflowUser` or `StateDirectory`.
 ///
-/// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
+/// `held_authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
-/// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
-/// than `NotFound`. `authority_directory` also returns `StateDirectory` if the open or descriptor metadata lookup
-/// fails, the directory identity changes, or [`durable_type`] rejects the file system type result.
-pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+/// prefix miss, `held_authority_directory` returns `StateDirectory` if either root lookup fails with an error other
+/// than `NotFound`. `held_authority_directory` also returns `StateDirectory` if the open, the descriptor metadata
+/// lookup or the descriptor's duplication fails, the directory identity changes, or [`durable_type`] rejects the
+/// file system type result.
+pub(crate) fn held_authority_directory(
+    state_dir: &Path,
+) -> Result<(u32, HeldDirectory), AdmissionError> {
     use std::os::fd::AsFd;
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     let owner = admitted_directory(state_dir, &meta)?;
@@ -224,18 +229,20 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
         return Err(AdmissionError::StateDirectory);
     }
     durable_type(super::binder::file_system_type(held.as_fd()))?;
-    Ok(owner)
+    let held =
+        HeldDirectory::duplicate(held.as_fd()).map_err(|_| AdmissionError::StateDirectory)?;
+    Ok((owner, held))
 }
 
-/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies. In test
-/// builds, `durable_type` returns `Ok(())` for every input while the calling thread's `STAND_IN_ROOTS` is `Some`.
+#[cfg(test)]
+pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    held_authority_directory(state_dir).map(|(owner, _)| owner)
+}
+
+/// `durable_type` rejects failed type reads and file system types that [`tmpfs_or_ramfs`] identifies.
 pub(super) fn durable_type(
     kind: std::io::Result<super::local_fs::Magic>,
 ) -> Result<(), AdmissionError> {
-    #[cfg(test)]
-    if STAND_IN_ROOTS.with_borrow(Option::is_some) {
-        return Ok(());
-    }
     durable(kind.map(tmpfs_or_ramfs))
 }
 

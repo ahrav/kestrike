@@ -9,7 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory,
     private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -1335,8 +1335,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
             Ok(_) => refused(&component),
         }
     })?;
-    authority_directory(&state).map_err(|error| refused(&error))?;
-    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let (_, checked) = held_authority_directory(&state).map_err(|error| refused(&error))?;
+    let mut lock =
+        OwnerLock::acquire_held(&state, checked).map_err(|error| format!("owner lock: {error}"))?;
     for kept in lock.take_kept() {
         let kept = kept.located(&state, crate::bind::KEPT_ACT);
         complain(format_args!("kestrike-soak: owner lock: {kept}"));

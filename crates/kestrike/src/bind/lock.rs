@@ -462,6 +462,23 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        Self::acquire_in(given, named, directory, owner)
+    }
+
+    /// The caller supplies `directory` as the open descriptor for `state_dir`. `acquire_held` opens `bind.lock`
+    /// in that directory and performs the same checks that [`acquire`](Self::acquire) performs after opening
+    /// `state_dir`.
+    pub(crate) fn acquire_held(state_dir: &Path, directory: HeldDirectory) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        Self::acquire_in(state_dir, named, directory, None)
+    }
+
+    fn acquire_in(
+        given: &Path,
+        named: PathBuf,
+        directory: HeldDirectory,
+        owner: Option<u32>,
+    ) -> io::Result<Self> {
         if !directory.is_local() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

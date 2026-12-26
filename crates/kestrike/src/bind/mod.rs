@@ -463,13 +463,13 @@ mod wc_tests;
 mod wc_value_equals_tests;
 
 pub use authority::FreshRecords;
-#[cfg(test)]
-pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory, named_volatile,
     state_file_cause,
 };
+#[cfg(test)]
+pub(crate) use authority::{authority_directory, private_read};
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
