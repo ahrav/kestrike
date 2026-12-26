@@ -712,15 +712,19 @@ registry leaves that blob as it is.
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. The tenure model whose takeover fences every host other than the
-successor and its 21 replay traces were laid this way under the 500 tenure rows of
+document that holds its text. The tenure model, whose restart takes the resume of a first
+acquisition and whose takeover fences every host other than the successor, and its 21 replay
+traces were laid this way under the 500 tenure rows of
 `sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
 `traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
 `tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
 `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
-recording is `quint_check/tenure/writer_recorded.json`.
+recording is `quint_check/tenure/writer_recorded.json`. The thirteen cases of the resume stand in
+`added_cases.json` and take no row of these recordings;
+`crates/kestrike-tools/src/quint_check/tenure/resume_tests.rs` holds each of them to its argv and to
+the SHA-256 of its `case.qnt`.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
