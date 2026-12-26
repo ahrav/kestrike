@@ -10443,6 +10443,69 @@ fn a_crate_source_that_can_lend_the_macro_include_leaves_no_binary_root_exempt()
     assert_eq!(differing(&inside, &excluded), Vec::<&str>::new());
 }
 
+/// In a reached file a macro call loads no source only where the walk can say which macro it
+/// is without the compiler's name resolution: a macro of the standard library that loads no
+/// Rust source, called by its bare name in a file that gives that name to nothing else. A
+/// macro of another crate, whose definition the check does not read, can call `include!` for
+/// its caller, so each of these calls keeps the root's stop: a reader that reads the reached
+/// file for the word `include` alone excludes the leaf. The calls of the program's own files
+/// are of the first kind, and a `!` before a parenthesis behind a keyword is no call: a
+/// reader that keeps the stop for every macro call, or for every name before `!`, stops the
+/// program's tree.
+#[test]
+fn a_macro_call_the_walk_cannot_bind_keeps_the_binary_root_s_stop() {
+    let one = |text: &str| vec![(GRANDCHILD, text.to_owned())];
+    let rows: [Changed; 7] = [
+        (
+            "a macro of another crate, called through its path",
+            one("other::load!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a macro of another crate, imported under its own name",
+            one("use other::load;\nload!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a name of the standard library's that an import gives another macro",
+            one("use other::load as vec;\nvec!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a name of the standard library's that another crate's macro carries",
+            one("use other::vec;\nvec!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a name of the standard library's under a glob import",
+            one("use other::*;\nvec!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a name of the standard library's called through a path",
+            one("other::vec!(\"../../src/real/target.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a name of the standard library's that the file defines, which pastes a call",
+            one(
+                "use other::load;\nmacro_rules! vec {\n    ($name:ident $bang:tt $file:literal) => {\n        $name $bang($file);\n    };\n}\nvec!(load ! \"../../src/real/target.rs\");\n",
+            ),
+            vec![],
+        ),
+    ];
+    let kept = leaf_under(SHIM_PLACE, super::BINARY);
+    assert_eq!(differing(&rows, &kept), Vec::<&str>::new());
+    let plain = "use std::fmt::Write as _;\n\npub(crate) fn told(count: usize) -> String {\n    let mut line = String::new();\n    if !(count > 0) {\n        return format!(\"{}\", !(count == 0));\n    }\n    assert!(matches!(count, 1..));\n    assert_eq!(vec![count].len(), 1);\n    write!(line, \"{}\", format_args!(\"{count}\")).expect(\"a string takes it\");\n    writeln!(line).expect(\"a string takes it\");\n    if cfg!(test) && line.is_empty() {\n        panic!(\"{}\", include_str!(\"grandchild.rs\"));\n    }\n    line\n}\n";
+    let inside: [Changed; 1] = [(
+        "the standard library's macros of the program's files, and `!` behind a keyword",
+        one(plain),
+        vec![],
+    )];
+    let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
+    assert_eq!(differing(&inside, &excluded), Vec::<&str>::new());
+}
+
 /// The check's reader refuses one file the root reaches, and the root's stop stands. A reader that
 /// passes over a reached file it cannot read excludes the leaf.
 #[test]
