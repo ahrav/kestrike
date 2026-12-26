@@ -16571,6 +16571,120 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
 }
 
 #[test]
+fn a_get_no_owner_answers_ends_at_its_client_s_wait_one_ladder_behind_its_admission() {
+    use super::super::{Answer, Event};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::host::{Exit, Rerun};
+    use crate::net::fetch::Decider;
+    const LADDER_ROUNDS: u64 = 6_930;
+    let (at, n) = (1, 6);
+    let fetch = crate::net::owner_tests::client_config(0).fetch;
+    assert_eq!(
+        (fetch.retry_us, fetch.attempts, ROUND_US),
+        (3_000, 30, 100),
+        "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
+    );
+    let waited = |fleet: &Fleet<'_>| {
+        let events = fleet.cells.iter().flat_map(|cell| cell.world.events.iter());
+        let waited = events.filter(|event| {
+            matches!(
+                event,
+                Event::Read {
+                    answer: Answer::Unanswered(Decider::Wait),
+                    ..
+                }
+            )
+        });
+        waited.count()
+    };
+    let config = Config::lost_alone(10);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        assert_eq!(
+            waited(fleet),
+            0,
+            "premise: an owner answered every GET of the boot"
+        );
+        let shard = fleet.cells[at].placement.shard.get();
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+        (serving.owner).authority_event(Authority::Withdraw(Cause::Planned), now);
+        assert_eq!(
+            super::withdrawn(serving.owner.authority_report()),
+            Some(Cause::Planned),
+            "premise: the owner withdrew for a planned exit, which ends each of its sessions with no reply"
+        );
+        let before = serving.client.fetch_report();
+        let events = fleet.cells[at].world.events.len();
+        let settled = fleet.neighbours.len();
+        let sent = fleet.round;
+        fleet.send(live, at, n, Purpose::Neighbour);
+        assert_eq!(
+            fleet.flights.len(),
+            1,
+            "premise: the client admitted the GET under the session it holds"
+        );
+        fleet.drain(live)?;
+        assert_eq!(
+            fleet.round - sent,
+            LADDER_ROUNDS + 1,
+            "the client's wait ends the GET in its poll one ladder behind the admission, and the fleet collects the outcome in that poll's round"
+        );
+        let [
+            Event::Read {
+                n: read,
+                tenure: of,
+                answer: Answer::Unanswered(Decider::Wait),
+                ..
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no single read that its client's wait decided with no reply");
+        };
+        assert_eq!((*read, *of), (n, tenure));
+        assert_eq!(
+            waited(fleet),
+            1,
+            "the client's wait decided the one GET no owner answered, and no other GET of the run"
+        );
+        let serving = live[at].as_ref().expect("the tenure of the GET");
+        let after = serving.client.fetch_report();
+        assert_eq!(
+            (
+                after.get_retries - before.get_retries,
+                after.outcomes.timed_out - before.outcomes.timed_out,
+                after.outcomes.total() - before.outcomes.total(),
+            ),
+            (u64::from(fetch.attempts), 1, 1),
+            "the client sent the GET again once for each attempt of its ladder, and its wait decided that GET alone"
+        );
+        let gets = fleet.neighbours[settled..].iter();
+        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        assert_eq!(
+            serving.duty_exit,
+            Some(Exit::Rerun(Rerun::Planned)),
+            "premise: the tenure's turn named its planned exit"
+        );
+        let torn = |fleet: &Fleet<'_>| -> Vec<(u32, Tenure, bool)> {
+            let of_shard = fleet.torn.iter().filter(|(of, ..)| *of == shard);
+            of_shard.copied().collect()
+        };
+        assert!(
+            torn(fleet).is_empty(),
+            "the tenure stands until its GET's outcome"
+        );
+        fleet.turn(live);
+        assert_eq!(
+            torn(fleet),
+            [(shard, tenure, true)],
+            "the turn behind the GET's outcome tears the tenure down with its owner shut down"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits: no wait of the fleet stalls on the GET's outcome");
+}
+
+#[test]
 fn a_cut_get_the_loop_settles_stamps_its_tenure_s_hit_with_the_page_counts_of_its_send() {
     use super::oracles::{Admission, Admitted};
     let (at, n) = (1, 6);
