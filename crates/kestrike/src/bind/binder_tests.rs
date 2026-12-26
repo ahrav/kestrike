@@ -10,10 +10,10 @@ use std::path::Path;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    held_elsewhere, index_holds_mac, mappings_path, prepare_state_dir, private_state_dir,
-    sole_member,
+    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
+use super::fake_links::{self, Link};
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
     INSTANCE, LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
@@ -23,6 +23,7 @@ use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
+use super::listing;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::mappings_tests::replaced_once;
@@ -1274,7 +1275,8 @@ fn release_restores_the_eni_and_its_network_state() {
     assert_eq!(
         *binder.kernel.runs.borrow(),
         [
-            "ip -o link show",
+            fake_links::VERSION,
+            fake_links::LINKS,
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
@@ -1308,8 +1310,9 @@ fn release_restores_the_eni_and_its_network_state() {
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
     assert!(matches!(binder.release(&[]), Err(BindError::Network(_))));
-    assert!(
-        binder.kernel.runs.borrow().is_empty(),
+    assert_eq!(
+        *binder.kernel.runs.borrow(),
+        [fake_links::VERSION],
         "no network change without the device"
     );
     assert!(mappings_path(&fixture.state_dir()).exists());
@@ -1439,7 +1442,7 @@ fn release_waits_for_the_eni_device_to_return() {
         binder.kernel.on_settle.borrow().is_empty(),
         "two intervals passed"
     );
-    assert_eq!(binder.kernel.runs.borrow()[2], "ip link set dev if6 up");
+    assert_eq!(binder.kernel.runs.borrow()[3], "ip link set dev if6 up");
 }
 
 #[test]
@@ -1450,7 +1453,7 @@ fn release_restores_a_recorded_down_link() {
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
-    assert_eq!(binder.kernel.runs.borrow()[2], "ip link set dev if6 down");
+    assert_eq!(binder.kernel.runs.borrow()[3], "ip link set dev if6 down");
 }
 
 /// An ENI enslaved to a bond, bridge or VRF refuses before any write, since release replays no master membership.
@@ -3007,7 +3010,8 @@ fn a_bind_of_an_eni_whose_mac_names_no_single_station_ends_at_the_record_s_publi
                 }),
                 None,
             ) => {
-                let shows = (binder.kernel.runs.borrow().iter()).all(|run| run.contains(" show"));
+                let shows = (binder.kernel.runs.borrow().iter())
+                    .all(|run| run == fake_links::VERSION || run.contains(" show"));
                 error.kind() == io::ErrorKind::InvalidInput
                     && untouched(&binder)
                     && shows
@@ -4586,7 +4590,7 @@ fn release_restores_the_recorded_mtu_first_and_keeps_the_record_on_failure() {
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
     assert_eq!(
-        binder.kernel.runs.borrow()[1..4],
+        binder.kernel.runs.borrow()[2..5],
         [
             step,
             "ip link set dev if6 up".to_owned(),
@@ -6485,114 +6489,156 @@ fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
     );
 }
 
-/// `ip -o link show` from iproute2 6.10 on Linux 6.12.115, captured under
-/// `unshare -rn`: `d0` at index 2, a VLAN on it, and
+/// The links of a host with `d0` at index 2, a VLAN on it at index 4, and
 /// `d1` at index 3 holding no name of the form `if<N>`.
-const LISTING_NONE: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+fn listed_none() -> Vec<Link> {
+    vec![
+        Link::ether(1, "lo", "00:00:00:00:00:00"),
+        Link::ether(2, "d0", "1a:11:dc:da:69:8c"),
+        Link::ether(3, "d1", "1e:bb:98:b2:34:31"),
+        Link::ether(4, "d0.5", "1a:11:dc:da:69:8c").on("d0"),
+    ]
+}
 
-/// As [`LISTING_NONE`], with `d1` renamed `if2`.
-const LISTING_NAMED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: if2: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+/// [`listed_none`] with `change` made to `d1`, the device at index 3.
+fn listed_with(change: impl FnOnce(Link) -> Link) -> Vec<Link> {
+    let mut links = listed_none();
+    links[2] = change(links[2].clone());
+    links
+}
 
-/// As [`LISTING_NONE`], with `d1` holding the altnames `x9` and `if2`.
-const LISTING_ALTNAMED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-2: d0: <BROADCAST,NOARP> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-3: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    altname x9\\    altname if2
-4: d0.5@d0: <BROADCAST,NOARP,M-DOWN> mtu 1400 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 1a:11:dc:da:69:8c brd ff:ff:ff:ff:ff:ff
-";
+/// The refusal of a restore's first listing that shows `links`, for the
+/// device at `index`, or `None` where it names that device.
+fn refused_at(links: &[Link], index: u32) -> Option<listing::Refusal> {
+    let printed = fake_links::json(links);
+    let [devices] = listing::arrays(&printed).expect("premise: the listing is in the closed form");
+    let read = match listing::links(&devices) {
+        Ok(read) => read,
+        Err(refusal) => return Some(refusal),
+    };
+    listing::device_at(&read, index).err()
+}
 
-/// On real `ip` listings, the index word `if2` of `d0` counts as held only
-/// when another device holds it as its name or an altname. With no holder,
-/// the case the batch resolves by index, the check passes; a device's own
-/// name, a VLAN's lower device and a word another device does not hold
-/// pass as well. A line that opens with no index counts as holding the
-/// word, alone and beside the device's own line.
+/// The index word `if2` of `d0` counts as held only when another device
+/// holds it as its name or an altname. With no holder, the case the batch
+/// resolves by index, the check passes; the word as the device's own
+/// altname and a VLAN on the device pass as well. A VLAN named by the word
+/// holds it, whatever device it is stacked on. A text that is no listing
+/// is refused whole.
 #[test]
 fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2));
-    assert!(held_elsewhere(LISTING_NAMED, "if2", 2));
-    assert!(held_elsewhere(LISTING_ALTNAMED, "if2", 2));
-    assert!(!held_elsewhere(LISTING_ALTNAMED, "if2", 3));
-    assert!(!held_elsewhere(LISTING_NONE, "d0", 2));
-    assert!(held_elsewhere(LISTING_NONE, "d0.5", 2));
-    assert!(held_elsewhere(LISTING_ALTNAMED, "x9", 2));
-    assert!(held_elsewhere("garbage\n", "if2", 2));
-    // A line that opens with no index is refused beside the device's own line as well. The words
-    // behind a newline in a link's alias print as such a line, and the altnames of the alias's device
-    // then stand on it: here `d1` holds the alias `x`, a newline and `y`, and the altname `if2`.
-    assert!(held_elsewhere(
-        &format!("{LISTING_NONE}garbage\n"),
-        "if2",
-        2
-    ));
-    let aliased = LISTING_NONE.replace(
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\ny\\    altname if2\n",
+    let held = Some(listing::Refusal::Held { index: 2, by: 3 });
+    let named = listed_with(|_| Link::ether(3, "if2", "1e:bb:98:b2:34:31"));
+    let altnamed = listed_with(|d1| d1.altname("x9").altname("if2"));
+    let first = listed_with(|d1| d1.altname("if2").altname("x9"));
+    let mut own = listed_none();
+    own[1] = own[1].clone().altname("if2");
+    let mut own_name = listed_none();
+    own_name[1] = Link::ether(2, "if2", "1a:11:dc:da:69:8c");
+    let mut stacked = listed_none();
+    stacked[3] = Link::ether(4, "if2", "1a:11:dc:da:69:8c").on("d1");
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&named, 2),
+            refused_at(&altnamed, 2),
+            refused_at(&first, 2),
+            refused_at(&own, 2),
+            refused_at(&own_name, 2),
+            refused_at(&stacked, 2),
+        ],
+        [
+            None,
+            held.clone(),
+            held.clone(),
+            held.clone(),
+            None,
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 4 }),
+        ],
+        "(no holder, d1 named if2, d1 with the altnames x9 and if2, d1 with the altnames if2 and \
+         x9, d0 with its own altname if2, the device at 2 named if2, a VLAN named if2 on d1)"
     );
-    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
-    assert!(held_elsewhere(&aliased, "if2", 2));
+    assert!(matches!(
+        listing::arrays::<1>("garbage\n"),
+        Err(listing::Refusal::Form { at: 0, .. })
+    ));
+    // The words behind a newline in a link's alias are the alias's, and the altnames of the alias's
+    // device are read all the same: here `d1` holds the alias `x`, a newline and `y`, and the altname
+    // `if2`.
+    let aliased = listed_with(|d1| d1.alias("x\ny").altname("if2"));
+    assert_eq!(refused_at(&aliased, 2), held);
 }
 
-/// The index word counts only on a listing that leads exactly one line
-/// with the device's index. An empty listing, and one that lists no device
-/// there, show no device to name; a second line led by the index is what a
-/// newline in a link's alias prints, and the altnames of the alias's device
-/// then stand on that line: here `d1` holds the alias `x`, a newline and
-/// `2: y`, and the altname `if2`, which the line led by 2 would hide.
+/// The index word counts only on a listing with one device at the index.
+/// An empty listing, and one that lists no device there, show no device to
+/// name, and two devices at one index are refused. An alias whose words
+/// behind a newline spell a link line of the index is no second device,
+/// and hides no altname of its own device: here `d1` holds the alias `x`,
+/// a newline and `2: y`, and the altname `if2`.
 #[test]
-fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
-    let aliased = LISTING_NONE.replace(
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
-        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\n2: y\\    altname if2\n",
+fn an_index_word_counts_only_on_a_listing_with_one_device_at_the_index() {
+    let aliased = listed_with(|d1| d1.alias("x\n2: y").altname("if2"));
+    let doubled = listed_with(|_| Link::ether(2, "d1", "1e:bb:98:b2:34:31"));
+    // The words `altname if2` inside a link's alias name no altname, with a backslash ahead of them
+    // or without one.
+    let described = listed_with(|d1| d1.alias("backup altname if2"));
+    let escaped = listed_with(|d1| d1.alias("backup\\ altname if2"));
+    let plain = listed_with(|d1| d1.alias("x\n2: y"));
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&aliased, 2),
+            refused_at(&[], 2),
+            refused_at(&listed_none(), 9),
+            refused_at(&doubled, 2),
+            refused_at(&described, 2),
+            refused_at(&escaped, 2),
+            refused_at(&plain, 2),
+        ],
+        [
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 3 }),
+            Some(listing::Refusal::Absent(2)),
+            Some(listing::Refusal::Absent(9)),
+            Some(listing::Refusal::Twice(2)),
+            None,
+            None,
+            None,
+        ],
+        "(the control, an alias that spells a line of the index on a device with the altname, an \
+         empty listing, no device at the index, two devices at the index, an alias that holds the \
+         words of an altname, the same behind a backslash, an alias that spells a line of the index)"
     );
-    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
-    assert!(held_elsewhere(&aliased, "if2", 2));
-    assert!(held_elsewhere("", "if2", 2));
-    assert!(held_elsewhere(LISTING_NONE, "if9", 9));
-    assert!(held_elsewhere(
-        &LISTING_NONE.replace("3: d1:", "2: d1:"),
-        "if2",
-        2
-    ));
-    // The words `altname if2` inside a link's alias name no altname: `ip` prints an altname behind
-    // the backslash that ends a line of the link's listing.
-    let described = LISTING_ALTNAMED.replace(
-        "\\    altname x9\\    altname if2",
-        "\\    alias backup altname if2",
-    );
-    assert_ne!(
-        described, LISTING_ALTNAMED,
-        "premise: the alias stands on d1"
-    );
-    assert!(!held_elsewhere(&described, "if2", 2));
 }
 
-/// A word of the listing ends at ASCII whitespace alone, as `ip` ends it:
-/// the kernel admits a device name that holds U+2003, and a VLAN on such a
-/// device prints its name and its lower device as one word. Here the VLAN
-/// at index 4 is named `if2` on a lower device named `d`, U+2003 and `0`,
-/// so it holds the index word of the device at index 2. A split at every
-/// Unicode space would end the word at `if2@d`, which closes with no colon
-/// and names no device.
+/// A name of the listing is compared whole, whatever characters it holds:
+/// the kernel admits a device name that holds U+2003, and a VLAN named
+/// `if2` on a lower device named `d`, U+2003 and `0` holds the index word
+/// of the device at index 2. The lower device's name is no name of the
+/// VLAN, so a VLAN on a device named `if2` does not hold the word.
 #[test]
 fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_whitespace() {
-    let spaced = LISTING_NONE.replace("4: d0.5@d0:", "4: if2@d\u{2003}0:");
-    assert_ne!(spaced, LISTING_NONE, "premise: the VLAN is renamed");
-    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
-    assert!(held_elsewhere(&spaced, "if2", 2));
-    // The VLAN's own line holds the word for no other device.
-    assert!(!held_elsewhere(&spaced, "if2", 4));
+    let mut spaced = listed_none();
+    spaced[3] = Link::ether(4, "if2", "1a:11:dc:da:69:8c").on("d\u{2003}0");
+    let mut lower = listed_none();
+    lower[3] = Link::ether(4, "v0", "1a:11:dc:da:69:8c").on("if2");
+    assert_eq!(
+        [
+            refused_at(&listed_none(), 2),
+            refused_at(&spaced, 2),
+            refused_at(&spaced, 4),
+            refused_at(&lower, 2),
+        ],
+        [
+            None,
+            Some(listing::Refusal::Held { index: 2, by: 4 }),
+            None,
+            None,
+        ],
+        "(the control, a VLAN named if2 on such a device, the VLAN's own index, a VLAN on a device \
+         named if2)"
+    );
 }
 
 /// `LISTING_ALIASED` uses the `ip -o link show` format.
@@ -7010,7 +7056,8 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
 
 /// A state in which no name follows a number of its attribute replays its
 /// routes through one batch: names alone, and numbers listed after every
-/// name. The restore is then four `ip` processes: the link listing, the
+/// name. The release is then five `ip` processes: the read of the tool's
+/// version, the link listing, the
 /// batch of the MTU, the link state and the addresses, the route read, and
 /// the batch of the routes.
 #[test]
@@ -7024,13 +7071,14 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [listing, state, read, replay] = &processes[..] else {
+        let [version, listing, state, read, replay] = &processes[..] else {
             panic!(
-                "the link listing, the batch ahead of the route read, the read and one batch of routes: \
-                 {processes:#?}"
+                "the tool's version, the link listing, the batch ahead of the route read, the read and \
+                 one batch of routes: {processes:#?}"
             );
         };
-        assert_eq!(listing[..], ["ip -o link show"]);
+        assert_eq!(version[..], [fake_links::VERSION]);
+        assert_eq!(listing[..], [fake_links::LINKS]);
         assert_eq!(read[..], ROUTE_READ);
         let routed = |batch: &[String]| {
             batch
