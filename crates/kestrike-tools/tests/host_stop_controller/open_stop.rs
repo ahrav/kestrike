@@ -30,7 +30,7 @@ pub(crate) fn open_end(aborted: f64) -> String {
 }
 
 /// `open_line` gives the expected final diagnostic at the 15 s restore deadline.
-fn open_line(launched: f64, aborted: f64) -> String {
+pub(crate) fn open_line(launched: f64, aborted: f64) -> String {
     format!(
         "host-stop-controller: the restoration was not shown within 15 s, so it is unrecorded and \
          the evidence is not to be judged as it stands: the target's record dates its last launch \
@@ -44,7 +44,7 @@ fn open_line(launched: f64, aborted: f64) -> String {
 
 /// `held_stop` simulates a lost reply to a stop request whose effect the plane defers. It returns
 /// the case, with a 15 s restore deadline, and the path of the reviewed record.
-fn held_stop(label: &str, call: f64) -> (Case, PathBuf) {
+pub(crate) fn held_stop(label: &str, call: f64) -> (Case, PathBuf) {
     let mut case = Case::new(label);
     {
         let mut plane = case.plane.borrow_mut();

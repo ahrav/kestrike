@@ -242,16 +242,21 @@ fn a_snapshot_path_longer_than_the_system_opens_is_refused_with_no_call() {
     );
 }
 
+fn written_in(directory: &Path, bytes: usize) -> String {
+    let name = directory.to_str().expect("a case's path is UTF-8");
+    let filler = bytes - name.len();
+    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+    let long = format!("/{steps}{}", &name[1..]);
+    assert_eq!(long.len(), bytes);
+    long
+}
+
 #[test]
 fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
     let mut case = Case::new("evidence-long");
     let (path, review) = case.aborted_run();
     super::restoring::write_json(&path, &review);
-    let name = case.evidence.to_str().expect("a case's path is UTF-8");
-    let filler = 4096 - name.len();
-    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
-    let long = format!("/{steps}{}", &name[1..]);
-    assert_eq!(long.len(), 4096);
+    let long = written_in(&case.evidence, 4096);
     assert_eq!(
         case.restore_at(Path::new(&long), Some(&path)),
         0,
@@ -259,6 +264,22 @@ fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() 
         case.output()
     );
     assert!(case.marks().contains_key("restoration"));
+}
+
+#[test]
+fn a_sealed_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
+    let (mut case, root) = super::sealed_marks::sealed_abort("evidence-long-sealed");
+    let path = case.scratch.0.join("reviewed.json");
+    super::restoring::write_json(&path, &case.review());
+    let long = written_in(&root, 4096);
+    assert_eq!(
+        case.restore_at(Path::new(&long), Some(&path)),
+        0,
+        "{}",
+        case.output()
+    );
+    let marks = super::sealing::marks_in(&root);
+    assert!(marks.contains(&"restoration.json".to_owned()), "{marks:?}");
 }
 
 const BELOW: &str = "outside::a_relative_input_named_from_a_working_directory_below_the_evidence_directory_is_refused";
