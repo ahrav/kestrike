@@ -1,17 +1,21 @@
-//! On a client, a CHALLENGE is taken only when it echoes the last bootstrap sequence sent to the peer, and a
-//! READY that names the pending handshake activates it only when it echoes a sequence from that handshake's
-//! first CONFIRM through the last bootstrap sequence sent: any CONFIRM of the handshake, one the client has
-//! since repeated among them. A CHALLENGE to any HELLO but the last one sent is `Stale`, and so is a READY
-//! of the pending handshake that echoes zero, a sequence below its first CONFIRM's or one above the last
-//! sequence sent. A READY that names neither the pending handshake nor the active session is a `Mismatch`,
-//! whatever it echoes, and so is a READY that names the pending handshake with other caps: the handshake and
-//! the caps are matched ahead of the echo.
+//! On a client, a CHALLENGE is taken only when the client's last bootstrap frame is a HELLO and the CHALLENGE
+//! echoes that frame's sequence, and a READY that names the pending handshake activates it only when it
+//! echoes a sequence from that handshake's first CONFIRM through the last bootstrap sequence sent: any CONFIRM
+//! of the handshake, one the client has since repeated among them. A CHALLENGE to any HELLO but the last one
+//! sent is `Stale`, and so is one to the last HELLO once a CONFIRM follows it, and one that echoes the
+//! client's last bootstrap frame where that frame is a CONFIRM, ahead of the CONFIRM's READY and behind the
+//! activation alike. A READY of the pending handshake is `Stale` where it echoes zero, a sequence below its
+//! first CONFIRM's or one above the last sequence sent. A READY that names neither the pending handshake nor
+//! the active session is a `Mismatch`, whatever it echoes, and so is a READY that names the pending handshake
+//! with other caps: the handshake and the caps are matched ahead of the echo.
 //!
 //! Each test runs an owner table and a client table over authenticated bootstrap frames:
 //! `net::auth_tests::delivered` seals each frame under its sender's ring and hands the receiver's
 //! authenticated view of it to the far end. The client sends more frames than it has answers for: a second HELLO
 //! after the first, and repeated CONFIRMs after the first. Each owner reply carries the bootstrap
-//! sequence of the frame it answers, which the tests check first. A reply that is `Stale` or a `Mismatch` is
+//! sequence of the frame it answers, which the tests check first. A CHALLENGE that echoes a CONFIRM is a frame
+//! no conforming owner sends: the tests make it from the owner's CHALLENGE, under the next epoch and with the
+//! CONFIRM's sequence, and seal it as they seal the owner's frames. A reply that is `Stale` or a `Mismatch` is
 //! counted in the client's report and leaves the client's pending handshake, its active session and its
 //! bootstrap count as they were. A READY that names the already active session returns that session with
 //! nothing replaced, whichever CONFIRM it echoes.
@@ -104,6 +108,144 @@ fn a_challenge_to_an_earlier_hello_is_stale_and_changes_nothing() {
         ),
         (Kind::Confirm, late.epoch, Some(late.epoch)),
         "the CHALLENGE that echoes the last HELLO is taken"
+    );
+}
+
+/// A CHALLENGE that echoes the client's last bootstrap frame is stale where that frame is a CONFIRM, ahead of
+/// the CONFIRM's READY. The client holds a pending handshake and has repeated its CONFIRM once, so the repeat
+/// is the last frame it drew. The CHALLENGE names the next epoch and echoes the repeat's sequence: it is
+/// refused as `Stale`, counted, and leaves the pending handshake, the bootstrap count and the repeat as they
+/// were, so the READY to the first CONFIRM then activates the handshake that stood.
+#[test]
+fn a_challenge_that_echoes_a_confirm_ahead_of_its_ready_is_stale_and_changes_nothing() {
+    let pair = rings();
+    let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);
+    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+    let hello = client.hello(PEER).unwrap();
+    let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
+    let first = delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
+    let ready = delivered(&pair, &first, |frame| owner.on_confirm(frame))
+        .unwrap()
+        .ready;
+    let repeated = client.confirm(PEER).unwrap();
+    let held = client.view(PEER);
+    assert_eq!(
+        (
+            held.pending.map(|(epoch, _)| epoch),
+            held.active,
+            held.bootstrap_sent,
+            held.confirm_repeats
+        ),
+        (Some(challenge.epoch), None, repeated.sequence, 1),
+        "premise: the handshake stands pending behind one repeat of its CONFIRM, the client's last \
+         bootstrap frame"
+    );
+    let echoing = Bootstrap {
+        epoch: challenge.epoch + 1,
+        sequence: repeated.sequence,
+        ..challenge
+    };
+    refused_as_stale(
+        &pair,
+        &mut client,
+        &echoing,
+        "that echoes the last CONFIRM of the pending handshake",
+    );
+    let activated = delivered(&pair, &ready, |frame| {
+        client
+            .on_ready(frame)
+            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+    });
+    assert_eq!(
+        (activated, client.report().activations),
+        (Ok((challenge.epoch, false)), 1),
+        "the READY to the first CONFIRM activates the handshake that stood"
+    );
+}
+
+/// The same CHALLENGE behind the activation. No handshake is pending there, and the client's last bootstrap
+/// frame is still the CONFIRM whose READY activated the session, so the kind of that frame alone decides: the
+/// CHALLENGE that echoes the CONFIRM's sequence under the next epoch is refused as `Stale`, counted, and
+/// leaves the active session and the bootstrap count as they were. A second copy of the handshake's own
+/// CHALLENGE, which echoes the last HELLO from behind the CONFIRM, is stale there as well. Once the session's
+/// send sequence is spent the table holds neither a session nor a handshake, the client's last bootstrap
+/// frame is still the CONFIRM, and the CHALLENGE that echoes it is refused again.
+#[test]
+fn a_challenge_that_echoes_a_confirm_behind_the_activation_is_stale_and_changes_nothing() {
+    let pair = rings();
+    let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);
+    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+    let hello = client.hello(PEER).unwrap();
+    let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
+    let confirm = delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
+    let ready = delivered(&pair, &confirm, |frame| owner.on_confirm(frame))
+        .unwrap()
+        .ready;
+    delivered(&pair, &ready, |frame| client.on_ready(frame)).unwrap();
+    let held = client.view(PEER);
+    assert_eq!(
+        (
+            held.pending,
+            held.active.map(|(epoch, _)| epoch),
+            held.bootstrap_sent
+        ),
+        (None, Some(challenge.epoch), confirm.sequence),
+        "premise: the session is active, no handshake is pending, and the CONFIRM is the client's last \
+         bootstrap frame"
+    );
+    refused_as_stale(
+        &pair,
+        &mut client,
+        &challenge,
+        "that echoes the last HELLO from behind the CONFIRM",
+    );
+    let echoing = Bootstrap {
+        epoch: challenge.epoch + 1,
+        sequence: confirm.sequence,
+        ..challenge
+    };
+    refused_as_stale(
+        &pair,
+        &mut client,
+        &echoing,
+        "that echoes the CONFIRM of the active session",
+    );
+    client.set_send(PEER, u64::MAX);
+    let spent = client.next_sequence(PEER);
+    let ended = client.view(PEER);
+    assert_eq!(
+        (spent, ended.pending, ended.active, ended.bootstrap_sent),
+        (Err(SessionReject::Exhausted), None, None, confirm.sequence),
+        "premise: the spent send sequence ended the session, and the CONFIRM is still the client's last \
+         bootstrap frame"
+    );
+    refused_as_stale(
+        &pair,
+        &mut client,
+        &echoing,
+        "that echoes the CONFIRM of a session whose send sequence was spent",
+    );
+}
+
+/// Delivers `challenge` to `client` and requires that it is refused as `Stale`, counted as one, and leaves
+/// the client's handshakes, its bootstrap count, its CONFIRM repeats and every other count of its report as
+/// they were.
+fn refused_as_stale(
+    pair: &(KeyRing, KeyRing),
+    client: &mut Sessions,
+    challenge: &Bootstrap,
+    of: &str,
+) {
+    let before = (client.view(PEER), client.report());
+    let refused = delivered(pair, challenge, |frame| client.on_challenge(frame));
+    let counted = SessionReport {
+        stale: before.1.stale + 1,
+        ..before.1
+    };
+    assert_eq!(
+        (refused, client.view(PEER), client.report()),
+        (Err(SessionReject::Stale), before.0, counted),
+        "a CHALLENGE {of} is stale, is counted, and leaves the client as it was"
     );
 }
 
