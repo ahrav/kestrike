@@ -37,13 +37,17 @@ fn held(store: &Shared) -> Vec<(Key, Item)> {
     sim.keys().map(item).collect()
 }
 
-#[test]
-fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_each_reach() {
+type Create =
+    fn(Client<AsProvisioner<Recorder>, MemLog>, ShardRecord) -> Result<ShardRecord, ReconcileError>;
+
+fn creates_in_the_act_s_order(create: Create) {
     for reach in REACHES {
         let store = Shared::new();
         let trace = Recorder::new(&store);
         let record = creation(reach);
-        let created = provisioner(trace.clone()).create_first(record, layout(), ERA);
+        let mut client = Client::open(AsProvisioner(trace.clone()), MemLog::default()).unwrap();
+        client.admit_single_reach_creates();
+        let created = create(client, record);
         let (shard, volume) = (Key::Shard(record.shard), Key::Volume(record.active));
         let create = |key, bytes| Request::Write(key, Write::Create(bytes));
         let page = |page| {
@@ -60,24 +64,49 @@ fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_
             page(1),
             create(shard, record.encode()),
         ];
-        assert_eq!(created.map(|read| *read.value()), Ok(record), "{reach:?}");
-        assert_eq!(trace.take(), requests, "{reach:?}");
-        let another = ShardRecord {
-            owner: host(15),
-            ..record
-        };
-        let stood = held(&store);
-        let refused = provisioner(trace.clone()).create_first(another, layout(), ERA);
+        assert_eq!(created, Ok(record), "{reach:?}");
         assert_eq!(
-            refused.map(drop),
-            Err(ReconcileError::Conflict),
-            "{reach:?}"
-        );
-        assert_eq!(
-            (trace.take(), held(&store)),
-            (vec![Request::Read(shard)], stood)
+            trace.take(),
+            requests,
+            "{reach:?}: the requests in the act's order"
         );
     }
+}
+
+#[test]
+fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_each_reach() {
+    creates_in_the_act_s_order(|client, record| {
+        let created = Reconciler::new(client).create_first(record, layout(), ERA);
+        created.map(|read| *read.value())
+    });
+}
+
+#[test]
+#[should_panic(expected = "the requests in the act's order")]
+fn negative_control_a_seed_that_creates_the_shard_record_ahead_of_the_volume_s_record() {
+    creates_in_the_act_s_order(|mut client, record| {
+        let volume = volume_of(VolumeState::Fresh, record.owner);
+        let made = client.create_shard(record)?;
+        client.create(Key::Volume(record.active), volume)?;
+        Ok(*made.value())
+    });
+}
+
+#[test]
+fn a_stored_shard_record_of_another_creation_is_refused_conflict_behind_its_one_read() {
+    let store = Shared::new();
+    let record = creation(Reach::Shared);
+    let another = ShardRecord {
+        owner: host(15),
+        ..record
+    };
+    let made = act(&store, record);
+    let (trace, stood) = (Recorder::new(&store), held(&store));
+    let refused = provisioner(trace.clone()).create_first(another, layout(), ERA);
+    assert_eq!(made, Ok(record));
+    assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
+    let read = vec![Request::Read(Key::Shard(record.shard))];
+    assert_eq!((trace.take(), held(&store)), (read, stood));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
