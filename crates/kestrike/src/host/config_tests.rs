@@ -841,6 +841,12 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&link), refused(FileError::Link));
     assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
+    // A file is no directory to stand in: a path that names an entry below one is refused at the file, by
+    // the rule over the directories above.
+    assert_eq!(
+        load(&valid.join("below.conf")),
+        refused(FileError::Above(valid.clone()))
+    );
     // A path that goes on behind the file's name asks for a directory there, and one behind a link's name
     // names the link: neither loads the file.
     for past in ["/", "/."] {

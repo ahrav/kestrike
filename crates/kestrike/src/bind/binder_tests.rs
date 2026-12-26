@@ -3904,6 +3904,16 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let exists = io::ErrorKind::AlreadyExists;
     assert_eq!(refused(&file, owner), (exists, file.clone(), Err(exists)));
+    // The rule's check makes nothing and ends at a directory: a regular file is an entry it opens no
+    // directory at, whoever owns it.
+    let ended = super::binder::Trusted::read(owner).unwrap().walk(&file);
+    assert_eq!(
+        ended
+            .map(drop)
+            .map_err(|refused| (refused.path, refused.fault)),
+        Err((file.clone(), PathFault::Unread))
+    );
+    assert_eq!(private_state_dir(&file, owner), Err(file.clone()));
     let below = file.join("state");
     let not_a_directory = io::ErrorKind::NotADirectory;
     assert_eq!(
