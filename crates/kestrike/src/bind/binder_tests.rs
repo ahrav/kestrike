@@ -7660,6 +7660,38 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
     assert_eq!(names, expected);
 }
 
+#[test]
+fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_and_reports_nothing()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n";
+    let (staged, moved) = (dir.join("mappings.tmp"), dir.join("mappings.tmp.legacy"));
+    for path in [&staged, &moved] {
+        fs::write(path, earlier).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(reported, [""; 0], "the removal reports no entry");
+    assert!(
+        fs::symlink_metadata(&staged).is_err(),
+        "the sweep removes the format 3 file at the staging name"
+    );
+    assert_eq!(
+        fs::read(&moved).unwrap(),
+        earlier,
+        "the same bytes under a .legacy name stay"
+    );
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    assert_eq!(names, ["mappings.tmp.legacy"]);
+}
+
 const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
 fn boot_id(fixture: &Fixture, boot: &str) {

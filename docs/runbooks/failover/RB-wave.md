@@ -1939,8 +1939,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   installed now wrote the record and releases it, the guard's moves precede the install of the earlier build,
   and that build binds. On the return the listings and the moves stand ahead of the earlier build's install,
   as item 7 orders them, and the release of item 6 is the later build's own: it takes the directory's owner
-  lock ahead of those moves, and its sweep there removes its own whole or empty staging files and keeps
-  every other entry and every `.legacy` name. The earlier build's tool names no act for a record of a later
+  lock ahead of those moves, and its sweep there removes its own whole or empty staging files and, with no
+  line printed, any file at `mappings.tmp` whose first line reads `format=1`, `format=2` or `format=3`, and
+  keeps every other entry and every `.legacy` name. The crossing to the later build moved each such file to
+  a `.legacy` name ahead of that build's first lock, so none stands at a staging name on the return: an
+  entry that stands at a staging name ahead of the later build's release is read and escalated, with
+  nothing released. The read is made behind the masks of item 5 and ahead of item 6: item 7's four
+  listings, and its reads of each entry a listing names. The earlier build's tool names no act for a record
+  of a later
   format, so this field and [RB-rollback](RB-rollback.md) carry it. The return holds only where the earlier
   build passes steps 2 and 3 of RB-bind-volume. No build
   of format 3 on main does, so a crossing from such a build has no return by this runbook: decide it as one
