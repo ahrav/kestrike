@@ -105,8 +105,9 @@ busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 by
 line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
 published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
-it. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
-the run's publication of those two files would meet, and leaves it as it is. An admitted run removes
+it. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner.tmp or
+cell-owner-scope.tmp in the state directory, which the run's publication of those four files would meet, and
+leaves it as it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -213,7 +214,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
-    if let Some(name) = [SAMPLES, RECORD]
+    if let Some(name) = [SAMPLES, RECORD, state::OWNER, state::SCOPE]
         .into_iter()
         .find(|name| state::staged(&state, name))
     {

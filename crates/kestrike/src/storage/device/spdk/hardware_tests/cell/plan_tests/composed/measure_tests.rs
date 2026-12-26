@@ -130,6 +130,16 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
         Ok(()),
         "the control: no staging name holds an entry"
     );
+    for name in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+        let left = state.join(name);
+        std::fs::write(&left, "an interrupted clean stop's\n").unwrap();
+        let refused =
+            format!("KESTRIKE_CELL_STATE: {name}: the staging name is occupied or unread");
+        assert_eq!(check(), Err(refused));
+        let kept = std::fs::read_to_string(&left).unwrap();
+        assert_eq!(kept, "an interrupted clean stop's\n", "{name}");
+        std::fs::remove_file(&left).unwrap();
+    }
 
     let (record, samples) = (
         state.join("cell-record.tmp"),
