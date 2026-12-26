@@ -2434,10 +2434,13 @@ impl Host {
     ///
     /// The rule refuses part of what that premise sets aside. An entry
     /// whose lookup passes a [task's place link](place_link), one of three
-    /// links of `proc` that lead to a held place, counts as covered. So
+    /// links of `proc` that lead to a held place, counts as covered, and so
+    /// does an entry whose own path spells such a link, present or not. So
     /// does an entry whose walk hands on a place outside its base, under
     /// neither name the rule holds for the base: the end of a descent, an
-    /// absent name or a link there, as [`lookups`] keeps them. Under the
+    /// absent name or a link there, as [`lookups`] keeps them. The one
+    /// link at the base's own spelling is no such place, as
+    /// [`covered`](Self::covered) states. Under the
     /// bind that [`procfs_covered`](Self::procfs_covered) admits, an entry
     /// counts as covered where any step of its lookup puts it outside
     /// `proc`.
@@ -2451,9 +2454,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// An error of a kind other than `NotFound` when a mount covers
-    /// `entry` or `entry` lies under both bases, so a caller that reads
-    /// `NotFound` as absence does not read a cover as one.
+    /// An error of a kind other than `NotFound` when `entry` counts as
+    /// covered by the rules above or lies under both bases, so a caller
+    /// that reads `NotFound` as absence does not read a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
         (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
         if entry.starts_with(&self.proc) && entry.starts_with(&self.sys) {
@@ -2679,7 +2682,7 @@ impl Host {
     /// The canonical name of `base` is resolved once for a table and the
     /// entry's lookups are walked from it, while the read starts at `base`
     /// as spelled. Either judgment therefore answers only where `base` as
-    /// spelled and that name are one directory when the entry is judged:
+    /// spelled and that name were one directory when the tie was read:
     /// [one `statx`](Self::base_place) on each gives the same [`Place`],
     /// whose mount ID and inode the kernel must report. A base that names
     /// another directory, as a link does once it leads elsewhere, and a
@@ -2714,9 +2717,17 @@ impl Host {
     /// of a judgment hold: where a judgment answers, such a place counts
     /// the entry as covered, under the whole mount as under the admitted
     /// bind. So does, below `proc`, a [task's place link](place_link)
-    /// under either name. The base as spelled is no place outside it:
-    /// where the base is a link, a lookup that passes it comes to the
-    /// directory the walk starts at, by the tie above.
+    /// under either name, the canonical name first, and an entry whose own
+    /// path spells such a link, whether or not the link stands there when
+    /// the entry is walked. The link at the base's own spelling is no
+    /// place outside the base: where the base is a link, a lookup that
+    /// passes it came to the directory the walk starts at when the tie
+    /// above was read. That holds for that one link, directly below the
+    /// root as spelled or below the canonical root. Any other link the
+    /// spelling passes, and an absent name at that place, is judged as
+    /// every other place is. The entry's own end counts under the
+    /// canonical name alone: an entry that resolves to a place under the
+    /// table's spelling counts as covered ahead of both judgments.
     ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
@@ -2730,8 +2741,11 @@ impl Host {
     /// name of `base` joins the entry's, so a mount there that holds a
     /// link on the way to `base` is a candidate for every entry. A place
     /// above or beside `base` on that way is no place of an entry's lookup
-    /// and refuses nothing. A `base` whose names cannot be walked to their
-    /// end counts as covered.
+    /// and refuses nothing: the tie above holds `base` as spelled to the
+    /// directory the entry's walk starts at, whatever names led there. An
+    /// entry whose own walk passes one of those names is judged by that
+    /// walk's places, as the paragraph above states. A `base` whose names
+    /// cannot be walked to their end counts as covered.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
@@ -2793,19 +2807,27 @@ impl Host {
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
-        let spelled = base.strip_prefix(&self.root).ok();
+        // The entry's own names are judged as the walk's places are: a
+        // task's link that is absent at the walk can stand at the read.
+        let names_link = tasks
+            && (entry.strip_prefix(base)).is_ok_and(|below| below.ancestors().any(place_link));
+        let spelled = (base.strip_prefix(&self.root))
+            .or_else(|_| base.strip_prefix(root))
+            .ok();
         let judge = |origin: &Path| {
             let mut lookups = Vec::new();
-            let mut refused = false;
+            let mut refused = names_link;
             for (seen, place) in &places {
+                // The canonical name first: the walk starts there, and the
+                // tie above holds it to the base's own directory.
                 let below = place.strip_prefix(&named);
                 match below.or_else(|_| place.strip_prefix(origin)) {
                     Ok(below) => {
                         refused |= tasks && matches!(seen, Seen::Link) && place_link(below);
                         lookups.push(below);
                     }
-                    // The base as spelled leads to the directory the walk
-                    // starts at.
+                    // The base as spelled led to the directory the walk
+                    // starts at when the tie was read.
                     Err(_) if matches!(seen, Seen::Link) && spelled == Some(place.as_path()) => {}
                     Err(_) => refused = true,
                 }
@@ -3825,7 +3847,9 @@ pub(super) fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<
 /// behind the link's text are no lookup's. The kernel's manual says so of
 /// `exe` and `root` (symlink(7), proc(5)); for `cwd` and for a thread's
 /// three it is this rule's reading. The cases pin the refusal on a
-/// fixture's links.
+/// fixture's links. [`Host::covered`] holds the entry's own path to the
+/// same test, so a link that is absent when the entry is walked is
+/// refused by its name as well.
 fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
@@ -3843,7 +3867,9 @@ pub(super) enum Seen {
     /// A name is looked up at the place: the end of a descent, or a name
     /// that is absent.
     Name,
-    /// A link stands at the place, and the walk goes on by its text.
+    /// A link stands at the place. The walk tells of it when it meets it,
+    /// ahead of the link's count and of the read of its text, and goes on
+    /// by that text where it follows the link.
     Link,
     /// A parent step, or the absolute text of a followed link, put the walk
     /// at the place, outside its base. The names behind it are looked up
@@ -3854,20 +3880,22 @@ pub(super) enum Seen {
 
 /// Walks the names of `path`, an entry's path below `base`, from `base`,
 /// a canonical name, and tells `seen` of the end of each descent, of an
-/// absent name, of each link it follows by its text and of each place
+/// absent name, of each link it meets and of each place
 /// outside `base` that a parent step or an absolute text puts it at, each
 /// with what the walk [saw](Seen) there. It reports a parent step or an
 /// absolute text only where the step puts it outside `base`: a link whose
-/// text steps up inside the base is walked as a descent is.
+/// text steps up inside the base is walked as a descent is. A parent step
+/// is taken lexically, also behind a name that is no directory, where the
+/// kernel ends the lookup.
 /// [`base_lookups`] walks a base's own spelling the same way, with the
 /// place the kernel starts it at for `base`.
 ///
 /// The deepest lookup represents each uninterrupted descent: every earlier
 /// name in that descent is a prefix. An absent name ends the whole walk,
 /// including the pending suffix of a path that led through a link. `None`
-/// where reading a name or a link fails and where the walk follows more
-/// than [`LINKS_FOLLOWED`] links; otherwise whether the walk reached the
-/// end of `path`.
+/// where reading a name or a link fails and where one more link would pass
+/// [`LINKS_FOLLOWED`], with what `seen` was told until then; otherwise
+/// whether the walk reached the end of `path`.
 pub(super) fn walk_names(
     path: &Path,
     base: &Path,
