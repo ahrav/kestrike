@@ -827,11 +827,12 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
         (view.hosts.iter())
             .any(|view| view.entry.host == host && view.verdict == HostEvidence::Lost)
     };
+    let read = |shard| records(view, shard).map(|records| &records.record);
     let exiting = (view.hosts.iter())
         .filter(|host| {
-            host.report
-                .as_deref()
-                .is_some_and(crate::failover::rollout::grade::exiting)
+            host.report.as_deref().is_some_and(|report| {
+                crate::failover::rollout::grade::exiting(report, host.entry.host, read)
+            })
         })
         .map(|host| host.entry.host);
     let owned = |host| {

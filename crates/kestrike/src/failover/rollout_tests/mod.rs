@@ -31,6 +31,7 @@ mod handed;
 mod handover;
 mod host_move;
 mod landed;
+mod moved;
 mod moves;
 mod operator_hold;
 mod presumed;
