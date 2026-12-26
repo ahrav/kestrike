@@ -40,7 +40,7 @@ mod mint;
 mod overlap;
 mod parked;
 pub(crate) mod pool;
-mod prefix;
+pub(crate) mod prefix;
 mod preserve;
 mod projection;
 pub mod put;

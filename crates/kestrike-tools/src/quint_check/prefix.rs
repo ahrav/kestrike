@@ -1,11 +1,12 @@
-//! `refusal_frame!` constrains each listed variable to retain its value across a refusal step.
+//! `refusal_frame!` constrains each listed variable to retain its value across a refusal step. The replay case comes
+//! last and binds the committed traces of [`REPLAY_TRACES`], which the replay against the checkpoint drives.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::coverage::{Planted, framed_argv, steps};
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
+use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::grouped;
 
 #[cfg(test)]
@@ -13,6 +14,8 @@ use crate::fixtures::case::grouped;
 mod tests;
 
 const BOUND: &str = "8";
+const FIXTURES: &str = "crates/kestrike/src/storage/prefix_replay_fixtures";
+const REPLAY_TEST: &str = "storage::prefix_replay_tests::generated_prefix_traces_replay";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const INVARIANTS: &[&str] = &[
     "NamedSlotHoldsItsCapture",
@@ -133,6 +136,17 @@ const MUTANTS: &[Planted] = &[
     ),
 ];
 
+const SLOTS_EXHAUSTED: &[&str] = &["capture(1)", "capture(1)", "capture(1)"];
+const ENTRIES_ABOVE_CAP: &[&str] = &["capture(2)", "capture(3)"];
+const CXA2: &[&str] = &[
+    "capture(1)",
+    "unresolvedId(1)",
+    "read",
+    "confirm",
+    "applyId(2)",
+    "succeedId(2)",
+    "applyId(1)",
+];
 const CXA2F: &[&str] = &[
     "capture(1)",
     "unresolvedId(1)",
@@ -155,28 +169,45 @@ const CONFIRM_FIELD: &[&str] = &[
     "capture(1)",
     "applyId(2)",
 ];
+const CE_WARM: &[&str] = &["capture(1)", "applyId(1)", "succeedId(1)", "recover"];
+const CE_E4: &[&str] = &[
+    "capture(1)",
+    "applyId(1)",
+    "succeedId(1)",
+    "capture(1)",
+    "applyId(2)",
+    "succeedId(2)",
+    "capture(1)",
+    "applyId(3)",
+    "succeedId(3)",
+    "capture(1)",
+    "recover",
+];
+/// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
+/// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 7] = [
+    ("slotsExhausted", SLOTS_EXHAUSTED),
+    ("entriesAboveCap", ENTRIES_ABOVE_CAP),
+    ("cxA2", CXA2),
+    ("cxA2f", CXA2F),
+    ("confirmExact", CONFIRM_FIELD),
+    ("ceWarm", CE_WARM),
+    ("ceE4", CE_E4),
+];
 const RUNS: &[(&str, &[&str], &str)] = &[
     (
         "slotsExhausted",
-        &["capture(1)", "capture(1)", "capture(1)"],
+        SLOTS_EXHAUSTED,
         "ev == \"refusedSlot\" and written.size() == 2",
     ),
     (
         "entriesAboveCap",
-        &["capture(2)", "capture(3)"],
+        ENTRIES_ABOVE_CAP,
         "ev == \"refusedEntries\" and written.size() == 1",
     ),
     (
         "cxA2",
-        &[
-            "capture(1)",
-            "unresolvedId(1)",
-            "read",
-            "confirm",
-            "applyId(2)",
-            "succeedId(2)",
-            "applyId(1)",
-        ],
+        CXA2,
         "ev == \"apply\" and named == 0 and not(committed.contains(1)) and possible == Set(0)",
     ),
     (
@@ -194,16 +225,9 @@ const COLD: &str = "recovered' = if (content.get(named) == namedId) \"warm\" els
 const STALE: &str = "staleOf(1, 1)";
 const STALE_SAFETY: &str = "safety and NoStaleLoad";
 
-fn published(at: u32) -> Vec<String> {
-    vec![
-        "capture(1)".into(),
-        format!("applyId({at})"),
-        format!("succeedId({at})"),
-    ]
-}
-
-fn published_three(last: &[&str]) -> Vec<String> {
-    [published(1), published(2), published(3), steps(last)].concat()
+/// Three published captures, then the first one's stale attempt and a recovery.
+fn reused() -> Vec<String> {
+    steps(&[&CE_E4[..9], &[STALE, "recover"]].concat())
 }
 
 fn bounded(recipe: &[String]) -> Settings {
@@ -310,13 +334,13 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
     ))?);
     cases.push(run(
         "prefix-run-ceWarm",
-        [published(1), steps(&["recover"])].concat(),
+        steps(CE_WARM),
         STALE_SAFETY,
         "recovered == \"warm\"",
     )?);
     cases.push(run(
         "prefix-run-ceE4",
-        published_three(&["capture(1)", "recover"]),
+        steps(CE_E4),
         STALE_SAFETY,
         "(recovered == \"warm\" and written.size() == 3 and quar == Set(0, 1))",
     )?);
@@ -329,11 +353,15 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
             ..named(&format!("prefix-mutant-{name}"))
         })?);
     }
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..named("prefix-replay")
+    })?);
     Ok(cases)
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    cases_with(&published_three(&[STALE, "recover"]))
+    cases_with(&reused())
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
@@ -347,6 +375,9 @@ fn argv(
     port: Option<u16>,
     _model: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
+    if case.fields().command == Command::Replay {
+        return Ok(forms::replay_argv(REPLAY_TEST));
+    }
     let step = (!case.fields().recipe.is_empty()).then_some("recipe");
     framed_argv(case, quint, directory, port, "prefix", step)
 }
@@ -359,5 +390,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| {
+        forms::traced((FIXTURES, "prefix"), "prefix.qnt", &REPLAY_TRACES)
+    }),
 };

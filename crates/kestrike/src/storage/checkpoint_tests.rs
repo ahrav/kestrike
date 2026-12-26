@@ -126,7 +126,7 @@ impl Inline for SlotReader {
     }
 }
 
-fn own() -> Target {
+pub(crate) fn own() -> Target {
     Target {
         generation: ShardGeneration::new(3).unwrap(),
         owner: Host::new(OWNER).unwrap(),
@@ -135,7 +135,7 @@ fn own() -> Target {
 }
 
 /// A store holding the shard record of the tenure [`own`] names.
-fn seeded() -> Shared {
+pub(crate) fn seeded() -> Shared {
     let store = Shared::new();
     client(&store)
         .create_shard(ShardRecord {
@@ -197,7 +197,7 @@ fn publish_named(
 }
 
 /// Returns proof that one-slot pass `counter` completed under `(shard(), SESSION)`.
-fn cut(counter: u32) -> CutIntact {
+pub(crate) fn cut(counter: u32) -> CutIntact {
     cut_under((shard(), SESSION), counter)
 }
 
@@ -215,7 +215,7 @@ fn cut_under(tenure: (crate::net::ownership::Shard, u64), counter: u32) -> CutIn
     capture.intact(tenure, CaptureEpoch::default()).unwrap()
 }
 
-fn read(client: &mut Client<Shared, MemLog>) -> Read<ShardRecord> {
+pub(crate) fn read(client: &mut Client<Shared, MemLog>) -> Read<ShardRecord> {
     client.read::<ShardRecord>(Key::Shard(shard())).unwrap()
 }
 
@@ -463,7 +463,7 @@ fn a_read_copied_into_a_spare_buffer_decodes_the_same_slot() {
 
 /// Issues every read the reader admits, completes the read `pick` names, and runs decode jobs inline in the order
 /// `pick` names, at times deferring them past the next completion, until the reader is done.
-fn drive(
+pub(crate) fn drive(
     reader: &mut SlotReader,
     bytes: &[u8],
     mut pick: impl FnMut(usize) -> usize,
@@ -1286,7 +1286,7 @@ pub(crate) fn published_over(
 }
 
 /// Writes every unit of `stage` into the prefix image `bytes` and takes each unit's read-back of the image.
-fn land(layout: &Layout, stage: &mut StagedCheckpoint, bytes: &mut [u8]) {
+pub(crate) fn land(layout: &Layout, stage: &mut StagedCheckpoint, bytes: &mut [u8]) {
     let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
         + stage.slot() as usize * layout.slot_units as usize)
         * IO_UNIT;
