@@ -649,6 +649,17 @@ has held the report and the time from the survey to the end's last reading
 of the clock ahead of its write, stays within the silent window (`silent=`
 of the run's first line, 60 s at a report period of 10 s).
 
+The silent window also has to exceed the longest age that a standing refusal
+can have when the loop acts on it: two detector windows of the zone's agents,
+the longest local record read of a standby, the wait of the standby's last
+status for the seal and the part of the report gap above one report period
+and one tick period. This is a condition of liveness and makes no end safer.
+Where it fails, every refusal can be too old at its first read, so a lost
+owner is never fenced, and `fence-overdue` does not show it. The service
+cannot read the agents' detector window and checks nothing here: an operator
+compares the two in [step 4 of
+RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source).
+
 The standby's agent says at the seal whether the nomination still stands
 (`Agent::seal` in `crates/kestrike/src/host/agent.rs`). It keeps the age of
 a refused takeover only while its failure detector stands behind a
@@ -676,11 +687,18 @@ standby that hears neither the owner nor a prober, while too few hosts are
 suspected for its agent to suspect itself, keeps the age until the attempt
 passes the silent window.
 
+The silent window bounds the age that the loop counts. The attempt's real age
+at the end's last reading of the clock can exceed it by up to one report
+period and one tick period, while each read of the report source returns the
+newest sealed report. The end's last reads and its write follow that reading
+and are not counted, so neither figure is a deadline for the write.
+
 Behind the owner's ended entry the end of another displaced host needs the
-standby's refusal alone, with an age or without one, in a report whose gap
-the loop measured. An agent of a build that seals the age always leaves the
-silent window as the one bound on an owner's end: an owner that is heard
-again can then be ended for up to that window.
+standby's refusal alone, with an age or without one, in a report that names
+its host the standby and whose gap the loop measured. An agent of a build
+that seals the age always leaves that bound alone on an owner's end: an owner
+that is heard again can then be ended until the counted age passes the silent
+window.
 
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads

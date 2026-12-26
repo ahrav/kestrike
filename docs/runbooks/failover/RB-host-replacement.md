@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -228,8 +228,10 @@
   that can carry the nomination. Where the instance stop ended the agent too, that report left before the exit, so
   count from the exit. Where the host agent keeps running, that report can leave up to `STALE_US` plus one report
   period (`report_period_us` of `{config}`) behind the exit, so count from that time. At that time read `tick` of
-  `status.json`. The tick two numbers above it is the first that surely started behind the last report: record the
-  `observed_us` of its document. Then wait for the document of a later tick of the same run whose `observed_us` is
+  `status.json`. The tick two numbers above it is the first that surely started behind the last report. The service
+  replaces `status.json` at each publication, so you can miss that tick's document: take the first document you read
+  of the same run whose `tick` is at least two above the number you read, and record its `observed_us`. Then wait for
+  the document of a later tick of the same run whose `observed_us` is
   more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
   Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
   the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
