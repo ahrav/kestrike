@@ -1619,7 +1619,6 @@ const LOST_WINDOWS: u64 = 1;
 pub enum Taken {
     Job(Work),
     Parked,
-    /// The reads of the window's units alone are due.
     Split,
     Replay,
 }

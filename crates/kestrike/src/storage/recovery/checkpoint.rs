@@ -2494,8 +2494,6 @@ pub struct SlotDecode {
     settled: bool,
     pair: Option<KeyPair>,
     routing: bool,
-    /// `waiting` stores the windows that `window` and `window_of` defer when `first > 0` and both `settled` and
-    /// `helper_failed` are `false`.
     waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
@@ -2507,7 +2505,6 @@ pub struct SlotDecode {
     splits: usize,
 }
 
-/// The lost units and the unread units of a window whose units were read alone.
 type Classes = (Vec<u32>, Vec<u32>);
 
 #[derive(Debug)]
@@ -2880,7 +2877,6 @@ impl SlotDecode {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
             match unit.map(|unit| self.context.stated(unit)) {
                 Some(Ok(pair)) => self.settle(pair),
-                // A unit that fails its check queues the window's second read, which settles the pair.
                 Some(Err(_)) => {}
                 None => self.settle(None),
             }
