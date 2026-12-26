@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -86,14 +86,19 @@ entry, and a row that leaves `Recorded` shows no clear.
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
   clear, for what each does to the gate (What the code does). A null `gate` shows that the loop holds no deploy
-  phase: no wave, no queued command and no move stands, and the edit goes on. Any other pair shows a state and
+  phase. Where no controller serves the loop, as on the reconciler service of this tree, no wave, no queued
+  command and no move stands, and the edit goes on. Where one does, a document ahead of the controller's open
+  reads null as well while its record holds a wave, an unreleased action or a host's move: ask the wave's
+  owner. Any other pair shows a state and
   a reason of the loop's cached outcome alone, and neither an unreleased action nor a copy on its way: ask the
   wave's owner. Where a wave or a rollback is installed, a `Start` or a `Rollback` that was sent has no
   decision read, or a host's move outside the gate stands, its controller takes, behind this edit's rename and
   ahead of the lock's release, the two lines of this edit's `install` and the document that [RB-rollback](RB-rollback.md) step 2's
   rule asks: without them the edit ends the reads bound to the `directory_version`. The hand-over of those lines
   to the controller: `TBD - BLOCKS EXECUTION`; until it exists a set that cannot wait goes on and ends those
-  reads, and a clear waits for the owner's word.
+  reads, and a clear waits for the owner's word that the wave's dispatch is stopped or that its reads are taken
+  as ended. Where no word comes by `{zone_hold_review}`, and at once where a shard with a fresh need waits on
+  the hold, escalate to `{escalation_owner}` with the wave, the hold and each such shard.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
@@ -198,7 +203,9 @@ entry, and a row that leaves `Recorded` shows no clear.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
   `check` on the new file ahead of its `install`, and the run goes on to `install` only where `check` exits 0
-  and its first line names the `version` raised by one and `zone_hold` alone.
+  and its first line names the `version` raised by one and `zone_hold` alone. Where the Precondition asks for
+  the controller's proof, hand over the two lines that part 5's `install` printed behind its rename; the line
+  that part 4's `check` printed ahead of the rename is no proof.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
