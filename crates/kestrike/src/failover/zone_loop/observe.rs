@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
-use crate::failover::loss::{Health, Phase, Receipt};
+use crate::failover::loss::{Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
@@ -69,6 +69,7 @@ use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, Follows, HostEntry, ReconcilerProjection, ShardEntry,
     SuccessionRefusal,
 };
+use crate::failover::zone_loop::disks::DiskRecords;
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
     VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, terminated,
@@ -212,11 +213,13 @@ pub struct ZoneView {
     pub shards: Vec<ShardView>,
     /// `ZoneLoop::judge` counts a listed volume when it reads impaired or lost, its volume record is short of retired,
     /// and the call reads zero shard records naming the volume and zero receipts naming it whose generation exceeds
-    /// that of the corresponding `Shared` shard record.
+    /// their shard record's.
     /// `None` when the volume listing, the census, a shard's records, a volume-record lookup or a receipt reread of
     /// a delisted shard of the call did not read. The call reads only the directory's
     /// shards, so the active volume of a shard the directory omits counts here while it reads impaired or lost.
     pub unnamed: Option<u32>,
+    pub proved: BTreeMap<Shard, Decision>,
+    pub disks: DiskRecords,
 }
 
 /// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
@@ -380,13 +383,12 @@ impl Lookup {
         read: impl Iterator<Item = &'r ShardRecords>,
         listed: impl Fn(VolumeId) -> bool,
     ) -> (BTreeSet<VolumeId>, BTreeSet<VolumeId>) {
+        let listed = &listed;
         let roles = |records: &'r ShardRecords| {
-            let provider = records.record.reach != Reach::Instance || listed(records.active.volume);
-            let roles = [provider.then_some(&records.active), records.spare.as_ref()];
-            roles
-                .into_iter()
-                .chain([records.replacement.as_ref()])
-                .flatten()
+            let provider = records.record.reach != Reach::Instance;
+            let spares = [records.spare.as_ref(), records.replacement.as_ref()];
+            let roles = [Some(&records.active)].into_iter().chain(spares).flatten();
+            roles.filter(move |held| provider || listed(held.volume))
         };
         read.flat_map(roles)
             .map(|record| (record.volume, live(record)))
@@ -445,8 +447,7 @@ impl Lookup {
 }
 
 fn created_generation(record: &ShardRecord, receipt: Option<&Receipt>) -> bool {
-    record.reach == Reach::Shared
-        && receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
+    receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
 }
 
 fn issuable(phase: Phase) -> bool {
@@ -793,6 +794,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             census,
             shards,
             unnamed,
+            proved: BTreeMap::new(),
+            disks: DiskRecords::new(),
         };
         Observation {
             id,
@@ -839,6 +842,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.telemetry.forget(host);
             }
         }
+        self.swept = false;
         self.directory = Some(next.clone());
         Ok(next)
     }
@@ -939,7 +943,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory.zone_hosts().map(view).collect()
     }
 
-    fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
+    pub(super) fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
         self.reconciler.read_resent(key, &mut self.resends)
     }
 
@@ -1045,7 +1049,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.volumes.erring(record.active, tick)
                 || (record.reach == Reach::Attached
                     && self.volumes.error_views(record.active, tick) > Some(0))
-                || created_generation(record, records.receipt.as_ref())
+                || (record.reach == Reach::Shared
+                    && created_generation(record, records.receipt.as_ref()))
         });
         let (lookup, unnamed) = match needed {
             true => {
@@ -1294,6 +1299,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> bool {
         if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
             return match &view.shards[at].records {
+                Ok(Some(read)) if read.record.reach != Reach::Shared => true,
                 Ok(Some(read)) => {
                     let receipt = present(self.read::<Receipt>(Key::Replacement(shard)));
                     receipt.is_ok_and(|held| created(&read.record, held.as_ref()) != Some(volume))

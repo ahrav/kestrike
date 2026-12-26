@@ -1251,7 +1251,7 @@ fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_
 }
 
 #[test]
-fn a_created_receipts_impaired_volume_is_unnamed_beside_single_reach_and_named_beside_shared() {
+fn a_created_receipts_impaired_volume_is_named_at_every_reach() {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let phase = Phase::Created(volume(9));
     let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
@@ -1263,7 +1263,7 @@ fn a_created_receipts_impaired_volume_is_unnamed_beside_single_reach_and_named_b
         cell.fixture.world.volume(volume(9), impaired);
         let (surveys, _) = run(&mut cell);
         for (tick, survey) in surveys.iter().enumerate() {
-            assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
+            assert_eq!(unnamed(survey), Some(0), "{reach:?} tick {tick}");
             assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
         }
     }
@@ -1465,26 +1465,14 @@ fn created_without_a_record_beside_a_lost_shared_shard(reach: Reach) -> Cell {
 }
 
 #[test]
-fn a_created_receipt_with_no_volume_record_beside_a_single_reach_shard_leaves_every_shard_read() {
-    for reach in [Reach::Instance, Reach::Attached] {
+fn a_created_receipt_with_no_volume_record_leaves_its_shard_unread_and_the_neighbor_waiting() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         let mut cell = created_without_a_record_beside_a_lost_shared_shard(reach);
         let (surveys, _) = run(&mut cell);
-        for (tick, survey) in surveys.iter().enumerate() {
-            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
-        }
-        assert!(replaces(&surveys, 2), "{reach:?}");
-        assert!(surveys.last().unwrap().observation().complete.store);
+        let unread = |state: &ShardState| matches!(state, ShardState::Unobserved(_));
+        assert!(states(&surveys, 1).iter().all(unread), "{reach:?}");
+        assert!(!replaces(&surveys, 2), "{reach:?}");
     }
-}
-
-#[test]
-fn the_same_created_receipt_beside_a_shared_shard_leaves_its_shard_unread_and_the_neighbor_waiting()
-{
-    let mut cell = created_without_a_record_beside_a_lost_shared_shard(Reach::Shared);
-    let (surveys, _) = run(&mut cell);
-    let unread = |state: &ShardState| matches!(state, ShardState::Unobserved(_));
-    assert!(states(&surveys, 1).iter().all(unread));
-    assert!(!replaces(&surveys, 2));
 }
 
 /// A zone of two shards at one in-flight enrollment, with a census entry for shard 1 under host 5 at the record's

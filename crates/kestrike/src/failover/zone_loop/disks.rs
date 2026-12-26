@@ -9,13 +9,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::loss::{Phase, Receipt};
-use crate::failover::records::{Host, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    Host, Layout, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{Directory, DiskEntry, ReconcilerProjection};
-use crate::failover::zone_loop::observe::{Source, present};
+use crate::failover::zone_loop::observe::{Source, ZoneView, present};
+use crate::failover::zone_loop::plan::pending;
+use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::PAYLOAD_UNIT_MIN;
-use crate::storage::store::{Key, Store, WatermarkLog};
+use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
 
 /// `Ok(None)` marks a disk with no record.
 pub type DiskRecords = BTreeMap<VolumeId, Result<Option<VolumeRecord>, Source>>;
@@ -30,6 +34,15 @@ pub enum NoDisk {
         /// The units of the largest disk with no record, on any host.
         largest: Option<u64>,
     },
+}
+
+impl NoDisk {
+    pub(super) fn blocker(self) -> Blocker {
+        match self {
+            Self::Unread(_) => Blocker::StoreUnavailable,
+            Self::Unfit { .. } => Blocker::NoEligibleHost,
+        }
+    }
 }
 
 fn left_by_create(held: &VolumeRecord, shard: Shard, layout: Layout) -> bool {
@@ -82,11 +95,46 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn disk_records(&mut self, directory: &Directory<ReconcilerProjection>) -> DiskRecords {
         let mut records = DiskRecords::new();
         for disk in directory.disks() {
-            let read = self
-                .reconciler
-                .read::<VolumeRecord>(Key::Volume(disk.volume));
+            let read = self.read::<VolumeRecord>(Key::Volume(disk.volume));
             records.insert(disk.volume, present(read));
         }
         records
+    }
+
+    pub(super) fn sweep(&mut self, view: &ZoneView) {
+        let mut swept = true;
+        for (&volume, read) in &view.disks {
+            let held = match read {
+                Ok(Some(held)) if held.state < VolumeState::Retired => held,
+                Ok(_) | Err(Source::Store(StoreError::Codec(_))) => continue,
+                Err(_) => {
+                    swept = false;
+                    continue;
+                }
+            };
+            let named = held.shard.and_then(|shard| {
+                let found = view.shards.iter().find(|found| found.shard == shard)?;
+                Some((shard, found))
+            });
+            let Some((shard, found)) = named else {
+                continue;
+            };
+            let records = match &found.records {
+                Ok(Some(records)) if records.record.reach != Reach::Shared => records,
+                Ok(_) => continue,
+                Err(_) => {
+                    swept = false;
+                    continue;
+                }
+            };
+            let taken = pending(records).is_some_and(|receipt| match receipt.phase {
+                Phase::Created(made) => made == volume,
+                Phase::Open | Phase::Issued => left_by_create(held, shard, receipt.layout),
+            });
+            if records.record.active != volume && !taken {
+                self.displaced.entry((shard, volume)).or_insert(None);
+            }
+        }
+        self.swept |= swept;
     }
 }
