@@ -297,8 +297,8 @@ impl Cycle {
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
-        super::exercise::judged_under(&scene, held, None, &mut || None, arm)
-            .map(|(result, _)| result)
+        super::exercise::judged_under(&scene, None, held, None, &mut || None, arm)
+            .map(|(result, ..)| result)
     }
 
     fn judged(
@@ -1260,6 +1260,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
     exercise.base.bytes = 1 << 30;
@@ -1297,6 +1298,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     let text = include_str!("fixtures/workload.json");
@@ -1354,6 +1356,7 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
             event: Event::Plain,
             arm: super::rules::Arm::Event,
             peer: None,
+            boundary: None,
         };
         exercise.base.bytes = 1 << 30;
         let text = include_str!("fixtures/workload.json");
@@ -1530,7 +1533,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
-        "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
+        "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
@@ -2556,6 +2559,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     std::fs::write(&exercise.workload, padded(1 << 20)).unwrap();
@@ -4697,5 +4701,116 @@ fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() 
         assert_eq!(value["order"], order, "{row}");
         let control = cycle.judged_under(Event::Return, Arm::Control);
         assert_eq!(verdict(&control), (false, "check:open".to_owned()), "{row}");
+    }
+}
+
+/// The four lines are written out here by hand, for the run `made-run-1`, cycle 4 and start 1 of [`base`].
+#[test]
+fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form_is_no_end_record()
+{
+    use super::exercise::{caused_end_record, ended, ending, pending_end_record};
+    const CLEAN: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":0}\n";
+    const FAILED: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
+    const PENDING: &str = concat!(
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,",
+        "\"run\":\"made-run-1\",\"status\":0}\n"
+    );
+    const CAUSED: &str = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    assert_eq!(end_record(base, 1, Ended::Clean), CLEAN);
+    assert_eq!(end_record(base, 1, Ended::Failed), FAILED);
+    assert_eq!(pending_end_record(base, 1), PENDING);
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    assert_eq!(caused_end_record(base, 1, lost).as_deref(), Some(CAUSED));
+    assert_eq!(ended(dir, 1, base), Ok(None), "no end record");
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_798_106_403_700);
+    let lodge = |line: &str| {
+        cycle.publish("end", 1, line);
+        let path = dir.join(record_name("end", 1));
+        let entry = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        entry.set_modified(written).unwrap();
+    };
+    for (line, status, claimed, cause) in [
+        (CLEAN, 0, true, None),
+        (FAILED, 1, false, None),
+        (PENDING, 1, true, None),
+        (CAUSED, 1, false, Some(lost.to_owned())),
+    ] {
+        lodge(line);
+        assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
+        assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
+        assert_eq!(ended(dir, 1, base), Ok(Some((cause, written))), "{line}");
+    }
+    let longest = "c".repeat(256);
+    let line = CAUSED.replace(lost, &longest);
+    assert_eq!(
+        caused_end_record(base, 1, &longest).as_deref(),
+        Some(&*line)
+    );
+    lodge(&line);
+    assert_eq!(ended(dir, 1, base), Ok(Some((Some(longest), written))));
+    assert_eq!(caused_end_record(base, 1, &"c".repeat(257)), None);
+    assert_eq!(caused_end_record(base, 1, ""), None);
+    let refused = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
+    for (what, line) in [
+        (
+            "a cause of 257 bytes",
+            CAUSED.replace(lost, &"c".repeat(257)),
+        ),
+        ("an empty cause", CAUSED.replace(lost, "")),
+        (
+            "a cause that is a number",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "7"),
+        ),
+        (
+            "a cause that is null",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "null"),
+        ),
+        (
+            "a cause beside a clean status",
+            CAUSED.replace("\"status\":1", "\"status\":0"),
+        ),
+        (
+            "a cause beside the pending member",
+            CAUSED.replace("\"ordinal\":1,", "\"ordinal\":1,\"pending\":true,"),
+        ),
+        (
+            "a cause stated twice",
+            CAUSED.replace("{\"cause\"", "{\"cause\":\"Exit::Stopped\",\"cause\""),
+        ),
+        (
+            "a cause behind a space",
+            CAUSED.replace("{\"cause\":", "{\"cause\": "),
+        ),
+        (
+            "a caused line of another ordinal",
+            CAUSED.replace("\"ordinal\":1", "\"ordinal\":2"),
+        ),
+        (
+            "a caused line of another cycle",
+            CAUSED.replace("\"cycle\":4", "\"cycle\":5"),
+        ),
+        (
+            "a caused line of another run",
+            CAUSED.replace("made-run-1", "made-run-2"),
+        ),
+        (
+            "a caused line with no line feed",
+            CAUSED.trim_end().to_owned(),
+        ),
+        (
+            "a clean line of another run",
+            CLEAN.replace("made-run-1", "made-run-2"),
+        ),
+    ] {
+        lodge(&line);
+        assert_eq!(ending(dir, 1, base), refused, "{what}");
+        assert_eq!(ended(dir, 1, base), Ok(None), "{what}");
     }
 }
