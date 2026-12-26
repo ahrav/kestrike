@@ -168,6 +168,8 @@ mod driven;
 #[cfg(test)]
 mod ended_tests;
 #[cfg(test)]
+mod exit_end_loss_tests;
+#[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
