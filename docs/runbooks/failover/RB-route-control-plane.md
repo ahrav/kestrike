@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` names [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -37,7 +37,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Action:** read `complete` and `directory_version` in `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). `directory_version` null: the tick's
   directory read failed or was refused, since the field prints the version of the directory the tick admitted
-  (`Context::of` in `crates/kestrike-reconciler/src/status.rs`), and all four read false beside it. The loop
+  (`DirectoryRead::observed` in `crates/kestrike-reconciler/src/status.rs`), and all four read false beside it. The loop
   fills the shard rows of such a tick from the directory it last admitted (`survey` in `zone_loop/plan.rs`). With
   no shard row beside a null version the loop has admitted no directory in this run, or the one it last admitted
   lists no shard, so no row names a source: the journal's `directory file` line names the failed check
