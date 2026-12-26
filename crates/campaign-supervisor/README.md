@@ -1727,7 +1727,11 @@ A run goes through these steps:
    `wK` or `merge` whose handoff that run refused, or the whole run where
    the list holds its number. It then
    takes run number `N`, writes the worker's seeds into `runs/N/seeds/`
-   and keeps the last 16 run directories. A start that finds an entry at
+   and keeps `runs/N` and the 15 run directories with the highest numbers
+   below `N`. A run directory with a number above `N` stays, as a root
+   holds one whose `fuzz.json` was lost or put back from an older copy, and
+   the start prints one line with its `run`, the count `unpruned`, the
+   `first` and the `last` of them and the `reason`. A start that finds an entry at
    `runs/N` stores `N` in `last.refused` by the write that takes the
    number and ends with exit 4, so the next start takes `N+1` and files
    nothing of that entry; an entry that appears behind the start's look

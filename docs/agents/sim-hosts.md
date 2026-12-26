@@ -2499,7 +2499,8 @@ largest pen peak over three one-hour runs was 718 MiB, so the unit
 keeps that count and the default limit. More workers add corpus files,
 and one worker with one CPU merges them within 1,800 seconds, so the
 first run at another count passes step 6's merge check before the
-count stays. A root keeps 16 run directories,
+count stays. A root keeps 16 run directories, and more only where its
+`fuzz.json` was lost or is older than they are,
 and the command kills a worker or a merge whose output file it finds
 past 64 MiB. It reads the sizes every 100 ms, so a file can end larger
 than that. A run starts at most 15 replacement workers, each with an

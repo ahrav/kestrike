@@ -863,7 +863,8 @@ fn the_last_sixteen_run_directories_stay() {
     std::fs::create_dir(runs.join("07")).unwrap();
     std::fs::write(runs.join("30"), "file").unwrap();
     std::os::unix::fs::symlink(runs.join("notes"), runs.join("31")).unwrap();
-    pruned(&HeldDir::open(&runs).unwrap()).unwrap();
+    let above = pruned(&HeldDir::open(&runs).unwrap(), 20).unwrap();
+    assert!(above.is_empty(), "{above:?}");
     let mut kept: Vec<String> = (5..=20).map(|number: u64| number.to_string()).collect();
     kept.extend(["07", "30", "31", "notes"].map(str::to_owned));
     kept.sort();
@@ -917,7 +918,7 @@ fn a_pruning_removes_no_entry_that_took_a_run_directory_s_name() {
                 }
             }
         };
-        let removal = crate::store::fixture::observed(observe, || pruned(&held));
+        let removal = crate::store::fixture::observed(observe, || pruned(&held, 19));
         assert_eq!(removal.is_ok(), link, "{removal:?}");
         let taken = runs.join("0").symlink_metadata().unwrap();
         assert_eq!(taken.is_symlink(), link);
@@ -932,10 +933,10 @@ fn a_pruning_removes_nothing_from_a_listing_past_the_scan_bound() {
     twenty_runs(&case.root, "ours");
     let before = snapshot(&case.root);
     let held = HeldDir::open(&case.root.join("runs")).unwrap();
-    let (unlisted, _) = bounded(19, || pruned(&held));
+    let (unlisted, _) = bounded(19, || pruned(&held, 19));
     assert!(unlisted.is_err());
     assert_eq!(snapshot(&case.root), before);
-    bounded(20, || pruned(&held)).0.unwrap();
+    bounded(20, || pruned(&held, 19)).0.unwrap();
     assert_eq!(names(&case.root.join("runs")).len(), 16);
 }
 
@@ -1120,6 +1121,49 @@ fn the_new_run_is_among_the_sixteen_kept() {
 /// A start whose seed writer fails still keeps 16 run directories, the
 /// failed run's among them: two failed starts on runs 0 to 15 leave runs
 /// 2 to 17.
+#[test]
+fn a_start_prunes_no_run_directory_numbered_past_its_own() {
+    for (next, stands, stays) in [
+        (None, 1..18, 0..18),
+        (Some(20), 21..37, 20..37),
+        (Some(20), 0..37, 5..37),
+    ] {
+        let _processes = processes();
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker(&case, "worker.sh", PASSING, COPYING);
+        let locked = claim(&plan.root).unwrap();
+        for number in stands.filter(|number: &u64| Some(*number) != next) {
+            let run = plan.root.join("runs").join(number.to_string());
+            std::fs::create_dir_all(run.join("w0")).unwrap();
+        }
+        if let Some(next) = next {
+            let record = Record {
+                next,
+                ..Record::default()
+            };
+            store(locked.dir(), &record).unwrap();
+        }
+        let started = started(&plan, &worker, PEN, &locked).map(|session| session.number);
+        let mut kept: Vec<String> = stays.map(|number: u64| number.to_string()).collect();
+        kept.sort();
+        assert_eq!(
+            names(&plan.root.join("runs")),
+            kept,
+            "{next:?}: {started:?}"
+        );
+        assert_eq!(started.unwrap(), next.unwrap_or(0));
+    }
+    let held = |above: &[u64]| unpruned(20, above);
+    assert_eq!(held(&[]), None);
+    let row = json!({
+        "run": 20, "unpruned": 16, "first": "runs/21", "last": "runs/36",
+        "reason": "numbered above this run: fuzz.json was lost or is older than runs/",
+    });
+    let above: Vec<u64> = (21..37).collect();
+    assert_eq!(held(&above), Some(row.to_string()));
+}
+
 #[test]
 fn a_start_whose_seeds_fail_keeps_sixteen_run_directories() {
     let _processes = processes();

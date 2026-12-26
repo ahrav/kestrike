@@ -1044,15 +1044,17 @@ fn numbered(names: Vec<OsString>) -> Vec<u64> {
     numbers
 }
 
-/// `pruned` keeps the [`RUNS_KEPT`] run directories in `runs` with the
-/// highest numbers and removes the other run directories.
+/// `pruned` keeps the highest-numbered run directories at or below
+/// `number`, up to [`RUNS_KEPT`] directories in that range, and removes
+/// the others in it. It returns the numbers of the run directories above
+/// `number`, which stay.
 ///
 /// # Errors
 ///
 /// `pruned` removes nothing when `runs` holds more than
 /// [`crate::scan_bound`] entries or `runs.found` returns an error during
 /// the initial scan.
-fn pruned(runs: &HeldDir) -> io::Result<()> {
+fn pruned(runs: &HeldDir, number: u64) -> io::Result<Vec<u64>> {
     let found = |number: u64| {
         let name = entry(&number.to_string());
         runs.found(&name).map(|found| (name, found))
@@ -1063,13 +1065,27 @@ fn pruned(runs: &HeldDir) -> io::Result<()> {
             directories.push(number);
         }
     }
-    let kept = directories.len().saturating_sub(RUNS_KEPT);
+    let mut above = directories.split_off(directories.partition_point(|run| *run < number));
+    above.retain(|run| *run != number);
+    let kept = directories.len().saturating_sub(RUNS_KEPT - 1);
     for number in &directories[..kept] {
         if let (name, Found::Directory(run)) = found(*number)? {
             runs.remove_dir(&name, &run)?;
         }
     }
-    Ok(())
+    Ok(above)
+}
+
+fn unpruned(number: u64, above: &[u64]) -> Option<String> {
+    let (first, last) = (above.first()?, above.last()?);
+    let row = json!({
+        "run": number,
+        "unpruned": above.len(),
+        "first": format!("runs/{first}"),
+        "last": format!("runs/{last}"),
+        "reason": "numbered above this run: fuzz.json was lost or is older than runs/",
+    });
+    Some(row.to_string())
 }
 
 /// `Closed` holds the members of a run's `run.json` that [`summary`]
@@ -1506,7 +1522,10 @@ impl Session<'_> {
                 .map_err(refusing)
         };
         standing()?;
-        pruned(&runs).map_err(held)?;
+        let above = pruned(&runs, self.number).map_err(held)?;
+        if let Some(line) = unpruned(self.number, &above) {
+            crate::output::line(line);
+        }
         self.made("seeds")?;
         standing()?;
         let seeds = self.directory.join("seeds");
