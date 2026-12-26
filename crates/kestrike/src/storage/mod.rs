@@ -795,6 +795,8 @@ mod insert_summary_tests;
 mod invalidate_full_key_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_refusal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod invalidate_sparing_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

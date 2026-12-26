@@ -407,6 +407,7 @@ impl<P: Platform> Transaction<P> {
                 table.keys.init(&self.root, |_| [0; 32]);
                 table.fingerprints.init(&self.root, |_| 0);
                 table.places.init(&self.root, |_| 0);
+                table.versions.init(&self.root, |_| 0);
                 table.rows.init(&self.root, |_| FillRow::new());
             }
         }

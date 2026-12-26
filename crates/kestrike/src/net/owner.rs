@@ -4519,6 +4519,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
+        self.remove(key, None, tries, budget)
+    }
+
+    /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
+    fn remove(
+        &mut self,
+        key: &[u8; 32],
+        interval: Option<Interval>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Invalidation, InvalidateError> {
         if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
             return Err(InvalidateError::Closed);
         }
@@ -4535,7 +4546,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Err(InvalidateError::History);
         }
-        let invalidation = self.volume.storage().invalidate(key, tries, budget)?;
+        let fencing = self.coverage.as_ref().zip(interval);
+        let spares = |version| {
+            fencing.is_some_and(|(fencing, interval)| fencing.spares((*key, interval), version))
+        };
+        let invalidation =
+            (self.volume.storage()).invalidate_sparing(key, spares, tries, budget)?;
         self.maintain_rest_until_us = None;
         Ok(invalidation)
     }
@@ -4684,7 +4700,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, as [`Storage::invalidate`](crate::storage::Storage::invalidate), then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. Removal ends every version of `key`, treating versions outside `interval` as hidden evictions. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, as [`Storage::invalidate`](crate::storage::Storage::invalidate), then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
     ///
     /// # Errors
     ///
@@ -4771,7 +4787,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let removal = if pending {
             None
         } else {
-            let removed = self.invalidate(&entry.0, tries, budget);
+            let removed = self.remove(&entry.0, Some(entry.1), tries, budget);
             if removed == Err(InvalidateError::History) {
                 self.report.invalidations_unrecorded += 1;
             }
@@ -4790,7 +4806,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(removal)
     }
 
-    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner removes the key and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {

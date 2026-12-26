@@ -908,3 +908,45 @@ fn stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing() {
         );
     }
 }
+
+#[test]
+fn admits_with_equals_admission_by_the_coverage_that_took_the_entry() {
+    let mut rng = SplitMix64::new(0x2695);
+    let (mut contained, mut folded, mut saturating, mut admitted_above) = (0, 0, 0, 0);
+    for case in 0..256 {
+        let limits = Limits {
+            intervals: 1 + (rng.next_u64() % 4) as usize,
+            page_bytes: page_len(3 + (rng.next_u64() % 6) as usize),
+        };
+        let mut coverage = Coverage::new(PAGES, limits);
+        let keys: Vec<_> = (0..4).map(|_| key(&mut rng, 0)).collect();
+        for _ in 0..12 {
+            let low = rng.next_u64() % 12;
+            let asked = interval(low, low + rng.next_u64() % 4);
+            let entry = (keys[(rng.next_u64() % 4) as usize], asked);
+            let mut next = coverage.clone();
+            next.add(entry.0, entry.1);
+            for version in 0..=20 {
+                let version = CacheVersion(version);
+                let admits = !next.excludes(&entry.0, version);
+                assert_eq!(
+                    coverage.admits_with(entry, version),
+                    admits,
+                    "case {case}: {entry:?} over {:?}, version {version:?}",
+                    coverage.intervals_of(&entry.0)
+                );
+                admitted_above += usize::from(admits && version > asked.high());
+            }
+            let before = coverage.intervals_of(&entry.0);
+            contained += usize::from(next == coverage && !coverage.saturated[0]);
+            folded += usize::from(before.len() > 1 && next.intervals_of(&entry.0).len() == 1);
+            saturating += usize::from(next.saturated[0] && !coverage.saturated[0]);
+            coverage = next;
+        }
+    }
+    assert!(
+        contained > 0 && folded > 0 && saturating > 0 && admitted_above > 0,
+        "the cases reach {contained} contained entries, {folded} folds, {saturating} saturations and \
+         {admitted_above} admitted versions above an interval"
+    );
+}

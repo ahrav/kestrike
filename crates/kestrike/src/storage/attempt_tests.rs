@@ -863,6 +863,7 @@ fn root_fields(
         place("fill keys", 32, 1, records);
         place("fill fingerprints", 8, 8, records);
         place("fill places", 8, 8, records);
+        place("fill versions", 8, 8, records);
         place("fill rows", 32, 8, records);
     }
     (fields, end)
@@ -927,6 +928,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
         keys,
         fingerprints,
         places,
+        versions,
         rows,
     } in fills.iter().flatten()
     {
@@ -937,6 +939,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
             at("fill keys", keys),
             at("fill fingerprints", fingerprints),
             at("fill places", places),
+            at("fill versions", versions),
             at("fill rows", rows),
         ]);
         end = rows.offset() + rows.len() * size_of::<super::row::FillRow>();
