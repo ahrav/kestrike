@@ -270,7 +270,7 @@ impl Dispatch {
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
     /// only the argument following the first `--step`. A replay of a family that binds traces is refused where it
-    /// carries what its test would not apply.
+    /// carries a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
     pub fn command(
         &self,
         case: &Case,

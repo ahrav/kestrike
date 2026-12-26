@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::dispatch::DETECT_WITNESS_REPLAY;
-use super::{Case, Command, Dispatch, Refusal};
+use super::{Case, Command, Dispatch, Expected, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership;
@@ -161,7 +161,8 @@ impl Dispatch {
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
-    /// binds committed traces gives the refusal of `unaltered` where it carries what its test would not apply.
+    /// binds committed traces gives the refusal of `unaltered` where it carries a setting, a mutation, a recipe or extra
+    /// text, or declares a violation, a depth or a lasso.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -208,17 +209,28 @@ impl Dispatch {
     }
 }
 
-/// Refuses a replay of committed traces that carries a mutation, a recipe or extra text. Its test reads the checkout's
-/// model and the declared recipes, and would apply none of them.
+/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, or that declares a
+/// violation, a depth or a lasso. Its test reads the checkout's model and the declared recipes and would apply none of
+/// the first four, and its verdict is the agreement of every trace, which shows none of the last three. A setting is
+/// refused first, with the sentence of `Dispatch::inputs`.
 pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
     let f = replay.fields();
-    if f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty() {
-        return Ok(());
+    if !f.settings.entries().is_empty() {
+        return Err(Refusal(format!("{}: a replay applies no settings", f.name)));
     }
-    Err(Refusal(format!(
-        "{}: a replay of committed traces applies no mutation, recipe or extra text",
-        f.name
-    )))
+    if !(f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty()) {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces applies no mutation, recipe or extra text",
+            f.name
+        )));
+    }
+    if f.expected != Expected::Ok || f.depth.is_some() || f.lasso {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces shows no violation, depth or lasso",
+            f.name
+        )));
+    }
+    Ok(())
 }
 
 /// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and

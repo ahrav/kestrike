@@ -8,8 +8,9 @@ use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
+use super::super::judge::{Refused, SessionModel, judge};
 use super::super::keyops::tests::bound;
-use super::super::{Command, DISPATCH};
+use super::super::{Command, DISPATCH, Depth, Expected};
 use super::*;
 use crate::json::{Integer, Object, Value};
 use crate::text::Text;
@@ -232,4 +233,56 @@ fn a_replay_of_the_committed_traces_refuses_a_mutation_a_recipe_and_extra_text()
     );
     let extra = "  val more = true\n".into();
     assert_eq!(refused(CaseFields { extra, ..clean }), sentence);
+}
+
+/// The replay's test applies no setting, and its verdict is the agreement of every trace. So a replay that carries a
+/// setting of the family's own constant, or that declares a violation, with a trace length or without, a depth or a
+/// lasso, gets no input text, no count of steps and no command, and the judge refuses for it the passing log of seven
+/// traces and 45 actions that it takes for the clean replay.
+#[test]
+fn a_replay_of_the_committed_traces_refuses_a_setting_a_violation_a_depth_and_a_lasso() {
+    let clean = replay().fields().clone();
+    let zero = Value::Integer(Integer::from(0u64));
+    let log = "core replay: traces=7 actions=45 agreement=all\ntest result: ok. 1 passed;\n";
+    let judged = |case: &Case| judge(&DISPATCH, case, log, &zero, &SessionModel::no_session());
+    let facts = judged(&replay()).unwrap();
+    assert_eq!(facts.get("traces"), Some(&Value::Integer(7u64.into())));
+    let refused = |fields: CaseFields| {
+        let case = Case::try_from(fields).unwrap();
+        let refusal = DISPATCH.inputs(&case, &source()).unwrap_err();
+        assert_eq!(DISPATCH.replay_steps(&case), Err(refusal.clone()));
+        let command = DISPATCH.command(&case, OsStr::new("quint"), Path::new("/run"), None, None);
+        assert_eq!(command, Err(refusal.clone()));
+        assert_eq!(judged(&case), Err(Refused::Value(refusal.to_string())));
+        refusal.to_string()
+    };
+    let mut settings = clean.settings.clone();
+    settings.insert("BOUND".into(), "4".into());
+    let set = CaseFields {
+        settings,
+        ..clean.clone()
+    };
+    assert_eq!(refused(set), "prefix-replay: a replay applies no settings");
+    let violation = CaseFields {
+        expected: Expected::Violation,
+        ..clean.clone()
+    };
+    let traced = CaseFields {
+        trace: Some(Integer::from(5u64)),
+        ..violation.clone()
+    };
+    let deep = CaseFields {
+        depth: Some(Depth::from(Integer::from(9u64))),
+        ..clean.clone()
+    };
+    let lasso = CaseFields {
+        lasso: true,
+        ..clean
+    };
+    for fields in [violation, traced, deep, lasso] {
+        assert_eq!(
+            refused(fields),
+            "prefix-replay: a replay of committed traces shows no violation, depth or lasso"
+        );
+    }
 }
