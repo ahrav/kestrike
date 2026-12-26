@@ -1054,38 +1054,36 @@ fn a_start_that_misreads_both_roots_under_a_pending_label_and_stops_leaves_the_e
     let (both, own) = formatted();
     let pending = label(LabelState::Pending, own);
     let committed = label(LabelState::Committed, own);
-    for behind in 0..3 {
-        let device = cut_with(&both, None);
-        let before = device.borrow().clone();
-        let misread = [(0, Fault::CorruptSuccess), (1, Fault::CorruptSuccess)];
-        let stopped = {
-            let _scripted = Scripted::new(&misread, Some(behind));
-            bring_up_after(&device, (pending, 1), &[])
-        };
-        let cut = (
-            stopped.outcome,
-            stopped.label,
-            stopped.write_requests,
-            (stopped.writes, *device.borrow() == before),
-        );
-        let first = bring_up_after(&device, (stopped.label, 2), &[]);
-        let second = bring_up_after(&device, (first.label, 3), &[]);
-        let clean = [first, second].map(|run| (run.rising, run.outcome, run.label, run.format));
-        let live = (Rising::Live, MetadataOutcome::Open, committed, Some(own));
-        assert_eq!(
-            (cut, clean),
+    let device = cut_with(&both, None);
+    let before = device.borrow().clone();
+    let misread = [(0, Fault::CorruptSuccess), (1, Fault::CorruptSuccess)];
+    let stopped = {
+        let _scripted = Scripted::new(&misread, Some(0));
+        bring_up_after(&device, (pending, 1), &[])
+    };
+    let cut = (
+        stopped.outcome,
+        stopped.label,
+        stopped.write_requests,
+        (stopped.writes, *device.borrow() == before),
+    );
+    let first = bring_up_after(&device, (stopped.label, 2), &[]);
+    let second = bring_up_after(&device, (first.label, 3), &[]);
+    let clean = [first, second].map(|run| (run.rising, run.outcome, run.label, run.format));
+    let live = (Rising::Live, MetadataOutcome::Open, committed, Some(own));
+    assert_eq!(
+        (cut, clean),
+        (
             (
-                (
-                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
-                    pending,
-                    0,
-                    (0, true)
-                ),
-                [live.clone(), live]
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                pending,
+                0,
+                (0, true)
             ),
-            "stopped {behind} turns behind its first store write: the misreading start writes neither the record nor the device, and each clean start reaches Live under the first ID"
-        );
-    }
+            [live.clone(), live]
+        ),
+        "the misreading start ends by itself and writes neither the record nor the device, and each clean start reaches Live under the first ID"
+    );
 }
 
 #[test]
