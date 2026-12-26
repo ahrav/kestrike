@@ -9869,7 +9869,8 @@ fn a_mount_that_supplies_a_link_at_the_table_s_spelling_of_a_base_covers_in_the_
 /// in a numbered directory below a process's directory that is not `task`, in `task` and a numbered directory
 /// below a directory that is no process's, and in a directory below a process's `task` that is not numbered.
 /// Entries through `self`,
-/// `thread-self` and `net` that pass none of the three read, and
+/// `thread-self` and `net` that pass none of the three read, the rule passes a process's `cwd` that is absent, a
+/// name and no link, and
 /// `Host::shown_link` passes such a link as a final name, which it judges by the link's parent directory.
 /// Under a base whose mount the table names under another spelling, a task's link is refused in the second
 /// judgment below the canonical name and at the table's spelling alike, and a link of another name at the table's
@@ -9919,6 +9920,8 @@ fn an_entry_whose_lookup_passes_a_task_s_root_cwd_or_exe_link_is_covered() {
         symlink(executable, directory.join("exe")).unwrap();
     }
     symlink("../4242/cwd", held.join("via")).unwrap();
+    let absent = host.proc.join("4244/cwd");
+    fs::create_dir(host.proc.join("4244")).unwrap();
     let own = host.proc.join("self");
     let own_thread = host.proc.join("thread-self");
     let through = |directory: &Path, spelled: &str| {
@@ -10001,6 +10004,12 @@ fn an_entry_whose_lookup_passes_a_task_s_root_cwd_or_exe_link_is_covered() {
                 "{entry}, whose lookup passes a link the kernel follows by its text, under {layout}"
             );
         }
+        assert_eq!(
+            host.kernel(&absent).map(drop).map_err(|error| error.kind()),
+            Ok(()),
+            "a process's cwd that is absent, a name and no link: the rule passes it to the read, which meets \
+             the kernel's absence, under {layout}"
+        );
         let text = host.mount_table().unwrap();
         let mounts = super::identity::Mounts::of(&text, host).unwrap();
         assert_eq!(

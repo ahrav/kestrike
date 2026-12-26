@@ -2735,7 +2735,7 @@ impl Host {
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
-        let own_spelling = base.strip_prefix(&self.root).ok();
+        let spelled = base.strip_prefix(&self.root).ok();
         let judge = |origin: &Path| {
             let mut lookups = Vec::new();
             let mut refused = false;
@@ -2746,7 +2746,10 @@ impl Host {
                         refused |= tasks && matches!(seen, Seen::Link) && place_link(below);
                         lookups.push(below);
                     }
-                    Err(_) => refused |= own_spelling != Some(place.as_path()),
+                    // The base as spelled leads to the directory the walk
+                    // starts at.
+                    Err(_) if matches!(seen, Seen::Link) && spelled == Some(place.as_path()) => {}
+                    Err(_) => refused = true,
                 }
             }
             let covered =
@@ -3715,8 +3718,8 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 /// executable, and not along the path the link prints, so the places
 /// behind the link's text are no lookup's. The kernel's manual says so of
 /// `exe` and `root` (symlink(7), proc(5)); for `cwd` and for a thread's
-/// three it is this rule's reading, which the cases hold on a fixture's
-/// links.
+/// three it is this rule's reading. The cases pin the refusal on a
+/// fixture's links.
 fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
