@@ -414,7 +414,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      RB-blocker, as RB-blocker's step M1 and RB-hold-device do, the entry that step read. RB-blocker's step 2 reads
      neither `entries.tenure` nor `entries.load_cause`: read both from that entry in the report that the handoff
      record keeps whole and names by writer host, writer boot and sequence, as RB-blocker's step 2 records it, and
-     from no other report, since each writer boot counts its sequence from 1. A handoff with no step 2 of RB-blocker
+     from no other report, since each writer boot counts its sequence from 1; a report whose read has no answer at
+     the Timeout's bound for it cannot be read. A handoff with no step 2 of RB-blocker
      behind it keeps no such report. Where the handoff record lacks the report or one of the three, or the report it
      keeps cannot be read, names in its own header another writer host, writer boot or sequence than the handoff record
      names, or holds no entry of the handoff's shard and volume that reads the fields the record holds as the record
@@ -759,7 +760,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   `{completion_wait}` together, and the last read of a wait, which starts no later than that bound, can answer up to
   one `{answer_wait}` behind it. Each read of the C1 record, the Deviation's read ahead of a send and each
   read of the Precondition's acts 5 to 8 included, waits for its answer up to `{answer_wait}`, and a read unanswered
-  at that bound leaves the record unread. Each search of acts 3 and 4, each write to a C1 record, the claim of act 4
+  at that bound leaves the record unread; act 2's read of the report that a handoff record keeps has the same
+  bound. Each search of acts 3 and 4, each write to a C1 record, the claim of act 4
   included, each write to this step's own record, the attachment of act 7 and each send of this step wait up to
   `{answer_wait}` as well: a search unanswered at that bound fails, a write unanswered at that bound has no answer, an
   attachment with no confirmation at that bound is unconfirmed, and a send with no reference at that bound has
