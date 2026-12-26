@@ -1313,8 +1313,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Close polls preserve `witnesses.served`, so a run that first reaches `Serving` inside its close ends
-    /// `NeverServing`.
     fn witness_serving(&mut self) {
         if !self.closing {
             self.witnesses.served |=
