@@ -36,7 +36,7 @@ pub enum Family {
     RecoveryBlock,
     /// A checkpoint unit of a slot on a cache volume.
     CheckpointUnit,
-    /// The store client's watermark log on the host.
+    /// The store client's watermark log on the host and the log's staged file beside it.
     Watermark,
     /// The signed attachment assignment.
     Assignment,
@@ -257,17 +257,23 @@ impl FormatSet {
             ),
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
-            Family::Receipt => Versions::one(version(loss::RECEIPT_VERSION)),
+            Family::Receipt => Versions {
+                reads: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_FENCE_VERSION),
+                ),
+                writes: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_WRITE_MAX),
+                ),
+            },
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
             Family::RecoveryBlock => {
                 let atomic = version(crate::storage::RECOVERY_BLOCK_VERSION);
                 let sealed = version(crate::storage::RECOVERY_SEALED_VERSION);
-                Versions {
-                    reads: (atomic, sealed),
-                    writes: (atomic, atomic),
-                }
+                Versions::both(atomic, sealed)
             }
             Family::CheckpointUnit => Versions {
                 reads: CHECKPOINT_READS,

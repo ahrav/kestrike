@@ -243,6 +243,8 @@ pub(super) struct Run<'r> {
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
     pub(super) intake: &'r dyn Fn() -> bool,
+    /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
+    pub(super) endings: Option<&'r super::endings::Create<'r>>,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -273,6 +275,7 @@ impl Run<'_> {
             stops_at_open: true,
             launch: None,
             intake: &|| true,
+            endings: None,
         }
     }
 }
@@ -342,6 +345,7 @@ where
                 timed: &|| run.timed,
                 publish: run.publish,
                 launch: run.launch.clone(),
+                endings: run.endings,
             },
         )
     });
@@ -534,25 +538,38 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(Some(named.session), open["session"].as_u64());
 }
 
-/// A seccomp filter that answers `sched_getaffinity` with `action` and admits every other call.
-pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 4] {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+/// `affinity_filter` returns a seccomp filter that answers `sched_getaffinity` with `action` when the call names
+/// the calling thread by PID 0, and admits every other call.
+pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 6] {
+    let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
         code: u16::try_from(code).unwrap(),
         jt,
-        jf: 0,
+        jf,
         k,
     };
     let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
-    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
+    // The kernel reads the PID from the low 32 bits of the first argument: the first four bytes of `args` on a
+    // little-endian target and the next four on a big-endian one.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let pid = u32::try_from(std::mem::offset_of!(libc::seccomp_data, args) + low).unwrap();
+    let (load, equal) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+    );
+    // The system call's number is the first word of `seccomp_data`.
     [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, action),
+        statement(load, (0, 0), 0),
+        statement(equal, (0, 2), read),
+        statement(load, (0, 0), pid),
+        statement(equal, (1, 0), 0),
+        statement(libc::BPF_RET, (0, 0), libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, (0, 0), action),
     ]
 }
 
-/// The gated owner starts its store lane on its storage's recovery CPUs. A tenure on a thread whose `sched_getaffinity` fails with `EINVAL` opens fresh and stops clean.
+/// The gated owner starts its store lane on its storage's recovery CPUs. A tenure on a thread whose read of its
+/// own CPUs fails with `EINVAL` opens fresh and stops clean. A thread started under the filter reads its own
+/// attributes with `pthread_getattr_np`.
 #[test]
 fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_recovery_cpus() {
     let tenure = std::thread::spawn(|| {
@@ -570,16 +587,33 @@ fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_r
         crate::seccomp::install(&affinity_filter(invalid), 0);
         let unread = crate::storage::CpuSet::current();
         let unread = unread.err().and_then(|error| error.raw_os_error());
+        let attributes = std::thread::spawn(|| {
+            let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+            // SAFETY: `attributes` is writable for one `pthread_attr_t`, which `pthread_getattr_np` initializes
+            // when it returns 0, and `pthread_self` names the calling thread.
+            let read =
+                unsafe { libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()) };
+            if read == 0 {
+                // SAFETY: the read above initialized `attributes`, and this call is its one release.
+                unsafe { libc::pthread_attr_destroy(attributes.as_mut_ptr()) };
+            }
+            read
+        });
+        let attributes = attributes.join().unwrap();
         let run = Run {
             shape: placed,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
         let opened = (tenured.open, tenured.code, tenured.stopped);
-        (unread, opened, tenured.ended)
+        (unread, attributes, opened, tenured.ended)
     });
-    let (unread, opened, ended) = tenure.join().unwrap();
+    let (unread, attributes, opened, ended) = tenure.join().unwrap();
     assert_eq!(unread, Some(libc::EINVAL), "premise: the filter's answer");
+    assert_eq!(
+        attributes, 0,
+        "premise: a thread started under the filter reads its own attributes"
+    );
     let fresh = (Opened::Cold, "opened fresh".to_owned(), Stopped::Clean);
     assert_eq!((opened, ended), (fresh, None));
     let placed = "Lane::start(&gate, threads, client, storage, storage.recovery.cpus)";
@@ -1051,7 +1085,7 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
         "{tenured:?}"
     );
     assert_eq!(tenured.stopped, Stopped::Clean);
-    let stays = "cell-open.1 holds another writer's entry, which stays";
+    let stays = "cell-open.1 holds an entry of no confirmed publication, which stays";
     assert_eq!(tenured.ended.as_deref(), Some(stays), "{tenured:?}");
     assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
     assert_eq!((drivers.get(), rig.stops), (1, 1));
@@ -2124,12 +2158,22 @@ fn a_shape_of_one_operation_in_flight_opens_fresh_and_then_warm() {
 fn the_bring_up_charges_the_rig_s_attach_budget() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, drivers) = rig(&arena);
-    rig.budget = 1 << 16;
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
-    assert_eq!((drivers.get(), rig.stops), (1, 1), "{tenured:?}");
-    assert!(format!("{tenured:?}").contains("Envelope"), "{tenured:?}");
+    for (budget, started, charged) in [(1 << 16, 0, false), (1 << 19, 1, true)] {
+        let (mut rig, drivers) = rig(&arena);
+        rig.budget = budget;
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+        assert_eq!(
+            (drivers.get(), rig.stops),
+            (started, started),
+            "{tenured:?}"
+        );
+        let reason = tenured.reason.as_deref().unwrap_or_default();
+        let memory = format!("capture Memory(EngineBudgetExceeded {{ limit: {budget}, used: ");
+        let uncharged = format!("{memory}0,");
+        assert!(reason.starts_with(&memory), "{tenured:?}");
+        assert_eq!(reason.starts_with(&uncharged), !charged, "{tenured:?}");
+    }
 }
 
 #[test]
@@ -2586,7 +2630,7 @@ fn an_accepted_line_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_r
                 let arrived = (arrived.lock().unwrap()).expect("the premise: the entry arrived");
                 assert_eq!(identity(&path), arrived, "{label}: the entry by its inode");
                 assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
-                let stays = "cell-open.1 holds another writer's entry, which stays";
+                let stays = "cell-open.1 holds an entry of no confirmed publication, which stays";
                 let ended = tenured.ended.as_deref().unwrap_or_default();
                 assert!(ended.contains(stays), "{label}");
             }
@@ -3213,9 +3257,9 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             "{label}: one publisher call for the open record"
         );
         assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
-        let stays = "cell-open.1 holds another writer's entry, which stays";
+        let unconfirmed = "cell-open.1 holds an entry of no confirmed publication, which stays";
         let ended = tenured.ended.as_deref().unwrap_or_default();
-        assert!(ended.contains(stays), "{label}");
+        assert_eq!(ended, unconfirmed, "{label}");
     }
 }
 
@@ -3280,6 +3324,12 @@ fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name
     );
     assert_eq!(opens.load(Ordering::Acquire), 1, "{tenured:?}");
     assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
+    let unconfirmed = "cell-open.1 holds an entry of no confirmed publication, which stays";
+    assert_eq!(
+        tenured.ended.as_deref(),
+        Some(unconfirmed),
+        "{tenured:?}: the refusal's note names no other writer for this writer's spare"
+    );
 }
 
 fn listed(dir: &Path) -> Vec<String> {
@@ -3366,8 +3416,8 @@ impl<'s> StandIn<'s> {
         lock.directory().is(&held).unwrap()
     }
 
-    fn stands(&self, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
-        let other = std::fs::symlink_metadata(self.path)?;
+    fn stands(path: &Path, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
+        let other = std::fs::symlink_metadata(path)?;
         Ok(other.is_dir() && !lock.directory().is(&other)?)
     }
 
@@ -3454,24 +3504,74 @@ fn a_lookup_that_finds_no_entry_counts_one_vacancy_for_each_counted_lookup() {
 }
 
 #[test]
+fn a_stand_in_stands_at_a_directory_other_than_the_locked_one_and_at_no_other_entry() {
+    let setup = owner_setup();
+    let state = setup.state.as_path();
+    let other = crate::scratch::own_dir(state, "other", 0o700);
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let resolved = std::fs::metadata(&link).unwrap();
+    assert!(
+        resolved.is_dir() && !setup.lock.directory().is(&resolved).unwrap(),
+        "premise: `link` resolves to a directory other than the locked one"
+    );
+    let regular = std::fs::symlink_metadata(state.join("mappings")).unwrap();
+    assert!(regular.is_file(), "premise: `mappings` is a regular file");
+    let rows = [
+        ("a directory other than the locked one", other, Ok(true)),
+        ("the locked directory", state.to_owned(), Ok(false)),
+        ("a regular file", state.join("mappings"), Ok(false)),
+        ("a link to another directory", link, Ok(false)),
+        (
+            "no entry",
+            state.join("no-entry"),
+            Err(io::ErrorKind::NotFound),
+        ),
+    ];
+    for (entry, path, stands) in rows {
+        let found = StandIn::stands(&path, &setup.lock).map_err(|error| error.kind());
+        assert_eq!(found, stands, "at the path: {entry}");
+    }
+}
+
+#[test]
+fn a_setup_s_teardown_removes_a_locked_directory_left_at_a_stand_in_s_reserved_name() {
+    let setup = owner_setup();
+    let stand_in = StandIn::new(&setup.state);
+    let held = stand_in.held.clone();
+    assert!(
+        stand_in.holds(&setup.lock),
+        "premise: the reserved name holds the locked directory"
+    );
+    std::mem::forget(stand_in);
+    drop(setup);
+    let left = std::fs::symlink_metadata(&held).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the reserved name {} behind the teardown",
+        held.display()
+    );
+}
+
+#[test]
 fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_path() {
     let setup = owner_setup();
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
     let reads = AtomicU64::new(0);
     let started = Instant::now();
-    let ((held, stood, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
+    let (mut held, mut stood) = (true, Ok(true));
+    let (mut placed, mut witnessed) = (0_u64, 0_u64);
+    let (expired, vacant) = std::thread::scope(|threads| {
         let watcher = threads.spawn(|| watched(path, &done, &reads, started + WATCHDOG));
-        let placements = {
+        let expired = {
             let _done = Done(&done);
-            let (mut held, mut stood) = (true, Ok(true));
-            let (mut placed, mut witnessed) = (0_u64, 0_u64);
-            let short = |placed, witnessed| placed < PLACED || witnessed < WITNESSED;
             // Two lookups that end inside one placement include one that also began inside it, since the watcher
             // runs one lookup at a time.
             while held
                 && stood == Ok(true)
-                && short(placed, witnessed)
+                && (placed < PLACED || witnessed < WITNESSED)
                 && started.elapsed() < WATCHDOG
                 && !watcher.is_finished()
             {
@@ -3479,19 +3579,16 @@ fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_pa
                 // increments: the increments it counts come before it and the rest after it.
                 let before = reads.fetch_add(0, Ordering::AcqRel);
                 let stand_in = StandIn::new(path);
-                stood = stand_in.stands(&setup.lock).map_err(|error| error.kind());
+                stood = StandIn::stands(path, &setup.lock).map_err(|error| error.kind());
                 held = stand_in.holds(&setup.lock);
                 drop(stand_in);
                 placed += 1;
                 let ended = reads.fetch_add(0, Ordering::AcqRel).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
             }
-            // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
-            // behind the last placement shows that the watcher outlasted every placement.
-            let expired = started.elapsed() >= WATCHDOG;
-            (held, stood, placed, witnessed, expired)
+            started.elapsed() >= WATCHDOG
         };
-        (placements, watcher.join().expect("the watcher"))
+        (expired, watcher.join().expect("the watcher"))
     });
     assert!(
         held,
@@ -3511,9 +3608,9 @@ fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_pa
     );
     assert!(
         !expired && placed >= PLACED && witnessed >= WITNESSED,
-        "{placed} placements where the case requires {PLACED}; {witnessed} of them held a whole lookup of the \
-         watcher where it requires {WITNESSED}; the clock read {WATCHDOG:?} or more behind the last placement: \
-         {expired}"
+        "{placed} placements where the case requires at least {PLACED}; {witnessed} of them held a whole lookup \
+         of the watcher where it requires at least {WITNESSED}; the clock read {WATCHDOG:?} or more behind the \
+         last placement: {expired}"
     );
     let held = std::fs::symlink_metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
@@ -3597,7 +3694,7 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_na
     ];
     for (errno, named) in rows {
         let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, Some(errno))));
-        let failed = failed.expect_err("a refused exchange fails the case");
+        let failed = failed.expect_err("a refused exchange panics");
         let said = failed.downcast_ref::<String>().expect("the panic's text");
         let os = io::Error::from_raw_os_error(errno).to_string();
         assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
@@ -3610,33 +3707,6 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_na
         );
         whole_behind(&format!("errno {errno}, the returned refusal"));
     }
-}
-
-/// For the calling thread's lifetime, the filter answers `renameat2` with `ENOSYS` and allows every other system
-/// call.
-fn answer_renameat2_with_enosys() {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: code as u16,
-        jt,
-        jf: 0,
-        k,
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            1,
-            libc::SYS_renameat2 as u32,
-        ),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(
-            libc::BPF_RET,
-            0,
-            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
-        ),
-    ];
-    crate::seccomp::install(&filter, 0);
 }
 
 /// A dedicated child isolates filter installation from the test runner.
@@ -3654,7 +3724,7 @@ fn a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_
             let unfiltered = StandIn::placed(&state, None).map(|stand_in| stand_in.holds(&lock));
             let filtered = std::thread::scope(|threads| {
                 let filtered = threads.spawn(|| {
-                    answer_renameat2_with_enosys();
+                    crate::bind::tool_tests::refuse(libc::SYS_renameat2, libc::ENOSYS);
                     let refused = StandIn::placed(&state, None).err();
                     refused.map(|refused| (refused.kind(), refused.to_string()))
                 });
@@ -5744,7 +5814,7 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_ahead_of_the_refused_li
                 assert!(absent(&aside), "{label}");
             }
             Behind::RewrittenInPlaceAtTheTake => {
-                let stays = "cell-open.1 holds another writer's entry, which stays";
+                let stays = "cell-open.1 holds an entry of no confirmed publication, which stays";
                 assert_eq!(
                     (tenured.record, ended),
                     (Recorded::Unresolved, Some(stays)),
@@ -5829,9 +5899,11 @@ fn an_open_record_s_name_that_another_writer_took_keeps_that_writer_s_entry() {
             (Opened::Refused, Recorded::Unresolved),
             "{row}"
         );
-        let stays = "cell-open.1 holds another writer's entry, which stays";
-        let ended = tenured.ended.as_deref().unwrap_or_default();
-        assert!(ended.contains(stays), "{row}");
+        let stays = match accepted {
+            true => "cell-open.1 holds an entry of no confirmed publication, which stays",
+            false => "cell-open.1 holds another writer's entry, which stays",
+        };
+        assert_eq!(tenured.ended.as_deref(), Some(stays), "{row}");
         assert_eq!(rig.stops, 1, "{row}");
     }
 }
@@ -6378,7 +6450,7 @@ fn a_page_the_store_rolls_back_behind_the_vetting_step_s_read_is_a_regression_to
     );
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "Exit::Rerun"),
+        (Opened::Refused, "Exit::Rerun Unactivated"),
         "{tenured:?}"
     );
     let reason = tenured.reason.as_deref().unwrap_or_default();
@@ -7975,7 +8047,7 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             (
                 Opened::Refused,
                 "LoadRefusal::StaleWrite cause=Saved",
-                Some("Exit::Rerun"),
+                Some("Exit::Rerun Unwound"),
                 &Stopped::Clean,
                 1
             ),

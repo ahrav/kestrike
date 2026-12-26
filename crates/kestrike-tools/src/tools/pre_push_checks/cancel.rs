@@ -158,12 +158,16 @@ pub(super) fn wait(child: &mut Child, done: impl FnMut() -> bool) -> Result<Exit
 /// `child` has not ended [`KILL_WAIT`] after its SIGKILL, and where the SIGKILL or a poll behind it
 /// fails. [`Unwaited::Failed`] where the probe fails with `ECHILD`, and where it fails otherwise with
 /// no signal recorded and the stop behind it succeeds.
-pub(super) fn kept(child: &mut Child, read: impl Fn()) -> Result<bool, Unwaited> {
+pub(super) fn kept(
+    child: &mut Child,
+    read: impl Fn() -> io::Result<()>,
+    done: impl FnMut() -> bool,
+) -> Result<bool, Unwaited> {
     let probe = |child: &Child| {
-        read();
+        read()?;
         state(child)
     };
-    kept_by(child, probe, killed, || Monotonic(Instant::now()))
+    kept_by(child, probe, done, killed, || Monotonic(Instant::now()))
 }
 
 /// Whom a stop sends SIGKILL: the process group a leader leads, or the leader itself, which the
@@ -187,6 +191,7 @@ fn killed(target: Target<'_>) -> io::Result<()> {
 fn kept_by<T, C: Clock>(
     child: &mut Child,
     probe: impl Fn(&Child) -> io::Result<Option<T>>,
+    done: impl FnMut() -> bool,
     kill: impl Fn(Target<'_>) -> io::Result<()>,
     clock: impl Fn() -> C,
 ) -> Result<T, Unwaited> {
@@ -195,7 +200,7 @@ fn kept_by<T, C: Clock>(
             within(child, &probe, KILL_WAIT, &mut clock())
         })
     };
-    watched(child, &probe, || true, stop)
+    watched(child, &probe, done, stop)
 }
 
 /// `waited` is [`wait`] with `probe` in place of [`ended`].
@@ -261,14 +266,19 @@ fn watched<T>(
             }
             Err(error) => return Err(abandoned(error, stop(child, false))),
         };
-        if let Err(code) = check() {
+        let mut finished = false;
+        let recorded = check().and_then(|()| {
+            finished = ended.is_some() && done();
+            check()
+        });
+        if let Err(code) = recorded {
             return Err(match stop(child, ended.is_some()) {
                 Ok(()) => Unwaited::Cancelled(code),
                 Err(error) => Unwaited::Unstopped(code, error),
             });
         }
         if let Some(ended) = ended
-            && done()
+            && finished
         {
             return Ok(ended);
         }
@@ -410,7 +420,7 @@ fn comparison_by<C: Clock>(
 /// Those of [`kept`], and [`Unwaited::Unstopped`] with the code 1 where a SIGKILL behind the
 /// leader's exit returns an error that [`halt`] propagates.
 pub(super) fn kept_comparison(child: &mut Child) -> Result<i32, Unwaited> {
-    let code = kept_by(child, status, killed, || Monotonic(Instant::now()))?;
+    let code = kept_by(child, status, || true, killed, || Monotonic(Instant::now()))?;
     halt(child, true, killed, |_| Ok(())).map_err(|error| Unwaited::Unstopped(1, error))?;
     Ok(code)
 }

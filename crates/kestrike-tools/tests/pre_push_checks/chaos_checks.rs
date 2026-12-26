@@ -518,13 +518,20 @@ fn a_refused_row_counts_each_selecting_path_once_across_two_bases() {
     ]);
     let second = fx.commit(&[("tla/Device.cfg", "b\n")]);
     let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
-    let run = fx.push_with(&[(&tip, &first), (&tip, &second)], &[("cargo", 1)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
-    let failed = format!(
-        "{TLA_CHECK_RUN}: selected by tla/Device.cfg and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
-    );
-    assert_eq!(run.failures(), [failed], "{}", run.stderr);
+    for (bases, first_path) in [
+        ([&first, &second], "tla/Device.cfg"),
+        ([&second, &first], "tla/Lifecycle.cfg"),
+    ] {
+        fx.clear();
+        let pairs = bases.map(|base| (tip.as_str(), base.as_str()));
+        let run = fx.push_with(&pairs, &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        let failed = format!(
+            "{TLA_CHECK_RUN}: selected by {first_path} and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
+        );
+        assert_eq!(run.failures(), [failed], "{}", run.stderr);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -627,6 +634,96 @@ fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
     assert!(part.len() < limit && 2 * part.len() > limit);
     assert!(run.stdout == part.repeat(2), "{} bytes", run.stdout.len());
     assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_s_part_of_carriage_returns_is_read_within_a_memory_bound() {
+    use std::os::unix::process::CommandExt;
+
+    const LINES: usize = 1 << 25;
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let owned = LINES * std::mem::size_of::<Vec<u8>>();
+    let bound = libc::rlim_t::try_from(owned).expect("the bound fits the limit's type");
+    let mut inherited = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `inherited` is writable for one `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut inherited) },
+        0
+    );
+    let limit = libc::rlimit {
+        rlim_cur: inherited.rlim_cur.min(bound),
+        rlim_max: inherited.rlim_max,
+    };
+    let failed = format!(
+        "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; failed: tla_check::fails: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    for (first, code, failures) in [
+        ("", 0, vec![]),
+        (
+            "test tla_check::fails ... FAILED",
+            101,
+            vec![failed.as_str()],
+        ),
+    ] {
+        fx.clear();
+        let part = format!("{first}{}\n", "\r".repeat(LINES));
+        let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+        let mut command = fx.tool();
+        command.env("STUB_CARGO", code.to_string());
+        // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+        // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
+        // value that needs no allocation.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let input = Fixture::input(&[(&tip, &held)]);
+        let run = finished(spawn_with_input(&mut command, input));
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert!(run.stdout == part, "{} bytes", run.stdout.len());
+        assert_eq!(run.failures(), failures, "{}", run.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_s_output_to_a_standard_output_opened_for_reading_exits_120() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", passed)]);
+    let mut child = fx
+        .tool()
+        .stdin(Stdio::piped())
+        .stdout(fs::File::open("/dev/null").expect("the null device opens for reading"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    child
+        .stdin
+        .take()
+        .expect("standard input is piped")
+        .write_all(Fixture::input(&[(&tip, &held)]).as_bytes())
+        .expect("the ref lines are written");
+    let run = finished(child.into());
+    assert_eq!(run.code, Some(120), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 0, "{}", run.stderr);
 }
 
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the

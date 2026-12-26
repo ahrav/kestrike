@@ -128,6 +128,8 @@ pub struct ServingAuthority {
     pub(super) machine: Machine,
     pub(super) clock: Box<dyn ServingClock>,
     pub(super) now: u64,
+    /// Every reading [`Self::reading`] returns is at or above `mark`, the greatest reading it returned before.
+    mark: std::cell::Cell<u64>,
     /// The latest deadline sample at the last clock fault, `None` before one. Every Report submitted before that
     /// fault carries a submission time at or below it, and [`Volume::submit_report`] submits only at a reading
     /// above it, so the owner's poll takes a Report as evidence only when it was submitted above it.
@@ -137,6 +139,8 @@ pub struct ServingAuthority {
     /// gate still awaited it at that deadline.
     pub(super) expired: Option<(ReportSubmission, bool)>,
     pub(super) next_report: u64,
+    /// `refused` counts the periodic Report refusals that `tick::for_good` selects since the last accepted periodic Report submit. The count saturates at `u32::MAX`.
+    pub(super) refused: u32,
     pub(super) ordinal: u64,
     pub(super) entries: Box<[Registrant]>,
     pub(super) refusal: Option<AuthorityRefusal>,
@@ -284,7 +288,7 @@ pub struct AuthorityReport {
     pub state: State,
     /// The `(g, a)` of the tenure's session.
     pub tenure: (ShardGeneration, ActivatedEpoch),
-    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the last deadline sample.
+    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the greatest reading the authority accepted.
     pub report_age_us: Option<u64>,
     /// What renews the tenure's serving window; `None` before the fencing boundary.
     pub basis: Option<super::fence::Basis>,
@@ -380,9 +384,20 @@ impl ServingAuthority {
         self.admit_on(operation, Some(token), self.reading())
     }
 
-    /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
+    /// Successful readings are nondecreasing. `reading` returns `None` on clock failure or regression and preserves `mark` in both cases.
     pub(super) fn reading(&self) -> Option<u64> {
-        self.clock.now_us().filter(|now| *now >= self.now)
+        let now = self.clock.now_us()?;
+        if now < self.mark.get() {
+            return None;
+        }
+        self.mark.set(now);
+        Some(now)
+    }
+
+    /// A Report is eligible only if the clock range remaining after `reading` covers the saturating sum of `report_period` and `report_deadline`.
+    fn report_fits(&self, reading: u64) -> bool {
+        let span = (self.bounds.report_period()).saturating_add(self.bounds.report_deadline());
+        reading.checked_add(span).is_some()
     }
 
     /// Whether a Report submitted at `submitted_at` predates the last clock fault: its submission time is at or
@@ -393,6 +408,11 @@ impl ServingAuthority {
             return false;
         }
         self.faulted_at.is_some_and(|at| submitted_at <= at)
+    }
+
+    /// A Report is unreadable if `submitted_at` is at or below the last clock fault's sample or if the Report is at least one serving window old at the latest deadline sample.
+    fn unreadable(&self, submitted_at: u64) -> bool {
+        self.faulted(submitted_at) || self.now.saturating_sub(submitted_at) >= self.bounds.window()
     }
 
     fn since_fault<T>(
@@ -447,10 +467,12 @@ impl ServingAuthority {
             machine,
             clock,
             now: 0,
+            mark: std::cell::Cell::new(0),
             faulted_at: None,
             report: None,
             expired: None,
             next_report: 0,
+            refused: 0,
             ordinal: 0,
             entries: Box::new([]),
             refusal: None,
@@ -844,23 +866,29 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
     /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
     /// recorded a clock fault.
+    ///
+    /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
+    /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
+    /// `mark`. The pass uses the second successful reading as its new deadline sample, or retains `mark` if the
+    /// second call to `reading` returns `None`.
     pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
-        let now = a.clock.now_us();
-        let faulted = now.is_none_or(|now| now < a.now);
-        if faulted {
+        let now = a.reading();
+        if let Some(now) = now {
+            a.now = now;
+        } else {
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
             a.faulted_at = Some(a.now);
-            // The window closes at the latest sample before the fault is acknowledged, so a reading that unwinds below leaves it closed.
+            a.now = a.mark.get();
+            // The pass closes the window at `mark` before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
             a.machine.step(Event::Expire { now: a.now });
             a.clock.clear_suspend();
-            a.now = a.clock.now_us().map_or(a.now, |now| now.max(a.now));
+            a.now = a.reading().unwrap_or(a.now);
             a.machine.step(Event::Expire { now: a.now });
-        } else {
-            a.now = now.unwrap();
         }
+        let faulted = now.is_none();
         if let Some((command, _, submitted)) = self.authority.report
             && self.authority.now.saturating_sub(submitted)
                 > self.authority.bounds.report_deadline()
@@ -908,9 +936,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn metadata_authorized(&self, kind: serving::MetadataKind) -> bool {
         self.authority
-            .clock
-            .now_us()
-            .filter(|now| *now >= self.authority.now)
+            .reading()
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
@@ -936,6 +962,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             && a.expired.is_none()
             && a.machine.token().is_some()
             && a.now >= a.next_report
+            && a.report_fits(a.now)
             && match a.machine.state() {
                 State::Recovering | State::Serving => self.metadata.fenced.is_some(),
                 State::Withdrawn => {
@@ -954,14 +981,19 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         let submitted = self.submit_report();
+        if submitted.is_ok() {
+            self.authority.refused = 0;
+        }
         if let Err(Unsent::Refused(refusal)) = submitted
             && !super::tick::busy(refusal)
             && !lost(refusal)
         {
             let a = &mut self.authority;
-            let attempted = a.reading().unwrap_or(a.now);
-            a.next_report = attempted.saturating_add(a.bounds.report_period());
+            a.next_report = a.now.saturating_add(a.bounds.report_period());
             a.refusal = Some(AuthorityRefusal::ReportMalformed);
+            if super::tick::for_good(refusal) {
+                a.refused = a.refused.saturating_add(1);
+            }
         }
         u32::from(self.sent(submitted).is_some())
     }
@@ -986,28 +1018,23 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// # Errors
     ///
-    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below the last sample, or the reading is at or below the last clock-fault sample. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
+    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below an earlier reading, the reading is at or below the last clock-fault sample, or the clock range remaining after the reading is shorter than the saturating sum of `report_period` and `report_deadline`. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
         let now = a.reading().ok_or(Unsent::Deferred)?;
-        let renews = match a.machine.state() {
-            State::PreBoundary | State::Recovering | State::Serving => true,
-            State::Withdrawn | State::Closed => false,
-        };
-        let near = renews
-            && a.machine.can_renew(now)
+        let near = a.machine.can_renew(now)
             && (a.machine.expired_at())
                 .is_some_and(|close| close >= now && close - now < a.bounds.report_period());
-        if near || a.faulted_at.is_some_and(|at| now <= at) {
+        if near || a.faulted_at.is_some_and(|at| now <= at) || !a.report_fits(now) {
             return Err(Unsent::Deferred);
         }
+        // The submission's reading becomes the last sample, so a clock fault seen after it closes the window at or after this Report's submission and the Report renews nothing.
+        a.now = now;
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
             not_before: ordinal,
         })?;
         let a = &mut self.authority;
-        // The submission's reading becomes the last sample, so a clock fault seen after it closes the window at or after this Report's submission and the Report renews nothing.
-        a.now = now;
         a.report = Some((token, a.machine.token(), now));
         a.next_report = now.saturating_add(a.bounds.report_period());
         Ok(token)
@@ -1105,8 +1132,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let lineage = token.map_or(0, |t| t.lineage);
         let limits = self.table.reservation_limits();
-        let unreadable = self.authority.faulted(submitted_at)
-            || self.authority.now.saturating_sub(submitted_at) >= self.authority.bounds.window();
+        let unreadable = self.authority.unreadable(submitted_at);
         let parsed = match (limits, self.table.reservation_report(command)) {
             (Some(limits), Some(bytes)) => super::super::device::parse_extended_report(
                 bytes,
@@ -1396,6 +1422,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
     ///
+    /// For an [`Event::Metadata`] stamped above the deadline pass's sample, the dispatcher returns the machine's refusal at that sample or else at the stamp, and maps an admission at both to [`serving::Rejection::Unsupported`].
+    ///
     /// In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window. [`Machine::renew_after_close`] requires the Report's submission reading to exceed the recorded close for renewal. In `Withdrawn`, every judgment keeps the window closed.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
@@ -1406,20 +1434,30 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let record = self.record_basis();
         let event = match event {
-            Event::Metadata { token, now, kind } if faulted || record => Event::Metadata {
-                token,
-                now: now.max(own),
-                kind,
-            },
             Event::Metadata { token, now, kind } => {
-                let live = self.authority.machine.metadata(&token, own, kind);
-                if !matches!(live, Outcome::Admitted(_)) {
-                    return live;
-                }
-                let faulted_at = self.authority.faulted_at;
+                let ahead = now > own;
+                let at = if !ahead && (faulted || record) {
+                    own
+                } else {
+                    let machine = &self.authority.machine;
+                    let live = machine.metadata(&token, own, kind);
+                    if !matches!(live, Outcome::Admitted(_)) {
+                        return live;
+                    }
+                    if ahead {
+                        let state = machine.state();
+                        return match machine.metadata(&token, now, kind) {
+                            Outcome::Admitted(_) => {
+                                Outcome::Rejected(serving::Rejection::Unsupported { state })
+                            }
+                            refused => refused,
+                        };
+                    }
+                    self.authority.faulted_at.map_or(now, |at| now.max(at))
+                };
                 Event::Metadata {
                     token,
-                    now: faulted_at.map_or(now, |at| now.max(at)),
+                    now: at,
                     kind,
                 }
             }
@@ -1491,7 +1529,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn poll_report(&self) -> Result<PolledReport, PolledRefusal> {
         let a = &self.authority;
         let (submitted_at, parsed) = a.polled.ok_or(PolledRefusal::UNREADABLE)?;
-        if a.now.saturating_sub(submitted_at) >= a.bounds.window() || a.faulted(submitted_at) {
+        if a.unreadable(submitted_at) {
             return Err(PolledRefusal::UNREADABLE);
         }
         let (rtype, regctl, len) =
@@ -1647,7 +1685,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let verdict = match poll::poll(
             holder,
-            target,
+            (shard, target),
             own,
             self.authority.attach,
             report,
@@ -1723,7 +1761,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let a = &mut self.authority;
         // The reading follows the volume read that showed each newly seen ended pair.
-        let Some(seen) = a.clock.now_us().filter(|now| *now >= a.now) else {
+        let Some(seen) = a.reading() else {
             return Vec::new();
         };
         (a.ended).retain(|(pinned, _)| volume.ended_pairs().any(|held| held == pinned));

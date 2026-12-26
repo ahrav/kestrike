@@ -189,7 +189,7 @@ impl fmt::Display for Error {
             Self::Incomplete(why) => write!(f, "incomplete archive: {why}"),
             Self::Refused(output, refusal) => write!(
                 f,
-                "the output {} is refused and stays in place: {refusal:?}",
+                "the output {} is refused and stays in place: {refusal}",
                 output.display()
             ),
             Self::Store(error) => error.fmt(f),

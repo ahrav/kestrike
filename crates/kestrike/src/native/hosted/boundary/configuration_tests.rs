@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::super::config_tests::config;
-use super::super::{Config, Dataplane, PrincipalKey, Slot};
+use super::super::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
 use super::abi::{self, Client, Peer, Pool};
 use super::configuration::build;
 use crate::native::dma::DmaPolicy;
@@ -282,6 +282,7 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
                 endpoints: endpoints[at..].to_vec(),
             })
             .collect(),
+        key_function: KeyFunction::KeyNumber,
         entries: BROAD + 65,
         metadata_cap: BROAD + 66,
         body_cap: BROAD + 67,

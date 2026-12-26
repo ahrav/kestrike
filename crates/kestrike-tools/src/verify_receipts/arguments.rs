@@ -52,14 +52,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     tested target of the package bears, or more than one, is exit 2.\n\
     A module keys the records and the receipts of the jobs loom, genmc, kani and tlc, and the\n\
     judge of a row of one names it: a keyed job with no module or an empty one, another job\n\
-    with a module, and --module given twice are exit 2 ahead of the ledger's read and of any\n\
-    lane's judgment, and a module other than the row's own names another judge than the\n\
-    row's. Each of these is refused behind the placement of the receipt, so it clears an\n\
-    earlier receipt at the path --receipt names. row hands the module to the read-only path\n\
-    of credit, which decides whether the job and the module cover the record. An arm of row\n\
-    serves each of the jobs loom and tlc and none serves genmc or kani, so a row of one of\n\
-    those two ends at exit 2, and admit reads no link of a row to a\n\
-    record of one. The word amends the verification contract's specification, whose clause\n\
+    with a module, and --module given twice are exit 2 ahead of the receipt's placement, of the\n\
+    ledger's read and of any lane's judgment, so an earlier receipt at the path --receipt names\n\
+    stays. A module other than the row's own\n\
+    names another judge than the row's: the ledger's read refuses it behind the placement of\n\
+    the receipt, so it clears an earlier receipt there, where the module is a word the command\n\
+    takes; one that names an absolute path or is no such word is exit 2 ahead of the\n\
+    placement, so the receipt stays. row hands the module to the read-only\n\
+    path of credit, which decides whether the job and the module cover the record. An arm of\n\
+    row serves each of the jobs loom and tlc and none serves genmc or kani, so a row of one of\n\
+    those two ends at exit 2, and admit reads no link of a row's judge to a record of one; it\n\
+    does resolve such a record where the row's assumptions name it. The word amends the\n\
+    verification contract's specification, whose clause\n\
     has a judge string keep its form: the judge of a keyed job names its module in that one\n\
     word, and the judge of any other job names none.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
@@ -95,7 +99,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     judgment, also where the lane run is incomplete. A run that row refuses behind its reading of\n\
     the receipt's place leaves no file there, and a place that row refuses is left as it stood.\n\
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
-    option, an ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run\n\
+    option, an ambiguous prefix, --module or another option with no operand) and words that row\n\
+    refuses itself, ahead of its reading of the place, touch no file, so a receipt of an earlier\n\
+    run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
     TMPDIR. Every run records a signal that reaches the command behind the admission and its\n\
     reading of the project file: a run that a signal interrupts there is exit 3, but for a signal\n\

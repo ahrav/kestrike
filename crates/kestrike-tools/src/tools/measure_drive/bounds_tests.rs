@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use super::support_tests::{Case, Change, POPULATION, Rig, listed};
-use super::{Bound, Decision};
+use super::support_tests::{Case, Change, File, POPULATION, Rig, listed};
+use super::{Admission, Bound, Client, Decided, Decision, Phase, Poll, StandIn, TURN_US, drive};
 
 /// Each of the eight opening and closing lines of a run states what the client answered when
 /// the driver asked it at that bound, in the file's order: the load's two lines, the steady
@@ -124,4 +124,86 @@ fn the_read_back_s_two_lines_stand_in_a_run_that_reads_nothing_back() {
     assert_eq!(opens.stamp_us, closes.stamp_us);
     assert_eq!(opens.poll_turns, closes.poll_turns);
     assert!(opens.poll_turns.is_some());
+}
+
+/// The stand-in behind a client that names no `bound` of its own, so the interface's provided
+/// body answers for it at each bound.
+#[derive(Default)]
+struct Provided(StandIn);
+
+impl Client for Provided {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.0.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.0.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        self.0.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.0.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.0.unix_us()
+    }
+}
+
+/// A phase line states the count of the poll's turns only where the client states which
+/// thread turns its poll. A client that keeps the provided body of `bound` states neither
+/// thread: each of the eight opening and closing lines of its run states the six counts of
+/// the port as missing, no counter and no `poll_turns`. The stand-in states the driver's
+/// thread in a body of its own, so its run of the same tape writes the driver's count on
+/// each of the eight lines, which is the line's stamp in turns, since its clock steps by one
+/// turn's length in each call of its poll and in no other; without that member its file is
+/// the other's, line for line.
+///
+/// The case rejects a provided body that answers the driver's thread, under which the
+/// driver's count of its calls stands under the member's name for a client that stated no
+/// thread. By the two answers themselves it also rejects a provided body that names a
+/// runtime with no count and a stand-in that names a runtime with its own count of turns,
+/// under which both files read as they do here.
+#[test]
+fn a_client_that_keeps_the_provided_body_writes_no_count_of_the_poll_s_turns() {
+    let case = Case::new();
+    let mut out = Vec::new();
+    let ended = drive(&mut Provided::default(), &case.tape, false, None, &mut out);
+    assert!(ended.is_ok(), "the run closes: {ended:?}");
+    let unstated = File::read(&String::from_utf8(out).expect("UTF-8"));
+    assert_eq!(unstated.edges.len(), 8);
+    for edge in &unstated.edges {
+        assert_eq!(edge.poll_turns, None, "{edge:?}");
+        assert_eq!((&edge.port, edge.handle.len()), (&vec![None; 6], 0));
+    }
+    let named = |line: &&String| line.contains("poll_turns");
+    assert_eq!(unstated.lines.iter().filter(named).count(), 0);
+
+    let mut out = Vec::new();
+    let ended = drive(&mut StandIn::default(), &case.tape, false, None, &mut out);
+    assert!(ended.is_ok(), "the run closes: {ended:?}");
+    let stated = File::read(&String::from_utf8(out).expect("UTF-8"));
+    assert_eq!(stated.edges.len(), 8);
+    for edge in &stated.edges {
+        assert_eq!(edge.poll_turns, Some(edge.stamp_us / TURN_US), "{edge:?}");
+    }
+    assert_eq!(stated.edges[0].poll_turns, Some(0));
+    assert!(stated.edges[7].poll_turns > Some(0));
+    let bare = |line: &String| match line.split_once(",\"poll_turns\":") {
+        Some((ahead, _)) => format!("{ahead}}}"),
+        None => line.clone(),
+    };
+    let stripped: Vec<String> = stated.lines.iter().map(bare).collect();
+    assert_eq!(stripped, unstated.lines);
+
+    let (phase, bound) = (Phase::Load, Bound::Begin);
+    assert_eq!(Provided::default().bound(phase, bound).poll, Poll::Unstated);
+    assert_eq!(StandIn::default().bound(phase, bound).poll, Poll::Driver);
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-takeover-cas-mints-one-tenure-displaced-set",
+  "kind": "contract-change",
+  "changed": "Step 1 of the same-volume takeover and its volume rereads after Reports #1 and #2 read every host of the volume record beside the successor (VolumeRecord::fenced_beside through Takeover::fenced). They had read the predecessor's mark alone. A takeover now refuses Unfenced, with no write and no device command, while another host's latest entry is a live attach or an ended entry with no mark behind it, and over a record that format 2 expresses; a gone latest entry passes. A holder that Report #1 shows on such an entry refuses Unfenced at the reread ahead of the preempt. A takeover that committed while a third host stood attached now waits for that host's mark. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: their shard records hold Instance or Attached reach, which the fence's plan and Reconciler::deposition refuse (SINGLE-REACH-ONE-HOST in failover::reconcile), and such a record names no standby.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-takeover-cas-mints-one-tenure",
+    "reason": "The invariant states the change in \"and the latest entry of every other host of the volume record beside this one is gone, or ended behind its mark\". failover::takeover::tests::step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gone_entry holds step 1 and the gone entry, a_holder_of_the_set_unmarked_at_report_1_refuses_unfenced_before_the_preempt the reread, a_record_format_2_expresses_refuses_unfenced_and_the_fence_s_end_writes_a_later_format the earlier format, and failover::records::tests::fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails the reader's rows."
+  }
+}

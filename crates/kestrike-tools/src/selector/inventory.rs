@@ -95,7 +95,7 @@ const SCOPED_NEEDS: &str = " entry needs a crate, a target and a nonempty unique
 const ASAN_TARGETS: &str = "the asan entry needs a nonempty unique targets list";
 const REQUIRED_NEEDS: &str =
     " needs nonempty unique required modules and tests lists for a declared target, not ";
-const FLEET_TABLE: &str = " needs a judged table of unique scenarios and the hostile outcomes, verdicts and situation counts of other scenarios, the two holding exactly the scenarios its members name";
+const FLEET_TABLE: &str = " needs a judged table of unique scenarios and the hostile outcomes, verdicts and situation names of other scenarios, the two holding exactly the scenarios its members name";
 
 /// `names` returns the items of a list of strings that holds no string twice, and `None` for every
 /// other value.
@@ -258,6 +258,16 @@ fn verdict_names(value: Option<&Value>) -> bool {
     names(value).is_some_and(|names| !names.is_empty() && names.iter().all(worded))
 }
 
+/// `situation_names` holds for a list of situation names, each one or more of the characters
+/// `[a-z0-9-]`, as the situations line writes a name. A name that stands twice in one list passes this
+/// rule and fails the sample run: the sample counts a name once for a run, as a run reaches it, and the
+/// judge once for each place the list holds it.
+fn situation_names(value: Option<&Value>) -> bool {
+    let lettered = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
+    let formed = |name: &Value| matches!(name, Value::String(name) if !name.is_empty() && name.as_bytes().iter().all(lettered));
+    matches!(value, Some(Value::Array(names)) if names.iter().all(formed))
+}
+
 fn hostile_outcome(outcome: &Value) -> bool {
     let Value::Object(outcome) = outcome else {
         return false;
@@ -265,7 +275,7 @@ fn hostile_outcome(outcome: &Value) -> bool {
     matches!(outcome.get("profile"), Some(Value::String(profile)) if *profile != "legal")
         && matches!(outcome.get("credit"), Some(Value::String(credit)) if !credit.is_empty())
         && verdict_names(outcome.get("verdicts"))
-        && at_least(outcome.get("situations"), 0)
+        && situation_names(outcome.get("situations"))
 }
 
 fn fleet_table_holds(row: &Object, members: &[&Text]) -> bool {
@@ -280,7 +290,7 @@ fn fleet_table_holds(row: &Object, members: &[&Text]) -> bool {
         let Some(named) = names(group.get("scenarios")) else {
             return false;
         };
-        if !verdict_names(group.get("verdicts")) || !at_least(group.get("situations"), 0) {
+        if !verdict_names(group.get("verdicts")) || !situation_names(group.get("situations")) {
             return false;
         }
         scenarios.extend(named);
@@ -303,7 +313,9 @@ fn fleet_table_holds(row: &Object, members: &[&Text]) -> bool {
     listed == named && hostile.iter().all(|(_, outcome)| hostile_outcome(outcome))
 }
 
-fn scenario_of(member: &Text) -> &[u8] {
+/// `scenario_of` is the scenario a member of the `fleet-scenarios` row names: the member's bytes ahead
+/// of its last ` root `, or the whole member without one.
+pub(super) fn scenario_of(member: &Text) -> &[u8] {
     let (bytes, root) = (member.as_bytes(), b" root ");
     let cut = bytes.windows(root.len()).rposition(|window| window == root);
     &bytes[..cut.unwrap_or(bytes.len())]

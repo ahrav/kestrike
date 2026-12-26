@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 7;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -139,6 +139,13 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     row.insert("target".into(), json!(target));
     row.insert("exposure_us".into(), json!(status.exposure_us));
     row.insert("overdue".into(), json!(status.overdue));
+    let unserved = status.unserved;
+    row.insert(
+        "unserved_us".into(),
+        json!(unserved.map(|held| held.counted_us)),
+    );
+    let past = unserved.is_some_and(|held| held.past);
+    row.insert("unserved_past".into(), json!(past));
     Value::Object(row)
 }
 
@@ -297,6 +304,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "cap": status.cap,
         "cap_below": cap_below,
         "inflight": status.inflight,
+        "owed": status.owed,
         "holds": {
             "warm_up": status.holds.warm_up,
             "zone_host": status.holds.zone_host,
@@ -363,7 +371,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         _ => format!("{}({alarm:?})", client(alarm)),
     };
     format!(
-        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} holds={} complete={} client={store_client}",
+        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
         status.tick,
         status.shards.len(),
         listed(states.iter().map(|(name, count)| format!("{name}:{count}"))),
@@ -379,6 +387,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         status
             .inflight
             .map_or("unread".to_owned(), |inflight| inflight.to_string()),
+        status.owed,
         set(&[
             ("warm_up", holds.warm_up),
             ("zone_host", holds.zone_host),
@@ -393,10 +402,15 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     )
 }
 
+/// The name in the state directory at which [`publish`] stages the status file `name`.
+pub(crate) fn staged(name: &str) -> String {
+    format!(".{name}.staged")
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
 fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &format!(".{name}.staged"));
+    let staged = within(directory, &staged(name));
     match fs::remove_file(&staged) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}

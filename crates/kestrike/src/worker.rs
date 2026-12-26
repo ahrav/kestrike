@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 64 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -318,6 +318,22 @@ mod cases {
             seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts,
         ),
         (
+            SINGLE_REACH_CUTS,
+            seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix,
+        ),
+        (
+            SINGLE_REACH_REPLACEMENTS,
+            seeded_replacements_depose_the_old_owner_and_refuse_the_old_device,
+        ),
+        (
+            ATTACHED_CUTS,
+            seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix,
+        ),
+        (
+            ATTACHED_REPLACEMENTS,
+            seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device,
+        ),
+        (
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
@@ -394,6 +410,18 @@ mod cases {
     const HANDOFF: &str =
         "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts";
 
+    /// The long-run lane selects `SINGLE_REACH_CUTS` with `--ignored`.
+    const SINGLE_REACH_CUTS: &str =
+        "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix";
+
+    const SINGLE_REACH_REPLACEMENTS: &str =
+        "single_reach::seeded_replacements_depose_the_old_owner_and_refuse_the_old_device";
+
+    const ATTACHED_CUTS: &str =
+        "single_reach::seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix";
+
+    const ATTACHED_REPLACEMENTS: &str = "single_reach::seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device";
+
     /// The long-run lane selects `COLLISION` with `--ignored`.
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
@@ -403,7 +431,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 20] = [
+    pub(super) const IGNORED: [&str; 24] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -423,6 +451,10 @@ mod cases {
         FLEET_DELAYS,
         FLEET_ERRORS,
         FLEET_RECONCILERS,
+        SINGLE_REACH_CUTS,
+        SINGLE_REACH_REPLACEMENTS,
+        ATTACHED_CUTS,
+        ATTACHED_REPLACEMENTS,
         COLLISION,
     ];
 
@@ -5918,6 +5950,13 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         let runs = fresh_runs_of(&["--ignored", "--exact", FLEET_DIGESTS])?;
         reported_and_refuses_a_change(&runs, PREFIX, &expected)?;
+        // The lane's judge reads each process's rows from this output, under the process's label.
+        for (process, run) in runs.iter().enumerate() {
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            for row in stdout.lines().filter_map(|line| line.strip_prefix(PREFIX)) {
+                println!("fleet: process {} scenario-digest {row}", process + 1);
+            }
+        }
         println!(
             "fleet: {} scenario digests of root 1 reported alike by two fresh processes",
             expected.len()
@@ -6014,6 +6053,47 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts()
     -> Result<(), String> {
         for line in crate::host::duties::transfer_tests::handoff_cycles(1..=16, 8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded power cuts of an Instance-reach tenure over a sealed metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
+    fn seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{INSTANCE, single_reach_cuts};
+        for line in single_reach_cuts(INSTANCE, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded replacements of an Instance-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
+    fn seeded_replacements_depose_the_old_owner_and_refuse_the_old_device() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            INSTANCE, single_reach_replacements,
+        };
+        for line in single_reach_replacements(INSTANCE, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded power cuts of an Attached-reach tenure over an atomic metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
+    fn seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{ATTACHED, single_reach_cuts};
+        for line in single_reach_cuts(ATTACHED, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded replacements of an Attached-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
+    fn seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device()
+    -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            ATTACHED, single_reach_replacements,
+        };
+        for line in single_reach_replacements(ATTACHED, 1..=16)? {
             println!("{line}");
         }
         Ok(())
@@ -6510,7 +6590,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .collect();
             if !run.status.success() || reported != expected {
                 return Err(format!(
-                    "process {process} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    "process {} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    process + 1,
                     run.status,
                     String::from_utf8_lossy(&run.stderr)
                 ));

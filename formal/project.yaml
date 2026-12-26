@@ -1,5 +1,5 @@
 system: kestrike
-commit: 430275f9df4520fac3c0244232bde336efae994f
+commit: dbee3ba01443cd20daa2788bdaa2d5b55b6e7398
 test_commands:
   - kestrike | CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike --test {stem}
 limits:
@@ -21,6 +21,7 @@ trusted_base:
   - the models under quint/ and tla/, which are written by hand
 tools:
   - quint 0.33.0
+  - kani 0.68.0
   - formal 0.1.0
 judge_builds:
   - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08

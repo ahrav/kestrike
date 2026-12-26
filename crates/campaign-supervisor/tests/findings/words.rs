@@ -308,6 +308,47 @@ fn a_full_device_at_standard_output_is_told_and_exits_4() {
 }
 
 #[test]
+fn a_file_size_limit_at_standard_output_is_told_and_exits_4() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let scratch = Fresh::new();
+    let root = swept(&scratch);
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    for (number, line) in lines(&root).into_iter().enumerate() {
+        let printed = scratch.0.join(format!("printed-{number}"));
+        let file = fs::File::create_new(&printed).expect("the output file is made");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_campaign"));
+        command.args(&line).stdin(Stdio::null()).stdout(file);
+        // SAFETY: the hook runs in the forked child ahead of its exec. The
+        // closure owns `limit`, so its address stays valid through the
+        // `setrlimit` call. The call takes no lock and allocates nothing,
+        // and the hook builds its `io::Error` from `errno`, stored inline.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let ended = command
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the binary starts");
+        assert_eq!(ended.status.signal(), None, "{line:?}");
+        assert_eq!(
+            text(&ended.stderr),
+            "campaign: standard output: File too large (os error 27)\n",
+            "{line:?}"
+        );
+        assert_eq!(ended.status.code(), Some(4), "{line:?}");
+        assert_eq!(fs::read(&printed).expect("the file reads"), b"", "{line:?}");
+    }
+}
+
+#[test]
 fn a_pipe_with_no_reader_at_standard_output_is_told_and_exits_4() {
     let scratch = Fresh::new();
     let root = swept(&scratch);
@@ -354,8 +395,13 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
     ];
     let whole = campaign(&line);
     assert_eq!(whole.status.code(), Some(2));
-    assert!(text(&whole.stdout).contains(r#""class":"rejected""#));
-    assert_eq!(text(&whole.stderr), "");
+    let printed: serde_json::Value = serde_json::from_slice(&whole.stdout).expect("a JSON line");
+    assert_eq!(printed["class"], "rejected");
+    let refusal = format!(
+        "campaign sim: {}\n",
+        printed["reason"].as_str().expect("a reason")
+    );
+    assert_eq!(text(&whole.stderr), refusal);
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
@@ -363,7 +409,7 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
     let ended = printing_to(&line, full);
     assert_eq!(
         text(&ended.stderr),
-        "campaign: standard output: No space left on device (os error 28)\n"
+        format!("{refusal}campaign: standard output: No space left on device (os error 28)\n")
     );
     assert_eq!(ended.status.code(), Some(2));
 }

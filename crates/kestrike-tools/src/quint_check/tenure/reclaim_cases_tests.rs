@@ -96,7 +96,7 @@ fn the_reclaim_cases_equal_their_rows() {
     let grouped: Vec<String> = roots.chain(runs).chain(mutants).collect();
     assert_eq!(
         (grouped.len(), cases.len() - grouped.len()),
-        (8 + 112 + 69, 35)
+        (8 + 114 + 72, 35)
     );
     assert_eq!(names(&cases[..grouped.len()]), grouped);
     let init = |case: &Case| case.fields().extra.starts_with(RECLAIM_INIT);
@@ -225,9 +225,9 @@ fn each_builder_reads_the_tables_it_is_given() {
     let one = &RECLAIM_MUTANTS[..1];
     let fewer = without("fourthAttachTakesOver");
     let cases = reclaim_cases(&RECLAIM_ROOTS[..], &fewer, one).unwrap();
-    assert_eq!(cases.len(), 8 + 110 + 1 + 35);
+    assert_eq!(cases.len(), 8 + 112 + 1 + 35);
     assert_eq!(
-        cases[118].fields().name,
+        cases[120].fields().name,
         format!("tenure-mutant-{}", one[0].0)
     );
     assert!(
@@ -320,8 +320,8 @@ fn each_control_takes_the_run_s_edits_and_end_as_its_row_names() {
     let draining = "END-drainingReportRecordsAbsence";
     #[rustfmt::skip]
     let rows = [
-        ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", false, Some(UNREGISTERED_END)),
-        ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", false, None),
+        ("preemptAfterOwnKeyRemovedRefuses", "ignores-issuer", true, Some(UNREGISTERED_END)),
+        ("preemptAfterOwnKeyRemovedRefuses", "names-later-key", true, None),
         ("selfPreemptAfterOwnKeyRemovedRefuses", "ignores-issuer", false, Some(SELF_PREEMPT_END)),
         ("nonHolderSelfPreemptEndsOwnRegistration", "keeps-registration", true, Some(named)),
         ("drainingReportRecordsAbsence", "active-alone", false, Some(draining)),
@@ -351,5 +351,5 @@ fn each_control_takes_the_run_s_edits_and_end_as_its_row_names() {
         }
     }
     let chain = case(&cases, "tenure-run-takeoverChainDepthFive-one-level");
-    assert_eq!(chain.mutations[..4], chain_settings(5));
+    assert_eq!(chain.mutations[..5], chain_settings(5));
 }

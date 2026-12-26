@@ -18,6 +18,12 @@ mod local_fs;
 
 #[path = "support/bus_fault.rs"]
 mod bus_fault;
+
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
 #[path = "support/version.rs"]
 #[allow(
     dead_code,
@@ -92,7 +98,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind in that directory refuses with `AlreadyBound`.",
         "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
         "The release takes the state directory's lock, whose taking removes a whole or empty staging file of the directory's records as for every bind and release, and the lock of each recorded device, and refuses a device that the record of an `--other-state-dir` names, as every release does: on a host with other owners, give it their directories as the bind gives them.",
-        "A release decides by the record it reads under the state directory's lock: where a bind of this boot has put its record there since the record of the earlier boot was seen, the same command restores that record's devices and prints `released`. So keep every other bind, release and client start off the directory until the release has returned.",
+        "A release decides by the record it reads under the state directory's lock: where a bind of this boot has put its record there since the read that showed the record of the earlier boot, the same command restores that record's devices and prints `released`. So keep every other bind, release and client start off the directory from that read until the release has returned.",
         "The state directory's lock refuses ahead of every condition, and a device's lock and another owner's record ahead of the conditions of the devices, each with its own line and with the record kept.",
         "Where the release reaches a condition of the boot ID or of a device and that condition fails, it keeps the record byte for byte and refuses with `Mappings(Boot)`, before any driver write: a boot ID of another form, in the record or as the host reads its own, a record that names another original driver, or a recorded device that is absent, holds other PCI IDs, sits on another driver or on none, as one bound to `vfio-pci` again does, or whose driver link could not be read. For a device, the cause line names it with the PCI IDs and the driver the release read and the original driver the record names.",
         "a release that restores devices applies the running binary's kernel and VFIO checks to the running host against the manifest the mappings file records, and refuses a binding those checks reject with `Wc` before any driver write, keeping the mappings file. A release that clears the record of an earlier boot writes no driver file and runs none of those checks, so it clears under another kernel or other VFIO modules than the record's manifest names.",
@@ -105,11 +111,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
-        "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
+        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator,",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
-        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
+        "while another error of its open, file system type read, `fstat` or read prints `Manifest(\"file\")` alone and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
         "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
@@ -529,39 +535,6 @@ fn a_refused_help_write_exits_one() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Sets the child's `SIGXFSZ` to its default action, unblocked, under a soft
-/// file size limit of `bytes`, so a regular-file write starting at the limit
-/// raises `SIGXFSZ`.
-fn capped_at(command: &mut Command, bytes: u64) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: The pre-exec closure uses stack-local storage for the resource
-    // limit and signal set and returns `std::io::Error::last_os_error()` on
-    // setup failure.
-    unsafe {
-        command.pre_exec(move || {
-            let mut limit = std::mem::zeroed::<libc::rlimit>();
-            let mut set = std::mem::zeroed::<libc::sigset_t>();
-            let set_up = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0
-                && {
-                    limit.rlim_cur = bytes;
-                    libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
-                }
-                && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
-                && libc::sigemptyset(&mut set) == 0
-                && libc::sigaddset(&mut set, libc::SIGXFSZ) == 0
-                && libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0;
-            match set_up {
-                true => Ok(()),
-                false => Err(std::io::Error::last_os_error()),
-            }
-        })
-    }
-}
-
-fn capped(command: &mut Command) -> &mut Command {
-    capped_at(command, 0)
-}
-
 /// A failed diagnostic write preserves the exit status for the original
 /// error. Under a file size limit of 0 bytes with `SIGXFSZ` at its default
 /// action, help on a regular file exits 1 with its failure line and an
@@ -581,7 +554,7 @@ fn a_refused_line_keeps_the_exit_status() {
             .unwrap()
     };
     let help: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
-    let output = capped(command(&help).current_dir(&dir).stdout(file("help")))
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")), 0)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -598,7 +571,7 @@ fn a_refused_line_keeps_the_exit_status() {
     assert!(stderr.ends_with('\n'), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(fs::read(dir.join("help")).unwrap().is_empty());
-    let status = capped(command(&help).current_dir(&dir).stdout(full()))
+    let status = capped(command(&help).current_dir(&dir).stdout(full()), 0)
         .stderr(file("help-error"))
         .status()
         .unwrap();
@@ -632,14 +605,14 @@ fn a_refused_line_keeps_the_exit_status() {
                     alias.as_ref(),
                 ],
             ] {
-                let output = capped(command(args).current_dir(&dir).stderr(refuse()))
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()), 0)
                     .output()
                     .unwrap();
                 assert_eq!(output.status.code(), Some(2), "{stderr}: {args:?}");
                 assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
             }
         }
-        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()), 0)
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
@@ -680,7 +653,7 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
         let name = format!("slip-{bytes}");
         let file = fs::File::create(dir.join(&name)).unwrap();
-        let status = capped_at(command(&args).current_dir(&dir).stderr(file), bytes)
+        let status = capped(command(&args).current_dir(&dir).stderr(file), bytes)
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");
@@ -856,6 +829,44 @@ fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
         env!("CARGO_BIN_EXE_kestrike-bind"),
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
+    use std::os::unix::process::CommandExt;
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    let closed = |word: &str, descriptor: libc::c_int| {
+        let mut command = command(&[word.as_ref()]);
+        // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+        unsafe {
+            command.pre_exec(move || match libc::close(descriptor) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        command.output().unwrap()
+    };
+    let help = closed("--help", 1);
+    assert_eq!(
+        (help.status.code(), help.stderr.as_slice()),
+        (Some(0), &[][..]),
+        "help with standard output closed at the start"
+    );
+    let help = closed("--help", 2);
+    assert_eq!(help.status.code(), Some(0), "{:?}", help.status);
+    assert_eq!(first_difference(&help.stdout, &text), None);
+    for descriptor in [1, 2] {
+        let usage = closed("--bogus", descriptor);
+        assert_eq!(
+            (usage.status.code(), usage.stdout.as_slice()),
+            (Some(2), &[][..]),
+            "a usage refusal with descriptor {descriptor} closed at the start"
+        );
+    }
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument

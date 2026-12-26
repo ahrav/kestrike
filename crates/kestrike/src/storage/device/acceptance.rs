@@ -37,13 +37,15 @@
 //! - On `nvme` and `hdd` of a single-reach identity, S3's mechanism is
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
-//!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when `assume_supplies` or `assume_label` selects the kind in a
-//!   crate test, or when a `kinds-*` subcommand of the `measure` build
-//!   selects it through `assume_label`. By default, S4 reads
-//!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
-//!   single-reach kind ends unsupplied before Get Features and the I/O
-//!   queue.
+//!   namespace's Identify data is set. Every build selects
+//!   [`Mechanism::LabelAtOpen`] for S4 of a single-reach `nvme` identity.
+//!   S4 selects [`Mechanism::LabelAtOpen`] for a single-reach `hdd`
+//!   identity when the calling thread holds an [`Assumption`] for `hdd`.
+//!   Without an `hdd` assumption, the mechanism table leaves S4 of `hdd`
+//!   unsupplied, and the slot reads [`SupplyRefusal::NoMechanism`].
+//! - In crate tests, [`serves_kind`] accepts a single-reach pair exactly
+//!   when [`attaches_kind`] returns `true` and the calling thread holds an
+//!   [`Assumption`] for the kind.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -319,7 +321,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
                 Some(Mechanism::IdentifyAtomicUnit),
                 ownership,
                 LossState::of(reach)
-                    .filter(|_| assumed(kind))
+                    .filter(|_| labelled(kind))
                     .map(|_| Mechanism::LabelAtOpen),
             ]
         }
@@ -335,6 +337,12 @@ impl LossState {
             Reach::Shared => None,
         }
     }
+}
+
+/// For `hdd`, S4 requires the calling thread to hold an [`Assumption`] for `hdd` to select
+/// [`Mechanism::LabelAtOpen`].
+fn labelled(kind: DeviceKind) -> bool {
+    kind == DeviceKind::Nvme || assumed(kind)
 }
 
 #[cfg(any(test, feature = "measure"))]
@@ -479,6 +487,32 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
+/// Outside the crate's tests `serves_kind` returns `false` for every single-reach pair, including a pair for
+/// which [`attaches_kind`] returns `true`. In crate tests, `serves_kind` accepts a single-reach pair exactly
+/// when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
+pub(crate) fn serves_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    let shared = crate::bind::identity_reach(kind, pci) == Reach::Shared;
+    attaches_kind(kind, pci) && (shared || serving_selected(kind))
+}
+
+#[cfg(test)]
+fn serving_selected(kind: DeviceKind) -> bool {
+    assumed(kind)
+}
+
+#[cfg(not(test))]
+const fn serving_selected(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+const _: () = assert!(
+    !serving_selected(DeviceKind::Ebs)
+        && !serving_selected(DeviceKind::Nvme)
+        && !serving_selected(DeviceKind::Hdd),
+    "only the crate's tests select a single-reach kind that a serving admission accepts"
+);
+
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
 fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
     page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
@@ -563,6 +597,7 @@ impl DeviceAcceptance {
         share_fits: bool,
     ) -> (AttachFacts, Self) {
         let acceptance = Self::form(kind, address, model, pci, &facts, share_fits);
+        facts.kind = kind;
         facts.block_write = acceptance.block_write();
         facts.read_share = acceptance.read_share();
         (facts, acceptance)
@@ -754,6 +789,12 @@ impl DeviceAcceptance {
             provenance: Some(provenance),
         }
     }
+}
+
+pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
+    let model = crate::bind::ControllerIdentity::EBS.model;
+    facts.read_share == ReadShare::Kept
+        && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
 }
 
 /// `instance` and `boot` identify the mappings file the attach read.

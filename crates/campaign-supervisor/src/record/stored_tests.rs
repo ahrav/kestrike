@@ -121,6 +121,10 @@ fn a_written_record_reads_back_verified() {
         .expect("the record verifies")
         .expect("the record exists");
     assert_eq!(verified.record(), &job());
+    assert_eq!(
+        job().encoded_digest(),
+        super::Digest::of(verified.read().bytes())
+    );
     store
         .barrier(verified.read())
         .expect("the record is made durable");

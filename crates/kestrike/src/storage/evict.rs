@@ -90,7 +90,7 @@
 //! required suffix its identity, a failed try refusing the commit; every
 //! acquisition is one nonblocking try, and nothing waits under the pool gate.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::{AllocationId, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
@@ -104,7 +104,7 @@ use super::recovery::reusable;
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_FAILED};
+use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
 /// Shard-gate attempts one commit makes.
@@ -214,9 +214,19 @@ pub(crate) struct EvictReport {
     pub blocked_by_readers_or_io: bool,
     /// Selection stopped because its allowance ended.
     pub budget_exhausted: bool,
-    /// The chosen candidate's charge would take the retired charge past the
-    /// allowance `T`, so the step committed nothing.
+    /// The step found candidates during one pass over the domain's members,
+    /// and each candidate's charge exceeded the room the retired allowance
+    /// `T` leaves. `commit` is `None` and the hand rests on the first such
+    /// candidate.
     pub beyond_allowance: bool,
+    /// Candidates whose charge exceeded the room the retired allowance
+    /// leaves in this step. Each keeps its place in the queue and its clear
+    /// visited bit, and costs the step one visit.
+    pub passed_over: usize,
+    /// Members the step priced against the retired allowance behind its
+    /// first refused candidate. Each costs one comparison.
+    pub priced: usize,
+    pub hand_gate: Option<GateError>,
     /// Units the chosen candidate's extents hold, read under the selection
     /// hold; zero when selection chose none.
     pub units: usize,
@@ -286,30 +296,43 @@ impl<P: Platform> Storage<P> {
         budget.preflight(SELECT_MIN + reserve)?;
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
+        let mut behind_refused = None;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             if !admit(tables, budget) {
                 return None;
             }
-            let visits = funded_visits(budget, reserve);
-            let chosen = select(tables, live, visits, &mut report, &mut ahead);
+            let Some(steps) = budget.remaining().checked_sub(reserve) else {
+                report.budget_exhausted = true;
+                return None;
+            };
+            let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let round = &self.maintain.allowance;
+            let chosen = select_within_allowance(
+                tables,
+                live,
+                (visits, spare),
+                round,
+                &mut report,
+                &mut ahead,
+            );
             pay_visits(budget, report.visited);
-            // A discretionary victim's whole charge must fit the retired
-            // allowance beside the charge already retired; a victim that
-            // does not, a member when selected, takes the hand, so the next
-            // step examines it first.
-            chosen.filter(|victim| {
-                report.units = tables.held_units(victim.id.slot().0) as usize;
-                let fits = fits_allowance(tables, live, report.units as u64);
-                if !fits {
-                    report.beyond_allowance = true;
-                    let slot = victim.id.slot().0 as u32;
-                    tables.queue().set_hand(slot);
-                    ahead = slot;
-                }
-                fits
-            })
+            let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
+            debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
+            if report.passed_over > 0 {
+                behind_refused = chosen.map(|victim| victim.id);
+            }
+            chosen
         })?;
+        if let Some(victim) = behind_refused
+            && !matches!(framed.commit, Some(Commit::Evicted { .. }))
+        {
+            match self.hand_past(live, victim, budget) {
+                Ok(Some(past)) => ahead = past,
+                Ok(None) => {}
+                Err(error) => report.hand_gate = Some(error),
+            }
+        }
         self.prefetch_past_hand(live, ahead);
         report.commit = framed.commit;
         report.stale_marks = framed.stale_marks;
@@ -390,6 +413,33 @@ impl<P: Platform> Storage<P> {
         }
         framed.mark_pending = live.pending_mark().is_pending();
         Ok(framed)
+    }
+
+    fn hand_past(
+        &self,
+        live: &Pool,
+        victim: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<u32>, GateError> {
+        budget
+            .debit(WorkKind::CoordinationAttempt)
+            .expect("the commit bundle covered the mark try");
+        let access = try_pool(live)?;
+        budget
+            .debit(WorkKind::Update)
+            .expect("the commit bundle covered the mark try");
+        let mut access = access.poison_on_unwind();
+        let mut tables = access.tables();
+        let slot = victim.slot().0;
+        let current = tables.owner(slot) == victim;
+        let mut queue = tables.queue();
+        let past = (current && queue.is_member(slot)).then(|| {
+            let past = live.records()[slot].prev();
+            queue.set_hand(past);
+            past
+        });
+        access.release();
+        Ok(past)
     }
 
     /// Hints the chain summary and both lines of the base bucket
@@ -599,12 +649,231 @@ fn select(
     None
 }
 
-/// Whether a victim holding `units` units fits the retired allowance `T`
-/// beside the units already retired, under the pool gate the caller holds;
-/// a storage configured without watermarks has `retired_limit` `u64::MAX`,
-/// which every victim fits.
-fn fits_allowance(tables: &Tables<'_>, live: &Pool, units: u64) -> bool {
-    tables.domain.retired_units + units <= live.image.retired_limit
+/// [`select`] for a discretionary victim, whose whole charge fits the
+/// retired allowance beside the units already retired. A candidate whose
+/// charge exceeds that room keeps its place and its clear visited bit, and
+/// selection continues behind it within `visits`, visiting each other member
+/// at most once. The first candidate that fits is the victim, and the hand
+/// then rests on the first refused candidate. When the pass ends with every
+/// candidate refused, the hand rests there as well and the step reports
+/// `beyond_allowance`. When `visits` end before the pass does, the hand
+/// stays where the walk stopped and the step reports `budget_exhausted`.
+#[inline(always)]
+fn select_within_allowance(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    (visits, spare): (usize, usize),
+    round: &AllowanceRound,
+    report: &mut EvictReport,
+    ahead: &mut u32,
+) -> Option<Victim> {
+    let (limit, retired) = (live.image.retired_limit, tables.domain.retired_units);
+    let room = room_beside(limit, retired);
+    let fits = |units: u32| room.is_some_and(|room| u64::from(units) <= room);
+    let priced = |steps: usize| steps / (SELECT_PER_VISIT + PRICE);
+    let left = round.rest.load(Ordering::Relaxed);
+    let continues = left > 0
+        && priced(visits * SELECT_PER_VISIT + spare) > 0
+        && round.stands(room, newest(tables))
+        && round.at.load(Ordering::Relaxed) == tables.queue().start();
+    let (first, rest, funded) = if continues {
+        let members = tables.queue().members_len();
+        (
+            None,
+            left.min(members),
+            priced(visits * SELECT_PER_VISIT + spare),
+        )
+    } else {
+        let chosen = select(tables, live, visits, report, ahead)?;
+        let units = tables.held_units(chosen.id.slot().0);
+        if fits(units) {
+            report.units = units as usize;
+            return Some(chosen);
+        }
+        let first = chosen.id.slot().0 as u32;
+        report.passed_over = 1;
+        let in_flight = tables.domain.in_flight_units;
+        let returned = room_beside(limit, retired.saturating_sub(in_flight));
+        let waits = returned.is_some_and(|room| u64::from(units) <= room);
+        if room.is_none_or(|room| room == 0) || waits || round.whole(room, newest(tables)) {
+            report.beyond_allowance = true;
+            tables.queue().set_hand(first);
+            *ahead = first;
+            return None;
+        }
+        let steps = (visits - report.visited) * SELECT_PER_VISIT + spare;
+        let others = tables.queue().members_len() - 1;
+        (Some(first), others, priced(steps))
+    };
+    let pass = pass_behind(tables, live, (rest, funded), fits, report);
+    let hand = first.unwrap_or(pass.at);
+    if let Some((victim, units)) = pass.victim {
+        report.units = units as usize;
+        prefetch_after_selection(tables, live, victim.id.slot().0, hand);
+        tables.queue().set_hand(hand);
+        *ahead = hand;
+        return Some(victim);
+    }
+    let whole = pass.rest == 0 || pass.at == POLICY_NONE;
+    let hand = if whole { hand } else { pass.at };
+    if whole {
+        report.beyond_allowance = true;
+        report.blocked_by_readers_or_io = pass.retained_fit;
+    } else {
+        report.budget_exhausted = true;
+        if let Some(record) = live.records().get(hand as usize) {
+            hint_read(std::ptr::from_ref(record).cast());
+        }
+    }
+    match room {
+        Some(room) if !pass.retained_fit => {
+            let rest = if whole { 0 } else { pass.rest };
+            round.store(room, newest(tables), hand, rest);
+        }
+        _ => round.end(),
+    }
+    tables.queue().set_hand(hand);
+    *ahead = hand;
+    None
+}
+
+/// Pricing one member against the retired allowance costs one comparison.
+const PRICE: usize = 1;
+
+struct Pass {
+    victim: Option<(Victim, u32)>,
+    /// The member the pass visits next, or [`POLICY_NONE`] once it detached
+    /// the domain's last member.
+    at: u32,
+    /// Members the pass has yet to visit.
+    rest: usize,
+    retained_fit: bool,
+}
+
+#[inline(never)]
+fn pass_behind(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    (rest, visits): (usize, usize),
+    fits: impl Fn(u32) -> bool,
+    report: &mut EvictReport,
+) -> Pass {
+    let records = live.records();
+    let mut pass = Pass {
+        victim: None,
+        at: tables.queue().start(),
+        rest,
+        retained_fit: false,
+    };
+    let fitting = |tables: &mut Tables<'_>, report: &mut EvictReport, slot: usize| {
+        report.priced += 1;
+        let units = tables.held_units(slot);
+        fits(units).then_some(units)
+    };
+    let mut marked = None;
+    let mut visited = 0;
+    while pass.rest > 0 && visited < visits && pass.at != POLICY_NONE {
+        visited += 1;
+        pass.rest -= 1;
+        let slot = pass.at as usize;
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        let newer = record.prev();
+        let kind = visit(current);
+        if matches!(kind, Visit::Kept(Kept::Detach)) {
+            tables.queue().detach(slot);
+            probe::event(Event::Detached { slot });
+            report.detached_seen += 1;
+        }
+        pass.at = match newer {
+            POLICY_NONE => tables.queue().tail(),
+            newer => newer,
+        };
+        match kind {
+            Visit::Kept(Kept::Detach) => {}
+            Visit::Kept(Kept::Retain(retained)) => {
+                match retained {
+                    Retained::Held => report.held += 1,
+                    Retained::Unpublished => report.unpublished += 1,
+                }
+                pass.retained_fit |= fitting(tables, report, slot).is_some();
+            }
+            Visit::Clear => {
+                if marked.is_none()
+                    && let Some(units) = fitting(tables, report, slot)
+                {
+                    let incarnation = word::incarnation(current);
+                    marked = Some((Victim::read(live, slot, incarnation), units));
+                }
+            }
+            Visit::Candidate(incarnation) => {
+                if let Some(units) = fitting(tables, report, slot) {
+                    pass.victim = Some((Victim::read(live, slot, incarnation), units));
+                    break;
+                }
+                report.passed_over += 1;
+            }
+        }
+    }
+    report.visited += visited;
+    pass.victim = pass.victim.or(marked);
+    pass
+}
+
+fn room_beside(limit: u64, retired: u64) -> Option<u64> {
+    let spare = u64::from(retired > 0);
+    limit
+        .checked_sub(retired)
+        .and_then(|room| room.checked_sub(spare))
+}
+
+fn newest(tables: &Tables<'_>) -> u64 {
+    match tables.domain.head {
+        POLICY_NONE => NO_ROUND,
+        head => tables.owner(head as usize).record_tag(),
+    }
+}
+
+const NO_ROUND: u64 = u64::MAX;
+
+#[derive(Debug)]
+pub(super) struct AllowanceRound {
+    room: AtomicU64,
+    newest: AtomicU64,
+    at: AtomicU32,
+    rest: AtomicUsize,
+}
+
+impl AllowanceRound {
+    pub(super) const fn none() -> Self {
+        Self {
+            room: AtomicU64::new(0),
+            newest: AtomicU64::new(NO_ROUND),
+            at: AtomicU32::new(POLICY_NONE),
+            rest: AtomicUsize::new(0),
+        }
+    }
+
+    fn stands(&self, room: Option<u64>, newest: u64) -> bool {
+        self.newest.load(Ordering::Relaxed) == newest
+            && room == Some(self.room.load(Ordering::Relaxed))
+    }
+
+    fn whole(&self, room: Option<u64>, newest: u64) -> bool {
+        self.rest.load(Ordering::Relaxed) == 0 && self.stands(room, newest)
+    }
+
+    fn store(&self, room: u64, newest: u64, at: u32, rest: usize) {
+        self.room.store(room, Ordering::Relaxed);
+        self.newest.store(newest, Ordering::Relaxed);
+        self.at.store(at, Ordering::Relaxed);
+        self.rest.store(rest, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.newest.store(NO_ROUND, Ordering::Relaxed);
+        self.rest.store(0, Ordering::Relaxed);
+    }
 }
 
 /// What one walk did: the candidate's slot, incarnation and the hand's new
@@ -673,7 +942,7 @@ fn walk(mut queue: Queue<'_>, records: &[Record], visits: usize) -> Walked {
                 while visited < stop {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
-                    if current & (ABANDONED | RESERVED | WRITE_FAILED | STATE)
+                    if current & (ABANDONED | RESERVED | WRITE_MARKS | STATE)
                         != SlotState::Resident.bits()
                         || word::refs(current) < 2
                     {
@@ -806,7 +1075,7 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
 
 #[inline(always)]
 fn visit(current: u64) -> Visit {
-    if current & (ABANDONED | RESERVED | WRITE_FAILED | STATE) == SlotState::Resident.bits() {
+    if current & (ABANDONED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits() {
         return match word::refs(current) {
             0 => Visit::Kept(Kept::Retain(Retained::Unpublished)),
             1 if current & VISITED != 0 => Visit::Clear,
@@ -831,13 +1100,13 @@ fn visit(current: u64) -> Visit {
 #[inline(always)]
 fn clearable(current: u64) -> bool {
     let set = SlotState::Resident.bits() | VISITED;
-    current & (ABANDONED | VISITED | RESERVED | WRITE_FAILED | STATE) == set
+    current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set
         && word::refs(current) == 1
 }
 
 #[inline(always)]
 fn candidate(current: u64) -> bool {
-    current & (ABANDONED | VISITED | RESERVED | WRITE_FAILED | STATE) == SlotState::Resident.bits()
+    current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()
         && word::refs(current) == 1
 }
 

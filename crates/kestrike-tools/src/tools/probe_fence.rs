@@ -10,43 +10,94 @@
 //! resolves to the `chaos` directory of the top's resolved form, and the tool reads the file at
 //! that place. The row is the one row of the ledger's list of fences that holds the fence's id.
 //! Ahead of the removal, and again ahead of the write, the tool holds the receipt's directory to
-//! its place: under `chaos/receipts/` of the top, with no link on the way down to it. The removal
-//! and the write take the receipt by its name, and the removal is synced through the directory
-//! that judgment opened, so that a crash of the host does not bring the earlier receipt back.
+//! its place: under `chaos/receipts/` of the top, with no link on the way down to it. Ahead of
+//! the write it also holds the directory at that place to the one its first judgment opened, by
+//! device and inode. The removal and the write take the receipt by its name, so a link put on
+//! the way between a judgment and its act is followed, and the removal is synced through the
+//! directory that judgment opened, so that a crash of the host does not bring the earlier
+//! receipt back on storage that honors a directory's sync.
 //!
-//! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
-//! that order. Each string is split into words by `split` of the crate's module `shell`, whose
-//! text states its rules for blanks, quotations and backslashes, with nothing in a word
-//! expanded. Its words are started by `execve` alone, with no shell, in the checkout's top, with
-//! the tool's own environment and standard input. A command's output is its standard output with
-//! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
-//! sequence and cut to its first 4,000 code points. A command that the tool does not see end
-//! within 120 seconds of its start ends the tool, which stops the command it started and no
-//! process below it; the tool ends once the kernel has ended that command, since the shared
-//! capture's wait behind its kill has no bound. A command that ends in time and leaves a process
-//! that holds its output open ends the tool so as well, at 120 seconds, with the line
-//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output in
-//! memory until the command ends or its deadline falls, and cuts it then: a large output that
-//! ends can exhaust the memory, and the deadline bounds what the tool accepts and is no ceiling
-//! of bytes. The tool takes the shared capture's reading of a command's end as it is: a command
-//! that makes the tool its tracer, closes both streams and stops reads as ended, so the tool can
-//! record a refusal with that child alive. No row of the ledger starts such a command.
+//! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`,
+//! in that order. Each string is split into words by `split` of the crate's module `shell`,
+//! whose text states its rules for blanks, quotations and backslashes, with nothing in a word
+//! expanded. The tool splits both strings, encodes each word and prepares each start's search
+//! for its program ahead of the removal: a string that ends inside a quotation or behind a
+//! backslash that escapes nothing, a word that holds a surrogate no byte encodes or a NUL,
+//! a first word that is empty and a bare first word of more bytes than the system's limit of a
+//! name can never start, so each ends the tool there. So does, for a bare first word, a search
+//! path that the start's search refuses: one that holds an entry as long as the system's limit
+//! of a path ahead of its last. An empty word behind the first is an argument like another. A
+//! string's words are started by `execve` alone, with no shell, in the checkout's top, with the
+//! tool's own environment and standard input. A command's output is its standard output with its
+//! standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed sequence
+//! and cut to its first 4,000 code points. A command that the tool does not see end within
+//! 120 seconds of its start ends the tool, which stops the command it started and no process
+//! below it, but for a command whose stop under the tool's trace the capture has read, which
+//! it leaves as it is; the tool ends once the kernel has ended the command it stops, since the
+//! shared capture's wait behind its kill has no bound. A command that ends in time and leaves a
+//! process that holds its output open ends the tool so as well, at 120 seconds, with the line
+//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output
+//! in memory until the command ends or its deadline falls, and cuts it then: a large output
+//! that ends can exhaust the memory, and the deadline bounds what the tool accepts and is no
+//! ceiling of bytes. The tool takes the shared capture's reading of a command's end as it is:
+//! a command that makes the tool its tracer and stops reads as ended, with a status that holds
+//! no exit code. It ends the tool with exit 2 and no receipt, at once where it closed both
+//! streams and at 120 seconds where it holds one open, and the tool leaves that child alive,
+//! since the capture skips its kill once it holds a status; the kernel takes the child from
+//! the tool's trace at the tool's end. No row of the ledger starts such a command.
 //!
-//! The tool writes a receipt only for a refused probe, one that exited with another status than 0
-//! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
-//! the contract's validator reads a refusal from. A probe that a signal ended counts as such a
-//! status, since the tool reads the signal's number as a negative status. Every other ending
-//! behind the removal leaves the fence with no receipt, a failed write apart, so a receipt the
-//! tool wrote records its row's two strings as the tool started them and a refusal. An ending
-//! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
-//! id, a ledger or a row the tool cannot read, a ledger that is not the checkout's own or whose
-//! place cannot be resolved, a fence the ledger does not hold or holds more than once, a start
-//! with SIGCHLD ignored, a receipts' directory that is absent or that stands outside its place
-//! or behind a link, and a receipt the tool cannot remove. The judgment of the receipts'
-//! directory comes a second time, ahead of the write: where the directory was moved or put
-//! behind a link while the commands ran, the tool ends there with exit 2, behind both commands,
-//! with the earlier receipt gone and none written. The tool compares no receipt with a row:
-//! whether a stored receipt is stale is the validator's judgment.
+//! The tool writes a receipt only for a refused probe, one that exited with another status
+//! than 0 and whose output, cut as above, holds the row's `probe.expect`: the receipt's own
+//! text is what the contract's validator reads a refusal from. A command whose end gives no
+//! exit status, one that a signal ended or that stopped under the tool's trace, is no refusal
+//! and no identity: it ends the tool with exit 2 and no receipt, the identity command and the
+//! probe alike, and its line holds the signal's number where the capture gave the command's
+//! status in time. Every other ending behind the removal leaves the fence with no receipt,
+//! a failed write apart, so a receipt the tool wrote records its row's two strings as the tool
+//! started them and a refusal. An ending ahead of the removal starts no command and leaves
+//! an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
+//! a ledger that is not the checkout's own or whose place cannot be resolved, a fence the
+//! ledger does not hold or holds more than once, a string of the row of a kind named above,
+//! signal handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory
+//! that is absent or that stands outside its place or behind a link, a signal that the tool's
+//! read ahead of the removal finds, and a receipt the tool cannot remove. The judgment of the
+//! receipts' directory comes a second time, ahead of the write: where the directory was moved,
+//! replaced by another directory or put behind a link while the commands ran, the tool ends there
+//! with exit 2, behind both commands, with the earlier receipt gone and none written. The tool
+//! compares no receipt with a row: whether a stored receipt is stale is the validator's judgment.
+//!
+//! The tool records SIGINT, SIGTERM and SIGHUP through the handlers of the crate's module
+//! `process`, which it installs ahead of its first thread and which leave a signal that was
+//! ignored at the tool's start ignored. Four reads of the record can end the tool: ahead of
+//! the removal, ahead of each command's start, while a command runs and ahead of the write. A
+//! signal that one of the four finds ends the tool with 128 plus the signal's number, one line
+//! that names the place of that read and no receipt written: where the read ahead of the removal
+//! finds it the earlier receipt stands as it was, and behind that read the fence has none. The
+//! wait of the tool's line looks at the record as well, and a signal that it finds changes no
+//! exit. A signal recorded between a read and the act behind it takes effect at the next read,
+//! so the removal or a command's start can stand behind it. An ending that the tool reaches
+//! ahead of a read keeps its own exit, such as an exit 2 ahead of the removal that the tool
+//! finds before its first read, and the capture's own error, of its look at the command or
+//! of its kill, which stands ahead of the signal and can leave that command running. While
+//! a command runs, the tool first stops that command, and no process below it, and ends once
+//! the kernel has ended it; a command whose stop under the tool's trace the capture has read
+//! it leaves as it is, at a signal as at the deadline, since the capture skips its kill once
+//! it holds a status. A signal that arrives behind the last of the four reads ends nothing:
+//! the write goes on, and the tool ends as the write ends, with exit 0 behind the receipt.
+//!
+//! The tool writes its one line in slices of at most 512 bytes, each behind a wait until the
+//! stream can take a write. A signal the tool has recorded ends that wait, so a stream that
+//! takes nothing, such as a pipe that another writer filled and nobody reads, does not hold the
+//! tool behind its last command: the tool drops the line, or what is left of it, and ends with
+//! the exit it had. That is the 128 plus the signal's number of an ending at a signal, and the
+//! 0, 1 or 2 of an ending the signal came behind. The line of a usage error stands ahead of
+//! the handlers, where a signal takes the action the tool was started with. The wait has the
+//! two limits of `writable` of the crate's module `stream`. On Linux a pipe reports room only
+//! once a whole buffer slot is free, so the tool can wait where a blocking write of its slice
+//! would have gone through: a pipe whose slots are all in use and whose last page has room,
+//! with a reader that takes nothing, such as a pipe of one page that holds a short line. That
+//! wait ends when the reader takes a page or a signal is recorded. And a stream that reported
+//! room and that another writer then filled holds the slice's write until its reader takes bytes.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
@@ -57,17 +108,30 @@
 //! chaos guide's step names that ledger. One run of the tool at a time records a fence:
 //! `replace_file`, which puts the receipt in place, takes one caller at a time for a path.
 //!
-//! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
-//! probe that was not refused, and 2 for words it cannot read, an id of another form than the
-//! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read, a
-//! fence the ledger holds more than once, a receipts' directory out of its place, a
-//! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
-//! that it does not see end within 120 seconds, and an identity command that fails or prints
-//! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
-//! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
-//! receipts' directory; where it fails behind the rename, at the directory's sync, the receipt
-//! stands whole behind exit 2. An ending whose own line cannot be written exits 120, behind a
-//! receipt where the tool wrote one.
+//! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1
+//! for a probe that was not refused, and 2 for a run on another system than Linux, a start
+//! where SIGXFSZ cannot be caught, words it cannot read, an id of another form than the
+//! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read,
+//! a fence the ledger does not hold or holds more than once, a string of the row of a kind
+//! named above, signal handlers it cannot install, a start with SIGCHLD ignored, a receipts'
+//! directory out of its place or replaced while the commands ran, a receipt it cannot remove
+//! or write, a removal it cannot sync, a command that does not start, that it does not see end
+//! within 120 seconds or whose end gives no exit status, and an identity command that fails
+//! or prints nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's
+//! number for a SIGINT, SIGTERM or SIGHUP that one of those four reads found. Each of those exits
+//! writes one line on standard error, which a recorded signal drops where the line's stream has
+//! no room. The line of exit 1 holds the probe's output, and the line of an identity command
+//! that fails or prints nothing the identity's, each cut as a receipt keeps it and written as
+//! `Text::repr` of the crate's module `text` writes a text, with each line end as its escape,
+//! so that the line stays one line. Each line the tool builds then passes through `escaped`
+//! of that module ahead of its line feed, which writes each code point that ends a line or
+//! that does not print as its escape: an id that ends in a line feed, which the ledger's form
+//! of an id admits, a path and an error's words so leave the line one line. The id stands as
+//! it is in the lookup of the row, in the receipt's name and in the receipt. A write that
+//! fails can leave its new file, `.<fence-id>.json.new`, in the receipts' directory; where
+//! it fails behind the rename, at the directory's sync, the receipt stands whole behind
+//! exit 2. An ending whose own line fails to be written exits 120, behind a receipt where the
+//! tool wrote one; the run on another system than Linux exits 2 whatever becomes of its line.
 
 pub const NAME: &str = "probe-fence";
 
@@ -78,7 +142,11 @@ pub use recorder::run;
 mod recorder {
     use std::ffi::{OsStr, OsString};
     use std::fs;
-    use std::io::ErrorKind;
+    use std::io::{self, ErrorKind};
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -92,11 +160,13 @@ mod recorder {
     use crate::chaos_judges::core::{LEDGER_BYTES, receipt_directory};
     use crate::json::{self, Integer, Object, Text, Value};
     use crate::process::{
-        Environment, Interrupt, captured_within, exec_last, refuse_ignored_sigchld,
+        Environment, INTERRUPT, Interrupted, captured_within, exec_last, install_handlers,
+        refuse_ignored_sigchld,
     };
-    use crate::python::returncode;
     use crate::shell;
-    use crate::tools::json_field::document::{Stop, finish};
+    use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
+    use crate::text::escaped;
+    use crate::tools::json_field::document::Stop;
 
     const USAGE: &str = "usage: probe-fence LEDGER FENCE";
     /// The code points a receipt keeps of one command's output.
@@ -106,8 +176,11 @@ mod recorder {
     const LIMIT: Duration = Duration::from_secs(120);
     const _: () = assert!(LIMIT.as_secs() > DEADLINE.as_secs());
 
-    /// An ending with no receipt for a cause other than the probe's own answer: exit 2 with
-    /// `reason` behind the tool's name.
+    /// An ending for a cause other than the probe's own answer: exit 2 with `reason` behind the
+    /// tool's name. Ahead of the removal it leaves an earlier receipt as it stands, and behind
+    /// it the fence has no receipt, but where a write failed behind its rename, which leaves
+    /// the new receipt. A removal that cannot be synced is such an ending behind the removal
+    /// that starts no command.
     fn unrecorded(reason: impl Into<String>) -> Stop {
         Stop {
             code: 2,
@@ -115,19 +188,54 @@ mod recorder {
         }
     }
 
-    /// `ran` starts `line` in `top` and returns its exit status, negative for the signal that
-    /// ended it, and its output as a receipt keeps it.
-    fn ran(line: &Text, top: &Path) -> Result<(i32, Text), Stop> {
-        let cannot = |why: String| unrecorded(format!("cannot run {}: {why}", line.repr()));
-        let words = shell::split(line)
+    /// An ending at a recorded SIGINT, SIGTERM or SIGHUP: 128 plus the signal's number, the exit
+    /// the crate's tools give a recorded signal, with `place` behind the signal in its line.
+    fn signalled(stop: Interrupted, place: &str) -> Stop {
+        Stop {
+            code: u8::try_from(128 + stop.0).expect("each recorded signal is below 128"),
+            ..Stop::refused(format!("signal {} ended the tool {place}", stop.0))
+        }
+    }
+
+    /// An ending for a string of the row that the tool cannot start or cannot see end: exit 2
+    /// with `why` behind the string.
+    fn unrun(line: &Text, why: &str) -> Stop {
+        unrecorded(format!("cannot run {}: {why}", line.repr()))
+    }
+
+    /// `prepared` is the command that starts `line`, a string of the row, in `top`. It splits
+    /// the string by `split` of the module `shell`, encodes each word as a start takes it, the
+    /// program first, and prepares the start's own search for that program. Of what can never
+    /// start it refuses: a string that ends inside a quotation or behind a backslash that
+    /// escapes nothing, a word that holds a surrogate no byte encodes or a NUL, a string of no
+    /// word, a first word that is empty, and what the search refuses ahead of a start, a bare
+    /// first word of more bytes than the system's limit of a name among it. `exec_last` asks its
+    /// callers for a call directly ahead of the start, and this call stands ahead of the
+    /// removal: the image it builds is the one a call at the start would build, since the tool
+    /// changes neither the command nor its own environment between the two.
+    fn prepared(line: &Text, top: &Path) -> Result<Command, Stop> {
+        let cannot = |why: String| unrun(line, &why);
+        let split = shell::split(line)
             .map_err(|_| cannot("it ends inside a quotation or behind a backslash".to_owned()))?;
-        let words: Option<Vec<OsString>> = words.iter().map(Text::to_os).collect();
-        let Some([program, arguments @ ..]) = words.as_deref() else {
-            return Err(cannot("its words name no program".to_owned()));
+        let encoded = |word: &Text| match word.to_os() {
+            Some(bytes) if !bytes.as_bytes().contains(&0) => Ok(bytes),
+            Some(_) => Err(cannot(format!("its word {} holds a NUL", word.repr()))),
+            None => Err(cannot(format!(
+                "its word {} cannot be encoded",
+                word.repr()
+            ))),
         };
+        let words: Result<Vec<OsString>, Stop> = split.iter().map(encoded).collect();
+        let mut words = words?.into_iter();
+        let program = words
+            .next()
+            .ok_or_else(|| cannot("its words name no program".to_owned()))?;
+        if program.is_empty() {
+            return Err(cannot("its first word is empty".to_owned()));
+        }
         let mut command = Command::new(program);
         command
-            .args(arguments)
+            .args(words)
             .current_dir(top)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -135,10 +243,22 @@ mod recorder {
         // executable is an error of the start under every C library, and no shell runs it.
         exec_last(&mut command, Environment::Inherited)
             .map_err(|error| cannot(error.to_string()))?;
+        Ok(command)
+    }
+
+    /// `ran` starts `command`, which [`prepared`] made of `line`, and returns the command's
+    /// exit status and its output as a receipt keeps it. A recorded signal ends the tool ahead
+    /// of the start and while the command runs, and a command whose end gives no exit status
+    /// ends it behind the run.
+    fn ran(line: &Text, command: &mut Command) -> Result<(i32, Text), Stop> {
+        let cannot = |why: String| unrun(line, &why);
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
         let begun = Instant::now();
         let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
-        let output = captured_within(child, LIMIT, &Interrupt::new())
-            .map_err(|stop| cannot(format!("signal {} ended its run", stop.0)))?
+        let output = captured_within(child, LIMIT, &INTERRUPT)
+            .map_err(|stop| signalled(stop, &format!("while {} ran", line.repr())))?
             .map_err(|error| cannot(error.to_string()))?
             .ok_or_else(|| cannot(format!("it ran past {} seconds", LIMIT.as_secs())))?;
         // The capture gives the output of a command that closed both streams within the limit
@@ -149,10 +269,25 @@ mod recorder {
                 "it was not seen to end within {seconds} seconds"
             )));
         }
+        // A refusal and an identity are read from an exit status. The end of a command that a
+        // signal ended, or that stopped with the tool as its tracer, gives none.
+        let Some(status) = output.status.code() else {
+            let ended = output.status.signal().map(|signal| (signal, "ended"));
+            let stopped = output
+                .status
+                .stopped_signal()
+                .map(|signal| (signal, "stopped"));
+            return Err(cannot(match ended.or(stopped) {
+                Some((signal, how)) => {
+                    format!("signal {signal} {how} it, so it has no exit status")
+                }
+                None => "its end gave no exit status".to_owned(),
+            }));
+        };
         let mut bytes = output.stdout;
         bytes.extend(output.stderr);
         let kept: String = String::from_utf8_lossy(&bytes).chars().take(KEPT).collect();
-        Ok((returncode(output.status), Text::from(kept)))
+        Ok((status, Text::from(kept)))
     }
 
     /// `own` is the path of the ledger of the checkout at `top`, `chaos/ledger.json` under the
@@ -183,10 +318,17 @@ mod recorder {
         Ok(chaos.join("ledger.json"))
     }
 
+    /// `record` is one run of the tool: behind a written receipt its line for standard output,
+    /// with no line feed at its end, and else its ending.
     fn record(top: &Path, args: &[OsString]) -> Result<String, Stop> {
         let [ledger, fence] = args else {
             return Err(Stop::exit(2, USAGE));
         };
+        // The handlers stand ahead of the tool's first thread, which the capture of its first
+        // command starts, so the calling thread is the one that takes a signal while they
+        // register.
+        install_handlers()
+            .map_err(|error| unrecorded(format!("cannot install the signal handlers: {error}")))?;
         let fence = Text::from_os(fence);
         if !fence.to_str().is_some_and(|id| ID.is_match(id)) {
             let form = "lowercase letters and digits joined by single hyphens";
@@ -219,6 +361,9 @@ mod recorder {
         };
         let (identity, command, expect) =
             (stated("identity")?, stated("command")?, stated("expect")?);
+        // Both strings are split and encoded, and the search of each start prepared, ahead of
+        // the removal, so a string that one of them refuses leaves an earlier receipt as it stands.
+        let (mut asks, mut probes) = (prepared(identity, top)?, prepared(command, top)?);
         let receipt = top
             .join("chaos/receipts/fences")
             .join(format!("{fence}.json"));
@@ -235,6 +380,9 @@ mod recorder {
                 .map_err(|refused| unrecorded(format!("cannot place {shown}: {}", refused.words)))
         };
         let folder = placed()?;
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its removal of {shown}")))?;
         match fs::remove_file(&receipt) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(unrecorded(format!("cannot remove {shown}: {error}")));
@@ -246,50 +394,106 @@ mod recorder {
         folder
             .sync_all()
             .map_err(|error| unrecorded(format!("cannot sync the removal of {shown}: {error}")))?;
-        let (known, who) = ran(identity, top)?;
-        let who = who.strip();
+        let (known, printed) = ran(identity, &mut asks)?;
+        let who = printed.strip();
         if known != 0 || who.is_empty() {
             return Err(unrecorded(format!(
-                "the identity command {} exited {known} or printed nothing, so the probe did not run",
-                identity.repr()
+                "the identity command {} exited {known} and printed {}, where an identity exits 0 \
+                 and prints a text, so the probe did not run",
+                identity.repr(),
+                printed.repr()
             )));
         }
-        let (status, output) = ran(command, top)?;
+        let (status, output) = ran(command, &mut probes)?;
         if status == 0 || !output.contains(expect) {
             return Err(Stop::refused(format!(
-                "the probe of {fence} was not refused: it exited {status}, where a refusal exits with \
-                 another status than 0 and prints {}",
+                "the probe of {fence} was not refused: it exited {status} and printed {}, where a \
+                 refusal exits with another status than 0 and prints {}",
+                output.repr(),
                 expect.repr()
             )));
         }
-        let exit_status = Integer::from_digits(status < 0, &status.unsigned_abs().to_string())
-            .expect("the magnitude of a status is written in decimal digits");
-        let mut shown = Object::new();
-        shown.insert("command", Value::String(identity.clone()));
-        shown.insert("output", Value::String(who.clone()));
+        // A status that `ran` returns is an exit code, which Linux gives from 0 to 255.
+        let exit_status =
+            Integer::from(u64::try_from(status).expect("an exit code is no negative number"));
+        let mut caller = Object::new();
+        caller.insert("command", Value::String(identity.clone()));
+        caller.insert("output", Value::String(who.clone()));
         let mut members = Object::new();
         members.insert("command", Value::String(command.clone()));
         members.insert("exit_status", Value::Integer(exit_status));
         members.insert("fence", Value::String(fence.clone()));
-        members.insert("identity", Value::Object(shown));
+        members.insert("identity", Value::Object(caller));
         members.insert("output", Value::String(output));
         members.insert("ran", Value::String(Text::from(stamp_now())));
         members.insert("refused", Value::Bool(true));
         let written = json::indented_by_nonfinite(&Value::Object(members), 2) + "\n";
-        placed()?;
-        replace_file(&receipt, &written).map_err(|fault| {
-            let shown = receipt.display();
-            unrecorded(format!("cannot write {shown}: {}", fault.words()))
-        })?;
+        // The write takes the receipt by its name, so the directory at that name is held to the
+        // one the removal was synced through: a command can move that one aside and leave
+        // another at its name.
+        let entry = |folder: &fs::File| {
+            let read = folder.metadata().map(|found| (found.dev(), found.ino()));
+            read.map_err(|error| unrecorded(format!("cannot place {shown}: {error}")))
+        };
+        if entry(&folder)? != entry(&placed()?)? {
+            return Err(unrecorded(format!(
+                "cannot place {shown}: another directory stands at its place than at the removal"
+            )));
+        }
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its write of {shown}")))?;
+        replace_file(&receipt, &written)
+            .map_err(|fault| unrecorded(format!("cannot write {shown}: {}", fault.words())))?;
         Ok(format!(
-            "{fence}: refused as {} (exit {status})\n",
+            "{fence}: refused as {} (exit {status})",
             who.repr()
         ))
     }
 
-    /// `run` ends as [`finish`] ends the record of `args` under `top`.
+    /// `said` writes `line` to `stream` in slices of at most [`SLICE`] bytes, each behind a wait
+    /// until the stream can take a write. A signal the tool has recorded ends that wait, and
+    /// `said` then drops what is left of the line: the handlers only record a signal, and a
+    /// plain write retries an interrupted call, so a stream that takes nothing, such as a pipe
+    /// another writer filled and nobody reads, would hold the tool behind its last command for
+    /// good.
+    ///
+    /// # Errors
+    ///
+    /// The write of a slice fails.
+    fn said(stream: BorrowedFd<'_>, line: &str) -> io::Result<()> {
+        let mut rest = line;
+        while !rest.is_empty() && writable(stream, || INTERRUPT.check()).is_ok() {
+            let (slice, after) = rest.split_at(rest.floor_char_boundary(SLICE));
+            emit(stream, slice)?;
+            rest = after;
+        }
+        Ok(())
+    }
+
+    /// `run` ends as the record of `args` under `top` ends: with 0 behind the record's line on
+    /// standard output, and else with the ending's code behind its line on standard error. Each
+    /// line the record builds stands in its escaped form ahead of its line feed: an id that ends
+    /// in a line feed, a path or an error's words that hold one leave the line one line. The
+    /// line goes through [`said`], so a recorded signal drops the line, or what is left of it,
+    /// where its stream has no room, and changes no exit; a write that fails turns the exit into
+    /// 120. `run` catches SIGXFSZ ahead of the record, so a write past the soft file size limit
+    /// fails as a write, and returns 2 behind one line where the signal cannot be caught.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
-        finish(NAME, || record(top, args))
+        let stderr = io::stderr();
+        if let Err(error) = catch_file_size_signal() {
+            let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
+            return emit(stderr.as_fd(), &line).map_or(120, |()| 2);
+        }
+        let (code, written) = match record(top, args) {
+            Ok(line) => (0, said(io::stdout().as_fd(), &(escaped(&line) + "\n"))),
+            Err(stop) if stop.named => {
+                let line = format!("{NAME}: {}\n", escaped(&stop.stderr));
+                (stop.code, said(stderr.as_fd(), &line))
+            }
+            Err(stop) => (stop.code, said(stderr.as_fd(), &stop.stderr)),
+        };
+        written.map_or(120, |()| code)
     }
 }
 

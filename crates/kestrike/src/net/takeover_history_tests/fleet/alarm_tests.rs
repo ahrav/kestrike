@@ -832,14 +832,6 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
-/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's restart over the lost
-/// device holds at a device check, which its host's reports carry (`hold-device`), and s3 reads `Cold` while its
-/// replacement is pending and `Silent` behind the flip to the replacement until its owner's cold start reports: the
-/// flip waits for the lost volume's detach to settle, the length of that silent run follows where the flip's round
-/// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
-/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
-/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -851,17 +843,22 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]",
-        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
-         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
-         owner past six statuses"
+        listed, "missing [\"shard-silent\", \"volume-lost\"] extra [\"shard-blocked\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: H3's restart holds on the lost \
+         device for the rest of the run, H3 reads healthy, and the status reads s3 blocked past three statuses"
     );
+    let report = run_shared(&config).expect("a run that ends");
+    let narrower = Expected::Rows(&["hold-device", "producer-missing", "volume-lost"]);
+    let judged = alarms::judged(
+        &report.alarm_log,
+        &catalog(),
+        narrower,
+        config.scenario.repairs(),
+    );
+    let extra = "missing [] extra [\"shard-silent\"]";
+    assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
-/// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
-/// s3's replacement (`replacement-held`) until the operator's release, beside the lost volume, the held restart, the
-/// blocked shard and the shard with no live owner. Under `LostListedHealthy` (code 101) at s3 the zone double lists
-/// the lost volume healthy: the loop reads no loss to hold, and `replacement-held` and `volume-lost` read missing.
 #[test]
 fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -871,7 +868,7 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
         listed,
-        "missing [\"replacement-held\", \"volume-lost\"] extra []"
+        "missing [\"replacement-held\", \"shard-silent\", \"volume-lost\"] extra []"
     );
 }
 
@@ -933,7 +930,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
     let rule = "the fired alarm rows differ from the scenario's expected set";
     assert_eq!(alarms::ALARM_SET, rule);
     let window = window_of("shard-silent");
-    let (mut short, mut filled, mut wrong) = (0, 0, Vec::new());
+    let (mut unsilent, mut filled, mut wrong) = (0, 0, Vec::new());
     for cell in super::volumes::ReplaceCell::all() {
         let name = cell.name();
         let config = Config::replace(1, cell);
@@ -942,7 +939,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         let read = cell_reading(&report, &inputs, refused);
         match read.silent {
             Some(silent) if silent >= window => filled += 1,
-            Some(silent) if silent > 0 => short += 1,
+            Some(0) => unsilent += 1,
             _ => {}
         }
         if !read.defects.is_empty() {
@@ -955,8 +952,8 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         wrong.len()
     );
     assert!(
-        short > 0 && filled > 0,
-        "{short} cells read s0 silent short of the window and {filled} for it"
+        unsilent > 0 && filled > 0,
+        "{unsilent} cells read s0 silent on no status and {filled} for the window"
     );
 }
 
@@ -1125,20 +1122,34 @@ fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its
 }
 
 #[test]
-fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
-    let (report, inputs) = legal_replace_cell("replace-createopen-acknowledged");
+fn a_replace_cell_fails_its_reading_with_its_silent_statuses_removed_uncounted_or_one_short() {
+    let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
-    assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
+    let window = window_of("shard-silent");
+    assert!(silent.len() >= window);
     let removed = inputs_without(&inputs, &silent);
     assert_eq!(removed.len(), inputs.len() - silent.len());
     let read = cell_reading(&report, &removed, 0);
-    assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
+    let wanted = (Some(0), vec![Defect::Run, Defect::Stated]);
+    assert_eq!((read.silent, read.kinds()), wanted);
+    let shipped = catalog();
+    for (kept, fires) in [(window - 1, 0), (window, 1)] {
+        let cut = inputs_without(&inputs, &silent[kept..]);
+        assert_eq!(
+            firings(&shipped, &cut, "shard-silent").len(),
+            fires,
+            "{kept}"
+        );
+        let read = cell_reading(&report, &cut, 0);
+        assert_eq!(read.silent, Some(kept));
+        assert_eq!(read.kinds().contains(&Defect::Stated), fires == 0, "{kept}");
+    }
     let mut uncounted = inputs.clone();
     for &input in &silent {
         status_view(&mut uncounted, input)["zones"][0]["classes"]["silent"] = 0.into();
     }
     let read = cell_reading(&report, &uncounted, 0);
-    let wanted = (Some(silent.len()), vec![Defect::Count]);
+    let wanted = (Some(silent.len()), vec![Defect::Count, Defect::Firing]);
     assert_eq!((read.silent, read.kinds()), wanted);
 }
 
@@ -1972,7 +1983,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 47] = [
+const UNJUDGED: [&str; 49] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1994,6 +2005,7 @@ const UNJUDGED: [&str; 47] = [
     "publication-stuck",
     "capture-side-list",
     "enumeration-unlisted",
+    "replacement-issued",
     "replacement-exhausted",
     "report-schema",
     "stale-serving",
@@ -2001,7 +2013,7 @@ const UNJUDGED: [&str; 47] = [
     "sources-unread",
     "attach-failed",
     "fence-foreign",
-    "fence-overdue",
+    "shard-unserved",
     "status-absent",
     "status-late",
     "budget-attempts",
@@ -2020,6 +2032,7 @@ const UNJUDGED: [&str; 47] = [
     "fresh-refused",
     "owner-ended-fault",
     "metadata-unsupported",
+    "owner-lost-unfenced",
 ];
 
 /// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set

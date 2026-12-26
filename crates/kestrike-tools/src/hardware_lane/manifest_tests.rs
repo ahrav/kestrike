@@ -787,3 +787,72 @@ fn a_profile_with_two_kill_roles_is_refused_and_one_kill_role_passes() {
         ))
     );
 }
+
+/// The lane gives a case the names of its `inputs` and of its role's `env` and takes the case's
+/// mappings file from `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that
+/// releases its binding reads the state directory's file. So a case that can receive both names is
+/// refused: where the case declares both, where the case declares one and its role's `env` the
+/// other, each way round, and where the `env` declares both, also with values that name one file. A
+/// case of one selector passes, declared by the case or by the `env`. A check that counts the
+/// case's `inputs` alone passes the three copies whose `env` holds a name, and a check that
+/// compares the two values passes the copy whose two values name one file.
+#[test]
+fn a_case_with_both_selectors_of_its_mappings_file_is_refused_and_one_selector_passes() {
+    let fixture = json::parse(COPIES).expect("the fixture is JSON");
+    let Value::Object(fixture) = fixture else {
+        panic!("the fixture is an object")
+    };
+    let base = fixture.get("base").expect("a base");
+    let checked = |edits: &str| {
+        let Value::Array(edits) = json::parse(edits).expect("the edits are JSON") else {
+            panic!("the edits are an array")
+        };
+        let mut document = base.clone();
+        for edit in &edits {
+            let Value::Array(edit) = edit else {
+                panic!("an edit is an array")
+            };
+            apply(&mut document, edit);
+        }
+        match check_manifest(&document) {
+            Ok(_) => None,
+            Err(Error::Refused(sentence)) => Some(sentence.to_string()),
+            Err(other) => panic!("{edits:?}: {other}"),
+        }
+    };
+    // The first case of the base's role `owner` of the profile `pair`, `a`, and that role's `env`.
+    let inputs = r#"["profiles", "pair", "roles", "owner", "cases", 0, "inputs"]"#;
+    let pinned = |name: &str| format!(r#"["profiles", "pair", "roles", "owner", "env", "{name}"]"#);
+    let (file, directory) = ("KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR");
+    let refused = "malformed hardware manifest: case a names both KESTRIKE_MAPPINGS and \
+                   KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file";
+    for edits in [
+        format!(r#"[["set", {inputs}, ["{file}", "{directory}"]]]"#),
+        format!(r#"[["set", {}, "/state"]]"#, pinned(directory)),
+        format!(
+            r#"[["set", {inputs}, ["{directory}"]], ["set", {}, "/state/mappings"]]"#,
+            pinned(file)
+        ),
+        format!(
+            r#"[["set", {inputs}, []], ["set", {}, "/state/mappings"], ["set", {}, "/state"]]"#,
+            pinned(file),
+            pinned(directory)
+        ),
+    ] {
+        assert_eq!(checked(&edits).as_deref(), Some(refused), "{edits}");
+    }
+    for edits in [
+        "[]".to_owned(),
+        format!(r#"[["set", {inputs}, ["{directory}"]]]"#),
+        format!(
+            r#"[["set", {inputs}, []], ["set", {}, "/state/mappings"]]"#,
+            pinned(file)
+        ),
+        format!(
+            r#"[["set", {inputs}, []], ["set", {}, "/state"]]"#,
+            pinned(directory)
+        ),
+    ] {
+        assert_eq!(checked(&edits), None, "{edits}");
+    }
+}

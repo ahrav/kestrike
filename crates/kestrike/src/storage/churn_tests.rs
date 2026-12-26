@@ -4591,7 +4591,12 @@ fn a_successor_lookup_maps_only_informative_answers() {
 /// of `LARGER_FAULTS` affect an operation.
 #[test]
 fn larger_geometries_reconcile_every_seed() {
+    const RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL: u64 = 16;
     for geometry in Geometry::LARGER {
+        let geometry = Geometry {
+            reserve: (geometry.reserve).min(RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL),
+            ..geometry
+        };
         let (mut occupied, mut checks) = (0, 0);
         let mut reached = Witnesses::default();
         std::thread::scope(|scope| {

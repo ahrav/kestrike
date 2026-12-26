@@ -556,7 +556,6 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("PATH", path.as_os_str()),
         ("HOME", OsStr::new("/home of the caller")),
         ("TMPDIR", case.0.as_os_str()),
-        ("PIP_CONFIG_FILE", OsStr::new("/etc/pip of the caller.conf")),
         ("CC", OsStr::new("cc -pipe")),
         ("CFLAGS", OsStr::new("-O1 -g")),
         ("LDFLAGS", OsStr::new("")),
@@ -571,6 +570,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("LC_ALL", "C"),
         ("MAKE", "false"),
         ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PIP_CONFIG_FILE", "/etc/pip of the caller.conf"),
         ("PIP_INDEX_URL", "https://elsewhere.invalid/simple"),
         ("PKG_CONFIG_PATH", "/elsewhere"),
         ("prefix", "/elsewhere"),
@@ -583,7 +583,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
     );
     let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
     assert_eq!(lines(&variables), kept.iter().map(line).collect());
-    let two = [kept[0], kept[4]];
+    let two = [kept[0], kept[3]];
     let mut variables = two.to_vec();
     variables.extend(
         beside
@@ -620,8 +620,7 @@ fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_st
     let plain = root.join("plain");
     fs::write(&plain, "#!/bin/sh\n").unwrap();
     let bare = root.join("bare");
-    fs::write(&bare, "exit 0\n").unwrap();
-    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::stand_in::executable(&bare, "exit 0\n");
     let absent = root.join("absent");
     let variables = [("PATH", root.as_os_str())];
     for (command, code, error) in [

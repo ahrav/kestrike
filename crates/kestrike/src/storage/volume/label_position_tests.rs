@@ -421,6 +421,11 @@ fn a_deadline_past_the_read_of_another_position_ends_the_open_held_with_the_outc
     });
     let (token, _) = held.expect("premise: the scan submits the read at byte 8192");
     control.hold(token);
+    tick(&mut volume, &control);
+    assert!(
+        crate::storage::gate_fixture::pick_drained(&volume),
+        "premise: the first tick behind the scan read's submit made an empty, drained pick"
+    );
     let seen = |volume: &super::super::volume_tests::TestVolume<'_, '_>| {
         (
             volume.metadata_outcome(),

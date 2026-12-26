@@ -247,7 +247,7 @@ fn committed(top: &Path) {
             "replay",
         ][..],
     ] {
-        let status = Command::new("/usr/bin/git")
+        let status = crate::git_support::unmaintained(&mut Command::new("/usr/bin/git"))
             .args(words)
             .current_dir(top.join("root"))
             .env_clear()

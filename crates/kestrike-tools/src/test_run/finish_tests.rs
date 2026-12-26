@@ -41,7 +41,9 @@ fn opened<'a>(
 ) -> Run<'a> {
     let mut run = Run::new(request(scratch, name), interrupt, environ);
     let host = Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     run.open(&Text::from("fallback"), host)
@@ -434,7 +436,9 @@ fn a_path_byte_outside_utf_8_is_escaped_on_err_and_a_control_character_stands_on
     request.artifacts = scratch.0.join(std::ffi::OsStr::from_bytes(b"art\xff"));
     let mut run = Run::new(request, &interrupt, &environ);
     let host = Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     run.open(&Text::from("fallback"), host)

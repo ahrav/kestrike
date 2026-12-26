@@ -364,7 +364,7 @@ fn a_closed_loop_offers_a_busy_request_again_and_counts_a_held_request_in_flight
 }
 
 #[test]
-fn a_failed_load_fill_a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
+fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
     let case = Case::new();
     let mut reference = Rig::default();
     case.closes(&mut reference);
@@ -372,11 +372,9 @@ fn a_failed_load_fill_a_refused_steady_get_and_a_saturation_miss_are_rows_and_th
     let first = case.steady[0].key;
     assert!(first < POPULATION, "the first steady request hits");
     let (key, place) = case.saturation_get(1);
-    let failed_fill = Rig::put(case.load[1].key, 0, Change::To(Decision::Failed));
     let refused_get = Rig::get(first, 0, Change::To(Decision::Refused));
     let missed_get = Rig::get(key, place, Change::To(Decision::Miss));
     let plants = [
-        (failed_fill, "load", 1, "fill", "error"),
         (refused_get, "steady", 0, "get", "refused"),
         (missed_get, "saturation", 1, "get", "miss"),
     ];

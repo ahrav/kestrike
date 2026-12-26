@@ -282,10 +282,17 @@ impl Piece<'_> {
     }
 }
 
+/// A piece borrows as its bytes, so the standard `concat` joins a datagram's pieces in order: one buffer reserved at their summed length, each piece copied as a slice.
+impl std::borrow::Borrow<[u8]> for Piece<'_> {
+    fn borrow(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 impl Entry<'_> {
     /// The datagram's bytes as the device reads them now.
     fn bytes(&self) -> Vec<u8> {
-        self.pieces.iter().flat_map(Piece::bytes).copied().collect()
+        self.pieces.concat()
     }
 
     /// Bytes the link copied for this datagram.
@@ -698,11 +705,8 @@ impl<'a> Net<'a> {
         } else if self.chance(Draw::Loss, to, faults.loss) {
             base.drop = Some(Dropped::Fault);
         }
-        let bytes: Vec<u8> = std::iter::once(datagram.header)
-            .chain(datagram.payload.iter().map(Payload::bytes))
-            .flatten()
-            .copied()
-            .collect();
+        let [first, second] = &datagram.payload;
+        let bytes = [datagram.header, first.bytes(), second.bytes()].concat();
         let message = Message::decode(self.actor, to, ordinal, &bytes);
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
@@ -855,7 +859,7 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = pieces.iter().flat_map(Piece::bytes).copied().collect();
+        let sent = pieces.concat();
         self.directions[to].queue.insert(
             at,
             Entry {

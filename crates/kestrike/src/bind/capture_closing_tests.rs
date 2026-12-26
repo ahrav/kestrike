@@ -24,11 +24,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::binder::{BindError, Binder, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
 use super::entering_task_tests::{ENTERED, ENTERED_TICK, Entry, HOLDER, Step, UPTIME, played};
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME, hold_ring, ring_info};
 use super::identity::IdentityError;
+use super::kind::DeviceRequest;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::Mappings;
 use super::tool_tests::refuse;
@@ -96,8 +97,8 @@ fn bound(fixture: &Fixture, steps: Vec<Step<'_>>) -> Bound {
 /// Each pair has the same task counts and one device event. In one arm
 /// the very first device sample already includes the event; in the other
 /// it comes inside the last preflight's first process reading. The
-/// budget of closing windows can admit the seventeenth window, not an
-/// invalidated preflight.
+/// budget of closing windows can admit the seventeenth window. The bind
+/// retries the invalidated preflight once and binds on the retry.
 #[test]
 fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
     let mut rows = Vec::new();
@@ -121,17 +122,27 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
             // The first equal count ends the first ring reading; the walk
             // and the second ring reading each need two equal samples.
             steps.extend((0..5).map(|_| Step::at(&stat, &processes(moves), || ())));
-            let seen = bound(&fixture, steps);
+            let binder = new_binder(&fixture);
+            let manifest = Fixture::manifest_of(&binder.host);
+            let request = BindRequest {
+                device: Some(DeviceRequest::ebs(VOLUME)),
+                eni: None,
+                posture: ALLOWLISTED,
+                wc: &manifest,
+                others: &[],
+            };
+            let ((result, _, _, asked), made) = played(steps, || binder.bind_listed(&request));
             assert_eq!(fs::read_to_string(&seq).unwrap(), "7066\n");
-            let answer = match seen.result {
+            let answer = match result {
                 Ok(_) => "bound",
                 Err(BindError::Identity(IdentityError::Unverifiable(what))) => what,
                 Err(error) => panic!("unexpected refusal: {error}"),
             };
             rows.push((
-                seen.made.checked_sub(1).expect("first device sample"),
+                made.checked_sub(1).expect("first device sample"),
                 answer,
-                untouched(&seen.binder),
+                asked.len(),
+                untouched(&binder),
                 mappings_path(&fixture.state_dir()).exists(),
             ));
         }
@@ -139,11 +150,12 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
     assert_eq!(
         rows,
         [
-            (21, "bound", false, true),
-            (21, "loops", true, false),
-            (22, "bound", false, true),
-            (22, "loops", true, false),
-        ]
+            (21, "bound", 0, false, true),
+            (21, "bound", 1, false, true),
+            (22, "bound", 0, false, true),
+            (22, "bound", 1, false, true),
+        ],
+        "(steps the reads reached, answer, retries, no driver write, the record stands)"
     );
 }
 

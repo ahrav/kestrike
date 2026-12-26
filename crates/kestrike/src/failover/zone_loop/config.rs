@@ -13,6 +13,7 @@
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
 //! - [`ZoneConfig::validate`] accepts both [`Controller`] variants for [`ZoneConfig::controller`].
 
+use std::fmt;
 use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError};
@@ -83,6 +84,8 @@ pub const STANDBY_TARGET_US: u64 = 600_000_000;
 /// 3 s, the age up to which the agent seals a status's entry. `host::agent` asserts that this value is the sum of
 /// its two constants. [`ZoneBounds::standby_silent_us`] adds the fresh window to it.
 pub const STANDBY_WAIT_US: u64 = 63_000_000;
+/// `OWNER_REPORT_US` matches the host agent's default restart grace (`RESTART_GRACE_US`, 60 s).
+pub const OWNER_REPORT_US: u64 = 60_000_000;
 /// Default: volume replacements in flight in the zone, 1.
 pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;
 /// Default: create attempts of one replacement, 3.
@@ -208,7 +211,8 @@ pub struct ZoneConfig {
     /// The store-writing steps one actuation makes (ONE-ATTEMPT in `zone_loop::actuate`). A step counts once
     /// whatever number of store writes its `Reconciler` call issues; a replacement's flip with the retirement of the
     /// displaced volume issues several. The retry of a displaced volume's retirement spends one unit each.
-    /// A correlated hold's write spends a unit when one is left and proceeds at zero.
+    /// A correlated hold's write spends a unit when one is left and proceeds at zero. The loss fence's barrier
+    /// write-backs spend none: at most four store writes on one `Replace` step, which change no field.
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
     /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: the attach and detach steps
@@ -252,6 +256,40 @@ pub enum Field {
     CallsPerTick,
 }
 
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ReportPeriodUs => "report_period_us",
+            Self::TickUs => "tick_us",
+            Self::FreshPeriods => "fresh_periods",
+            Self::SilentPeriods => "silent_periods",
+            Self::StoppedDwellUs => "stopped_dwell_us",
+            Self::ImpairedDwellUs => "impaired_dwell_us",
+            Self::AbsentTicks => "absent_ticks",
+            Self::LossTicks => "loss_ticks",
+            Self::AttachSettleUs => "attach_settle_us",
+            Self::AttachStuckUs => "attach_stuck_us",
+            Self::DetachSettleUs => "detach_settle_us",
+            Self::DebtMaxUs => "debt_max_us",
+            Self::EnrollStuckUs => "enroll_stuck_us",
+            Self::CreateSettleUs => "create_settle_us",
+            Self::StandbyTargetUs => "standby_target_us",
+            Self::ReplacementsInflightMax => "replacements_inflight_max",
+            Self::CreateAttemptsMax => "create_attempts_max",
+            Self::CreateBackoffUs => "create_backoff_us",
+            Self::CreateBackoffMaxUs => "create_backoff_max_us",
+            Self::EnrollInflightMax => "enroll_inflight_max",
+            Self::AttachStartsPerWindow => "attach_starts_per_window",
+            Self::AttachWindowUs => "attach_window_us",
+            Self::HostHold => "host_hold",
+            Self::StandbysPerHostMax => "standbys_per_host_max",
+            Self::PopulationCap => "population_cap",
+            Self::WritesPerTick => "writes_per_tick",
+            Self::CallsPerTick => "calls_per_tick",
+        })
+    }
+}
+
 /// The first check [`ZoneConfig::validate`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigRefusal {
@@ -289,8 +327,7 @@ pub enum ConfigRefusal {
     Dwell(Field),
     /// `attach_stuck_us` is not above `attach_settle_us`.
     AttachStuck,
-    /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
-    /// than the settle time.
+    /// `detach_settle_us` is at most [`DETACH_SETTLE_FLOOR_US`] plus `tick_us`.
     DetachSettle,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
@@ -313,6 +350,57 @@ pub enum ConfigRefusal {
     /// stays unchanged from the start of its tracking, the standby target arrives at or before the end of the silent
     /// window.
     Silence,
+}
+
+impl fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name => f.write_str(
+                "`name` must be 1 to 63 bytes of ASCII lowercase letters, digits and `-`",
+            ),
+            Self::Directory => f.write_str("`directory` must be an absolute path"),
+            Self::Zero(Field::HostHold) => f.write_str("both terms of `host_hold` must be above 0"),
+            Self::Zero(field) => write!(f, "`{field}` must be above 0"),
+            Self::Bounds(error) => write!(f, "`owner` refused: {error:?}"),
+            Self::PairCap => f.write_str("`owner.registrant_max` must be 3 or more"),
+            Self::Layout(refusal) => write!(f, "`replacement` refused: {refusal:?}"),
+            Self::FreshPeriods => f.write_str("`fresh_periods` must be 2 or more"),
+            Self::SilentPeriods => f.write_str("`silent_periods` must be above `fresh_periods`"),
+            Self::LossTicks => f.write_str("`loss_ticks` must be 2 or more"),
+            Self::TickFloor => write!(f, "`tick_us` must be at least {TICK_FLOOR_US}"),
+            Self::Tick => f.write_str("`tick_us` must be at most `report_period_us`"),
+            Self::Dwell(field @ (Field::AbsentTicks | Field::LossTicks)) => write!(
+                f,
+                "`{field}` less one, times `tick_us`, must be below `standby_target_us`"
+            ),
+            Self::Dwell(field) => write!(f, "`{field}` must be below `standby_target_us`"),
+            Self::AttachStuck => f.write_str("`attach_stuck_us` must be above `attach_settle_us`"),
+            Self::DetachSettle => write!(
+                f,
+                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
+            ),
+            Self::FenceBound => write!(
+                f,
+                "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
+            ),
+            Self::DebtMax => f.write_str("`debt_max_us` must be above `detach_settle_us`"),
+            Self::Backoff => {
+                f.write_str("`create_backoff_max_us` must be at least `create_backoff_us`")
+            }
+            Self::CreateAttempts => {
+                write!(f, "`create_attempts_max` must be below {}", u32::MAX)
+            }
+            Self::HostHold => f.write_str("`host_hold` must be below 1"),
+            Self::PopulationCap => write!(f, "`population_cap` must be at most {MAX_SLOTS}"),
+            Self::Calls => f.write_str("`calls_per_tick` must be above `enroll_inflight_max`"),
+            Self::Overflow => f.write_str(
+                "`fresh_periods` and `silent_periods`, each times `report_period_us`, must fit 64 bits",
+            ),
+            Self::Silence => f.write_str(
+                "`silent_periods` times `report_period_us` must be below `standby_target_us`",
+            ),
+        }
+    }
 }
 
 /// The warning [`ZoneBounds::cap_below_shards`] returns: the census cap and the larger shard count of the zone.
@@ -485,7 +573,8 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(DETACH_SETTLE_FLOOR_US, TICK_FLOOR_US)
+        let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
+        self.validated(floor_us, TICK_FLOOR_US)
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -628,6 +717,12 @@ impl ZoneBounds {
     }
 
     #[cfg(test)]
+    pub(crate) fn uncalled(mut self) -> Self {
+        self.config.calls_per_tick = 0;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn served(mut self) -> Self {
         self.config.controller = Controller::Serves;
         self
@@ -654,6 +749,13 @@ impl ZoneBounds {
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {
         self.fence_us
+    }
+
+    pub fn unserved_us(&self) -> u64 {
+        let silences = self.silent_us.saturating_mul(2);
+        STANDBY_WAIT_US
+            .saturating_add(self.fence_us)
+            .saturating_add(silences)
     }
 
     /// For a directory of the configuration's zone, `cap_below_shards` returns the census cap and the shard count

@@ -6,16 +6,21 @@
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+use std::num::NonZero;
 use std::ops::Range;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use regex::Regex;
 
@@ -38,6 +43,15 @@ const HELP: &str = concat!(
     "usage: select-tests check [-h]\n\n",
     "Check the committed inventory, registry and catalog against each other and\n",
     "against the crates' sources.\n\n",
+    "Each problem is one line `select-tests: <problem>` on standard error, and a\n",
+    "run with a problem exits 2. Behind the problems, each flaky-quarantine row of\n",
+    "the registry that has a policy gap on the local day is one line\n",
+    "`select-tests: policy gap: <cfg> <target>: <gap>` on standard error. Where the\n",
+    "local day cannot be read and the registry holds such a row, the one gap line\n",
+    "is `select-tests: policy gap: the local day is unknown`. A gap line leaves the\n",
+    "exit as it is: a run with gap lines and no problem exits 0, and it passes. A\n",
+    "run with no problem and no gap writes nothing and exits 0. A run whose write\n",
+    "of these lines fails exits 120.\n\n",
     "optional arguments:\n",
     "  -h, --help  show this help message and exit\n",
 );
@@ -55,6 +69,7 @@ pub(super) struct Loaded<'a> {
     pub registry: Registry,
     pub committed: Value,
     pub catalog: Value,
+    pub exempt: Exempt,
 }
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
@@ -74,6 +89,7 @@ pub(super) const RULES: &[Rule] = &[
     net_unit_cited,
     failover_unit_cited,
     host_cited,
+    outside_keepers,
     storage_unit_cited,
     cell_unit_cited,
     laid_roots,
@@ -169,6 +185,7 @@ fn load(top: &Path) -> Result<Loaded<'_>, Error> {
         registry: loaded.registry,
         committed: loaded.committed,
         catalog: loaded.catalog,
+        exempt: Exempt::default(),
     })
 }
 
@@ -478,7 +495,9 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
-                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
+                .filter(|(row_cfg, target, id, _)| {
+                    !(row_cfg == "ordinary" && target == "cell_unit" && cell_command(id))
+                })
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -643,11 +662,15 @@ fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL: &str = "storage::device::spdk::hardware_tests::cell::";
-const CELL_FILES: [(&str, &str); 4] = [
+const CELL_FILES: [(&str, &str); 5] = [
     ("measure", "measure.rs"),
     ("merge", "merge.rs"),
     ("commands", "commands.rs"),
     ("binding::kinds", "binding/kinds.rs"),
+    (
+        "plan_tests::composed::measure",
+        "plan_tests/composed/measure.rs",
+    ),
 ];
 
 fn cell_cases() -> Vec<String> {
@@ -655,6 +678,7 @@ fn cell_cases() -> Vec<String> {
         format!("{CELL}measure::measure"),
         format!("{CELL}measure::built_at_the_shipped_tick"),
         format!("{CELL}merge::merge"),
+        format!("{CELL}plan_tests::composed::measure::measure"),
     ];
     cases.extend(
         ["owner", "start", "stop", "fill", "check"].map(|case| format!("{CELL}commands::{case}")),
@@ -1924,10 +1948,19 @@ fn definition(all: &[Entry], head: usize, text: &str) -> Option<(usize, usize)> 
     (bang && named && body).then_some((head + 2, head + 3))
 }
 
-/// `in_macro` returns true when a group around the token at `at` of `all` is the body of a
-/// `macro_rules!` definition or stands directly behind a `!`, as the arguments of a macro call
-/// do. Macro expansion can discard or transform these tokens.
-fn in_macro(all: &[Entry], at: usize, text: &str) -> bool {
+/// `BODY_CALLS` lists the unqualified macro names that [`calls_outside`] accepts in a definition's
+/// body.
+const BODY_CALLS: [&str; 2] = ["assert", "stringify"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Open,
+    Body,
+    Arguments,
+}
+
+fn holder(all: &[Entry], at: usize, text: &str) -> Holder {
+    let mut found = Holder::Open;
     let mut inner = all[at].group();
     while let Some(group) = inner {
         let outer = all[group].group();
@@ -1941,85 +1974,289 @@ fn in_macro(all: &[Entry], at: usize, text: &str) -> bool {
             before(back).is_some_and(|entry| unraw(word(text, entry)) == expected)
         };
         let named = before(1).is_some_and(|entry| matches!(entry.kind(), Token::Ident { .. }));
-        if is(1, "!") || (named && is(2, "!") && is(3, "macro_rules")) {
-            return true;
+        if is(1, "!") {
+            return Holder::Arguments;
+        }
+        if named && is(2, "!") && is(3, "macro_rules") {
+            found = Holder::Body;
         }
         inner = outer;
     }
-    false
+    found
 }
 
-/// `cited_alone` is true where every `macro_rules!` definition of `name` in a `.rs` file below
-/// `source`, the cache crate's source directory, stands in a file `ITEM_MACROS` cites for `name`.
-/// A file that holds `name` behind `as`, the form of a renamed import, makes it false, and so
-/// does a `.rs` entry whose type is neither a directory nor a regular file.
-fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
-    let cited = ITEM_MACROS
-        .iter()
-        .find(|(listed, _)| *listed == name)
-        .map_or(&[][..], |(_, files)| files);
+/// `calls_outside` checks `!` followed by a group in the same scope at any depth within `body`. It
+/// flags qualified names, unlisted names, and missing caller identifiers.
+fn calls_outside(all: &[Entry], text: &str, body: usize) -> bool {
+    let end = all[body].range().end;
+    (body + 1..all.len())
+        .take_while(|at| all[*at].range().start < end)
+        .filter(|at| word(text, &all[*at]) == "!")
+        .any(|at| {
+            let scope = all[at].group();
+            let beside = |place: Option<usize>| {
+                place
+                    .and_then(|place| all.get(place))
+                    .filter(|entry| entry.group() == scope)
+            };
+            let grouped = beside(Some(at + 1)).is_some_and(|next| {
+                matches!(next.kind(), Token::Group { .. }) || word(text, next) == "$"
+            });
+            let listed = beside(at.checked_sub(1)).is_some_and(|name| {
+                matches!(name.kind(), Token::Ident { .. }) && BODY_CALLS.contains(&word(text, name))
+            });
+            let pathed = beside(at.checked_sub(2))
+                .is_some_and(|sign| matches!(word(text, sign), "::" | "$"));
+            grouped && (!listed || pathed)
+        })
+}
+
+struct Ended {
+    every: bool,
+    names: Vec<&'static str>,
+}
+
+fn mod_behind(tokens: &Tokens, text: &str, scope: Option<usize>, group: usize) -> Option<bool> {
+    let entries = siblings(tokens, scope);
+    let is = |place: usize, expected: &str| {
+        entries
+            .get(place)
+            .is_some_and(|(_, entry)| word(text, entry) == expected)
+    };
+    let mut place = entries.iter().position(|(index, _)| *index == group)? + 1;
+    loop {
+        if is(place, "#") && bracketed(&entries, place + 1, Bracket::Square).is_some() {
+            place += 2;
+        } else if entries
+            .get(place)
+            .is_some_and(|(_, entry)| matches!(entry.kind(), Token::DocComment))
+        {
+            place += 1;
+        } else {
+            break;
+        }
+    }
+    if is(place, "pub") {
+        place += 1;
+        place += usize::from(bracketed(&entries, place, Bracket::Parenthesis).is_some());
+    }
+    place += usize::from(is(place, "unsafe"));
+    let named = entries
+        .get(place + 1)
+        .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }));
+    if !(is(place, "mod") && named) {
+        return None;
+    }
+    if is(place + 2, ";") {
+        Some(true)
+    } else {
+        bracketed(&entries, place + 2, Bracket::Brace).map(|_| false)
+    }
+}
+
+fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
+    let every = Ended {
+        every: true,
+        names: Vec::new(),
+    };
+    let long = |bytes: u64| usize::try_from(bytes).map_or(true, |bytes| bytes > CITED_BYTES);
+    if fs::symlink_metadata(path).is_ok_and(|status| long(status.len())) {
+        return Ok(every);
+    }
+    let text = read(path)?;
+    if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
+        return Ok(every);
+    }
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    let Ok(tokens) = tokens_of(path, &text) else {
+        return Ok(every);
+    };
+    let all = tokens.entries();
+    let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
+    let shown = path
+        .strip_prefix(source)
+        .map(|below| Path::new(SOURCE).join(below));
+    let cites = |files: &[&str]| {
+        shown
+            .as_ref()
+            .is_ok_and(|shown| files.iter().any(|file| Path::new(file) == shown.as_path()))
+    };
+    let below = path.strip_prefix(source).ok().and_then(Path::parent);
+    let base = below.map(Path::to_string_lossy).unwrap_or_default();
+    let within = |value: Option<&str>, file: bool| {
+        value.is_some_and(|value| {
+            let named = match file {
+                true => value.ends_with(".rs"),
+                false => !value.split('/').any(|name| name == ".."),
+            };
+            named && resolved(&base, value).is_some()
+        })
+    };
+    let mut names = Vec::new();
+    for at in 0..all.len() {
+        if is(at, "macro_rules") {
+            let Some((named, body)) = definition(all, at, &text) else {
+                return Ok(every);
+            };
+            let held = holder(all, at, &text);
+            if held == Holder::Arguments || BODY_CALLS.iter().any(|call| is(named, call)) {
+                return Ok(every);
+            }
+            for (name, files) in ITEM_MACROS {
+                let unquiet = !cites(files)
+                    || held == Holder::Body
+                    || holds_mod(all, &text, body)
+                    || calls_outside(all, &text, body);
+                if is(named, name) && unquiet {
+                    names.push(name);
+                }
+            }
+        } else if word(&text, &all[at]) == "as" {
+            let renamed = at
+                .checked_sub(1)
+                .filter(|before| all[*before].group() == all[at].group())
+                .is_some_and(|before| is(before, "include"));
+            if renamed {
+                return Ok(every);
+            }
+            let next = all
+                .get(at + 1)
+                .filter(|next| next.group() == all[at].group());
+            match next.map(|next| (next.kind(), word(&text, next))) {
+                Some((Token::Ident { .. }, _)) => {
+                    if BODY_CALLS.iter().any(|call| is(at + 1, call)) {
+                        return Ok(every);
+                    }
+                    let renamed = ITEM_MACROS.iter().map(|(name, _)| *name);
+                    names.extend(renamed.filter(|name| is(at + 1, name)));
+                }
+                Some((Token::Group { .. }, _)) => {}
+                Some((_, sign))
+                    if sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::") => {}
+                _ => return Ok(every),
+            }
+        } else if word(&text, &all[at]) == "#" || is(at, "include") {
+            let scope = all[at].group();
+            let beside = |place: usize| all.get(place).filter(|entry| entry.group() == scope);
+            let bang = beside(at + 1).is_some_and(|entry| word(&text, entry) == "!");
+            let group = at + 1 + usize::from(bang);
+            let bracket = beside(group).and_then(|entry| match entry.kind() {
+                Token::Group { bracket, .. } => Some(*bracket),
+                _ => None,
+            });
+            let ends = match bracket {
+                Some(_) if is(at, "include") => {
+                    let inside = siblings(&tokens, Some(group));
+                    let named = match &inside[..] {
+                        [(_, literal)] => string_value(word(&text, literal)),
+                        _ => None,
+                    };
+                    bang && !within(named, true)
+                }
+                Some(Bracket::Square) => {
+                    let inside = siblings(&tokens, Some(group));
+                    let paths = path_values(&tokens, &text, &inside);
+                    let file = match paths.is_empty() || bang {
+                        true => Some(false),
+                        false => mod_behind(&tokens, &text, scope, group),
+                    };
+                    let top = bang && scope.is_none() && !paths.is_empty();
+                    top || file
+                        .is_none_or(|file| paths.iter().any(|path| !within(path.as_deref(), file)))
+                }
+                _ => false,
+            };
+            if ends {
+                return Ok(every);
+            }
+        }
+    }
+    Ok(Ended {
+        every: false,
+        names,
+    })
+}
+
+const READERS: usize = 16;
+
+fn readers(processors: usize, files: usize) -> usize {
+    processors.min(READERS).min(files)
+}
+
+fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
+    let mut files = Vec::new();
     let mut pending = vec![source.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
                 pending.push(path);
-                continue;
-            }
-            if !rust_file(&path) {
-                continue;
-            }
-            if !kind.is_file() {
-                return Ok(false);
-            }
-            let text = read(&path)?;
-            if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
-                return Ok(false);
-            }
-            let text = if text.contains('\r') {
-                text.replace("\r\n", "\n")
-            } else {
-                text
-            };
-            let Ok(tokens) = tokens_of(&path, &text) else {
-                return Ok(false);
-            };
-            let all = tokens.entries();
-            let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
-            let shown = path
-                .strip_prefix(source)
-                .map(|below| Path::new(SOURCE).join(below));
-            let listed = shown
-                .is_ok_and(|shown| cited.iter().any(|file| Path::new(file) == shown.as_path()));
-            for at in 0..all.len() {
-                if is(at, "macro_rules") {
-                    let Some((named, body)) = definition(all, at, &text) else {
-                        return Ok(false);
-                    };
-                    let unquiet =
-                        !listed || in_macro(all, at, &text) || holds_mod(all, &text, body);
-                    if is(named, name) && unquiet {
-                        return Ok(false);
-                    }
-                } else if word(&text, &all[at]) == "as" {
-                    let next = all
-                        .get(at + 1)
-                        .filter(|next| next.group() == all[at].group());
-                    let renames = match next.map(|next| (next.kind(), word(&text, next))) {
-                        Some((Token::Ident { .. }, _)) => is(at + 1, name),
-                        Some((Token::Group { .. }, _)) => false,
-                        Some((_, sign)) => {
-                            !(sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::"))
-                        }
-                        None => true,
-                    };
-                    if renames {
-                        return Ok(false);
-                    }
+            } else if kind.is_symlink() {
+                return Ok(Vec::new());
+            } else if rust_file(&path) {
+                if !kind.is_file() {
+                    return Ok(Vec::new());
                 }
+                files.push(path);
             }
         }
     }
-    Ok(true)
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut found = Vec::new();
+        while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match ended(source, path) {
+                Ok(ended) if !ended.every && ended.names.is_empty() => {}
+                read => found.push((path, read)),
+            }
+        }
+        found
+    };
+    let workers = readers(
+        thread::available_parallelism().map_or(1, NonZero::get),
+        files.len(),
+    );
+    let mut found = thread::scope(|scope| {
+        let spawned: Vec<_> = (1..workers)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, read).ok())
+            .collect();
+        let mut found = read();
+        for worker in spawned {
+            found.extend(worker.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        }
+        found
+    });
+    found.sort_by(|left, right| left.0.cmp(right.0));
+    let mut names: Vec<&'static str> = ITEM_MACROS.iter().map(|(name, _)| *name).collect();
+    for (_, read) in found {
+        let ended = read?;
+        if ended.every {
+            return Ok(Vec::new());
+        }
+        names.retain(|name| !ended.names.contains(name));
+    }
+    Ok(names)
+}
+
+#[derive(Default)]
+pub(super) struct Exempt {
+    names: OnceCell<Vec<&'static str>>,
+}
+
+impl Exempt {
+    fn holds(&self, source: &Path, name: &str) -> Result<bool, Error> {
+        let names = match self.names.get() {
+            Some(names) => names,
+            None => {
+                let read = exempt(source)?;
+                self.names.get_or_init(|| read)
+            }
+        };
+        Ok(names.contains(&name))
+    }
 }
 
 /// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles. The ordinary build
@@ -2041,6 +2278,12 @@ const LOOM_LINES: [&str; 2] = [
 /// `HOLDER_LINES` identifies module files enabled in both production and test builds on 64-bit Linux
 /// targets.
 const HOLDER_LINES: [&str; 1] = ["cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))"];
+
+/// `ORDINARY_ALONE_LINES` is the ordinary-only subset of `ORDINARY_LINES`.
+const ORDINARY_ALONE_LINES: [&str; 2] = [
+    "cfg(all(test,not(loom),target_os=\"linux\",target_pointer_width=\"64\"))",
+    "cfg(all(test,target_arch=\"aarch64\",target_os=\"linux\",not(miri),not(loom)))",
+];
 
 fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
@@ -2310,7 +2553,7 @@ const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
 const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
 
-fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
@@ -2328,16 +2571,26 @@ fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error
     if declared {
         return Ok(Some(MODULE_BELOW));
     }
-    Ok(unlisted_call(&tokens, &text, below).map(|_| CALL_BELOW))
+    if unlisted_call(&tokens, &text, below).is_some() {
+        return Ok(Some(CALL_BELOW));
+    }
+    let source = loaded.top.join(SOURCE);
+    for name in listed_calls(&tokens, &text, below) {
+        if !loaded.exempt.holds(&source, name)? {
+            return Ok(Some(CALL_BELOW));
+        }
+    }
+    Ok(None)
 }
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
 /// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
-fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+fn command_refusals(item: &UnitTest, counted: Build) -> Vec<&'static str> {
     [
         (item.rules != handing("command_unit_test"), OTHER_COMMAND),
         (item.module.is_some(), OTHER_PLACE),
         (item.after_test, BEHIND_TEST),
+        (item.form != Ok(counted), OTHER_BUILD),
     ]
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
@@ -2517,7 +2770,7 @@ const STORAGE: Split = Split {
     commands: false,
 };
 
-const CELL_LIBRARY: [(&str, &str); 4] = [
+const CELL_LIBRARY: [(&str, &str); 5] = [
     (
         "binding/kinds.rs",
         "storage::device::spdk::hardware_tests::cell::binding::kinds::",
@@ -2533,6 +2786,10 @@ const CELL_LIBRARY: [(&str, &str); 4] = [
     (
         "merge.rs",
         "storage::device::spdk::hardware_tests::cell::merge::",
+    ),
+    (
+        "plan_tests/composed/measure.rs",
+        "storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::",
     ),
 ];
 
@@ -2636,6 +2893,10 @@ impl TestPrefixes {
         name.starts_with(&self.module) && !self.kept(name)
     }
 
+    fn names_tree(&self, name: &Text) -> bool {
+        text!(name, "::") == self.module
+    }
+
     fn library_lacks(&self, module: &Text) -> bool {
         let below = text!(module, "::");
         if self.commands {
@@ -2733,6 +2994,7 @@ struct Items {
     /// `inner_gate` records whether the file's top level holds an inner attribute that
     /// [`inner_gate`] counts.
     inner_gate: bool,
+    inner_path: bool,
     call: Option<String>,
     listed: Vec<&'static str>,
     lines: Vec<Line>,
@@ -2771,8 +3033,15 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
             let lines = lines(&tokens, &text, None);
             plain_names(place.key(), &text, &lines)?;
             let top = siblings(&tokens, None);
+            let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(&text, &top)
+                .into_iter()
+                .map(|group| siblings(&tokens, Some(group)))
+                .collect();
             place.insert(Items {
                 inner_gate: inner_gate(&tokens, &text, &top),
+                inner_path: inner
+                    .iter()
+                    .any(|attribute| !path_values(&tokens, &text, attribute).is_empty()),
                 call: unlisted_call(&tokens, &text, &top),
                 listed: listed_calls(&tokens, &text, &top),
                 lines,
@@ -2865,6 +3134,7 @@ fn failover_line(attributes: &[String]) -> Option<&'static str> {
 }
 
 const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+const OTHER_SPELLING: &str = " names a module in another spelling than libtest lists";
 
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
 /// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
@@ -3012,7 +3282,7 @@ fn may_keep(path: &Path) -> bool {
 struct Loads {
     files: BTreeMap<String, (String, &'static str)>,
     unread: Option<String>,
-    calls: Vec<(String, String, String, bool)>,
+    calls: BTreeSet<(String, String, String, bool)>,
 }
 
 impl Loads {
@@ -3031,24 +3301,80 @@ fn beside(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(above, _)| above)
 }
 
+const SCOPE_VISITS: usize = 4096;
+const EXPANSIONS: usize = 65_536;
+const WALK_BYTES: usize = 1 << 26;
+
+/// `copied` returns an upper bound on the bytes of the module paths that [`loads`] builds for one
+/// scope: the call records, each item's path below `named`, each `path` value joined to `joins`,
+/// and the default files of each item, with the copies of `file` beside them and the copies the
+/// walk keeps of each file it visits.
+fn copied(lines: &[Line], calls: &[&str], file: &str, joins: &str, named: &str) -> usize {
+    let sum = |parts: &[usize]| {
+        parts
+            .iter()
+            .fold(0_usize, |sum, part| sum.saturating_add(*part))
+    };
+    let mut bytes = 0_usize;
+    for name in calls {
+        let record = sum(&[named.len(), joins.len(), file.len(), file.len()]);
+        bytes = sum(&[bytes, record, name.len(), name.len()]);
+    }
+    for line in lines {
+        let below = sum(&[named.len(), 1, line.name.len()]);
+        let defaults = sum(&[below.saturating_mul(10), 30, file.len(), file.len()]);
+        bytes = sum(&[bytes, below, defaults]);
+        for path in &line.paths {
+            let target = sum(&[joins.len(), 1, path.as_deref().map_or(0, str::len)]);
+            bytes = sum(&[bytes, target.saturating_mul(5), file.len()]);
+        }
+    }
+    bytes
+}
+
 fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
     let mut pending = vec![("mod.rs".to_owned(), String::new())];
     let mut walked = BTreeSet::new();
+    let mut bytes = 0_usize;
     while let Some((file, named)) = pending.pop() {
         if walked.contains(&(file.clone(), named.clone())) || !stands(&directory.join(&file))? {
             continue;
         }
         walked.insert((file.clone(), named.clone()));
         let items = cached(directory, Path::new(&file), parents)?;
-        let mut scopes = vec![(
-            &items.lines[..],
-            &items.call,
-            &items.listed,
-            beside(&file).to_owned(),
-            named,
-        )];
+        if items.inner_path && found.unread.as_ref().is_none_or(|held| file < *held) {
+            found.unread = Some(file.clone());
+        }
+        let own = beside(&file).to_owned();
+        let mut scopes = vec![(&items.lines[..], &items.call, &items.listed, own, named)];
+        let (mut visits, mut expansions) = (0_usize, 0_usize);
         while let Some((lines, call, listed, joins, named)) = scopes.pop() {
+            visits += 1;
+            if visits > SCOPE_VISITS {
+                return Err(fault(format!(
+                    "{}: the path attributes of its inline modules give more than {SCOPE_VISITS} scopes to walk",
+                    directory.join(&file).display()
+                )));
+            }
+            let paths: usize = lines.iter().map(|line| line.paths.len()).sum();
+            expansions = expansions.saturating_add(lines.len()).saturating_add(paths);
+            if expansions > EXPANSIONS {
+                return Err(fault(format!(
+                    "{}: the scopes of its inline modules give more than {EXPANSIONS} mod items and paths to walk",
+                    directory.join(&file).display()
+                )));
+            }
+            let names: Vec<&str> = (call.iter().map(String::as_str))
+                .chain(listed.iter().copied())
+                .collect();
+            bytes = bytes.saturating_add(copied(lines, &names, &file, &joins, &named));
+            if bytes > WALK_BYTES {
+                return Err(fault(format!(
+                    "{}: the walk of its tree builds more than {WALK_BYTES} bytes of module paths",
+                    directory.join(&file).display()
+                )));
+            }
             let calls = call
                 .iter()
                 .map(|name| (name.clone(), false))
@@ -3056,11 +3382,11 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
             for (name, listed) in calls {
                 found
                     .calls
-                    .push((named.clone(), file.clone(), name.clone(), listed));
+                    .insert((named.clone(), file.clone(), name.clone(), listed));
                 if joins != named {
                     found
                         .calls
-                        .push((joins.clone(), file.clone(), name, listed));
+                        .insert((joins.clone(), file.clone(), name, listed));
                 }
             }
             for line in lines {
@@ -3110,14 +3436,10 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     Ok(found)
 }
 
-/// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
-/// accepts and [`chain`] classifies as `Absent`. It returns each one that defines a
-/// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
-/// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
-/// candidate.
 fn path_mounted(
+    exempt: &Exempt,
     directory: &Path,
-    unreached: Vec<String>,
+    unreached: Vec<(String, Text)>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
     if unreached.is_empty() {
@@ -3125,9 +3447,8 @@ fn path_mounted(
     }
     let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
-    let mut cited = BTreeMap::new();
     let mut found = Vec::new();
-    for file in unreached {
+    for (file, link) in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let problem = if let Some((parent, words)) = loads.files.get(&file) {
             declares_keeper(&format!("{NET}{parent}"), name, words)
@@ -3143,33 +3464,29 @@ fn path_mounted(
                 if !reaches || call.is_some_and(|held| held <= (holder, called)) {
                     continue;
                 }
-                if *listed {
-                    let alone = match cited.get(called) {
-                        Some(alone) => *alone,
-                        None => {
-                            let alone = cited_alone(source, called)?;
-                            cited.insert(called, alone);
-                            alone
-                        }
-                    };
-                    if alone {
-                        continue;
-                    }
+                if *listed && exempt.holds(source, called)? {
+                    continue;
                 }
                 call = Some((holder, called));
             }
-            let Some((holder, called)) = call else {
-                continue;
-            };
-            text!(
-                NET,
-                holder,
-                " calls the macro ",
-                called,
-                " beside or above the keeper ",
-                name,
-                MACRO_MOUNT
-            )
+            match call {
+                Some((holder, called)) => text!(
+                    NET,
+                    holder,
+                    " calls the macro ",
+                    called,
+                    " beside or above the keeper ",
+                    name,
+                    MACRO_MOUNT
+                ),
+                None => text!(
+                    "the keeper ",
+                    NET,
+                    file,
+                    " has no mount this check reads: ",
+                    link
+                ),
+            }
         };
         let path = directory.join(&file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
@@ -3352,10 +3669,17 @@ impl Split {
             }
             (Build::Loom, _) => Some(UNREAD_LINE),
         };
+        let above = |attributes: &[String]| match (counted, attributes) {
+            (Build::Loom, [one]) if LOOM_LINES.contains(&one.as_str()) => None,
+            (Build::Loom, [one]) if ORDINARY_ALONE_LINES.contains(&one.as_str()) => {
+                Some(other_build(counted))
+            }
+            _ => failover_line(attributes),
+        };
         let tree = Tree {
             directory,
             shown: &shown,
-            above: &failover_line,
+            above: &above,
             own: &own,
             beside: &beside,
         };
@@ -3406,9 +3730,18 @@ impl Split {
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        let own = own_unit_tests(&directory, |file| {
+        let Census { own, unread } = own_unit_tests(&directory, |file| {
             Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
         })?;
+        let below_inner = |file: &str| {
+            self.inner
+                .iter()
+                .any(|tree| tree.holds(self, file) && tree.below(self).as_deref() != Some(file))
+        };
+        for (file, words) in unread.iter().filter(|(file, _)| !below_inner(file)) {
+            let shown = format!("crates/kestrike/src/{}/{file}", self.directory());
+            problems.push(text!(shown, *words));
+        }
         let mut parents = Parents::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
@@ -3444,19 +3777,25 @@ impl Split {
                 continue;
             };
             let own = listed_path(file);
+            if prefix
+                .split("::")
+                .any(|segment| listed_name(unraw(segment)) != segment)
+            {
+                problems.push(text!("the prefix ", *prefix, " of ", shown, OTHER_SPELLING));
+            }
             let placed = item
                 .module
                 .as_ref()
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             let refusals = if self.commands {
-                command_refusals(item)
+                command_refusals(item, counted)
             } else {
                 keeper_refusals(item, placed, counted)
             };
             problems.extend(refusals.into_iter().map(of_file));
             if self.commands
-                && let Some(words) = module_below(&directory.join(file), item.start)?
+                && let Some(words) = module_below(loaded, &directory.join(file), item.start)?
             {
                 problems.push(of_file(words));
             }
@@ -3606,8 +3945,8 @@ struct NetLibrary {
 /// candidate `.rs` file under `net` only where [`chain`] returns `Declared` for it. Such a file
 /// whose one `unit_test!` [`unit_tests`] and [`keeper_refusals`] accept, and for which [`chain`]
 /// returns `Declared(None)`, has the prefix of the module that holds the definition.
-fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
-    let directory = top.join(NET);
+fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
+    let directory = loaded.top.join(NET);
     let root = directory.join("mod.rs");
     let text = rust_source(&root)?;
     let definitions = unit_tests(&root, &text)?;
@@ -3641,13 +3980,13 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         own: &net_line,
         beside: &net_line,
     };
-    let mut own = own_unit_tests(&directory, |file| {
+    let Census { mut own, unread } = own_unit_tests(&directory, |file| {
         if !may_keep(&directory.join(file)) {
             return Ok(false);
         }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
-            Mount::Absent(_) => {
-                unreached.push(file.to_owned());
+            Mount::Absent(link) => {
+                unreached.push((file.to_owned(), link));
                 false
             }
             Mount::Declared(problem) => {
@@ -3656,7 +3995,8 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    for (file, items, problem) in path_mounted(&directory, unreached, &mut parents)? {
+    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &mut parents)?;
+    for (file, items, problem) in mounted {
         chains.insert(file.clone(), problem);
         own.push((file, items));
     }
@@ -3682,6 +4022,9 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         }
         problems.extend(refused);
     }
+    for (file, words) in unread {
+        problems.push(text!(NET, file, words));
+    }
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
@@ -3705,7 +4048,7 @@ fn cited(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let NetLibrary { kept, mut problems } = match net_library(loaded.top)? {
+    let NetLibrary { kept, mut problems } = match net_library(loaded)? {
         Ok(found) => found,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -3742,37 +4085,83 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-/// `own_unit_tests` reads each `.rs` file below `directory` other than its `mod.rs` for which
-/// `mounted` returns true, and returns each matching relative path with its `unit_test!`
-/// definitions.
+const LINKED: &str = " is a symbolic link, an entry whose target this check leaves unread";
+const OTHER_NAME: &str = " holds the words of a unit_test! definition under a name that does not end in .rs, a file this check leaves unread";
+
+struct Census {
+    own: Vec<(String, Vec<UnitTest>)>,
+    unread: Vec<(String, &'static str)>,
+}
+
+fn marked(path: &Path) -> Result<bool, Error> {
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
+    let opened = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(unread(error.to_string())),
+    };
+    let status = file.metadata().map_err(|error| unread(error.to_string()))?;
+    if !status.is_file() {
+        return Err(unread("no regular file".to_owned()));
+    }
+    if status.len() > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
+    }
+    marked_in(file, path)
+}
+
+fn marked_in(source: impl Read, path: &Path) -> Result<bool, Error> {
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
+    let mut bytes = Vec::new();
+    source
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(error.to_string()))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
+    }
+    Ok(std::str::from_utf8(&bytes).is_ok_and(names_unit_test))
+}
+
 fn own_unit_tests(
     directory: &Path,
     mut mounted: impl FnMut(&str) -> Result<bool, Error>,
-) -> Result<Vec<(String, Vec<UnitTest>)>, Error> {
-    let mut own = Vec::new();
+) -> Result<Census, Error> {
+    let (mut own, mut unread) = (Vec::new(), Vec::new());
     let mut pending = vec![directory.to_path_buf()];
     while let Some(at_directory) = pending.pop() {
         for (path, kind) in listed(&at_directory)? {
             if kind.is_dir() {
                 pending.push(path);
-            } else if rust_file(&path) && path != directory.join("mod.rs") {
-                let file = path.strip_prefix(directory).unwrap_or(&path);
-                let file = file.to_string_lossy().into_owned();
-                if mounted(&file)? {
+                continue;
+            }
+            let file = path.strip_prefix(directory).unwrap_or(&path);
+            let file = file.to_string_lossy().into_owned();
+            if rust_file(&path) {
+                if path != directory.join("mod.rs") && mounted(&file)? {
                     let items = unit_tests(&path, &rust_source(&path)?)?;
                     if !items.is_empty() {
                         own.push((file, items));
                     }
                 }
+            } else if kind.is_symlink() {
+                unread.push((file, LINKED));
+            } else if kind.is_file() && marked(&path)? {
+                unread.push((file, OTHER_NAME));
             }
         }
     }
     own.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(own)
+    unread.sort();
+    Ok(Census { own, unread })
 }
 
-/// `library_named` returns the tests a lane selects by name in the kernel library's test target: the
-/// IDs of its `ordinary` registry rows and the tests of the `qualified` lanes that name that target.
+/// `library_named` returns the test names selected for the kernel library's test target: `ordinary`
+/// registry row IDs and test names from `qualified` lanes that name the target.
 fn library_named(loaded: &Loaded) -> BTreeSet<Text> {
     let mut named: BTreeSet<Text> = loaded
         .registry
@@ -3901,6 +4290,40 @@ fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let bound = bound_rows(loaded, HOST.target, tree);
     let listed = library_lists(loaded, HOST.target, tree);
     Ok([routing.problems, uncited, bound, listed].concat())
+}
+
+const CENSUSED: [&str; 4] = ["failover", "host", "net", "storage"];
+const OUTSIDE: &str = " defines a unit_test! outside failover, host, net and storage, the trees whose keepers this check reads";
+
+fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join(SOURCE);
+    let mut files = Vec::new();
+    let mut pending = vec![source.clone()];
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            let tree = directory == source
+                && CENSUSED
+                    .iter()
+                    .any(|name| path.file_name().is_some_and(|last| last == *name));
+            if kind.is_dir() && !tree {
+                pending.push(path);
+            } else if kind.is_file() && rust_file(&path) && path != source.join("mod.rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for path in files {
+        if !may_keep(&path) {
+            continue;
+        }
+        if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
+            let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+            problems.push(text!(shown.display().to_string(), OUTSIDE));
+        }
+    }
+    Ok(problems)
 }
 
 const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
@@ -4849,6 +5272,7 @@ struct Placed {
 /// and the trees' lists would read it by its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let searched = matches!(script.reach, Reach::Searched);
+    let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel {
@@ -4879,6 +5303,21 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         || tests
             .iter()
             .any(|test| held.targets.contains(&test.as_str()));
+    let own = |inner: &&&Split| {
+        let prefixes = inner.prefixes();
+        prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
+    };
+    if let Some(inner) = tree.inner.iter().find(own).filter(|_| ran && !dedicated) {
+        shapes.push(text!(
+            "the test ",
+            name,
+            " of ",
+            inner.module,
+            " that a lane runs in the library's target by name builds in ",
+            inner.target
+        ));
+        return;
+    }
     if selected && held.library {
         if !read {
             shapes.push(text!(
@@ -5045,8 +5484,13 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let below = text!(name, "::");
-                routings.iter().any(|routing| routing.builds(&below))
+                let shared = path[0] == "ordinary";
+                routings.iter().any(|routing| {
+                    let command = routing.prefixes.commands && routing.prefixes.kept(&name);
+                    routing.builds(&name)
+                        || routing.prefixes.names_tree(&name)
+                        || (shared && command)
+                })
             };
             if moved {
                 problems.push(text!(
@@ -5171,6 +5615,18 @@ const LAID: [&str; 1] = ["storage/device/spdk/hardware_tests/io2"];
 /// tests build in the library's target.
 const LIBRARY_BESIDE: [&str; 1] = ["storage/device/spdk/hardware_tests/io2_journal"];
 
+/// [`laid_roots`] uses each directory list's paired string as the diagnostic suffix for that list.
+const LAID_TREES: [(&[&str], &str); 2] = [
+    (
+        &LAID,
+        "!, which the start tree its module is laid over does not define",
+    ),
+    (
+        &LIBRARY_BESIDE,
+        "!, a root macro of cell_unit, and its module's tests build in the library's target",
+    ),
+];
+
 /// `LATER_ROOTS` names the root macros of `cell_unit` that [`laid_roots`] reports.
 const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 
@@ -5181,33 +5637,28 @@ const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join("crates/kestrike/src");
     let mut files = Vec::new();
-    let laid = LAID.iter().map(|tree| (source.join(tree), true));
-    let beside = LIBRARY_BESIDE.iter().map(|tree| (source.join(tree), false));
-    let mut pending: Vec<(PathBuf, bool)> = laid.chain(beside).collect();
-    while let Some((directory, laid)) = pending.pop() {
+    let mut pending: Vec<(PathBuf, &str)> = LAID_TREES
+        .iter()
+        .flat_map(|(trees, reason)| trees.iter().map(|tree| (source.join(tree), *reason)))
+        .collect();
+    while let Some((directory, reason)) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
-                pending.push((path, laid));
+                pending.push((path, reason));
             } else if rust_file(&path) {
-                files.push((path, laid));
+                files.push((path, reason));
             }
         }
     }
     files.sort();
     let mut problems = Vec::new();
-    for (path, laid) in files {
+    for (path, reason) in files {
         let text = rust_source(&path)?;
         if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
-        let reason = match laid {
-            true => "!, which the start tree its module is laid over does not define",
-            false => {
-                "!, a root macro of cell_unit, and its module's tests build in the library's target"
-            }
-        };
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
@@ -5258,7 +5709,7 @@ fn twin_problems(loaded: &Loaded) -> Vec<Text> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let kept = match net_library(loaded.top)? {
+    let kept = match net_library(loaded)? {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };

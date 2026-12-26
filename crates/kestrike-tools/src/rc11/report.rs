@@ -7,25 +7,23 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::Set;
 use super::identity::litmus_names;
-use super::judgment::{Failure, Judged, judge, linked, member_path, member_path_os, read_json};
+use super::judgment::{
+    Failure, Judged, judge, linked, member_path, member_path_os, over_pins, read_json,
+};
 use super::reads::{Reads, Refusal, exists, is_linked, listing};
-use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
 use crate::genmc::refusal::Code;
 use crate::json::{Integer, Object, Value};
 use crate::text::Text;
+use crate::verify_receipts::pin_lines;
 
 /// The committed files a receipt binds beside the declaration and the litmus files.
 const COMMITTED: [&str; 3] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
-];
-
-const ASSUMPTIONS: [&str; 2] = [
-    "finite C11/RC11 litmus evidence for the inventoried encodings only",
-    "the Rust translation, compiler and hardware obligations stay separate",
 ];
 
 const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
@@ -64,19 +62,32 @@ fn string(text: &str) -> Value {
 /// [`Failure::Crash`] for a recorded path whose resolution meets a link loop. A
 /// [`Failure::Refused`] sets the report's reason to the refusal's reason, and a
 /// [`Failure::Malformed`] to `malformed evidence: <fault>`. Where [`judge`] credits and `pins.txt` is a
-/// symbolic link, `derive` gives the tool failure `<path> is a symbolic link`.
+/// symbolic link, `derive` gives the tool failure `<path> is a symbolic link`. Where [`judge`] credits
+/// and [`pin_lines`] counts more than 4096 lines or more than 1048576 bytes in `pins.txt`, `derive`
+/// gives the tool failure `pins.txt holds more than 4096 lines` or `pins.txt holds more than 1048576
+/// bytes`.
 pub fn derive(
     top: &Path,
+    set: &Set,
     evidence: &Path,
     revision: Option<&Text>,
     host: bool,
     environ: &Environ,
 ) -> Result<Derived, Failure> {
-    derive_reading(top, evidence, revision, host, environ, &mut Reads::new())
+    derive_reading(
+        top,
+        set,
+        evidence,
+        revision,
+        host,
+        environ,
+        &mut Reads::new(),
+    )
 }
 
 fn derive_reading(
     top: &Path,
+    set: &Set,
     evidence: &Path,
     revision: Option<&Text>,
     host: bool,
@@ -84,17 +95,18 @@ fn derive_reading(
     reads: &mut Reads,
 ) -> Result<Derived, Failure> {
     let mut expected = None;
-    let judged = read_json(reads, &top.join(EXPECTED))
+    let judged = read_json(reads, &top.join(set.expected))
         .map_err(Failure::from)
         .and_then(|declared| {
             let declared = expected.insert(declared);
-            judge(top, evidence, declared, host, reads)
+            judge(top, set, evidence, declared, host, reads)
         })
         .and_then(|results| {
             let pins = member_path(evidence, "pins.txt");
             match reads.unlinked(&pins) {
                 Err(error) if is_linked(&error) => Err(linked(&pins)),
-                _ => Ok(results),
+                Ok(bytes) => pinned_lines(bytes).map(|_| results),
+                Err(_) => Ok(results),
             }
         });
     let (code, reason, completion, results) = match judged {
@@ -131,6 +143,7 @@ fn derive_reading(
         evidence,
         reads,
         Record {
+            set,
             revision,
             completion,
             code,
@@ -149,6 +162,7 @@ fn derive_reading(
 }
 
 struct Record<'r> {
+    set: &'r Set,
     revision: Option<&'r Text>,
     completion: &'static str,
     code: u8,
@@ -168,7 +182,7 @@ struct Record<'r> {
 ///
 /// `inputs` returns [`Failure::Os`] with the error of a [`Refusal::Failed`] name that is a regular
 /// file with links followed.
-fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
+fn inputs(top: &Path, set: &Set, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
     let mut names: Vec<Vec<u8>> = ["identity.json", "pins.txt", "report.json"]
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
@@ -209,7 +223,7 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
     }
-    let directory = top.join(LITMUS);
+    let directory = top.join(set.litmus);
     let mut litmus: Vec<Vec<u8>> = litmus_names(&directory)?
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
@@ -226,11 +240,11 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
     litmus.dedup();
     let mut committed: Vec<Vec<u8>> = COMMITTED
         .into_iter()
-        .chain([EXPECTED])
+        .chain([set.expected])
         .map(|path| path.as_bytes().to_vec())
         .collect();
     committed.extend(litmus.into_iter().map(|name| {
-        let mut path = format!("{LITMUS}/").into_bytes();
+        let mut path = format!("{}/", set.litmus).into_bytes();
         path.extend(name);
         path
     }));
@@ -258,6 +272,10 @@ fn pinned<'r>(reads: &'r mut Reads, path: &Path) -> Result<Option<&'r [u8]>, Fai
     }
 }
 
+fn pinned_lines(bytes: &[u8]) -> Result<Vec<Text>, Failure> {
+    pin_lines(&String::from_utf8_lossy(bytes), true, over_pins)
+}
+
 /// `receipt` encodes `record` in the receipt verifier's import form. Its provenance is `pins.txt`
 /// decoded with each ill-formed sequence as U+FFFD, stripped and split into lines, and empty where
 /// [`pinned`] gives `None`.
@@ -268,17 +286,12 @@ fn receipt(
     record: Record<'_>,
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
-    let inputs = inputs(top, evidence, reads)?;
+    let inputs = inputs(top, record.set, evidence, reads)?;
     let pins = member_path(evidence, "pins.txt");
-    let provenance: Vec<Value> = if let Some(bytes) = pinned(reads, &pins)? {
-        Text::from(String::from_utf8_lossy(bytes).as_ref())
-            .strip()
-            .splitlines()
-            .into_iter()
-            .map(Value::String)
-            .collect()
-    } else {
-        Vec::new()
+    let provenance: Vec<Value> = match pinned(reads, &pins)?.map(pinned_lines) {
+        Some(Ok(lines)) => lines.into_iter().map(Value::String).collect(),
+        Some(Err(over)) if credited => return Err(over),
+        Some(Err(_)) | None => Vec::new(),
     };
     let mut tool = Object::new();
     tool.insert("name", string("herd7"));
@@ -309,7 +322,7 @@ fn receipt(
     }
     let mut receipt = Object::new();
     receipt.insert("job", string("rc11"));
-    receipt.insert("module", Value::Null);
+    receipt.insert("module", record.set.module().map_or(Value::Null, string));
     receipt.insert("lane", string("rc11"));
     receipt.insert(
         "revision",
@@ -321,7 +334,7 @@ fn receipt(
     receipt.insert("tool", Value::Object(tool));
     receipt.insert(
         "assumptions",
-        Value::Array(ASSUMPTIONS.into_iter().map(string).collect()),
+        Value::Array(record.set.assumptions.into_iter().map(string).collect()),
     );
     receipt.insert("bounds", Value::Object(bounds));
     receipt.insert("completion", string(record.completion));

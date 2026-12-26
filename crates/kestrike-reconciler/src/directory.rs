@@ -23,6 +23,7 @@ use kestrike::failover::zone_loop::directory::{
     Placement, ReconcilerProjection, ShardEntry,
 };
 use kestrike::net::ownership::Shard;
+use kestrike_aws::sha256_hex;
 use serde::Deserialize;
 
 use crate::file::{self, Access, FileError};
@@ -156,6 +157,7 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
+    #[serde(deserialize_with = "state")]
     state: StateFile,
 }
 
@@ -165,6 +167,21 @@ enum StateFile {
     Active,
     Draining,
     Retired,
+}
+
+/// A host's `state` must be a JSON string naming a [`StateFile`] variant in lowercase.
+fn state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StateFile, D::Error> {
+    struct Name;
+    impl serde::de::Visitor<'_> for Name {
+        type Value = StateFile;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON string")
+        }
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<StateFile, E> {
+            StateFile::deserialize(serde::de::value::StrDeserializer::new(name))
+        }
+    }
+    deserializer.deserialize_str(Name)
 }
 
 #[derive(Deserialize)]
@@ -201,34 +218,10 @@ struct KeyFile {
     key: String,
 }
 
-/// serde's message prefix for each data error that quotes the file, with the words that stand for the error.
-const QUOTING: [(&str, &str); 3] = [
-    ("unknown field `", "an unknown field"),
-    ("unknown variant `", "an unknown variant"),
-    ("invalid type: ", "a value of the wrong type"),
-];
-
-/// The [`DirectoryError::Syntax`] of `error`. serde's text for a missing or repeated field names a field of the
-/// schema, and its text for a syntax error quotes nothing. Every other data error can quote the file, so it is
-/// reported by its kind, its line and its column: the kind of [`QUOTING`] whose prefix opens serde's text, and
-/// for any other, such as a number outside its field's range, a value its field does not take.
+/// The [`DirectoryError::Syntax`] of `error`: `file::shape`'s text, which quotes nothing of the file, an unknown
+/// field's name included.
 fn syntax(error: &serde_json::Error) -> DirectoryError {
-    let text = error.to_string();
-    let schema = ["missing field `", "duplicate field `"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
-    if !error.is_data() || schema {
-        return DirectoryError::Syntax(text);
-    }
-    let kind = QUOTING
-        .iter()
-        .find(|(prefix, _)| text.starts_with(prefix))
-        .map_or("a value its field does not take", |(_, kind)| kind);
-    DirectoryError::Syntax(format!(
-        "{kind} at line {} column {}",
-        error.line(),
-        error.column()
-    ))
+    DirectoryError::Syntax(file::shape(error, false))
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {
@@ -276,6 +269,14 @@ impl Keys {
             differing(&self.reports, &prior.reports),
             differing(&self.requests, &prior.requests),
         )
+    }
+
+    pub fn report_digest(&self, host: Host) -> Option<String> {
+        self.reports.get(&host).map(|key| sha256_hex(key))
+    }
+
+    pub fn request_digest(&self, host: Host) -> Option<String> {
+        self.requests.get(&host).map(|key| sha256_hex(key))
     }
 }
 

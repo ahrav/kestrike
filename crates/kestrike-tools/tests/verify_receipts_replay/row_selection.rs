@@ -284,7 +284,6 @@ fn reproduced(words: &[&str]) -> Reproduced {
         _ => Vec::new(),
     };
     let executable = text(member(member(&record, "executable"), "path"));
-    let executable = executable.replace(&format!("{}/", scratch.display()), "");
     let output = fs::read_to_string(run.join("attempt-1.stdout")).unwrap_or_default();
     let verdict = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
@@ -320,7 +319,7 @@ fn the_reproducer_builds_the_one_package_of_its_test_where_no_selection_is_asked
         (Some(0), "not reproduced in 1 attempts")
     );
     assert!(
-        ran.executable.starts_with("target/debug/deps/replay-"),
+        ran.executable.starts_with("replay-") && !ran.executable.contains('/'),
         "{}",
         ran.executable
     );
@@ -346,7 +345,7 @@ fn the_reproducer_runs_its_own_package_s_test_executable_of_the_workspace_s_sele
     assert_eq!(ran.command, built, "{}", ran.verdict);
     assert_eq!(ran.code, Some(1), "{}", ran.verdict);
     assert!(
-        ran.executable.starts_with("target/debug/deps/replay-"),
+        ran.executable.starts_with("replay-") && !ran.executable.contains('/'),
         "{}",
         ran.executable
     );

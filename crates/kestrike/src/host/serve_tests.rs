@@ -246,6 +246,7 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
         holder: crate::failover::takeover::tests::holder_of(crate::failover::restart::tests::host()),
         shard: crate::storage::store_tests::shard(),
         run: crate::host::link::tests::run(2),
+        ended: None,
         status: &link.status,
         recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         tries: 1,
@@ -438,10 +439,10 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
     );
 }
 
-/// On `Basis::Report` a closed authority leaves the turn's initializing check as it was: while the bootstrap
-/// initializes, a turn returns `Rising::Initializing` under an authority that closed with no cause.
+/// On `Basis::Report`, once the authority closes and the device drains its outstanding commands, the volume holds
+/// the load, and that turn returns `Rising::Short` with `Exit::Held` at the tenure.
 #[test]
-fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority() {
+fn a_report_basis_bring_up_under_a_closed_authority_ends_held_at_the_next_turn() {
     use crate::failover::serving::{Event, State};
     let (store, media) = warm_volume();
     let registry = own_holds();
@@ -481,14 +482,127 @@ fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority(
         assert!(owner.readiness().initializing(), "premise: loading");
         owner.authority_event(Event::Close, 0);
         assert_eq!(owner.authority_state(), State::Closed, "premise: closed");
-        let turned = stepped(&gate, &mut owner, &mut now);
-        assert!(
-            owner.readiness().initializing(),
-            "premise: the bootstrap still initializes: {:?}",
-            owner.readiness()
+        let target = owner.tenure().target();
+        let mut turned = stepped(&gate, &mut owner, &mut now);
+        for _ in 0..64 {
+            if turned != Rising::Initializing {
+                break;
+            }
+            turned = stepped(&gate, &mut owner, &mut now);
+        }
+        assert_eq!(
+            (turned, owner.readiness()),
+            (
+                Rising::Short(Exit::Held { recovery: target }),
+                crate::storage::Readiness::Withheld
+            ),
+            "the volume holds the load of the closed authority once the device holds none of its commands, \
+             and that turn ends the bring-up held"
         );
-        assert_eq!(turned, Rising::Initializing);
     });
+}
+
+#[test]
+fn a_report_basis_bring_up_whose_last_reset_completes_behind_an_ended_authority_ends_held() {
+    use crate::failover::serving::{Cause, Event, State};
+    for end in [Event::Close, Event::Withdraw(Cause::Planned)] {
+        let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        let (disk, control) = crate::host::fencer_tests::host(&registry, fresh_own(), 1);
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let tenure = tenure(recovered(Role::Fresh, &store, disk, &arena, &clock));
+        let gate = HostGate::qualified();
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        inline(|| {
+            let mut time = 0;
+            let mut now = || {
+                control.tick(64);
+                time += 100;
+                time
+            };
+            let mut writes = Vec::new();
+            for _ in 0..4_000 {
+                let rising = stepped(&gate, &mut owner, &mut now);
+                assert_eq!(rising, Rising::Initializing, "premise: the format runs");
+                for command in control.held() {
+                    if command.operation == Operation::Write && !writes.contains(&command.token) {
+                        writes.push(command.token);
+                    }
+                }
+                if writes.len() == 2 {
+                    break;
+                }
+            }
+            let last = *writes
+                .get(1)
+                .expect("premise: the second RESET was submitted");
+            control.hold(last);
+            assert_eq!(
+                (owner.window_basis(), owner.authority_state()),
+                (Some(crate::storage::Basis::Report), State::Recovering),
+                "premise: a standing Report-basis authority"
+            );
+            owner.authority_event(end, 0);
+            let closed = owner.authority_state() == State::Closed;
+            assert!(
+                closed || owner.authority_state() == State::Withdrawn,
+                "premise: {end:?} ends the authority"
+            );
+            let held = Rising::Short(Exit::Held {
+                recovery: owner.tenure().target(),
+            });
+            let waiting = if closed {
+                Rising::Initializing
+            } else {
+                held.clone()
+            };
+            for _ in 0..4 {
+                assert_eq!(
+                    stepped(&gate, &mut owner, &mut now),
+                    waiting,
+                    "{end:?}: the device holds the second RESET"
+                );
+            }
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Bootstrapping,
+                "premise: {end:?}: the second RESET is outstanding"
+            );
+            control.release(last);
+            let turned = stepped(&gate, &mut owner, &mut now);
+            assert_eq!(
+                owner.volume_metadata_outcome() == MetadataOutcome::Open,
+                closed,
+                "premise: {end:?}: the closed owner's turn polls and applies the RESET's terminal"
+            );
+            owner.poll(now());
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Open,
+                "premise: {end:?}: the second RESET's terminal applied"
+            );
+            let again = stepped(&gate, &mut owner, &mut now);
+            assert_eq!(
+                (turned, again),
+                (held.clone(), held),
+                "{end:?}: the turn behind the second RESET ends the bring-up held, and so does the next"
+            );
+            assert_ne!(owner.readiness(), Readiness::Live, "{end:?}");
+        });
+    }
 }
 
 /// `start_up` draws the owner's boot nonce from the operating system, so two starts carry two nonces, and
@@ -510,10 +624,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
         let (attachment, endpoint) = (attachment(&storage), endpoint(&wire, &receive));
         let started = match scripted {
             Some(nonce) => {
-                let fill = |drawn: &mut [u8; 16]| {
-                    *drawn = nonce;
-                    Ok(())
-                };
+                let fill = crate::entropy::fixed_draws(nonce);
                 start_up_with_nonce(
                     &gate,
                     tenure,
@@ -592,10 +703,10 @@ pub(crate) fn release<'a>(
 /// For `Custody::Owner`, [`release_from`] closes the owner at the first reading of `now` and polls it at each later
 /// reading while blockers remain. If a reading reaches or exceeds the first poll reading plus 1_000_000 (saturating
 /// at `u64::MAX`), [`release_from`] panics before polling.
-pub(super) fn release_from<'a>(
-    custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(super) fn release_from<'a, D: crate::storage::Disk>(
+    custody: Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
     mut now: impl FnMut() -> u64,
-) -> Reserving {
+) -> D {
     match custody {
         Custody::Driver { disk, .. } => disk,
         Custody::Volume { volume, .. } => {
@@ -715,8 +826,8 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(crate) fn custody_reading<'a>(
-    custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(crate) fn custody_reading<'a, D: crate::storage::Disk>(
+    custody: &Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {
         Custody::Driver { .. } => ("driver", None),
@@ -2178,6 +2289,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         holder: holder_of(a_host()),
         shard: shard(),
         run: run(2),
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
@@ -2325,6 +2437,22 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         };
         assert_eq!(held.load, Some(load), "{block:?}");
     }
+}
+
+/// The control: under the plant `held-credit` of the agent's cases the gauge credits the final held entry of a
+/// restart whose bump was not sent and of a held load, so the case above reads the held load's owned role produced
+/// in the first report it checks and fails on its comparison of the gauge, whose left side is the gauge that
+/// report sealed. The expected text opens with that comparison's label, the first report behind the hand-over, so
+/// a failure at a later report alone does not pass.
+#[test]
+#[should_panic(
+    expected = "Unreadable, 1000 us after the hand-over\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_load_case() {
+    crate::host::agent::tests::planted(
+        "held-credit",
+        a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenure,
+    );
 }
 
 fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {

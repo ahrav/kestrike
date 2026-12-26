@@ -72,7 +72,7 @@ impl Write for Stream {
 /// `run` runs the plants the checks select, from the invoking directory's checkout. A first argument
 /// `judge` selects the lane's judgment; `roots` selects the roots of a crate's test targets. Each
 /// takes the arguments behind it.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let env = std::env::vars_os().collect();
     let (mut out, mut err) = (
         Stream::of(libc::STDOUT_FILENO),
@@ -88,14 +88,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Some((word, rest)) = args.split_first()
         && word == "judge"
     {
-        return judge_lane(rest, env, std::env::current_dir(), &mut out, &mut err);
+        return judge_lane(top, rest, env, std::env::current_dir(), &mut out, &mut err);
     }
     if let Some((word, rest)) = args.split_first()
         && word == "roots"
     {
         return target_roots(rest, &env, &mut out, &mut err);
     }
-    let inputs = match prepare(args, env, std::env::current_dir()) {
+    let inputs = match prepare(top, args, env, std::env::current_dir()) {
         Outcome::Run(inputs) => inputs,
         Outcome::Help(text) => {
             return match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {

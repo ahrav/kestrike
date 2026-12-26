@@ -317,7 +317,18 @@ const FENCED_FRESH: &[&str] = &[
     "owner-attach-ended",
     "shard-silent",
 ];
-const LOST: &[&str] = &["hold-device", "owner-attach-ended", "volume-lost"];
+const LOST_SILENT: &[&str] = &[
+    "hold-device",
+    "producer-missing",
+    "shard-silent",
+    "volume-lost",
+];
+const LOST_OVERDUE: &[&str] = &[
+    "fence-overdue",
+    "hold-device",
+    "owner-attach-ended",
+    "volume-lost",
+];
 const ZONE_LOST: &[&str] = &[
     "fresh-held-zone-host",
     "host-silent",
@@ -371,11 +382,15 @@ const ZONE_LOST: &[&str] = &[
 /// length of that silent run follows where the flip's round lands in the hosts' report period: a scenario's set
 /// holds `shard-silent` where the run reaches the row's window of six statuses, and lacks it where the run ends
 /// under the window, as it does by one status where a replacement cell's crash follows the landed last write of
-/// its step. A loss while another volume of the zone reads impaired holds the replacement until the operator
+/// its step. A loss while another volume of
+/// the zone reads impaired holds the replacement until the operator
 /// releases it (`replacement-held`), with the shard blocked meanwhile (`shard-blocked`). A report that reaches the
 /// zone loop with its tag altered counts as a refused tag on the zone's status (`report-forged`). A volume listed
 /// attached to an instance no host runs makes its owner read its listing foreign (`enumeration-foreign`) and
 /// withdraw with a flip request, and the shard blocked on it.
+///
+/// A takeover write restarts the loss fence's settle time and preserves the fence's start, so the flip lands
+/// past the fence's bound (`fence-overdue`).
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
@@ -388,8 +403,8 @@ const ZONE_LOST: &[&str] = &[
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
-/// (`need-fresh`), and the shard has no live owner until the designated host takes it over once the parked host's
-/// health bit drops (`shard-silent`). The record names the parked target owner while its attach entry is ended
+/// (`need-fresh`), and the shard stays silent until the designated host takes it over at the mark of the target's
+/// ended attach (`shard-silent`). The record names the parked target owner while its attach entry is ended
 /// (`owner-attach-ended`). The transfer runs while the loop's warm-up still holds the zone host hold over hosts it has
 /// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
 /// row of that hold.
@@ -406,8 +421,6 @@ const ZONE_LOST: &[&str] = &[
 /// three of its reports with no entry (`producer-missing`).
 pub(crate) fn expected(config: &super::Config) -> Expected {
     use super::hosts::WaveCase;
-    use super::reconcile::Ending;
-    use super::volumes::Boundary;
     use Scenario::*;
     let (root, cap) = (config.root, config.shape.cap);
     let cap_below = config.shape.zones == 1 && u32::from(cap) < config.shape.shards;
@@ -424,41 +437,32 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired => &["hold-device", "owner-attach-ended", "shard-blocked"],
-        ImpairedBrief => &["shard-blocked"],
-        Stall => &["hold-device", "owner-attach-ended", "shard-silent"],
-        SharedStall => &[
+        Impaired => &[
             "hold-device",
             "owner-attach-ended",
             "producer-missing",
-            "shard-silent",
+            "shard-blocked",
         ],
-        LostAlone => LOST,
-        Replace(cell)
-            if matches!(
-                cell.boundary,
-                Boundary::CreateOpen | Boundary::CreateIssued | Boundary::CreateCreated
-            ) =>
-        {
-            LOST
-        }
-        Correlated | CorrelatedLate => &[
+        ImpairedBrief => &["shard-blocked"],
+        Stall => &[
             "hold-device",
-            "owner-attach-ended",
-            "replacement-held",
+            "producer-missing",
             "shard-blocked",
             "shard-silent",
-            "volume-lost",
         ],
-        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => &[
+        SharedStall => &[
             "hold-device",
-            "owner-attach-ended",
-            "volume-lost",
-            "volume-unnamed",
+            "producer-missing",
+            "shard-blocked",
+            "shard-silent",
         ],
-        Replace(_) => &[
+        LostAlone => LOST_SILENT,
+        Replace(cell) => replace_rows(cell),
+        Correlated | CorrelatedLate => &[
             "hold-device",
-            "owner-attach-ended",
+            "producer-missing",
+            "replacement-held",
+            "shard-blocked",
             "shard-silent",
             "volume-lost",
         ],
@@ -476,6 +480,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "hold-device",
             "owner-attach-ended",
             "producer-missing",
+            "shard-blocked",
             "shard-silent",
             "wave-halted",
         ],
@@ -487,7 +492,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlaneOutage
+        HandoffWave { .. }
+        | PlaneOutage
         | StoreOutage
         | StoreLatency
         | EnrollOutage
@@ -503,7 +509,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback { .. } => {
+        | ColdFallback(_) => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
@@ -526,7 +532,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "quorum-unreachable",
             "shard-silent",
         ],
-        UnknownBump => &["unknown-recovery-write"],
+        UnknownBump => &["producer-missing", "unknown-recovery-write"],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
         ReconcilerRegressed => &["store-regression-reconciler"],
@@ -582,6 +588,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "no-standby-past-target",
         ],
         HandoffEnded => &[
+            "fence-overdue",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",
@@ -593,7 +600,6 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "host-silent",
             "need-fresh",
             "owner-attach-ended",
-            "producer-missing",
             "shard-silent",
         ],
         ZoneImpaired => &[
@@ -605,6 +611,23 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
     };
     Expected::Rows(rows)
+}
+
+fn replace_rows(cell: super::volumes::ReplaceCell) -> &'static [&'static str] {
+    use super::reconcile::Ending::{Acknowledged, Committed, Lost};
+    use super::volumes::Boundary::{
+        AddSpare, CreateCreated, CreateIssued, CreateOpen, Flip, RecordAttach, Replacement,
+    };
+    match (cell.boundary, cell.ending) {
+        (CreateOpen | CreateIssued | CreateCreated | Replacement | RecordAttach | AddSpare, _)
+        | (Flip, Lost) => LOST_SILENT,
+        (Flip, Acknowledged | Committed) => &[
+            "hold-device",
+            "producer-missing",
+            "volume-lost",
+            "volume-unnamed",
+        ],
+    }
 }
 
 /// The alarm rows each planned handoff fault cell states for root 1, which its run fires beside the rows of
@@ -620,7 +643,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
 /// gate halts on the takeovers of the outgoing host's shards: its two other shards', which no transfer explains,
 /// and the handed shard's by the transfer's target, which the target's reported recovery kind names.
 fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
-    use super::handoff_faults::HandoffFault;
+    use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
         fault if fault.before() => &[],
@@ -631,13 +654,12 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::Crash(super::handoff_faults::Boundary::TransferSent) => {
+        HandoffFault::Crash(Boundary::Withdrawn | Boundary::TransferSent) => {
             &["producer-missing", "shard-silent", "wave-halted"]
         }
         HandoffFault::UnreadTakeover => &[
             "host-silent",
             "owner-attach-ended",
-            "producer-missing",
             "shard-silent",
             "store-unread",
             "wave-halted",

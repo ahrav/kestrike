@@ -220,9 +220,25 @@ fn a_record_of_one_name_stands_in_the_working_directory() {
 /// `EFBIG`, the output file keeps its length, and the record stands, one JSON object on one
 /// line. The child runs with SIGXFSZ unblocked at its default action, and the case fails and
 /// names the signal where one ends the run; [`bounded_started`] ends a run past [`WITHIN`].
+///
+/// With a limit of 16 bytes more than the output file holds, the first write of the lines is
+/// short and succeeds, and the write behind it stops at the limit: the binary exits 3 with the
+/// same two lines on standard error, the output file holds those 16 bytes more, the opening
+/// of the first line, `MEASURE {"target`, and no whole line, and the record stands. The
+/// second run rejects a command that takes a write of part of the lines for the lines
+/// written, which exits 0 there.
+///
+/// Each run's record equals, byte for byte, the record of a control run that exits 0.
 #[test]
 fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
-    soft_file_size_at_least(OUTPUT_BYTES);
+    lines_past_the_limit(0);
+    lines_past_the_limit(16);
+}
+
+/// One run of the case of lines past the file size limit, with room for `room` bytes of the
+/// lines behind the output file's length.
+fn lines_past_the_limit(room: u64) {
+    soft_file_size_at_least(OUTPUT_BYTES + room);
     let scratch = Scratch::within(scratch_root(), "measure-pair");
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
     fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
@@ -240,7 +256,7 @@ fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
         .stdin(Stdio::null())
         .stdout(sized(&lines))
         .stderr(Stdio::piped());
-    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES));
+    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES + room));
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
     let status = output.status;
@@ -255,12 +271,19 @@ fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
         ),
         (Some(3), unwritten.to_owned())
     );
-    let length = fs::metadata(&lines).expect("the output file's length reads");
-    assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
+    let held = fs::read(&lines).expect("the output file reads");
+    let more = held.get(usize::try_from(OUTPUT_BYTES).expect("a length")..);
+    let opening = &b"MEASURE {\"target"[..usize::try_from(room).expect("a count of bytes")];
+    assert_eq!(more, Some(opening), "the lines' opening and no whole line");
     let written = fs::read_to_string(&record).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
+    let (control, whole) = ran(&scratch.0, "control.json", None);
+    let notes = String::from_utf8_lossy(&control.stderr).into_owned();
+    assert_eq!(control.status.code(), Some(0), "{notes}");
+    let whole = fs::read_to_string(&whole).expect("the control arm's record reads");
+    assert_eq!(written, whole, "the record of a run that wrote its lines");
 }
 
 /// A workload file of the kind `io2` with small objects: 30 requests a second for 2 seconds
@@ -550,6 +573,14 @@ fn printed(words: &[&OsStr]) -> String {
 /// where that stands short of standard output's, which overwrites the lines in the first
 /// two forms. It fails ahead of each file it writes where the test process's soft file size
 /// limit is below that file's length.
+///
+/// The form `>>log 2>log` is run twice more behind a shell that sets the descriptor limit to
+/// the three standard streams and one further descriptor, and to two further: the run takes
+/// no descriptor for its look at the two streams, so it exits 0 under each limit, as the run
+/// without the look does, and the file holds the notes, the lines and the observation. The
+/// second half rejects a command that holds a duplicate of each stream, which under the
+/// first limit cannot tell that the two are one file and overwrites the lines, and under the
+/// second leaves no descriptor for the write of the lines.
 #[test]
 fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them() {
     let scratch = Scratch::within(scratch_root(), "measure-pair");
@@ -582,8 +613,16 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
     assert!(header.ends_with(stated), "{header}");
     put(&samples, &text);
 
-    let lines = |out: Stdio, err: Stdio| {
-        let mut command = Command::new(BINARY);
+    let lines = |out: Stdio, err: Stdio, descriptors: Option<u32>| {
+        let mut command = match descriptors {
+            None => Command::new(BINARY),
+            Some(limit) => {
+                let mut shell = Command::new("/bin/sh");
+                shell.args(["-c", "ulimit -n \"$0\" && exec \"$@\""]);
+                shell.arg(limit.to_string()).arg(BINARY);
+                shell
+            }
+        };
         command
             .arg(tree())
             .args(["measure-pair", "lines", "--workload"])
@@ -601,7 +640,7 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
         assert_eq!(output.status.code(), Some(0), "{}", output.status);
         output
     };
-    let apart = lines(Stdio::piped(), Stdio::piped());
+    let apart = lines(Stdio::piped(), Stdio::piped(), None);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
     let (out, err) = (text(apart.stdout), text(apart.stderr));
     let observed = |line: &&str| line.starts_with("measure-pair: observed: ");
@@ -633,8 +672,21 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
             Some(append) => opened(append),
             None => out.try_clone().expect("the descriptor is copied"),
         };
-        lines(out.into(), err.into());
+        lines(out.into(), err.into(), None);
         let held = fs::read_to_string(&log).expect("the log reads");
         assert_eq!(held, **expected, "{form}");
+    }
+
+    for free in [1, 2] {
+        let log = at(&format!("log-free-{free}"));
+        let out = fs::OpenOptions::new().create(true).append(true).open(&log);
+        let err = fs::File::create(&log).expect("the log opens");
+        lines(
+            out.expect("the log opens").into(),
+            err.into(),
+            Some(3 + free),
+        );
+        let held = fs::read_to_string(&log).expect("the log reads");
+        assert_eq!(held, in_turn, "{free} free descriptors");
     }
 }

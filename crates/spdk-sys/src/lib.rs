@@ -43,20 +43,29 @@
 //!   --without-ublk --without-aio-fsdev --without-fc --without-vtune
 //! make DPDKBUILD_FLAGS=-Denable_driver_sdk=true DPDK_DRIVERS="bus bus/pci bus/vdev mempool/ring \
 //!   net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm"
-//! sudo make install
+//! sudo make install setup_cmd=true
 //! ```
+//!
+//! With `setup_cmd=true` the install step of SPDK's `python/Makefile` runs
+//! `true`, so `make install` starts no pip and installs no Python package.
 //!
 //! `DPDK_DRIVERS` adds the ENA PMD to SPDK's default DPDK driver set, and the
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
 //! Install a manual build into a prefix that no controlled build wrote, or
 //! remove that build's `share/spdk-sys` ahead of the install: a manual
-//! install leaves a build record that stands there in place, and the build
-//! of this crate would read that record's patch set as the install's.
+//! install leaves a build record that stands there in place. Where that
+//! record holds `Archive: ` lines, they withhold the patch set where a
+//! linked archive's copy is not the one its row states, under the
+//! conditions that `INSTALL_PATCHES` states; a record with no such line is
+//! read as the install's where the build's starter states no measure of
+//! the archives, and gives no patch set where it states one.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -107,7 +116,7 @@
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
-//! place of `--prefix=/usr/local`, installed with `make install`, and
+//! place of `--prefix=/usr/local`, installed with `make install setup_cmd=true`, and
 //! selected through
 //! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. Its
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
@@ -116,7 +125,7 @@
 //! # Address-sanitized install
 //!
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
-//! beside the other options above, installed with `make install` and
+//! beside the other options above, installed with `make install setup_cmd=true` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
 //! records `-lasan` in its DPDK link metadata. Configured with
 //! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:
@@ -200,6 +209,11 @@ pub use bindings::*;
 
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must keep `dev` valid for the duration of the call.
+    pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions
@@ -220,20 +234,37 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// the build found no usable record: no record under the install's prefix,
 /// as a manual build into a new prefix leaves it; a record whose file
 /// resolves, through a link at `share`, at `share/spdk-sys` or at
-/// `build.txt`, outside the resolved prefix; a record of more than
+/// `build.txt`, outside the resolved prefix; a record or a linked archive
+/// that does not open beneath the resolved prefix with no link followed, as
+/// where a name of its resolved path was exchanged for a link behind the
+/// resolution or the build host's `/proc` is not mounted; a build on a host
+/// other than Linux on AArch64 or x86-64, or on one whose C library is
+/// musl, which opens no file beneath a
+/// directory; a record of more than
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
 /// prefix is empty or relative, or whose library directory is another than
 /// that prefix and `/lib`; a library directory, a linked archive or an
-/// archive in that directory of a library the link takes by a bare name
-/// that resolves, through links, outside the `lib` of the resolved prefix;
+/// entry in that directory under the archive name of a library the link
+/// takes by a bare name that resolves, through links, outside the `lib` of
+/// the resolved prefix; such an entry that is no regular file, whose copy
+/// is not made or opens
+/// with another magic than `!<arch>`, as a thin archive's does, or whose
+/// lookup fails other than as not found; an entry `lib<name>.so` of such a
+/// library in that directory; a library that the install's metadata names
+/// both by its archive's path and bare; a record that holds `Archive: ` lines and
+/// states, for a linked archive or such an archive, no line of the
+/// archive's name with the SHA-256 of the build's copy, whatever the lane
+/// states, or whose copy the build could not read, or that holds such a
+/// line for a bare name's archive that does not stand, or two such lines
+/// of one name, whatever archive the name is;
 /// and a bindings-only
 /// build, which reads no install. A record states the build that wrote it:
 /// a manual install over a prefix that a controlled build made keeps that
 /// build's record, and the constant states that build's patch set there
-/// unless a clause above withholds it, as the lane's measure of the
-/// replaced archives does. The build
+/// unless a clause above withholds it, as the record's rows of the
+/// replaced archives do. The build
 /// compared the digest with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
@@ -251,7 +282,8 @@ pub const INSTALL_PATCHES: Option<&str> = {
 /// build reads files and no commit: the digest is the patch set of the
 /// checkout's commit only where the checkout held that commit's patches and
 /// no other. An executable that linked an install whose build record states
-/// this patch set holds this value in [`INSTALL_PATCHES`] as well.
+/// this patch set holds this value in [`INSTALL_PATCHES`] as well, unless a
+/// clause of that constant's text withholds the install's value.
 pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]

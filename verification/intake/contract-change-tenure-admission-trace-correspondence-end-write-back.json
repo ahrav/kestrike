@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-admission-trace-correspondence-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. quint/tenure.qnt has no record versions and stays as it is, so it admits an order the code refuses: a restart's bump submitted ahead of the takeover fence's end that commits behind it. The committed trace restart_wins_the_race held that order. Its recipe now commits the bump ahead of the fence, so the 23 traces hold 269 steps. The transition states the count and the reference the order; the invariant stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-admission-trace-correspondence",
+    "reason": "The reference states the change in \"the model admits an order the code refuses\". failover::reconcile_deposition_tests::a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it runs Restart::run up to its bump, parks that write, ends the owner's entry and finds the released write refused on its condition with the shard record's value unchanged."
+  }
+}

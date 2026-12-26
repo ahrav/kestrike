@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-fourteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation states the loss fence's write-backs of the shard record and the receipt (SHARD-BARRIER) as a second exception of the write budget beside the correlated hold, two writes on each barrier and up to four on the first step after a detach's return, on a spent tick as well, as ONE-ATTEMPT in failover/zone_loop/actuate.rs and ZoneConfig::writes_per_tick state it; and it states the receipt behind an ended retirement request as taking no value but the one it holds, its stored versions moving only by those unchanged write-backs. The record had the correlated hold as the budget's one exception and the receipt behind the request taking no further stored version.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause \"and so do the fence's write-backs of the shard record and the receipt (SHARD-BARRIER)\" and in the clause \"no value but the one it holds, its stored versions moving only by the fence's unchanged write-backs of the receipt\". failover::zone_loop::tests::replace::barrier::a_relisting_seen_on_a_spent_tick_writes_the_barrier counts one commit of the shard record and one of the receipt on a tick whose write and call budgets are spent, beside the four other early returns, which count the same."
+  }
+}

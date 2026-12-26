@@ -67,7 +67,7 @@ mod client_tests;
 #[cfg(test)]
 mod data_hash_tests;
 #[cfg(test)]
-mod ena_hardware_tests;
+pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
@@ -183,6 +183,8 @@ mod fetch;
 mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
+#[cfg(test)]
+mod fill_claim_tests;
 #[cfg(test)]
 mod former_core_lease_tests;
 mod frame;
@@ -337,6 +339,8 @@ mod put_at_get_row_tests;
 #[cfg(test)]
 mod put_attempt_serials_tests;
 #[cfg(test)]
+mod put_buffer_wait_tests;
+#[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
@@ -351,6 +355,8 @@ mod put_receipt_base_tests;
 #[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
+mod put_resend_key_tests;
+#[cfg(test)]
 mod put_retained_success_tests;
 #[cfg(test)]
 mod put_run_wait_end_tests;
@@ -360,6 +366,8 @@ mod put_terminal_window_tests;
 pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod read_answer_tests;
 #[cfg(test)]
 mod read_grant_bound_tests;
 #[cfg(test)]
@@ -435,6 +443,10 @@ mod sources_refusal_tests;
 mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
+#[cfg(test)]
+mod tag_input_tests;
+#[cfg(test)]
+mod tag_reference;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_damaged_unit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -503,8 +515,9 @@ pub use auth::{
     boot_nonce,
 };
 pub use client::{
-    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, GetRefused,
-    Invalidated, PollReport, PutRefused, SessionObserved, SessionState, route::ShardRoutes,
+    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
+    ClientMemory, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved, SessionState,
+    route::ShardRoutes,
 };
 pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
@@ -520,8 +533,8 @@ pub use fetch::{
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
-    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, RETRY_DOUBLINGS, Status, VERSION, encode,
-    mac_input_for, parse, seal,
+    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION,
+    encode, mac_input_for, parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
@@ -539,6 +552,7 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,

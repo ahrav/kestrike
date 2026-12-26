@@ -33,8 +33,10 @@
 //! line where both streams share one bounded file. Where the two are one regular file under an offset each,
 //! [`Behind::output`] writes the lines behind what standard error holds and [`Behind`] an observation behind
 //! what standard output holds, so that file holds the sentences ahead, the lines and the observations in
-//! turn. Both go by one comparison of the two streams, made once behind the run's reads: where it could not
-//! be made, the lines are not written, at exit 3, since they could stand over a sentence.
+//! turn. Both go by one comparison of the two streams, made once behind the run's reads and through the
+//! streams' own descriptors: where it could not be made, the lines are not written, at exit 3, since they
+//! could stand over a sentence. Where an offset of such a file is not read or not moved, the write is not
+//! made: a sentence or an observation is passed over, and lines that are not written are exit 3.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -92,18 +94,23 @@ their section's classes in order, hold no more rows in flight than their depth a
 or behind saturation_s than their depth, and start no row behind the first such end, since a raw case
 starts a row only on a turn that begins inside saturation_s; a rate part of the volume whose last row starts
 at or behind saturation_s holds exactly its depth of rows that end there, since the raw volume case's turn
-that starts a row leaves the depth in flight ahead of its one pick of completions, and the wire's parts are
-held from above alone; the rows of a part stand
+that starts a row leaves the depth in flight ahead of its one pick of completions; a rate part of the
+volume that holds a row holds its depth of rows or more, none of them ended ahead of the start of the
+depth-th, since the raw volume case starts the depth's rows ahead of the part's first pick of completions;
+the wire's parts are held from above alone; the rows of a part stand
 in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a
 row of the wire is ok where it ends less than a second behind its start and lost from a second on. That the
 span fits the device, and that the queue the driver granted, which can be shorter than the one the case
 asks for, holds the objects, stays the raw volume case's rule: the header names neither the device's bytes
-nor the granted queue. A line
+nor the granted queue. That a rate part kept its depth of rows in flight over its first saturation_s stays
+its raw case's rule as well: of the volume's the reader holds the first rows and the last alone. A line
 of a file holds at most 4096 bytes and a part at most 33554432 rows. A rate part holds fewer rows than the
 storage its raw case reserves for a part, since a case ends a rate part that filled it: 300000 rows for
 each second of saturation_s and 33554432 at the most, or the open part's rows where those are more, or, on
 the volume, the commands of the queue where those are more. The rows of both files are kept in
-memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
+memory, 24 bytes a row: a rate part's rows in a list that can hold up to twice its rows while it grows, and
+the open part's in a list that takes, at the part's first row, the room of every row the tape gives that
+part.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
@@ -198,7 +205,11 @@ behind the record and the lines: where both streams share one bounded file they 
 needs. Where the two streams are one regular file under an offset each, the lines are written behind what
 standard error holds there and the observations behind what standard output holds there, so that file holds
 the sentences ahead of the lines, the lines and the observations in turn. The sentences ahead of the lines
-are those on a line with no value, on each file's rows and arm, and the reference.
+are those on a line with no value, on each file's rows and arm, and the reference. Where an offset of such
+a file is not read or not moved, the write is not made: a sentence or an observation is passed over, and
+lines that are not written are exit 3. Where the two streams are not compared, since the status of one is
+not read, a run that reaches the write of its lines does not write them, at exit 3, and the sentences and the
+observations are written where standard error's own offset stands.
 lines reads no verdict of a raw case: it judges the two files it is given, and a samples file holds no mark
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
@@ -755,7 +766,9 @@ fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an
 /// error in the place of ending the run by the signal: a sentence that standard error does not take is
 /// passed over, and a record or lines not written whole are exit 3. The handler stays installed for the
-/// process behind the return, a usage fault among the returns.
+/// process behind the return, a usage fault among the returns. Descriptors 1 and 2 keep naming the same
+/// open files from the call to its return, since the command compares its two standard streams once: a
+/// caller that gives a stream another file meanwhile starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }
@@ -769,8 +782,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// A run that goes on writes its text through [`Behind::output`] and its sentences through [`Behind`], so
 /// one regular file that a caller opened once for each stream holds the sentences ahead of the text, the
 /// text and the observations in turn. The two streams are compared once, behind the run's reads and ahead
-/// of its first write, so the comparison's two descriptors are held beside no file the run reads, and the
-/// text's write takes no further descriptor of such a file.
+/// of its first write, through their own descriptors, so the comparison and the text's write take no
+/// descriptor of such a file.
 pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
     if let Err(error) = catch() {

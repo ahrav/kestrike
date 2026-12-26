@@ -29,6 +29,112 @@ const POLL: f64 = 0.05;
 /// The recorded cases of a receipt that holds no `cases`.
 static NO_CASES: Value = Value::Array(Vec::new());
 
+/// The names of the two events a case that releases its binding prints, each with the digest of a
+/// mappings record's bytes as its detail: the record the case selected its device from, and the
+/// record its successful release consumed under the owner lock.
+pub(super) const RELEASED_RECORDS: [&str; 2] = ["mappings-selected", "mappings-released"];
+
+/// The defect of a case whose mappings file the lane's second read does not show as the first read
+/// found it, without the case's name.
+pub(super) const ENDED: &str =
+    "names a mappings file that has another digest at the case's end than before it, or none";
+
+/// The words that name a declared case's `inputs` in a fault.
+const DECLARED_INPUTS: &str = "the declared case's `inputs`";
+
+/// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
+/// name of [`RELEASED_RECORDS`], exactly one `observed` event of that name whose `case` equals `id`,
+/// with a `detail` equal to `digest`. An `observed` that is no array holds no event.
+fn released_record(entry: &Object, id: &Value, digest: &Value) -> bool {
+    let events: &[Value] = match entry.get("observed") {
+        Some(Value::Array(events)) => events,
+        _ => &[],
+    };
+    RELEASED_RECORDS.iter().all(|name| {
+        let mut named = events.iter().filter_map(|event| match event {
+            Value::Object(event)
+                if matches!(event.get("name"), Some(Value::String(held)) if *held == *name)
+                    && event.get("case").is_some_and(|case| equal(case, id)) =>
+            {
+                Some(event)
+            }
+            _ => None,
+        });
+        match (named.next(), named.next()) {
+            (Some(event), None) => event
+                .get("detail")
+                .is_some_and(|detail| equal(detail, digest)),
+            _ => false,
+        }
+    })
+}
+
+/// Whether the declared case's `inputs` hold `name` as they stand: a key of an object, an equal
+/// item of an array, or a substring of a string.
+fn holds(inputs: &Value, name: &str) -> Result<bool, Text> {
+    shape::contains(inputs, name).map_err(|fault| shaped(DECLARED_INPUTS, &fault))
+}
+
+/// Whether `name` selects a mappings file for a case of `role` whose declared `inputs` are
+/// `inputs`: the inputs hold the name, or it is a key of the role's `env`.
+fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
+    let pinned = matches!(role.get("env"), Some(Value::Object(env)) if env.get(name).is_some());
+    Ok(holds(inputs, name)? || pinned)
+}
+
+/// `releases` returns the recorded `mappings.sha256` where the declared case `case` of `role` is a
+/// release by its declaration and `entry`, its recorded case, holds its [`mappings_identity`], and
+/// none for every other case. A case is a release by its declaration where it or the role's `env`
+/// names `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`. It is the one owner
+/// of that condition: [`released`] of the pass calls it, and so do the judge's reads of a run's
+/// files, which hold each such case to the observer's log and to the case's transcripts whatever
+/// `mappings_after` its entry records.
+///
+/// # Errors
+///
+/// `releases` returns a fault for a `case` without `inputs`, for `inputs` that cannot be tested
+/// for a name, and each fault of [`mappings_identity`].
+pub(super) fn releases<'e>(
+    role: &Object,
+    case: &Object,
+    entry: &'e Object,
+) -> Result<Option<&'e Value>, Text> {
+    let inputs = member(case, "the declared case", "inputs")?;
+    let [mappings, state_directory] = PATH_INPUTS;
+    if selects(role, inputs, mappings)?
+        || !selects(role, inputs, state_directory)?
+        || !mappings_identity(entry)?
+    {
+        return Ok(None);
+    }
+    let recorded = shape::object(keyed(Some(entry), "mappings")).ok();
+    Ok(Some(keyed(recorded, "sha256")))
+}
+
+/// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
+/// declared case `case` in `role`, ends as a release by its own values, and none for every other
+/// entry. An entry ends as a release where the case is a release by its declaration, by
+/// [`releases`], its `mappings_after` is null and [`released_record`] finds the two
+/// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
+/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry.
+///
+/// # Errors
+///
+/// `released` returns each fault of [`releases`]. Where the case and the entry pass the tests of
+/// [`releases`], `released` returns a fault for a `case` without `id`.
+fn released<'e>(
+    role: &Object,
+    case: &Object,
+    entry: &'e Object,
+) -> Result<Option<&'e Value>, Text> {
+    let Some(digest) = releases(role, case, entry)? else {
+        return Ok(None);
+    };
+    let id = member(case, "the declared case", "id")?;
+    let null = matches!(entry.get("mappings_after"), Some(Value::Null));
+    Ok((null && released_record(entry, id, digest)).then_some(digest))
+}
+
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
 /// order. The caller has found `profile`, `role` and `section` to be objects. The function checks
 /// `platforms` and each member on access. The caller passes values that nest within
@@ -52,9 +158,13 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   `path` reading as null and so equal to a null head of `command`; `inputs`
 ///   other than an object of strings; declared inputs the recorded `inputs` lack; the
 ///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
-///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
-///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
+///   role's `env` declares, sorted; where the case's `inputs` or the role's `env` holds a name of
+///   [`PATH_INPUTS`], no [`mappings_identity`] or, where that identity holds, a `mappings_after`
+///   that is absent or other than the recorded `mappings.sha256`, but for the one null stated
+///   below, and then the [`function_gap`] of the row; where the case's `inputs` holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
+///   a present `device_stop`, the lane's word that the stop of the case's device functions is
+///   unproven, whatever its value;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
 ///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
@@ -64,7 +174,48 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///
 /// The missing and undeclared inputs iterate the case's `inputs`, by key, item or code point. The
 /// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
-/// key of an object, an equal item of an array, or a substring of a string.
+/// key of an object, an equal item of an array, or a substring of a string. A name of [`PATH_INPUTS`]
+/// is named as well where it is a key of the role's `env`: the lane gives a case the names of its
+/// role's `env` beside its own and takes the case's mappings file from them, so a path input selects
+/// that file whichever of the two declares it.
+///
+/// The lane reads a case's mappings file by its path ahead of the case, for `mappings`, and again
+/// behind it, for `mappings_after`: the digest it then finds, or null where it reads no digest, be it
+/// that no file stands there or that the read fails. A role that follows another waits for that
+/// role's readiness between the first read and the case's start, and a release and a bind inside
+/// that wait leave another file at the same path, on which the case then runs. So a
+/// `mappings_after` other than the recorded `mappings.sha256` is the defect, and so is an absent
+/// one: a receipt with no second read shows nothing of the file at the case's end.
+///
+/// One null is no defect. A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`
+/// is taken as one that releases the binding of that directory, and a release that succeeds has
+/// unlinked the file. The null passes only with the case's own evidence of that release, which the
+/// lane records from the case's `observe: ` lines: among the entry's `observed`, exactly one event
+/// named `mappings-selected` and one named `mappings-released` whose `case` is the case's `id`,
+/// each with a `detail` equal to the recorded `mappings.sha256`. The case prints the first with the
+/// digest of the record it selected its device from and the second with the digest of the record
+/// its successful release consumed under the owner lock, so the two show that the case ran on, and
+/// released, the record the lane read ahead of it. A null with an event missing, repeated, of
+/// another case or of another digest is the defect.
+///
+/// The pass reads the two events from the entry alone, by their `name`, `case` and `detail`. An
+/// entry's `observed` is the receipt's own copy of what the lane appended to the observer's log,
+/// so a receipt written or edited outside a run can hold two such objects with no release behind
+/// them. [`released`] states the rule once. The lane's command `judge`, which reads the files
+/// of a run, holds each case that is a release by its declaration, by [`releases`], to the
+/// observer's log of the receipt's episode, whatever `mappings_after` its entry records: the
+/// start event the case records, and one observation of each name for the case with the recorded
+/// digest, the selection behind that start event and ahead of the release and both ahead of the
+/// case's exit event; and to the case's own transcripts, which must print the line of each of
+/// the two observations once with that digest. A caller of the pass alone, as
+/// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
+/// release.
+///
+/// The rule compares two reads by path and holds no more than they show. It finds a file that
+/// differs at the lane's second read. A file replaced and put back between the two reads passes it,
+/// and neither read is the case's own, so equal digests do not show which file a case that names
+/// `KESTRIKE_MAPPINGS` read. A null does not show that the file is gone, since a read that fails
+/// leaves it too.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
@@ -312,7 +463,8 @@ impl Context<'_> {
     ) -> Result<(), Text> {
         // `case_arguments` also requires `id`, so reading `id` here preserves the missing-field
         // failure.
-        let id = str_of(member(case, "the declared case", "id")?);
+        let declared_id = member(case, "the declared case", "id")?;
+        let id = str_of(declared_id);
         let mut say = |sentence: Text| defects.push(text!(id, " ", sentence));
         let read = |key: &str| keyed(Some(entry), key);
         let command = read("command");
@@ -348,7 +500,7 @@ impl Context<'_> {
         let given_names =
             shape::object(given).map_err(|fault| shaped("the recorded case's `inputs`", &fault))?;
         let names = member(case, "the declared case", "inputs")?;
-        let at = "the declared case's `inputs`";
+        let at = DECLARED_INPUTS;
         let declared = iterate(names, at)?;
         let mut missing = Vec::new();
         for name in declared.iter() {
@@ -391,19 +543,26 @@ impl Context<'_> {
                 " the manifest does not declare for it"
             ));
         }
-        let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
-        let names_path = PATH_INPUTS
-            .iter()
-            .try_fold(false, |found, input| Ok::<_, Text>(found || holds(input)?))?;
-        if names_path && !mappings_identity(entry)? {
+        let [mappings, state_directory] = PATH_INPUTS;
+        let names_mappings = selects(self.role, names, mappings)?;
+        let names_path = names_mappings || selects(self.role, names, state_directory)?;
+        let identified = names_path && mappings_identity(entry)?;
+        if names_path && !identified {
             say(text!(
                 "records no mappings identity for the mappings file its inputs name"
             ));
         }
+        if identified {
+            let before = keyed(shape::object(read("mappings")).ok(), "sha256");
+            if !equal(read("mappings_after"), before) && released(self.role, case, entry)?.is_none()
+            {
+                say(text!(ENDED));
+            }
+        }
         if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
             say(gap);
         }
-        if holds(CHANNEL[0])? && !acknowledged_exchange(entry)? {
+        if holds(names, CHANNEL[0])? && !acknowledged_exchange(entry)? {
             say(text!(
                 "records no single acknowledged containment exchange naming its endpoint with a census"
             ));
@@ -422,6 +581,9 @@ impl Context<'_> {
                 str_of(stop),
                 "; its output is cut off"
             ));
+        }
+        if entry.get("device_stop").is_some() {
+            say(text!("records an unproven stop of its device functions"));
         }
         let seconds = read("seconds");
         let deadline = member(case, "the declared case", "deadline")?;

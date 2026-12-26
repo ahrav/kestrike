@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-eleventh",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation adds the binder's and the enrollment's retry to SHARD-BARRIER. The record had the shard write-back only behind the call that writes the entry or the pair: a retry of Reconciler::record_standby that found its entry recorded, and a retry of enroll_standby that found its pair enrolled, returned from reads alone, so a first call whose write-back got no reply left the shard version where a loss flip parked at it still committed beside the binding. Both retries now write the shard record back at the version they read and recheck serving before they return (failover/reconcile.rs, Reconciler::confirm_standby and enroll_standby), and the host's standby wait (host/recover.rs, stand_by) calls enroll_standby again after a Write refusal, over an enrolled pair too. The steps take the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and the host's standby arm.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause that begins \"a binder retry that finds its entry recorded\" and ends at \"over an enrolled pair too\". failover::reconcile_tests::a_binder_retry_behind_a_lost_write_back_moves_the_shard_version_ahead_of_a_parked_flip parks a loss flip's shard commit, times out the first record_standby's write-back with and without its commit, retries and asserts the parked commit lost its condition and the retry's one shard commit; failover::reconcile_tests::an_enrollment_retry_behind_a_lost_write_back_writes_the_shard_back asserts the enrollment retry's one shard commit and no second enrollment; host::standby_tests::a_lost_enrollment_reply_is_settled_by_the_next_role_read asserts the wait's next call and its shard write-back over a committed enrollment. The first two fail at the retry that returned from reads alone, where the parked flip commits and the shard commit count stays, and the third fails at the wait that called enroll_standby only over an unenrolled host."
+  }
+}

@@ -62,7 +62,11 @@
 //! `mappings` entry: a client's inventory, which records that ENI and no
 //! storage controller. A start refuses mappings that record a controller,
 //! as the inventory of an owner's bind does, and mappings that record no
-//! ENI, with exit 1 and ahead of its first count. Only root and the process's user may own or be able to
+//! ENI, with exit 1 and ahead of its first count. A start whose recorded
+//! interface does not stand on `vfio-pci` or shows another device than an
+//! ENA by its PCI id, or whose function's `config`
+//! does not open, is refused ahead of its environment, as mappings that
+//! are not this boot's are. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. An owner that reads
@@ -121,7 +125,11 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. The start's table holds eight
+//! the arena's stage, though no stage ran. A `--recovery-ms` or a
+//! `--teardown-ms` of zero ends earlier: the program refuses it where it
+//! reads the word, by the rule the hosted configuration holds its
+//! deadlines to, and the start exits 2 with the usage line before any
+//! effect, as for any value a word does not take. The start's table holds eight
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
@@ -425,8 +433,11 @@
 //! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
 //! `check:concurrent`. It exits 0 once the line went out, as `check` does.
 //!
-//! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect. A start, a stop and a check exit 1 where the step could not run
+//! Every step exits 2 for words it refuses, a start's deadline word of zero
+//! among them, with the usage line, before any
+//! effect. The usage line is a best effort: the step waits at most two
+//! seconds on an error stream that does not take the line, and exits 2
+//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -487,36 +498,49 @@
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
 //!
-//! A start whose release held from the port's attach on with the port's stop
-//! unproven, which is every such hold at or ahead of the registration's
-//! undo, makes its attempt at the `end` record first, with `held` naming
-//! the stage, and then parks the same way in place of exiting at 1,
-//! whether or not that record's publication succeeded: the device may
-//! still reach memory that release kept. That holds for a `serve`'s
-//! stop and for a start refused at or behind the port's attach, a
-//! `start-fail` among them, which parks until it is killed. The start
+//! A start that ends at or behind its environment's native initialization
+//! with no stop of its port proven has its network function's bus
+//! mastering shown off, once, on its polling thread: cleared and read
+//! back where the start is shown to control that function, by a port of
+//! its environment at the recorded address, and read, with nothing
+//! written, where it is not. Where that shows bus mastering off, nothing
+//! of the record changes: `failed` names the stage that refused, or
+//! `none`, and `held` the stage where the release held, or `none`. Where
+//! it does not, the start parks the same way in place of exiting: behind
+//! its attempt at the same `end` record where its starter did not
+//! unwind, whether or not that record's publication succeeded, and with
+//! no attempt at the record where the starter unwinds. The device may
+//! still reach memory the process
+//! hands back at its exit. That holds for a `serve`'s stop and for a
+//! refused start, a `start-fail` among them, which parks until it is
+//! killed. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at one line on the error stream,
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; the line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
-//! The parking thread skips its attempt where it cannot block SIGXFSZ, and
+//! The parking thread skips its attempt where it cannot block SIGXFSZ and
+//! SIGPIPE, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody
-//! and a journal that holds neither as showing nothing. The
+//! and a journal that holds neither as showing nothing. Neither park is a
+//! timeout to wait out: the process stays until the host or the device is
+//! confirmed contained from outside. The
 //! parked process keeps its locks, so a `check` beside it answers
 //! `check:running`. Once that process has ended, a `check` answers by
 //! the first of its reasons, listed above, that then holds:
 //! `check:running` while another holder has the lock, `check:record`
 //! where no whole `end` record stands, as behind a park that published
 //! none, and `check:release` only where no reason ahead of it is the
-//! answer. A release held behind the proven stop, at the port's close or
-//! a later stage, and one of a start refused ahead of the port's attach,
-//! end the start at 1 as before.
+//! answer. A start that proved its port's stop, and one that did not
+//! enter its environment's native initialization, ask nothing of the
+//! function. Where the release of such a start held, it ends at 1 and
+//! `held` names the stage; else its word's own criterion and the record's
+//! publication decide its status.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
@@ -541,7 +565,20 @@
 //! and a stop sent behind `READY` reaches it.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
-//! limit fails as a write, and the start ends by its exit status. A
+//! limit fails as a write, and the start ends by its exit status. The
+//! threads that write the lines of a start behind its guard, its `READY`
+//! line and its last lines, block SIGXFSZ, SIGPIPE and SIGTTOU on
+//! themselves ahead of what they write: such a line to a pipe whose
+//! reader closed fails as a write, and such a line of a start that runs
+//! as a background job goes to its terminal under the terminal's
+//! `TOSTOP`, so the write of such a line neither ends nor stops the
+//! process. The line of a start that is refused ahead of its guard is
+//! written on the program's main thread, with SIGTTOU as the program was
+//! given it and SIGPIPE ignored, as the Rust runtime sets it ahead of
+//! `main`: to a pipe whose reader closed that line fails as a write and
+//! changes no exit status. A line whose thread cannot block the three is
+//! not written, and a `READY` line that is not written leaves ready
+//! unreported. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
 //! thread ahead of what it writes: a `RESULT` line or a usage line that
 //! meets that limit fails as a write, and the step exits 1 or 2. A `stop`

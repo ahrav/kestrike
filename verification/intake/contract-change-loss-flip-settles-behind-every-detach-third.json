@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-third",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach adds the abandon of the attempt whose named spare's attaching host a loop reads lost: it ends every fence of that attempt, with its first listing, its origin and its bound, and turns every witness read of the shard record and the receipt stale, so the next attempt's spare takes a fence of its own, one fence time more than a flip of one attempt. The record's controls add abandon-carries-the-fence: an abandon that keeps its own loop's fence across its writes, which then read as that loop's own, hides a peer's barrier ahead of its detach and violates FlipBehindDetaches. The record's transition adds the abandon.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The invariant states the change in the clause that begins \"an abandon of the attempt whose named spare's host a loop reads lost\" and ends \"one fence time more than a flip of one attempt\". loss-fence (21934214 distinct states) and loss-fence-turning (45663004) pass with FlipBehindDetaches among Safety's invariants at the cases' bounds with one abandon, and abandon-carries-the-fence violates FlipBehindDetaches with its last step Land."
+  }
+}

@@ -6,9 +6,10 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
-    flags_line, include_root, install_patches, matching, normalized, opened, prefixes,
-    record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared,
+    Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
+    digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
+    prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
+    shared, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -663,9 +664,13 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// measure, for a measure of no bytes and for a record with no such line under any measure.
 /// A measure that is no UTF-8 gives what no measure gives, as Cargo keys the variable.
 /// The opener reads the type again of the file it opened: it hands on no opened FIFO, which it
-/// does not wait on, and no opened directory, and it hands on an opened record.
+/// does not wait on where the FIFO has no writer, and no opened directory, and it hands on an
+/// opened record. Where a keeper holds the FIFO open with the record's text in it, neither the
+/// read of the record nor the opener takes a byte of that text.
 #[test]
 fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::OpenOptionsExt as _;
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const INPUTS: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let tree = Tree::new("install-patches");
@@ -673,9 +678,11 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
     let read = |printed: &[u8], libdir: &str| {
         let file = record_directory(printed, libdir).map(|directory| record_file(&directory));
-        file.and_then(|file| install_patches(Path::new(&file)))
+        let opened = file.and_then(|file| crate::select::regular(Path::new(&file)).ok()?);
+        opened.and_then(install_patches)
     };
-    let given = |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
+    let given =
+        move |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
     assert_eq!(
         given(printed.as_bytes(), &libdir),
         None,
@@ -714,6 +721,50 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         std::fs::write(&record, &text).unwrap();
         let lines = read(printed.as_bytes(), &libdir).map(|record| record.archives);
         assert_eq!(lines, Some(archives), "{text:?}");
+    }
+    // The lines state an archive's row by its whole name and its whole digest, on a line of its own.
+    let lines = [second.as_str(), archive.as_str()].concat();
+    for (name, digest, stated) in [
+        ("libspdk_nvme.a", INPUTS, true),
+        ("librte_eal.a", APPLIED, true),
+        ("libspdk_nvme.a", APPLIED, false),
+        ("spdk_nvme.a", INPUTS, false),
+        ("libspdk_nvme.a", &INPUTS[1..], false),
+        ("libspdk_nvme", INPUTS, false),
+    ] {
+        assert_eq!(states(&lines, name, digest), stated, "{name} {digest}");
+    }
+    // And they name an archive by its whole file name, whatever digest its line states.
+    for (name, named) in [
+        ("libspdk_nvme.a", true),
+        ("librte_eal.a", true),
+        ("spdk_nvme.a", false),
+        ("libspdk_nvme", false),
+        (INPUTS, false),
+    ] {
+        assert_eq!(names(&lines, name), named, "{name}");
+    }
+    // Two lines of one name state no digest for it, neither the first's nor the second's, and the
+    // name stands. A line whose name ends in a carriage return is no line of the name without
+    // it, and is a line of the name with it.
+    let twice = std::format!("Archive: {APPLIED}  libspdk_nvme.a\n{archive}");
+    for digest in [APPLIED, INPUTS] {
+        assert!(!states(&twice, "libspdk_nvme.a", digest), "{digest}");
+    }
+    assert!(names(&twice, "libspdk_nvme.a"));
+    // A name on two rows is a repeated name, whatever the two rows state and whichever archive
+    // it is; two names that differ by a carriage return at the end are two names.
+    assert!(repeats(&twice) && !repeats(&lines));
+    let unlinked = "Archive: x  libunlinked.a\n";
+    assert!(repeats(&[lines.as_str(), unlinked, unlinked].concat()));
+    assert!(!repeats(&[lines.as_str(), unlinked].concat()));
+    assert!(!repeats(
+        &[archive.as_str(), archive.replace('\n', "\r\n").as_str()].concat()
+    ));
+    let returned = std::format!("Archive: {INPUTS}  libspdk_nvme.a\r\n");
+    for (name, held) in [("libspdk_nvme.a", false), ("libspdk_nvme.a\r", true)] {
+        assert_eq!(states(&returned, name, INPUTS), held, "{name:?}");
+        assert_eq!(names(&returned, name), held, "{name:?}");
     }
     // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
     // record's `Archive: ` lines, and with no measure stated. A value that is no UTF-8 is read as
@@ -820,22 +871,211 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let bytes = [held.as_bytes(), b"\xff\n"].concat();
     std::fs::write(&record, bytes).unwrap();
     assert_eq!(given(printed.as_bytes(), &libdir), None, "no UTF-8");
-    // A FIFO in the record's place: an open of it for reading would wait for a writer, and the writer
-    // that waits here would hand it the record's text.
+    // A FIFO in the record's place with no writer: an open of it that waits would not return, so
+    // each call here runs on a thread of its own under a limit. The type is read again of the file
+    // the open gives: a FIFO, which the open does not wait on, and a directory, which opens for
+    // reading, are handed on to no reader, and a regular file is.
     std::fs::remove_file(&record).unwrap();
     let made = Command::new("mkfifo").arg(&record).status().unwrap();
     assert!(made.success(), "mkfifo {}", record.display());
-    let writer = offered(&record, &held);
-    assert_eq!(given(printed.as_bytes(), &libdir), None, "a FIFO");
-    // The type is read again of the file the open gives: a FIFO, which the open does not wait on, and
-    // a directory, which opens for reading, are handed on to no reader, and a regular file is.
-    let kept = |path: &Path| opened(path).map(|file| file.is_some());
-    assert_eq!(kept(&record).ok(), Some(false), "an opened FIFO");
-    withdrawn(&record, writer);
-    assert_eq!(kept(&tree.0).ok(), Some(false), "an opened directory");
+    let kept = |path: &Path| {
+        let path = path.to_path_buf();
+        within(move || opened(&path).map(|file| file.is_some()).ok())
+    };
+    assert_eq!(kept(&record), Some(false), "a FIFO with no writer");
+    // A keeper then holds the FIFO open for reading and writing, and the record's text stands in
+    // it: a reader that opened the FIFO would find a writer and read that text. Behind both calls
+    // the keeper reads the whole text back, so neither took a byte of it.
+    let mut keeper = std::fs::File::options();
+    keeper.read(true).write(true).custom_flags(0o4000);
+    let mut keeper = keeper.open(&record).unwrap();
+    keeper.write_all(held.as_bytes()).unwrap();
+    let (stated, at) = (printed.clone(), libdir.clone());
+    let taken = within(move || given(stated.as_bytes(), &at));
+    assert_eq!(taken, None, "a FIFO that holds the record's text");
+    assert_eq!(kept(&record), Some(false), "an opened FIFO");
+    let mut unread = std::vec![0; held.len() + 1];
+    let stands = keeper.read(&mut unread).ok();
+    assert_eq!(stands, Some(held.len()), "the FIFO's text stays unread");
+    assert_eq!(&unread[..held.len()], held.as_bytes());
+    drop(keeper);
+    assert_eq!(kept(&tree.0), Some(false), "an opened directory");
     std::fs::remove_file(&record).unwrap();
     std::fs::write(&record, &held).unwrap();
-    assert_eq!(kept(&record).ok(), Some(true), "an opened record");
+    assert_eq!(kept(&record), Some(true), "an opened record");
+}
+
+/// Runs `call` on a thread of its own and gives its answer. A call that gives none inside 20
+/// seconds, as an open that waits at a FIFO with no writer, fails the case that asked, and the
+/// thread it waits on ends with the test program.
+fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(sender.send(call())));
+    let limit = std::time::Duration::from_secs(20);
+    let answer = receiver.recv_timeout(limit);
+    answer.expect("the call returns inside its limit")
+}
+
+/// The build opens the install's record and each of its archives beneath the held directory of
+/// the resolved prefix and follows no link on the way. Over a prefix whose record states one patch
+/// set, a foreign tree beside it whose name opens with the prefix's and whose record states
+/// another, and a third tree under another directory: the record's place is resolved, `share` is
+/// then exchanged for a link to the foreign tree's, and the open beneath the held directory gives
+/// no file, where an open of the resolved path by its name reads the foreign record. With `share`
+/// back the open gives the prefix's record. The record's own name exchanged for a link to the
+/// foreign record, for a FIFO and for a directory gives no file, the FIFO without a wait, and
+/// with no byte taken of a text that a keeper holds in it; a
+/// place that holds `..` or opens at the root gives none. The prefix itself then moves to another
+/// name and a link to the foreign tree takes its name: the open beneath the held directory still
+/// gives the prefix's record, where an open by name reads the foreign one, the record resolved
+/// again by name, which now leads out of the held prefix, is refused, and an entry of `lib` is
+/// asked of the held prefix's `lib` and not of the foreign one. With the directory above the
+/// prefix exchanged for a link to the third tree's behind the prefix's resolution, the resolved
+/// name leads to a directory of another name, and it is not held. An archive of the prefix's own
+/// `lib` is opened the same way, and one that a link leads to outside `lib`, one under `lib64`
+/// and a file of the prefix outside `lib` are not.
+#[test]
+fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_resolution() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const FOREIGN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let tree = Tree::new("held-prefix");
+    let (outer, other) = (tree.0.join("outer"), tree.0.join("other"));
+    let (prefix, foreign) = (outer.join("prefix"), outer.join("prefix-foreign"));
+    for (root, patches) in [
+        (&prefix, APPLIED),
+        (&foreign, FOREIGN),
+        (&other.join("prefix"), FOREIGN),
+    ] {
+        std::fs::create_dir_all(root.join("share/spdk-sys")).unwrap();
+        let record = root.join("share/spdk-sys/build.txt");
+        std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
+        std::fs::create_dir(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/libown.a"), patches).unwrap();
+    }
+    std::fs::write(foreign.join("lib/libforeign.a"), FOREIGN).unwrap();
+    let held = Held::open(&prefix).unwrap();
+    let stated = |opened: Option<std::fs::File>| {
+        let record = opened.and_then(install_patches);
+        record.map(|record| record.patches)
+    };
+    let named = |path: &Path| stated(crate::select::regular(path).unwrap());
+    assert_eq!(stated(held.record()).as_deref(), Some(APPLIED));
+    let record = prefix.join("share/spdk-sys/build.txt");
+    let below = held.record_below().unwrap();
+    assert_eq!(below, Path::new("share/spdk-sys/build.txt"));
+    let (share, kept) = (prefix.join("share"), prefix.join("share-kept"));
+    std::fs::rename(&share, &kept).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)), None, "a link at `share`");
+    std::fs::remove_file(&share).unwrap();
+    std::fs::rename(&kept, &share).unwrap();
+    assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
+    // The record's own name, exchanged behind the resolution for a link, a FIFO and a directory.
+    let kept = record.with_file_name("kept.txt");
+    std::fs::rename(&record, &kept).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share/spdk-sys/build.txt"), &record).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)), None, "a link at the name");
+    std::fs::remove_file(&record).unwrap();
+    let made = Command::new("mkfifo").arg(&record).status().unwrap();
+    assert!(made.success(), "mkfifo {}", record.display());
+    let (root, place) = (prefix.clone(), below.clone());
+    let opened =
+        within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
+    assert!(!opened, "a FIFO at the name");
+    // A keeper then holds the FIFO open for reading and writing with a record's text in it: the
+    // open beneath the held directory finds a writer and bytes to read, refuses the FIFO by its
+    // type and takes no byte, so the keeper reads the whole text back.
+    let payload = std::format!("Patches: {FOREIGN}\n");
+    let mut keeper = std::fs::File::options();
+    keeper.read(true).write(true);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut keeper, 0o4000);
+    let mut keeper = keeper.open(&record).unwrap();
+    std::io::Write::write_all(&mut keeper, payload.as_bytes()).unwrap();
+    let (root, place) = (prefix.clone(), below.clone());
+    let opened =
+        within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
+    assert!(!opened, "a FIFO that holds a record's text");
+    let mut unread = std::vec![0; payload.len() + 1];
+    let stands = std::io::Read::read(&mut keeper, &mut unread).ok();
+    assert_eq!(stands, Some(payload.len()), "the FIFO's text stays unread");
+    assert_eq!(&unread[..payload.len()], payload.as_bytes());
+    drop(keeper);
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    assert!(held.beneath(&below).is_none(), "a directory at the name");
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&kept, &record).unwrap();
+    let climbing = Path::new("../prefix-foreign/share/spdk-sys/build.txt");
+    assert!(prefix.join(climbing).is_file());
+    assert!(held.beneath(climbing).is_none(), "a place that climbs");
+    let inside = Path::new("share/../share/spdk-sys/build.txt");
+    assert!(prefix.join(inside).is_file());
+    assert!(
+        held.beneath(inside).is_none(),
+        "a place with `..` inside it"
+    );
+    assert!(held.beneath(&record).is_none(), "a place at the root");
+    let moved = outer.join("moved");
+    std::fs::rename(&prefix, &moved).unwrap();
+    std::os::unix::fs::symlink(&foreign, &prefix).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
+    assert_eq!(stated(held.record()), None, "a prefix that leads elsewhere");
+    assert!(prefix.join("lib/libforeign.a").is_file());
+    let stands = ["libown.a", "libforeign.a"].map(|name| held.stands(name));
+    assert_eq!(stands, [Some(true), Some(false)], "the held `lib`");
+    std::fs::remove_file(&prefix).unwrap();
+    std::fs::rename(&moved, &prefix).unwrap();
+    // The directory above the prefix, exchanged behind the prefix's resolution.
+    let (resolved, kept) = (std::fs::canonicalize(&prefix).unwrap(), tree.0.join("kept"));
+    std::fs::rename(&outer, &kept).unwrap();
+    std::os::unix::fs::symlink(&other, &outer).unwrap();
+    assert_eq!(named(&record).as_deref(), Some(FOREIGN));
+    assert!(Held::at(resolved.clone()).is_none(), "a directory above");
+    std::fs::remove_file(&outer).unwrap();
+    std::fs::rename(&kept, &outer).unwrap();
+    assert!(Held::at(resolved).is_some(), "the prefix's own directory");
+    let read = |opened: Option<std::fs::File>| opened.map(std::io::read_to_string);
+    let own = read(held.archive(&prefix.join("lib/libown.a")));
+    assert_eq!(own.map(Result::unwrap).as_deref(), Some(APPLIED));
+    let led = prefix.join("lib/libled.a");
+    std::os::unix::fs::symlink(foreign.join("lib/libown.a"), &led).unwrap();
+    assert!(held.archive(&led).is_none(), "an archive outside `lib`");
+    std::fs::create_dir(prefix.join("lib64")).unwrap();
+    std::fs::write(prefix.join("lib64/libown.a"), APPLIED).unwrap();
+    let beside = held.archive(&prefix.join("lib64/libown.a"));
+    assert!(beside.is_none(), "an archive under `lib64`");
+    let record = prefix.join("lib/librecord.a");
+    std::os::unix::fs::symlink(prefix.join("share/spdk-sys/build.txt"), &record).unwrap();
+    assert!(
+        held.archive(&record).is_none(),
+        "a file of the prefix outside `lib`"
+    );
+}
+
+/// The build makes each copy of an archive exclusively and under the archive's permission bits
+/// with the owner's read bit. A file created like one of mode 0600 has mode 0600; like one of
+/// mode 0664, which the mask of the test process may narrow at the creation, 0664; like one of
+/// mode 0040, whose owner reads it through no bit of its own, 0440. A second file at a name that
+/// stands is refused as one that already exists, and the standing file keeps its bytes.
+#[test]
+fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
+    let tree = Tree::new("created-copy");
+    let like = tree.0.join("like");
+    std::fs::write(&like, "").unwrap();
+    for (bits, given) in [(0o600, 0o600), (0o664, 0o664), (0o040, 0o440)] {
+        set_mode(&like, bits);
+        let archive = std::fs::metadata(&like).unwrap();
+        let copy = tree.0.join(std::format!("copy-{bits:o}"));
+        let mut made = created(&copy, &archive).unwrap();
+        assert_eq!(mode_of(&copy), given, "like a file of mode {bits:o}");
+        std::io::Write::write_all(&mut made, b"copied").unwrap();
+        let again = created(&copy, &archive).map_err(|error| error.kind());
+        assert_eq!(again.err(), Some(std::io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"copied");
+    }
 }
 
 /// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its
@@ -921,18 +1161,19 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     };
     // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
     // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
+    // The first lines are the rows of the copy's own archives, to which the build holds each copy
+    // it stages, and the second those rows and the row of one archive more,
+    // which the link does not take.
     let written = |patches: &str, archives: &str| {
         std::format!("Source: SPDK a DPDK b\nPatches: {patches}\n{archives}")
-    };
-    let lines = |name: &str| {
-        std::format!("Archive: {REPLACED}  lib{name}_one.a\nArchive: {APPLIED}  lib{name}_two.a\n")
     };
     let measure = |archives: &str| {
         let file = warm.tree.0.join("archive-lines");
         std::fs::write(&file, archives).unwrap();
         sha256(&file)
     };
-    let (first, second) = (lines("first"), lines("second"));
+    let first = archive_rows(&warm.lib);
+    let second = std::format!("{first}Archive: {REPLACED}  libkestrike_unlinked.a\n");
     let (measured, other) = (measure(&first), measure(&second));
     let (measured, other) = (Some(measured.as_str()), Some(other.as_str()));
     handed(Some("no-directory"), "");
@@ -961,11 +1202,18 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     std::fs::write(&record, written(REPLACED, &second)).unwrap();
     handed(other, REPLACED);
     // The build's user may search the record's directory and not list it: Cargo then reads the
-    // directory's own time alone, and the record, written again in its place, is its own rerun input.
+    // directory's own time alone, and the record, written again in its place, is its own rerun input,
+    // which the script's lines name. A user who may list any directory reads the record's time by
+    // the directory's line as well, so the lines are held beside the digest. The mode is put back
+    // ahead of a failure's report, so a failed run leaves a directory that its owner can remove.
     set_mode(directory, 0o111);
     std::fs::write(&record, written(APPLIED, &second)).unwrap();
-    handed(other, APPLIED);
+    let searched = std::panic::AssertUnwindSafe(|| handed(other, APPLIED));
+    let searched = std::panic::catch_unwind(searched);
     set_mode(directory, 0o700);
+    let lines = searched.unwrap_or_else(|failed| std::panic::resume_unwind(failed));
+    let named = std::format!("cargo::rerun-if-changed={}", record.display());
+    assert!(lines.lines().any(|line| line == named), "{lines}");
     std::fs::remove_file(&record).unwrap();
     handed(other, "");
     // A record whose `Archive: ` lines are not the ones the lane measured, and one that holds none:
@@ -992,15 +1240,15 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     let outside = warm.tree.0.join("libspdk_nvme.a");
     std::fs::rename(&archive, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &archive).unwrap();
-    let printed = handed(measured, "");
+    handed(measured, "");
     std::fs::remove_file(&archive).unwrap();
     std::fs::rename(&outside, &archive).unwrap();
-    // A library the link takes by a bare name has an entry of its archive's name in the prefix's own
-    // `lib`, a link that leads nowhere, and the lane states no measure: the library directory is a
-    // search path of the link, and that entry is not the prefix's own.
-    let mut bare = printed.lines();
-    let bare = bare.find_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="));
-    let bare = warm.lib.join(std::format!("lib{}.a", bare.unwrap()));
+    // A library the link takes by a bare name, which the case names in the copied metadata here so
+    // that the copy holds no archive of it, has an entry of its archive's name in the prefix's own
+    // `lib`, a link that leads nowhere, and the lane states no measure: that entry is not the
+    // prefix's own. No state behind this one links.
+    warm.links("-lkestrike_nowhere_row");
+    let bare = warm.lib.join("libkestrike_nowhere_row.a");
     std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
     handed(None, "");
     std::fs::remove_file(&bare).unwrap();
@@ -1184,6 +1432,18 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     assert_eq!(status, Some(0), "{stderr}");
     let digest = digest.expect("a build hands cargo the digest");
     assert_eq!(word(), (Some(0), std::format!("{digest}\n")));
+    let run = bindings_only_run(&script, NATIVE, &tree.0);
+    let lines = String::from_utf8(run.stdout).unwrap();
+    let mut watched: Vec<&str> = lines
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed=native/patches/"))
+        .collect();
+    watched.sort_unstable();
+    assert_eq!(
+        watched,
+        ["B.patch", "a.patch", "b\\c.patch", "m.patch", "z.patch"],
+        "{lines}"
+    );
     let unnamed = "the name is no UTF-8 or holds a carriage return";
     for name in [&b"\xff.patch"[..], b"c\rd.patch"] {
         let entry = patches.join(OsStr::from_bytes(name));
@@ -1397,6 +1657,50 @@ fn a_changed_archive_under_unchanged_inputs_keeps_its_lineage() {
         "{refused}"
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_copy_is_held_to_the_one_row_of_its_archive_in_the_lane_s_rows() {
+    let (one, other) = ("1".repeat(64), "2".repeat(64));
+    let rows = std::format!("Archive: {one}  librte_eal.a\nArchive: {other}  libisal.a\n");
+    let lib = Path::new("/opt/spdk/lib");
+    assert_eq!(
+        crate::select::measured(&rows, lib, "librte_eal.a", &one),
+        Ok(())
+    );
+    assert_eq!(
+        crate::select::measured(&rows, lib, "libisal.a", &other),
+        Ok(())
+    );
+    let changed = std::format!(
+        "the copy of /opt/spdk/lib/librte_eal.a has the SHA-256 {other}, and the lane measured \
+         {one} for that archive, so the archive changed behind the lane's measure"
+    );
+    assert_eq!(
+        crate::select::measured(&rows, lib, "librte_eal.a", &other),
+        Err(changed)
+    );
+    for name in [
+        "libspdk_nvme.a",
+        "rte_eal.a",
+        "librte_eal.a\r",
+        "librte_eal",
+    ] {
+        let unnamed = std::format!(
+            "the lane's measure holds no row for /opt/spdk/lib/{name}, which the build copies"
+        );
+        assert_eq!(
+            crate::select::measured(&rows, lib, name, &one),
+            Err(unnamed),
+            "{name:?}"
+        );
+    }
+    let twice = std::format!("{rows}Archive: {one}  librte_eal.a\n");
+    let repeated = "the lane's measure holds two rows for /opt/spdk/lib/librte_eal.a";
+    assert_eq!(
+        crate::select::measured(&twice, lib, "librte_eal.a", &one),
+        Err(repeated.to_string())
+    );
 }
 
 #[test]
@@ -1701,6 +2005,8 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
     }
 }
 
+const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -1717,6 +2023,9 @@ fn pinned(name: &str) -> String {
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
 /// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -1839,6 +2148,7 @@ fn read_if_present(path: &Path) -> Option<String> {
 
 struct Built {
     success: bool,
+    code: Option<i32>,
     cloned: bool,
     configure: Option<Vec<String>>,
     make: Option<Vec<String>>,
@@ -1880,6 +2190,20 @@ fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Buil
 }
 
 fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: &Start) -> Built {
+    built_under(root, dir, prefix, midr, start, "")
+}
+
+/// With a nonempty `signals`, `setsid` makes the shell the leader of a process group, and
+/// `env --default-signal` resets the dispositions `signals` names, so Bash can trap signals the test
+/// process ignores.
+fn built_under(
+    root: &Path,
+    dir: &Path,
+    prefix: &Path,
+    midr: Option<&[u8]>,
+    start: &Start,
+    signals: &str,
+) -> Built {
     let stub = root.join("stub");
     let register = dir.join("midr_el1");
     if let Some(midr) = midr {
@@ -1897,12 +2221,15 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
         _ => {}
     }
     std::os::unix::fs::symlink(dir, &words).unwrap();
+    let text = r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#;
+    let through = r#"exec setsid --wait env "--default-signal=$0" bash "$@""#;
     let mut command = bash(&stub);
+    if signals.is_empty() {
+        command.args(["-c", text]);
+    } else {
+        command.args(["-c", through, signals, "-c", text]);
+    }
     command
-        .args([
-            "-c",
-            r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
-        ])
         .arg(&start.script)
         .arg(&register)
         .arg(prefix)
@@ -1936,6 +2263,7 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
     }
     let built = Built {
         success: output.status.success(),
+        code: output.status.code(),
         cloned: read_if_present(&cloned).is_some(),
         configure: words("configure"),
         make,
@@ -2273,6 +2601,9 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
     executable(
         stub,
         "git",
@@ -3592,7 +3923,7 @@ fn kept_variables() -> BTreeSet<String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../kestrike-tools/src/tools/native_install/cleared.rs");
     let text = std::fs::read_to_string(&source).unwrap();
-    let (_, rest) = text.split_once("pub const KEPT: [&str; 7] = [").unwrap();
+    let (_, rest) = text.split_once("pub const KEPT: [&str; 6] = [").unwrap();
     let (names, _) = rest.split_once("];").unwrap();
     names
         .split(',')
@@ -3608,6 +3939,12 @@ fn entries(directory: &Path) -> Vec<OsString> {
         .collect();
     names.sort();
     names
+}
+
+/// `mktemp -d` uses the `tmp.` prefix by default.
+fn scratch_left(root: &Path) -> Vec<OsString> {
+    let made = |name: &OsString| name.to_string_lossy().starts_with("tmp.");
+    entries(root).into_iter().filter(made).collect()
 }
 
 /// The tool judges the directory PREFIX names ahead of the clone and prints its device and inode.
@@ -3795,12 +4132,9 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             .filter(|name| !SHELL_SET.contains(name))
             .map(ToString::to_string)
             .collect();
-        let mut expected: BTreeSet<String> = ["CC", "CFLAGS", "HOME", "PATH", "TMPDIR"]
+        let expected: BTreeSet<String> = ["CC", "CFLAGS", "HOME", "PATH", "TMPDIR"]
             .map(ToString::to_string)
             .into();
-        if name == "PIP_CONFIG_FILE" {
-            expected.insert(name.to_string());
-        }
         if reached != expected {
             let beside: Vec<&String> = reached.symmetric_difference(&expected).collect();
             failed.push(std::format!(
@@ -3815,16 +4149,366 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     }
     assert!(failed.is_empty(), "{failed:#?}");
     let kept: Vec<String> = kept_variables().into_iter().collect();
-    let names = [
-        "CC",
-        "CFLAGS",
-        "HOME",
-        "LDFLAGS",
-        "PATH",
-        "PIP_CONFIG_FILE",
-        "TMPDIR",
-    ];
+    let names = ["CC", "CFLAGS", "HOME", "LDFLAGS", "PATH", "TMPDIR"];
     assert_eq!(kept, names);
+}
+
+/// The lines of the pinned SPDK's `python/Makefile` that form its install recipe.
+const PYTHON_MAKEFILE: &str = "setup_cmd = pip install --prefix=$(CONFIG_PREFIX)\n\
+    ifneq ($(DESTDIR),)\n\
+    setup_cmd += --root $(DESTDIR)\n\
+    endif\n\n\
+    install:\n\
+    \t$(Q)$(setup_cmd) $(SPDK_ROOT_DIR)/python\n";
+
+/// The command-line `setup_cmd=true` takes precedence over both the Makefile assignments and the
+/// caller's exported `setup_cmd`.
+#[test]
+fn the_build_s_make_install_starts_no_pip_whatever_its_caller_exports() {
+    let tree = Tree::new("install-no-pip");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!(
+        "printf '%s\\n' \"$*\" >> \"$TMPDIR/words/calls\"\n\
+         {HONORING_MAKE}\
+         real=$(PATH=${{PATH#*:}} command -v make)\n\
+         \"$real\" -f \"$TMPDIR/words/python.mk\" \"$@\" \"CONFIG_PREFIX=$base\" \"SPDK_ROOT_DIR=$PWD\"\n"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    executable(
+        &stub,
+        "pip",
+        "printf '%s\\n' \"$*\" >> \"$TMPDIR/words/pip\"\n",
+    );
+    let exported: [&[(&str, &OsStr)]; 2] = [&[], &[("setup_cmd", OsStr::new("pip install"))]];
+    for (case, variables) in ["unset", "exported"].into_iter().zip(exported) {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("python.mk"), PYTHON_MAKEFILE).unwrap();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.prefix.join("lib/libspdk_stub.a").is_file(),
+            "{case}: the stand-in installed no archive: {}",
+            built.stderr
+        );
+        let calls = read_if_present(&dir.join("calls")).unwrap_or_default();
+        let install = calls.lines().last().unwrap_or_default();
+        assert!(
+            install.starts_with("install DESTDIR=") && install.ends_with(" setup_cmd=true"),
+            "{case}: make install started with `{install}`: {}",
+            built.stderr
+        );
+        assert_eq!(
+            read_if_present(&dir.join("pip")),
+            None,
+            "{case}: the install recipe started pip: {}",
+            built.stderr
+        );
+    }
+}
+
+#[test]
+fn the_build_stops_before_git_clone_where_a_program_its_build_starts_prints_no_version() {
+    let tree = Tree::new("install-host-programs");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, "", "");
+    let mut failed = Vec::new();
+    for (machine, program, stops) in [
+        ("aarch64", "meson", true),
+        ("aarch64", "ninja", true),
+        ("aarch64", "autoreconf", true),
+        ("aarch64", "nasm", false),
+        ("x86_64", "meson", true),
+        ("x86_64", "nasm", true),
+    ] {
+        let named = std::format!("[ \"$*\" = -m ] || exit 1\necho {machine}\n");
+        executable(&stub, "uname", &named);
+        for (form, body) in [
+            ("failing", "echo 'stub 1.0'\nexit 1\n"),
+            ("silent", "exit 0\n"),
+            ("blank", "echo\necho 'stub 1.0'\n"),
+        ] {
+            let case = std::format!("{machine}-{program}-{form}");
+            executable(&stub, program, body);
+            let built = built(root, &case, None);
+            executable(&stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+            if unlisted(root, &built.stderr) {
+                return;
+            }
+            let line = std::format!(
+                "install.sh: the program {program} prints no version, and this build starts it"
+            );
+            let refused = !built.success && !built.cloned && built.stderr.contains(&line);
+            let passed = built.cloned && !built.stderr.contains(&line);
+            if stops != refused || stops == passed {
+                failed.push(std::format!(
+                    "{case}: cloned {}, success {}: {}",
+                    built.cloned,
+                    built.success,
+                    built.stderr
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
+    let tree = Tree::new("install-cleanup-hangup");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(
+        &stub,
+        "rm",
+        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n",
+    );
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(built.cloned, "the build made no tree: {}", built.stderr);
+    assert_eq!(
+        read_if_present(&dir.join("removals")).as_deref(),
+        Some("rm\n"),
+        "the build removes its tree with one `rm`: {}",
+        built.stderr
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The shell that runs `build` starts with HUP, INT and TERM at their default action. The stand-in `make`
+/// of the `ignoring` row ignores TERM so the test can check that the build takes at least 5 seconds.
+#[test]
+fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
+    let tree = Tree::new("install-term");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!(
+        "printf '%s\\n' \"${{1:-}}\" >> \"$TMPDIR/words/steps\"\n\
+         [ \"${{1:-}}\" != \"$(cat \"$TMPDIR/words/at\")\" ] || . \"$TMPDIR/words/kill\"\n\
+         {HONORING_MAKE}"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    let kill = "up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+                shell=$PPID\n\
+                while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+                echo $$ > \"$TMPDIR/words/make-pid\"\n\
+                kill -s \"$(cat \"$TMPDIR/words/signal\")\" \"$shell\"\n\
+                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n\
+                echo > \"$TMPDIR/words/outlived\"\n";
+    for (case, signal, code, at, steps) in [
+        ("compile", "TERM", 143, "-j1", "-j1\n"),
+        ("install", "TERM", 143, "install", "-j1\ninstall\n"),
+        ("hangup", "HUP", 129, "-j1", "-j1\n"),
+        ("interrupt", "INT", 130, "install", "-j1\ninstall\n"),
+        ("ignoring", "TERM", 143, "-j1", "-j1\n"),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("at"), at).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let ignoring = case == "ignoring";
+        let kill = match ignoring {
+            true => std::format!("trap '' TERM\n{kill}"),
+            false => kill.to_string(),
+        };
+        std::fs::write(dir.join("kill"), kill).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let began = std::time::Instant::now();
+        let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
+        let took = began.elapsed();
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: the signal {signal} stops the build");
+        assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        assert!(
+            !ignoring || took >= std::time::Duration::from_secs(5),
+            "{case}: the build ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+        );
+        assert_eq!(
+            read_if_present(&dir.join("steps")).as_deref(),
+            Some(steps),
+            "{case}: {}",
+            built.stderr
+        );
+        let make = read_if_present(&dir.join("make-pid")).unwrap_or_default();
+        let make = make.trim();
+        let stat = read_if_present(&Path::new("/proc").join(make).join("stat"));
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
+        assert!(
+            !make.is_empty() && ended && read_if_present(&dir.join("outlived")).is_none(),
+            "{case}: the stand-in make `{make}` runs behind the build's exit"
+        );
+        assert!(
+            !built.prefix.exists() || entries(&built.prefix).is_empty(),
+            "{case}: PREFIX holds an entry made behind the signal"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+#[test]
+fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
+    let tree = Tree::new("install-failed-step");
+    let root = &tree.0;
+    let (stub, startup) = (root.join("stub"), root.join("startup"));
+    std::fs::create_dir(&stub).unwrap();
+    let child = "case ${BASH_EXECUTION_STRING-} in source*) sleep 120 > /dev/null 2>&1 &\n\
+                 echo $! > \"$TMPDIR/words/child\" ;; esac\n";
+    std::fs::write(&startup, std::format!("declare -i group\n{child}")).unwrap();
+    let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
+    build_stubs(
+        &stub,
+        HONORING_CONFIGURE,
+        &std::format!("{HONORING_MAKE}{staging}"),
+    );
+    let under: [&[(&str, &OsStr)]; 2] = [&[], &[("BASH_ENV", startup.as_os_str())]];
+    for (case, variables) in ["plain", "integer"].into_iter().zip(under) {
+        let dir = root.join(case);
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_under(root, &dir, &prefix, None, &start, "TERM");
+        let child = read_if_present(&dir.join("child")).unwrap_or_default();
+        let child = child.trim();
+        let stat = Path::new("/proc").join(child).join("stat");
+        let stat = read_if_present(&stat).filter(|_| !child.is_empty());
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let runs = state.is_some_and(|(_, state)| !state.starts_with('Z'));
+        if !child.is_empty() {
+            let _ = Command::new("kill").arg(child).status();
+        }
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert_eq!(
+            read_if_present(&dir.join("staged")).as_deref(),
+            Some("libspdk_stub.a\n"),
+            "{case}: the failing step staged no archive: {}",
+            built.stderr
+        );
+        assert_eq!(built.code, Some(7), "{case}: {}", built.stderr);
+        assert_eq!(
+            runs,
+            case == "integer",
+            "{case}: the build's end waits for the child of the startup file, `{child}`"
+        );
+        assert!(
+            entries(&prefix).is_empty(),
+            "{case}: PREFIX holds an entry of a build whose job failed"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+#[test]
+fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
+    let tree = Tree::new("install-copy-interrupt");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let interrupt = "if [ \"${1:-}\" = -a ]; then\n\
+        up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+        shell=$PPID\n\
+        while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+        read -r _ _ _ _ group _ < \"/proc/$shell/stat\"\n\
+        [ \"$group\" = \"$shell\" ] || exit 99\n\
+        printf 'cp\\n' >> \"$TMPDIR/words/copies\"\n\
+        kill -s INT -- \"-$group\"\nfi\n\
+        PATH=${PATH#*:} exec cp \"$@\"\n";
+    executable(&stub, "cp", interrupt);
+    let (prefix, start) = (dir.join("prefix"), Start::plain());
+    let built = built_under(root, &dir, &prefix, None, &start, "INT");
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let line = "install.sh: the signal INT stops the build";
+    assert_eq!(
+        read_if_present(&dir.join("copies")).as_deref(),
+        Some("cp\n"),
+        "the stand-in sent no INT to the shell's group: {}",
+        built.stderr
+    );
+    assert_eq!(built.code, Some(130), "{}", built.stderr);
+    assert!(built.stderr.contains(line), "{}", built.stderr);
+    assert!(
+        prefix.join("lib/libspdk_stub.a").is_file() && built.inputs.is_some(),
+        "PREFIX holds a part of the copy: {}",
+        built.stderr
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The stand-in `pkg-config` names the core of one of the checkout's install records, so `record` makes
+/// its scratch directory before it refuses that record's target line.
+#[test]
+fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    let tree = Tree::new("record-cleanup-hangup");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let share = prefix.join("share/spdk-sys");
+    for made in [&stub, &prefix.join("include"), &share] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let target = std::format!("{}-unknown-linux-gnu-", std::env::consts::ARCH);
+    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    let named = |name: OsString| name.to_str()?.strip_prefix(&target).map(str::to_string);
+    let core = entries(&installs).into_iter().find_map(named).unwrap();
+    let flags = std::format!(
+        "case \"$*\" in\n  --cflags*) echo \"-I$STUB_PREFIX/include -mcpu={core}\" ;;\n  \
+         --variable=includedir*) echo \"$STUB_PREFIX/include\" ;;\nesac\n"
+    );
+    executable(&stub, "pkg-config", &flags);
+    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    executable(&stub, "rm", hangup);
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    std::fs::write(share.join("build.txt"), source).unwrap();
+    let through = r#"exec env --default-signal=HUP bash "$0" record "$1""#;
+    let mut record = bash(&stub);
+    record.args(["-c", through]).arg(script()).arg(&prefix);
+    let recorded = record.env("STUB_PREFIX", &prefix).output().unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(
+        stderr.contains(", not this install's `Target: "),
+        "record stops at another line than the record's target line: {stderr}"
+    );
+    assert_eq!(
+        read_if_present(&stub.join("removals")).as_deref(),
+        Some("rm\n"),
+        "record removes its scratch directory with one `rm`: {stderr}"
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
@@ -4004,6 +4688,63 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     }
 }
 
+/// `native/install.sh record` reads the record of the prefix's own build, and no more of it than
+/// the crate's build reads. Over a prefix and a foreign tree beside it whose name opens with the
+/// prefix's, which each hold a record with the
+/// pinned `Source` line and no metadata, so that a record that passes these checks reaches the
+/// refusal of an install whose flags name no core: the prefix's own record passes, and so does one
+/// behind a `share` that is a link to a directory of the prefix; behind a `share` that is a link
+/// to the foreign tree's, `record` refuses the record as one outside the resolved prefix. A
+/// record of 1 MiB, the bound of the build's read, passes, and one of a byte more is refused by
+/// its size, ahead of either search for its `Source` line. A `record` that read the record its
+/// name leads to, or read it whole, reaches the refusal of the flags in all five states.
+#[test]
+fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s_bound() {
+    const BOUND: usize = 1 << 20;
+    const NEXT: &str = "the install's flags name no -mcpu or -march core";
+    let tree = Tree::new("install-record-own");
+    let (root, foreign) = (tree.0.join("prefix"), tree.0.join("prefix-foreign"));
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    for tree in [&root, &foreign] {
+        std::fs::create_dir_all(tree.join("share/spdk-sys")).unwrap();
+        std::fs::write(tree.join("share/spdk-sys/build.txt"), &source).unwrap();
+    }
+    // Whether `record` ends at `reason` and at neither of the other two refusals.
+    let outside = "outside the resolved prefix".to_string();
+    let above = std::format!("holds more than {BOUND} bytes");
+    let refused = |reason: &str, state: &str| {
+        let mut record = Command::new("bash");
+        let record = record
+            .arg(script())
+            .arg("record")
+            .arg(&root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&record.stderr);
+        let reasons = [NEXT, outside.as_str(), above.as_str()];
+        let given: Vec<&str> = reasons.into_iter().filter(|r| stderr.contains(r)).collect();
+        assert_eq!(record.status.code(), Some(1), "{state}: {stderr}");
+        assert_eq!(given, [reason], "{state}: {stderr}");
+    };
+    refused(NEXT, "the prefix's own record");
+    let (share, kept) = (root.join("share"), root.join("kept"));
+    std::fs::rename(&share, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &share).unwrap();
+    refused(NEXT, "a link that stays under the prefix");
+    std::fs::remove_file(&share).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
+    refused(&outside, "a link that leads out of the prefix");
+    std::fs::remove_file(&share).unwrap();
+    std::fs::rename(&kept, &share).unwrap();
+    for (bytes, reason) in [(BOUND, NEXT), (BOUND + 1, above.as_str())] {
+        let rest = "#".repeat(bytes - source.len() - 1);
+        let record = std::format!("{source}{rest}\n");
+        std::fs::write(share.join("spdk-sys/build.txt"), record).unwrap();
+        refused(reason, &std::format!("a record of {bytes} bytes"));
+    }
+}
+
 #[test]
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4106,11 +4847,16 @@ impl Script {
             })
             .map(PathBuf::from)
             .collect();
+        let copies: Vec<&str> = plan
+            .lines()
+            .filter_map(|line| line.strip_prefix("copy "))
+            .collect();
         let named: Vec<&str> = self
             .libs
             .iter()
             .filter_map(|lib| lib.strip_prefix("static:"))
             .map(|lib| lib.split_once('=').unwrap().1)
+            .filter(|name| !copies.contains(name))
             .collect();
         assert!(!planned.is_empty(), "{plan}");
         assert_eq!(planned.len(), named.len(), "{plan}{named:?}");
@@ -4151,6 +4897,7 @@ struct Warm {
     target: PathBuf,
     modules: std::ffi::OsString,
     path: std::ffi::OsString,
+    rows: Option<String>,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -4173,10 +4920,11 @@ fn one_patch_archive(scratch: &Path, archive: &Path) {
 fn stand_in_archive(scratch: &Path, archive: &Path, text: &str) {
     use std::time::{Duration, SystemTime};
     let (source, object) = (scratch.join("init.c"), scratch.join("init.o"));
+    let made = scratch.join("one-patch.a");
     std::fs::write(&source, text).unwrap();
-    match std::fs::remove_file(archive) {
+    match std::fs::remove_file(&made) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            std::panic!("{}: {error}", archive.display())
+            std::panic!("{}: {error}", made.display())
         }
         _ => {}
     }
@@ -4193,12 +4941,13 @@ fn stand_in_archive(scratch: &Path, archive: &Path, text: &str) {
         ),
         (
             "ar",
-            [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()].as_slice(),
+            [OsStr::new("rcs"), made.as_os_str(), object.as_os_str()].as_slice(),
         ),
     ] {
         let made = Command::new(program).args(words).status().unwrap();
         assert!(made.success(), "{program}");
     }
+    std::fs::write(archive, std::fs::read(&made).unwrap()).unwrap();
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
     let opened = std::fs::File::options().write(true).open(archive).unwrap();
     opened.set_modified(old).unwrap();
@@ -4307,7 +5056,7 @@ fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(
                 .map_err(failed)?;
             owned(&rewritten)
                 .write_all(text.replace(from, to).as_bytes())
-                .map_err(failed)?;
+                .map_err(|error| std::format!("{}: {error}", rewritten.display()))?;
         }
     }
     Ok(())
@@ -4448,6 +5197,7 @@ impl Warm {
             headers,
             modules: modules.into_os_string(),
             path: std::env::var_os("PATH").unwrap(),
+            rows: None,
         }
     }
 
@@ -4484,9 +5234,13 @@ impl Warm {
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
             .env_remove("SPDK_SYS_ARCHIVES")
+            .env_remove("SPDK_SYS_ARCHIVE_ROWS")
             .env_remove("SPDK_SYS_BINDINGS_ONLY");
         if let Some(digest) = digest.into() {
             command.env("SPDK_SYS_ARCHIVES", digest);
+        }
+        if let Some(rows) = &self.rows {
+            command.env("SPDK_SYS_ARCHIVE_ROWS", rows);
         }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
@@ -4553,6 +5307,17 @@ impl Warm {
 
     fn one_patch(&self) {
         one_patch_archive(&self.tree.0, &self.lib.join("libspdk_env_dpdk.a"));
+    }
+
+    /// Names `libraries`, link words of a case's own, ahead of the system libraries that the
+    /// copied metadata of SPDK's system libraries names.
+    fn links(&self, libraries: &str) {
+        let syslibs = Path::new(&self.modules).join("spdk_syslibs.pc");
+        let named = std::fs::read_to_string(&syslibs).unwrap();
+        let private = std::format!("Libs.private: {libraries}");
+        let row = named.replacen("Libs.private:", &private, 1);
+        assert_ne!(row, named, "{named}");
+        std::fs::write(&syslibs, row).unwrap();
     }
 }
 
@@ -4645,6 +5410,13 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
             copy.display(),
             archive.display()
         );
+        assert_eq!(
+            copied.mode() & 0o7777,
+            installed.mode() & 0o7777,
+            "{} has other permissions than {}",
+            copy.display(),
+            archive.display()
+        );
         let named = warm.lib.join(copy.file_name().unwrap());
         assert!(
             !named.exists(),
@@ -4683,7 +5455,8 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 }
 
 /// The build script rejects an install when its header digest differs from the digest in its
-/// record. The header digest covers `spdk/keyring.h`, which `spdk/nvme.h` includes.
+/// record, and its refusal names a digest other than the record's. The header digest covers
+/// `spdk/keyring.h`, which `spdk/nvme.h` includes.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
@@ -4695,6 +5468,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         let text = std::fs::read_to_string(native.join(source)).unwrap();
         assert!(!text.contains(included), "{source} names {included}");
     }
+    let (recorded, _) = crate::generated_tests::selected_digests();
     for (case, changed) in [
         ("warm-headers", "rte_build_config.h"),
         ("warm-included", included),
@@ -4717,10 +5491,14 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed} with a further define builds:\n{}",
             refused.stderr
         );
+        let named = refused
+            .stderr
+            .split_once("the installed headers (digest ")
+            .and_then(|(_, rest)| rest.split_once(") differ from the ones "))
+            .map(|(digest, _)| digest);
         assert!(
-            refused.stderr.contains("the installed headers (digest ")
-                && refused.stderr.contains(") differ from the ones "),
-            "{changed}: {}",
+            named.is_some_and(|digest| digest.len() == recorded.len() && digest != recorded),
+            "{changed}: the refusal names no digest other than the record's {recorded}:\n{}",
             refused.stderr
         );
         assert!(
@@ -4728,6 +5506,55 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
     }
+}
+
+/// A copy of the install under a second prefix whose metadata names another library directory
+/// for `spdk_nvme` is refused by the module link check's line. `pkg-config` adds to a module's
+/// search paths those of the modules it requires, so the changed file requires none. The same
+/// copy with the file as copied builds: the script names the install record that the crate's own
+/// build selected, and its pins line holds that record's header digest.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_module_that_links_elsewhere()
+ {
+    let warm = Warm::new("module-elsewhere");
+    let module = Path::new(&warm.modules).join("spdk_nvme.pc");
+    let copied = std::fs::read_to_string(&module).unwrap();
+    let (lib, elsewhere) = (warm.lib.to_str().unwrap(), warm.tree.0.join("elsewhere"));
+    let turned: String = copied
+        .replace(lib, elsewhere.to_str().unwrap())
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("Requires:"))
+        .collect();
+    std::fs::write(&module, turned).unwrap();
+    let refused = warm.cargo(&["build"], None::<&str>, None);
+    let refusal = std::format!("spdk_nvme does not link from libdpdk's libdir {lib}\n");
+    assert!(
+        !refused.passed && refused.stderr.contains(&refusal),
+        "spdk_nvme links from {} alone:\n{}",
+        elsewhere.display(),
+        refused.stderr
+    );
+    std::fs::write(&module, copied).unwrap();
+    let built = warm.cargo(&["build"], None::<&str>, None);
+    assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+    let lines = built.script.unwrap().out.with_file_name("output");
+    let lines = std::fs::read_to_string(lines).unwrap();
+    let handed = |variable: &str| {
+        let lead = std::format!("cargo::rustc-env={variable}=");
+        lines.lines().find_map(|line| line.strip_prefix(&lead))
+    };
+    assert_eq!(
+        handed("SPDK_SYS_INSTALL"),
+        Some(env!("SPDK_SYS_INSTALL")),
+        "the copy's build selects another record than the crate's own"
+    );
+    let (recorded, _) = crate::generated_tests::selected_digests();
+    let recorded = std::format!(" header digest {recorded}, ");
+    assert!(
+        handed("SPDK_SYS_PINS").is_some_and(|pins| pins.contains(&recorded)),
+        "the copy's build hands Cargo no pins line with{recorded}among:\n{lines}"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -5016,6 +5843,36 @@ fn a_link_reads_the_checked_copy_behind_an_earlier_search_path_that_holds_the_ar
     );
 }
 
+/// A bundled archive that the install's metadata names twice by its path is staged once, and
+/// the script's run passes with both of its link lines. Over a copy of the host's install whose
+/// metadata names one archive of the case's own twice, by its path in the copy's `lib`: Cargo
+/// reports the script's run, whose link lines name that archive twice, both by one link name,
+/// and one file of the archive's bytes stands in the copies' directory under that name. A build
+/// script that copied each planned name as often as the plan holds it fails at the second copy,
+/// which is made exclusively, and Cargo reports no run of it. The case asks nothing of the
+/// build behind the script: the compiler refuses a library that its command line names twice
+/// with a modifier, whatever the script staged.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_bundled_archive_that_the_metadata_names_twice_is_staged_once() {
+    let warm = Warm::new("bundled-twice");
+    let archive = warm.lib.join("libkestrike_twice_row.a");
+    archive_of(&warm.tree.0, &archive, "kestrike_twice_row", "rcs");
+    let named = archive.to_str().unwrap();
+    warm.links(&std::format!("{named} {named}"));
+    let built = warm.cargo(&["build"], "measured", None);
+    let script = built
+        .script
+        .unwrap_or_else(|| std::panic!("{}", built.stderr));
+    let own = |lib: &&String| lib.contains("kestrike_twice_row");
+    let own: Vec<&String> = script.libs.iter().filter(own).collect();
+    assert_eq!(own.len(), 2, "{:?}", script.libs);
+    assert_eq!(own[0], own[1], "the two lines name two files");
+    let copy = own[0].split_once('=').unwrap().1;
+    let copy = script.out.join(std::format!("archives/lib{copy}.a"));
+    assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&archive).ok());
+}
+
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_build_refuses_an_install_whose_environment_archive_defines_no_sigbus_range_add() {
@@ -5193,34 +6050,9 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
 #[test]
 fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     let warm = Warm::new("libdir-system");
-    let root = &warm.tree.0;
-    let (source, object) = (root.join("row.c"), root.join("row.o"));
-    std::fs::write(&source, "int kestrike_libdir_row;\n").unwrap();
     let archive = warm.lib.join("libkestrike_libdir_row.a");
-    for (program, words) in [
-        (
-            "cc",
-            [
-                OsStr::new("-c"),
-                source.as_os_str(),
-                OsStr::new("-o"),
-                object.as_os_str(),
-            ]
-            .as_slice(),
-        ),
-        (
-            "ar",
-            [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()].as_slice(),
-        ),
-    ] {
-        let made = Command::new(program).args(words).status().unwrap();
-        assert!(made.success(), "{program}");
-    }
-    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
-    let named = std::fs::read_to_string(&syslibs).unwrap();
-    let row = named.replacen("Libs.private:", "Libs.private: -lkestrike_libdir_row", 1);
-    assert_ne!(row, named, "{named}");
-    std::fs::write(&syslibs, row).unwrap();
+    archive_of(&warm.tree.0, &archive, "kestrike_libdir_row", "rcs");
+    warm.links("-lkestrike_libdir_row");
     let probe =
         "registry_tests::an_ena_archive_linked_without_whole_archive_fails_the_registry_query";
     let linked = warm.cargo(&["test", probe, "--lib"], "measured", None);
@@ -5230,34 +6062,673 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
         "the plan names the library as a system library: {libs:?}\n{}",
         linked.stderr
     );
+    // The status alone would pass a run whose filter names no case.
+    let passing = std::format!("test {probe} ... ok");
     assert!(
-        linked.passed,
-        "the crate's tests and their registry probe link {}:\n{}",
+        linked.passed && linked.stdout.lines().any(|line| line == passing),
+        "the crate's tests and their registry probe link {}:\n{}\n{}",
         archive.display(),
+        linked.stdout,
         linked.stderr
     );
+    // A record of one patch set with no row, and no measure stated, gives the digest by the
+    // record's place: the library's archive is staged, its line names the copy, the plan holds
+    // that name, and the probe links the copy by the name it reads in the plan.
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {}\n", "5".repeat(64))).unwrap();
+    let linked = warm.cargo(&["test", probe, "--lib"], None::<&str>, None);
+    let script = linked.script.as_ref().expect("the script runs");
+    let own = |lib: &&String| lib.contains("kestrike_libdir_row");
+    let own: Vec<&String> = script.libs.iter().filter(own).collect();
+    let [line] = own.as_slice() else {
+        std::panic!("{:?}", script.libs)
+    };
+    let copy = line.strip_prefix("static:-bundle=").expect("a copy's line");
+    let plan = std::fs::read_to_string(script.out.join("link-plan.txt")).unwrap();
+    let planned = std::format!("copy {copy}");
+    assert!(plan.lines().any(|line| line == planned), "{plan}");
+    let copy = script.out.join(std::format!("archives/lib{copy}.a"));
+    assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&archive).ok());
+    // With no row in the record as well, the link name ends in the SHA-256 of the copy's file.
+    assert!(line.ends_with(&sha256(&copy)), "{line}");
+    assert!(
+        linked.passed && linked.stdout.lines().any(|line| line == passing),
+        "the registry probe links the copy of {} by the plan's name:\n{}\n{}",
+        archive.display(),
+        linked.stdout,
+        linked.stderr
+    );
+}
+
+/// A library that the install's metadata names by its archive's path and bare as well gives no
+/// digest, and the build passes. Over a copy of the host's install whose record states one patch
+/// set and holds no row, with no measure stated: with a library of the case's own named bare, the
+/// build hands on the record's digest and the library's one link line names its copy. With the
+/// archive's path named beside the bare name, the build passes and hands on no digest, and the
+/// library has two link lines, the plan's by the plan's copy and the bare name's by the
+/// library's own name. A build script that staged the bare name's archive beside the plan's copy
+/// of the same archive hands the digest on.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("path-and-bare");
+    let archive = warm.lib.join("libkestrike_both_row.a");
+    archive_of(&warm.tree.0, &archive, "kestrike_both_row", "rcs");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    // The digest that the script's lines hold, and its link lines of the case's library.
+    let built = || {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.expect("the script runs");
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
+        let own = |lib: &String| lib.contains("kestrike_both_row");
+        let own: Vec<String> = script.libs.into_iter().filter(own).collect();
+        (digest.map(String::from), own)
+    };
+    warm.links("-lkestrike_both_row");
+    let (digest, own) = built();
+    assert_eq!(digest.as_deref(), Some(APPLIED), "the bare name alone");
+    assert!(
+        matches!(own.as_slice(), [line] if line.starts_with("static:-bundle=")),
+        "{own:?}"
+    );
+    warm.links(archive.to_str().unwrap());
+    let (digest, own) = built();
+    assert_eq!(digest.as_deref(), Some(""), "the path and the bare name");
+    let [planned, bare] = own.as_slice() else {
+        std::panic!("{own:?}")
+    };
+    assert!(
+        planned.starts_with("static:-bundle=") && planned.ends_with("kestrike_both_row"),
+        "{planned}"
+    );
+    assert_eq!(bare, "dylib=kestrike_both_row");
+}
+
+/// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under
+/// the option letters `letters`: `rcs` for an archive that holds its member and `rcsT` for a thin
+/// one, which names the object at its place under `scratch`.
+#[cfg(not(spdk_sys_asan))]
+fn archive_of(scratch: &Path, archive: &Path, symbol: &str, letters: &str) {
+    let source = scratch.join(std::format!("{symbol}.c"));
+    let object = source.with_extension("o");
+    std::fs::write(&source, std::format!("int {symbol};\n")).unwrap();
+    let mut compile = Command::new("cc");
+    compile.arg("-c").arg(&source).arg("-o").arg(&object);
+    let mut archived = Command::new("ar");
+    archived.arg(letters).arg(archive).arg(&object);
+    for mut command in [compile, archived] {
+        assert!(command.status().unwrap().success(), "{command:?}");
+    }
+}
+
+/// The `Archive: ` lines of the archives in `lib`, as an install's build record holds them: one
+/// for each regular file whose name ends in `.a`, in the byte order of the names, each the file's
+/// SHA-256 by `sha256sum`, two spaces and the name.
+#[cfg(not(spdk_sys_asan))]
+fn archive_rows(lib: &Path) -> String {
+    let entries = std::fs::read_dir(lib)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let archive = |file: &PathBuf| file.extension() == Some(OsStr::new("a")) && file.is_file();
+    let mut names: Vec<OsString> = entries
+        .filter(archive)
+        .map(|file| file.file_name().unwrap().to_os_string())
+        .collect();
+    names.sort();
+    let mut summed = Command::new("sha256sum");
+    let summed = summed
+        .arg("--")
+        .args(&names)
+        .current_dir(lib)
+        .output()
+        .unwrap();
+    assert!(summed.status.success(), "sha256sum in {}", lib.display());
+    let lines = String::from_utf8(summed.stdout).unwrap();
+    lines
+        .lines()
+        .map(|line| std::format!("Archive: {line}\n"))
+        .collect()
+}
+
+/// The paths that stand in the copies' directory of `script` and that no link line of a plan's
+/// archive names there, and the paths that such a line names and that do not stand.
+#[cfg(not(spdk_sys_asan))]
+fn beside_the_plan(script: &Script) -> Vec<PathBuf> {
+    let planned = script.planned().into_iter().map(|(_, copy)| copy);
+    let planned: BTreeSet<PathBuf> = planned.collect();
+    let stand = std::fs::read_dir(script.out.join("archives")).unwrap();
+    let stand: BTreeSet<PathBuf> = stand.map(|entry| entry.unwrap().path()).collect();
+    planned.symmetric_difference(&stand).cloned().collect()
+}
+
+/// The link of the Rust source `program` by the compiler that builds this crate, under the
+/// link search paths `paths` in their order and the link lines `libs`, with no Cargo started.
+#[cfg(not(spdk_sys_asan))]
+fn linked<'p>(
+    program: &Path,
+    paths: impl Iterator<Item = &'p String>,
+    libs: &[String],
+) -> std::process::Output {
+    let mut rustc = Command::new(env!("SPDK_SYS_RUSTC"));
+    rustc.arg(program).arg("-o").arg(program.with_extension(""));
+    for path in paths {
+        rustc.arg("-L").arg(path);
+    }
+    let linked = rustc.args(libs.iter().flat_map(|lib| ["-l", lib.as_str()]));
+    linked.output().unwrap()
+}
+
+/// The length in bytes of the longest file name that `directory` takes, found by making a file
+/// there and removing it for each length tried.
+#[cfg(not(spdk_sys_asan))]
+fn longest_name(directory: &Path) -> usize {
+    let takes = |length: usize| {
+        let file = directory.join("n".repeat(length));
+        let made = std::fs::File::create_new(&file).is_ok();
+        if made {
+            std::fs::remove_file(&file).unwrap();
+        }
+        made
+    };
+    let (mut fits, mut over) = (1, 4096);
+    assert!(takes(fits) && !takes(over), "{}", directory.display());
+    while over - fits > 1 {
+        let middle = fits.midpoint(over);
+        if takes(middle) {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    fits
+}
+
+/// An entry in the install's library directory under the archive name of a library that the
+/// link takes by a bare name hands on the install's digest only as a regular archive of the
+/// prefix's own that holds its members. Over a copy of the host's install whose metadata names
+/// two more system libraries, the case's own, under a record that states one patch set and the
+/// rows of the copy's archives as they stand: an archive of one object under the first library's
+/// name gives the record's digest, with no measure stated and with the lane's measure of the
+/// record's rows, and its copy stands in the copies' directory. Under that measure and that
+/// record, a shared object that appears beside the archive runs the script at the next build,
+/// which hands on no digest, and its removal runs the script again, with the digest: the library
+/// directory is a rerun input under a stated measure as well. The archive gives no digest once an entry
+/// stands beside it under that library's shared object's name, which the linker would take ahead
+/// of the archive, nor where that entry stands with no archive. With neither entry standing, a
+/// record that still holds the archive's row gives no digest, with the lane's measure of the
+/// record's rows and with none: the record describes an archive that the link does not take. A
+/// thin archive under the archive's name, whose member stands outside the copy, gives no digest
+/// under either, though the record holds the thin file's own row and the measure is the
+/// record's; the script's lines name the refused file as a rerun input, and no copy of it stays
+/// in the copies' directory. A directory under that name gives no digest, and the script's lines
+/// name no rerun input at it. A file of four bytes under that name, whose copy is created and
+/// then fails the read of its first eight bytes, gives no digest, the build passes, and the
+/// copy's file does not stay. In each state that gives no digest the copies' directory holds
+/// the files that the plan's link lines name there and no other. With the archive of one object back, an archive of the second
+/// library stands beside it, behind the first in the metadata, whose own name and whose shared object's fit the library directory and whose
+/// copy's name does not fit the build's: that copy is not made, the build passes with no digest and with the
+/// library's link line by its own name, and the first library's copy, made ahead of it, does not
+/// stay. With that archive gone and a third library in the metadata whose archive name is one
+/// byte longer than the library directory takes, so that its lookup fails and not as not found, the build gives no
+/// digest. The second and the third name are sized from the longest file name that each
+/// directory takes, which the case finds by making files there; where the directories make no
+/// such second name, that one state is passed over with a printed line. A build script that held such an entry to its place under the prefix alone, read a
+/// failed lookup as an absent entry, asked the shared object beside a standing archive alone,
+/// named a rerun input for the archives it staged alone, failed for a copy that is not made, or
+/// made the copies of a batch it gave up in the directory it publishes, fails in those states.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archive_of_its_members() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("bare-entry");
+    let root = &warm.tree.0;
+    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
+    let plain = std::fs::read_to_string(&syslibs).unwrap();
+    warm.links("-lkestrike_bare_row");
+    let archive = warm.lib.join("libkestrike_bare_row.a");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    // The script's lines of a build under a record of the rows `rows`, which hold `stated` as the
+    // install's digest, and whether a copy of the first library's archive stands in the copies'
+    // directory behind it: `measured` states the lane's measure of the rows.
+    let under = |entry: &str, rows: String, measured: bool, stated: &str| {
+        std::fs::write(&record, std::format!("Patches: {APPLIED}\n{rows}")).unwrap();
+        let lines = root.join("archive-lines");
+        std::fs::write(&lines, rows).unwrap();
+        let measure = measured.then(|| sha256(&lines));
+        let built = warm.cargo(&["build"], measure.as_deref(), None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.unwrap();
+        let out = &script.out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        let held = lines.lines().any(|held| held == line);
+        assert!(held, "{entry}, measured {measured}: {lines}");
+        if stated.is_empty() {
+            assert_eq!(beside_the_plan(&script), [] as [PathBuf; 0], "{entry}");
+        }
+        let copies = std::fs::read_dir(out.join("archives")).unwrap();
+        let mut copies = copies.map(|copy| copy.unwrap().file_name());
+        let copied = copies.any(|copy| copy.to_str().unwrap().contains("kestrike_bare_row"));
+        (lines, copied)
+    };
+    // The same under a record of the copy's rows as they stand.
+    let handed = |entry: &str, measured: bool, stated: &str| {
+        under(entry, archive_rows(&warm.lib), measured, stated)
+    };
+    let watched = std::format!("cargo::rerun-if-changed={}", archive.display());
+    archive_of(root, &archive, "kestrike_bare_row", "rcs");
+    assert!(handed("an archive", false, APPLIED).1, "no copy stands");
+    handed("an archive", true, APPLIED);
+    // With that measure stated and the record as it stands, a shared object that appears beside
+    // the staged archive runs the script at the next build, which hands on no digest, and its
+    // removal runs the script again, which hands the digest on.
+    let measure = sha256(&root.join("archive-lines"));
+    let again = |stated: &str| {
+        let built = warm.cargo(&["build"], measure.as_str(), None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{stated:?}: {lines}"
+        );
+        inode(&out.join("link-plan.txt"))
+    };
+    let settled = again(APPLIED);
+    let shared = archive.with_extension("so");
+    std::fs::write(&shared, "").unwrap();
+    let appeared = again("");
+    assert_ne!(appeared, settled, "the shared object ran no script");
+    std::fs::remove_file(&shared).unwrap();
+    assert_ne!(again(APPLIED), appeared, "its removal ran no script");
+    std::fs::write(&shared, "").unwrap();
+    handed("a shared object beside the archive", false, "");
+    let rows = archive_rows(&warm.lib);
+    std::fs::remove_file(&archive).unwrap();
+    handed("a shared object and no archive", false, "");
+    std::fs::remove_file(&shared).unwrap();
+    for measured in [true, false] {
+        let gone = "a row of an archive that no longer stands";
+        under(gone, rows.clone(), measured, "");
+    }
+    archive_of(root, &archive, "kestrike_bare_row", "rcsT");
+    for measured in [false, true] {
+        let (lines, copied) = handed("a thin archive", measured, "");
+        assert!(lines.lines().any(|line| line == watched), "{lines}");
+        assert!(!copied, "the thin file's copy stays, measured {measured}");
+    }
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::create_dir(&archive).unwrap();
+    let (lines, _) = handed("a directory", false, "");
+    assert!(!lines.lines().any(|line| line == watched), "{lines}");
+    std::fs::remove_dir(&archive).unwrap();
+    // A file of four bytes under the name: its copy is created, and the read of the copy's first
+    // eight bytes then fails.
+    std::fs::write(&archive, "!<ar").unwrap();
+    let (_, copied) = handed("a copy that fails behind its creation", false, "");
+    assert!(!copied, "the file of the copy that failed stays");
+    std::fs::remove_file(&archive).unwrap();
+    archive_of(root, &archive, "kestrike_bare_row", "rcs");
+    // The second library's name is the longest under which the plan's copy's name fits the
+    // build's directory, so the lookup of that name finds nothing and the copy's first name,
+    // which is longer, is not created.
+    let (installed, staged) = (longest_name(&warm.lib), longest_name(&warm.target));
+    let long = "c".repeat(staged.saturating_sub("libspdk_sys_checked_.a".len()));
+    if long.is_empty() || std::format!("lib{long}.so").len() > installed {
+        std::println!(
+            "a copy that is not made is passed over: the library directory takes a name of \
+             {installed} bytes and the build's of {staged}"
+        );
+    } else {
+        std::fs::write(&syslibs, &plain).unwrap();
+        warm.links(&std::format!("-lkestrike_bare_row -l{long}"));
+        let second = warm.lib.join(std::format!("lib{long}.a"));
+        archive_of(root, &second, "kestrike_long_row", "rcs");
+        let (lines, copied) = handed("a copy that is not made", false, "");
+        let line = std::format!("cargo::rustc-link-lib=dylib={long}");
+        assert!(lines.lines().any(|held| held == line), "{lines}");
+        assert!(
+            !copied,
+            "the first library's copy stays behind the second's"
+        );
+        std::fs::remove_file(&second).unwrap();
+    }
+    let third = "k".repeat(installed + 1 - "lib.a".len());
+    warm.links(&std::format!("-l{third}"));
+    handed("a failed lookup", false, "");
+}
+
+/// Under a digest the link takes no archive of the install's library directory that the build
+/// script's run did not read. Over a copy of the host's install whose metadata names two more
+/// system libraries, the case's own: the archive of the first stands in the copy's `lib`, and
+/// that of the second in a directory of the case's, which the case hands the link last, as the
+/// linker's own directories stand. Under a record whose row of the first library's archive, or of
+/// one of the plan's archives, states another digest than the archive's, a build hands on no
+/// digest and names three link search paths, the library directory last, both where it states
+/// the lane's measure of the record's rows and where it states none: the copies are held to the
+/// rows that the record holds, whatever the lane states, the copies' directory behind such a
+/// build holds the files that the plan's link lines name there and no other, and the program
+/// below links under the script's search paths by its lines of the two libraries, each by the
+/// library's own name. A record that holds two rows of
+/// the first library's archive, an older digest ahead of the copy's own, gives no digest either,
+/// with no measure stated. So does a record that holds the right row of every copy and two rows
+/// of an archive that the link does not take, with the lane's measure of its rows and with
+/// none. Under the rows of the copy's archives as
+/// they stand and the lane's measure of them the build hands on the record's digest and names two
+/// paths, the copies' directory and its output directory, and the first library's archive stands
+/// in the copies' directory byte for byte, as a file of its own and no link to the archive, with
+/// the archive and its copy among the script's rerun inputs. The archive in `lib` is then
+/// exchanged for an older one of another symbol, and an archive of another symbol is made in `lib`
+/// under the second library's name, with no build behind them. A
+/// program that needs the two first symbols then links, by `rustc` under the script's own search
+/// paths in their order and its link lines of the two libraries, the first by its copy's name
+/// and the second by the library's, with no Cargo started and with
+/// one path ahead of the script's, a directory of the case's that holds an archive of another
+/// symbol under the first library's name and one under its checked name with no digest behind
+/// it: the link takes the copy that the run read, which its
+/// line names by a link name that ends in the SHA-256 of the copy's file, and finds the second
+/// library in the directory handed last. A further build under
+/// the same measure and the same record then runs the script, since the entries made in `lib`
+/// moved that directory's time, and hands on no digest for the archives as they stand. A build script that
+/// named the library directory under a digest, staged no copy of a system library's archive,
+/// left the first library to the search by its own name, held no copy to its row, or named the
+/// library directory to Cargo with no measure stated alone fails here.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_did_not_read() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PROGRAM: &str = "#![no_main]\nextern \"C\" {\n    static kestrike_read_row: i32;\n    \
+        static kestrike_system_row: i32;\n}\n#[no_mangle]\npub extern \"C\" fn main() -> i32 {\n    \
+        unsafe { kestrike_read_row + kestrike_system_row }\n}\n";
+    let warm = Warm::new("staged-view");
+    let root = &warm.tree.0;
+    warm.links("-lkestrike_read_row -lkestrike_system_row");
+    let (read, system) = (warm.lib.join("libkestrike_read_row.a"), root.join("system"));
+    let appeared = warm.lib.join("libkestrike_system_row.a");
+    std::fs::create_dir(&system).unwrap();
+    archive_of(root, &read, "kestrike_read_row", "rcs");
+    archive_of(
+        root,
+        &system.join("libkestrike_system_row.a"),
+        "kestrike_system_row",
+        "rcs",
+    );
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    // A build under a record of the rows `rows`, with the lane's measure of them where `measured`
+    // is set and with none else: the digest that the script's lines hold, and Cargo's report of the
+    // script.
+    let built = |rows: &str, measured: bool| {
+        std::fs::write(&record, std::format!("Patches: {APPLIED}\n{rows}")).unwrap();
+        let lines = root.join("archive-lines");
+        std::fs::write(&lines, rows).unwrap();
+        let measure = measured.then(|| sha256(&lines));
+        let built = warm.cargo(&["build"], measure.as_deref(), None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.expect("the script runs");
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
+        (digest.map(String::from), script)
+    };
+    let searched = |script: &Script, libdir: bool| {
+        let copies = script.out.join("archives");
+        let paths = [copies.as_path(), script.out.as_path(), warm.lib.as_path()];
+        let named = paths.iter().take(if libdir { 3 } else { 2 });
+        let named: Vec<String> = named
+            .map(|path| std::format!("native={}", path.display()))
+            .collect();
+        named
+    };
+    let rows = archive_rows(&warm.lib);
+    // Whether a copy of the first library's archive stands in the copies' directory.
+    let copy_of_first = |script: &Script| {
+        let copies = std::fs::read_dir(script.out.join("archives")).unwrap();
+        let mut copies = copies.map(|entry| entry.unwrap().path());
+        let named = |copy: &PathBuf| {
+            let file = copy.file_name().unwrap().to_str().unwrap();
+            file.contains("kestrike_read_row")
+        };
+        copies.find(named)
+    };
+    // A row of another digest, of the first library's archive and then of one of the plan's: the
+    // copies' directory holds the plan's files alone, and the program links by the plan's lines.
+    let (program, ahead) = (root.join("program.rs"), root.join("ahead"));
+    std::fs::write(&program, PROGRAM).unwrap();
+    let last = std::format!("native={}", system.display());
+    let own = |script: &Script| {
+        let own = script.libs.iter().filter(|lib| lib.contains("kestrike_"));
+        own.cloned().collect::<Vec<String>>()
+    };
+    for archive in [&read, &warm.lib.join("libspdk_nvme.a")] {
+        let other = rows.replace(&sha256(archive), APPLIED);
+        assert_ne!(other, rows, "{rows}");
+        for measured in [true, false] {
+            let (digest, script) = built(&other, measured);
+            let state = std::format!("{}, measured {measured}", archive.display());
+            assert_eq!(digest.as_deref(), Some(""), "{state}");
+            assert_eq!(script.paths, searched(&script, true), "{state}");
+            assert_eq!(beside_the_plan(&script), [] as [PathBuf; 0], "{state}");
+            let own = own(&script);
+            assert_eq!(
+                own,
+                ["dylib=kestrike_read_row", "dylib=kestrike_system_row"]
+            );
+            let paths = script.paths.iter().chain([&last]);
+            let linked = linked(&program, paths, &own);
+            assert!(linked.status.success(), "{state}: {linked:?}");
+        }
+    }
+    // Two rows of the first library's archive, an older digest and the copy's, with no measure
+    // stated: the record states that archive's digest by no one row.
+    let twice = std::format!("Archive: {APPLIED}  libkestrike_read_row.a\n{rows}");
+    let (digest, script) = built(&twice, false);
+    assert_eq!(digest.as_deref(), Some(""), "two rows of one name");
+    assert_eq!(
+        script.paths,
+        searched(&script, true),
+        "two rows of one name"
+    );
+    // The right row for every copy, and two rows of an archive that the link does not take, with
+    // the lane's measure of those rows and with none.
+    let other = std::format!("{rows}{0}{0}", "Archive: x  libkestrike_unlinked.a\n");
+    for measured in [true, false] {
+        let (digest, script) = built(&other, measured);
+        assert_eq!(digest.as_deref(), Some(""), "an unlinked name twice");
+        assert_eq!(script.paths, searched(&script, true), "{measured}");
+    }
+    let (digest, script) = built(&rows, true);
+    assert_eq!(digest.as_deref(), Some(APPLIED), "the copy's own rows");
+    assert_eq!(script.paths, searched(&script, false));
+    // The first library's copy, by its place and the end of its name alone.
+    let copy = copy_of_first(&script).expect("a copy of the first library's archive");
+    assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&read).ok());
+    assert_ne!(
+        inode(&copy),
+        inode(&read),
+        "the copy is a link to the archive"
+    );
+    let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+    for watched in [&read, &copy] {
+        let line = std::format!("cargo::rerun-if-changed={}", watched.display());
+        assert!(lines.lines().any(|held| held == line), "{line}: {lines}");
+    }
+    let (exchanged, plan) = (root.join("exchanged.a"), script.out.join("link-plan.txt"));
+    archive_of(root, &exchanged, "kestrike_exchanged_row", "rcs");
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let opened = std::fs::File::options().write(true).open(&exchanged);
+    opened.unwrap().set_modified(old).unwrap();
+    std::fs::rename(&exchanged, &read).unwrap();
+    archive_of(root, &appeared, "kestrike_appeared_row", "rcs");
+    std::fs::create_dir(&ahead).unwrap();
+    let earlier = ahead.join("libkestrike_read_row.a");
+    archive_of(root, &earlier, "kestrike_earlier_row", "rcs");
+    // The directory ahead also holds an archive of another symbol under the first library's
+    // checked name with no digest behind it, the name that a copy of another build has there.
+    let other = ahead.join("libspdk_sys_checked_kestrike_read_row.a");
+    archive_of(root, &other, "kestrike_earlier_row", "rcs");
+    let first = std::format!("native={}", ahead.display());
+    let own = own(&script);
+    // The first library's line names its copy, by the name of the copy's file between `lib` and
+    // `.a`, and the second's names the library.
+    let named = copy.file_stem().unwrap().to_str().unwrap();
+    let named = std::format!("static:-bundle={}", named.strip_prefix("lib").unwrap());
+    assert_eq!(own, [named.as_str(), "dylib=kestrike_system_row"]);
+    let paths = [&first].into_iter().chain(&script.paths).chain([&last]);
+    let linked = linked(&program, paths, &own);
+    assert!(
+        linked.status.success(),
+        "the link took an archive that the script's run did not read:\n{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    // The copy's link name ends in the SHA-256 of the file that stands under it, by `sha256sum`,
+    // and does not open with the prefix of the plan's copies' names, which the line of the
+    // plan's `libspdk_nvme.a` shows.
+    let link = named.strip_prefix("static:-bundle=").unwrap();
+    assert!(link.ends_with(&sha256(&copy)), "{link}");
+    let planned = |lib: &&String| lib.ends_with("spdk_nvme");
+    let planned = script.libs.iter().find(planned).expect("the plan's line");
+    let prefix = planned.split_once('=').unwrap().1;
+    let prefix = prefix.strip_suffix("spdk_nvme").unwrap();
+    assert!(!prefix.is_empty() && !link.starts_with(prefix), "{link}");
+    // The two entries made in `lib` moved that directory's time: a further build under the same
+    // measure and the same record runs the script, which reads the archives as they stand and
+    // hands on no digest.
+    let published = inode(&plan);
+    let measure = sha256(&root.join("archive-lines"));
+    let again = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(again.passed, "{}", again.stderr);
+    assert_ne!(
+        inode(&plan),
+        published,
+        "the entries made in `lib` ran no script"
+    );
+    let lines = again.script.unwrap().out.with_file_name("output");
+    let lines = std::fs::read_to_string(lines).unwrap();
+    let withheld = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+    assert!(lines.lines().any(|line| line == withheld), "{lines}");
+}
+
+/// A directory that stands at the place of a run's own directory of the bare names' copies and
+/// that the build cannot clear is neither used nor published. Over a copy of the host's install
+/// whose metadata names one more system library, the case's own, whose archive stands in the
+/// copy's `lib`, under a record that states one patch set and no row, with `SPDK_SYS_ARCHIVES`
+/// unset: the first build hands on the record's digest and links the library by its copy's
+/// name. A directory then stands at that place in the script's output directory, and in it a
+/// directory that holds one file and takes no write, so the file is not removed. The next
+/// build passes and hands on no digest, its line of the library names the library, its copies'
+/// directory holds the files that the plan's link lines name there and no other, and a program
+/// that needs the library's symbol links under the script's search paths by that line. With
+/// the write bit back, a third build clears the directory and hands the digest on. Where the
+/// build's user removes a file from a directory that takes no write, the second build is
+/// passed over with a printed line. A build script that made its copies in a directory that
+/// stood at that place, or linked from it, fails at the second build.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_directory_of_bare_copies_that_the_build_cannot_clear_is_neither_used_nor_published() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PROGRAM: &str = "#![no_main]\nextern \"C\" {\n    static kestrike_kept_row: i32;\n}\n\
+        #[no_mangle]\npub extern \"C\" fn main() -> i32 {\n    unsafe { kestrike_kept_row }\n}\n";
+    let warm = Warm::new("kept-attempt");
+    let root = &warm.tree.0;
+    warm.links("-lkestrike_kept_row");
+    let archive = warm.lib.join("libkestrike_kept_row.a");
+    archive_of(root, &archive, "kestrike_kept_row", "rcs");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    // A build behind the record written again, which runs the script: the digest that the
+    // script's lines hold, its link line of the case's library, and Cargo's report of the script.
+    let built = || {
+        std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+        let built = warm.cargo(&["build"], None, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.expect("the script runs");
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
+        let own = script.libs.iter().find(|lib| lib.contains("kestrike_"));
+        let own = own.expect("the library's line").clone();
+        (digest.map(String::from), own, script)
+    };
+    let (digest, own, script) = built();
+    assert_eq!(digest.as_deref(), Some(APPLIED), "the first build");
+    assert!(own.starts_with("static:-bundle="), "{own}");
+    let attempt = script.out.join("archives.attempt");
+    let kept = attempt.join("kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("held"), "").unwrap();
+    set_mode(&kept, 0o555);
+    if std::fs::remove_file(kept.join("held")).is_err() {
+        // The mode is put back ahead of a failure's report, wherever the directory then stands,
+        // so a failed run leaves a tree that its owner can remove.
+        let refused = std::panic::AssertUnwindSafe(|| {
+            let (digest, own, script) = built();
+            assert_eq!(
+                digest.as_deref(),
+                Some(""),
+                "a directory that is not cleared"
+            );
+            assert_eq!(own, "dylib=kestrike_kept_row");
+            assert_eq!(beside_the_plan(&script), [] as [PathBuf; 0]);
+            let program = root.join("program.rs");
+            std::fs::write(&program, PROGRAM).unwrap();
+            let linked = linked(&program, script.paths.iter(), &[own]);
+            assert!(linked.status.success(), "{linked:?}");
+        });
+        let refused = std::panic::catch_unwind(refused);
+        for kept in [&kept, &script.out.join("archives/kept")] {
+            if kept.is_dir() {
+                set_mode(kept, 0o755);
+            }
+        }
+        refused.unwrap_or_else(|failed| std::panic::resume_unwind(failed));
+    } else {
+        std::println!("a directory that is not cleared is passed over: its file was removed");
+        set_mode(&kept, 0o755);
+    }
+    let (digest, own, script) = built();
+    assert_eq!(digest.as_deref(), Some(APPLIED), "the directory cleared");
+    assert!(own.starts_with("static:-bundle="), "{own}");
+    assert!(!script.out.join("archives/kept").exists());
 }
 
 /// An archive of a library that the link takes by a bare name, which appears in the install's
 /// library directory behind a build, reruns the build script at the next build of the same target
 /// directory under the same environment, and that run hands on no digest. Over a copy of the
-/// host's install whose record states one patch set, with `SPDK_SYS_ARCHIVES` unset in every
-/// build, the first build hands on the record's digest while the copy's `lib` holds no archive of
-/// such a name, and a second build with nothing changed runs no script: a run publishes the link
-/// plan by a rename, so the plan's inode stands. A link then stands in `lib` under such an
+/// host's install whose metadata names one more system library, the case's own, so that the
+/// copy's `lib` holds no archive of that name whatever the host's install holds, and whose record
+/// states one patch set, with `SPDK_SYS_ARCHIVES` unset in every build, the first build hands on
+/// the record's digest, and a second build with nothing changed runs no script: a run publishes
+/// the link plan by a rename, so the plan's inode stands. A link then stands in `lib` under that
 /// archive's name and leads to a file outside the copy whose time is older than every run. The
 /// third build runs the script again, whose lines hold no digest, and a fourth with nothing
 /// changed runs none. With the link removed, the fifth runs the script once more and hands on the
-/// record's digest. A build script that named no rerun input for such an archive, or one that
+/// record's digest. A link that leads nowhere under that name then gives no digest at the sixth
+/// build, and the digest again at the seventh, with the link removed. The prefix then takes a
+/// mode under which the build's user may search it and not list it, a build settles under it,
+/// and the link that leads out stands in `lib` again: the next build runs the script, whose
+/// lines hold no digest and name the library directory as a rerun input of its own. A build script that named no
+/// rerun input for such an archive, or one that
 /// Cargo holds unchanged for a file of an older time, keeps the first build's digest over a link
 /// that takes the outside file; one that named the archive's missing path, which Cargo reruns at
 /// every build, fails at the second build; one that named nothing for an archive that stands
-/// fails at the fifth.
+/// fails at the fifth; one that named the prefix alone, which Cargo reads by its own time where
+/// it may not list it, runs no script at the last build.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_no_digest() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let warm = Warm::new("bare-candidate");
+    warm.links("-lkestrike_appears_row");
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
@@ -5280,12 +6751,7 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
         published,
         "a build with nothing changed ran the script"
     );
-    let bare = first
-        .lines()
-        .filter_map(|line| line.strip_prefix("cargo::rustc-link-lib=dylib="))
-        .map(|name| warm.lib.join(std::format!("lib{name}.a")))
-        .find(|archive| std::fs::symlink_metadata(archive).is_err())
-        .expect("a library of a bare name with no archive in the copy's `lib`");
+    let bare = warm.lib.join("libkestrike_appears_row.a");
     let outside = warm.tree.0.join("outside.a");
     std::fs::write(&outside, "!<arch>\n").unwrap();
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
@@ -5310,6 +6776,135 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
         "the archive that was removed ran no script"
     );
     assert!(handed(&fifth, APPLIED), "{fifth}");
+    // A link that leads nowhere stands under that name, and is removed again: each exchange moves
+    // the directory's time, the check holds the entry as a planned archive, and the digest returns.
+    std::os::unix::fs::symlink(warm.tree.0.join("absent"), &bare).unwrap();
+    let (sixth, nowhere) = built();
+    assert_ne!(
+        nowhere, removed,
+        "the link that leads nowhere ran no script"
+    );
+    assert!(handed(&sixth, ""), "{sixth}");
+    std::fs::remove_file(&bare).unwrap();
+    let (seventh, absent) = built();
+    assert_ne!(absent, nowhere, "the link that was removed ran no script");
+    assert!(handed(&seventh, APPLIED), "{seventh}");
+    // The build's user may then search the prefix and not list it: Cargo reads such a prefix by
+    // its own time, which an entry made in `lib` does not move, and the library directory by its
+    // own line. A user who may list any directory reruns by the prefix's line as well, so the
+    // library directory's line is held beside the rerun. The mode is put back ahead of a
+    // failure's report, so a failed run leaves a prefix that its owner can remove.
+    let prefix = warm.lib.parent().unwrap();
+    let listed = mode_of(prefix);
+    set_mode(prefix, 0o111);
+    let searched = std::panic::AssertUnwindSafe(|| {
+        let settled = built().1;
+        std::os::unix::fs::symlink(&outside, &bare).unwrap();
+        let (ninth, appeared) = built();
+        assert_ne!(appeared, settled, "under a prefix that is not listed");
+        assert!(handed(&ninth, ""), "{ninth}");
+        ninth
+    });
+    let searched = std::panic::catch_unwind(searched);
+    set_mode(prefix, listed);
+    let lines = searched.unwrap_or_else(|failed| std::panic::resume_unwind(failed));
+    let named = std::format!("cargo::rerun-if-changed={}", warm.lib.display());
+    assert!(lines.lines().any(|line| line == named), "{lines}");
+}
+
+/// With no measure stated, `share` switched to a tree outside the prefix and back reruns the build
+/// script each time, though no record is touched, and so does a record created under a prefix
+/// that held no `share`. Over a copy of the host's install with `SPDK_SYS_ARCHIVES` unset in every
+/// build of one target directory: the first build, over a copy with no `share`, hands on no
+/// digest, and a second build with nothing changed runs no script: a run publishes the link plan
+/// by a rename, so the plan's inode stands. The copy's `share` is then made with a record that
+/// states one patch set, beside a
+/// second tree whose record states another, and the second build hands on the copy's digest. The
+/// copy's `share` then moves to another name beside it and a link
+/// to the second tree takes its place: every file there is older than the last run, the build
+/// passes, the script runs and hands on no digest, since that record stands outside the prefix.
+/// With `share` back, the script runs again and hands on the copy's digest. A build script that
+/// named the record's directory and the record alone runs at neither exchange, and keeps the first
+/// digest over the second tree's record; one that named nothing for a prefix with no `share`
+/// runs no script once the record is made, and keeps no digest.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each_time() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const FOREIGN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let warm = Warm::new("switched-share");
+    let (share, foreign) = (
+        warm.lib.with_file_name("share"),
+        warm.tree.0.join("foreign"),
+    );
+    // Whether the script's lines hold `stated` as the install's digest, and the inode of the link
+    // plan that its last run published.
+    let built = |stated: &str| {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{stated:?}: {lines}"
+        );
+        inode(&out.join("link-plan.txt"))
+    };
+    let none = built("");
+    assert_eq!(built(""), none, "an unchanged build ran the script");
+    for (tree, patches) in [(&share, APPLIED), (&foreign, FOREIGN)] {
+        std::fs::create_dir_all(tree.join("spdk-sys")).unwrap();
+        let record = tree.join("spdk-sys/build.txt");
+        std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
+    }
+    let first = built(APPLIED);
+    let kept = share.with_file_name("share-kept");
+    std::fs::rename(&share, &kept).unwrap();
+    std::os::unix::fs::symlink(&foreign, &share).unwrap();
+    let switched = built("");
+    assert_ne!(switched, first, "the switched `share` ran no script");
+    std::fs::remove_file(&share).unwrap();
+    std::fs::rename(&kept, &share).unwrap();
+    assert_ne!(built(APPLIED), switched, "`share` back ran no script");
+}
+
+/// With no measure stated, a linked archive of the prefix's own `lib` that is exchanged between
+/// two builds for a link to a file outside the prefix gives no digest at the next build, though
+/// that file is older than every run. Over a copy of the host's install whose record states one
+/// patch set, with `SPDK_SYS_ARCHIVES` unset in both builds of one target directory: the first
+/// build hands on the record's digest. One linked archive then moves out of the copy, which keeps
+/// its time, and a link to it takes its name. The second build passes, runs the script and hands
+/// on no digest. A build script that named each archive by its path alone, whose time Cargo reads
+/// through the link as the older file's, runs no script and keeps the digest.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_archive_exchanged_for_a_link_to_an_older_file_outside_the_prefix_gives_no_digest() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("exchanged-archive");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let built = |stated: &str| {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{stated:?}: {lines}"
+        );
+        inode(&out.join("link-plan.txt"))
+    };
+    let first = built(APPLIED);
+    let (archive, outside) = (
+        warm.lib.join("libspdk_nvme.a"),
+        warm.tree.0.join("libspdk_nvme.a"),
+    );
+    std::fs::rename(&archive, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &archive).unwrap();
+    assert_ne!(built(""), first, "the exchanged archive ran no script");
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -5351,6 +6946,37 @@ fn the_build_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
         assert!(
             refused.stderr.contains(&reason),
             "{value}: {}",
+            refused.stderr
+        );
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_names_the_variable_and_the_install_script_where_its_directory_holds_no_metadata() {
+    let mut warm = Warm::new("no-metadata");
+    let empty = warm.tree.0.join("empty");
+    private(&empty);
+    warm.modules = empty.clone().into_os_string();
+    let refused = warm.cargo(&["build"], None, None);
+    assert!(
+        !refused.passed,
+        "an empty directory builds:\n{}",
+        refused.stderr
+    );
+    for named in [
+        std::format!(
+            "no usable pkg-config metadata in {}, the value of SPDK_PKG_CONFIG_PATH or its default",
+            empty.display()
+        ),
+        "crates/spdk-sys/native/install.sh build PREFIX makes the install, and \
+         SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig names it"
+            .to_string(),
+        "(see crates/spdk-sys/src/lib.rs)".to_string(),
+    ] {
+        assert!(
+            refused.stderr.contains(&named),
+            "{named}: {}",
             refused.stderr
         );
     }
@@ -5421,25 +7047,223 @@ fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn each_symbol_check_reads_the_staged_copy_of_its_archive() {
+fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     let mut warm = Warm::new("checked-copy");
     let stub = warm.tree.0.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let log = warm.tree.0.join("nm-operands");
-    let body = std::format!(
-        "printf '%s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec nm \"$@\"\n",
-        log.display()
-    );
-    executable(&stub, "nm", &body);
+    let log = warm.tree.0.join("operands");
+    for program in ["nm", "objdump"] {
+        let body = std::format!(
+            "printf '{program} %s %s\\n' \"${{LC_ALL-unset}}\" \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec {program} \"$@\"\n",
+            log.display()
+        );
+        executable(&stub, program, &body);
+    }
     let behind = std::env::split_paths(&warm.path);
     warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
     let staged = warm.built().out.join("archives.staged");
     let operands = std::fs::read_to_string(&log).unwrap();
-    let mut read: Vec<&Path> = operands.lines().map(Path::new).collect();
+    let mut read: Vec<&str> = operands.lines().collect();
     read.sort_unstable();
-    let checked = ["rte_bus_pci", "spdk_env_dpdk", "spdk_nvme"]
-        .map(|archive| staged.join(std::format!("libspdk_sys_checked_{archive}.a")));
-    assert_eq!(read, checked.each_ref().map(PathBuf::as_path), "{operands}");
+    let checked = [
+        ("nm", "rte_bus_pci"),
+        ("nm", "spdk_env_dpdk"),
+        ("nm", "spdk_nvme"),
+        ("objdump", "rte_net_ena"),
+    ]
+    .map(|(program, archive)| {
+        let copy = staged.join(std::format!("libspdk_sys_checked_{archive}.a"));
+        std::format!("{program} C {}", copy.display())
+    });
+    assert_eq!(read, checked.each_ref().map(String::as_str), "{operands}");
+}
+
+/// The single object in `archive` exposes both ENA queue release functions through `ena_ops`.
+/// With `guarded`, each function returns for a null queue slot before reading through it.
+#[cfg(not(spdk_sys_asan))]
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool) {
+    const SOURCE: &str = "\
+struct ring { void *info; void *refill; int configured; };
+struct data { void **rx_queues; void **tx_queues; };
+struct dev { struct data *data; };
+void rte_free(void *);
+#ifdef GUARDED
+#define GUARD if (!ring) return;
+#else
+#define GUARD
+#endif
+static void ena_rx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->rx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	rte_free(ring->refill);
+	ring->refill = 0;
+	ring->configured = 0;
+}
+static void ena_tx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->tx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	ring->configured = 0;
+}
+void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release, ena_tx_queue_release };
+";
+    let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
+    let made = scratch.join("ena.a");
+    std::fs::write(&source, SOURCE).unwrap();
+    match std::fs::remove_file(&made) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            std::panic!("{}: {error}", made.display())
+        }
+        _ => {}
+    }
+    let define = if guarded { "-DGUARDED" } else { "-UGUARDED" };
+    let compiled = Command::new("cc")
+        .args(["-c", "-O2", define])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(compiled.success(), "cc");
+    let archived = Command::new("ar")
+        .arg("rcs")
+        .arg(&made)
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(archived.success(), "ar");
+    std::fs::write(archive, std::fs::read(&made).unwrap()).unwrap();
+}
+
+/// The build requires the null test of `native/patches/0002-ena-skip-null-queue-release.patch`
+/// in both queue release functions of the staged `librte_net_ena.a`.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
+    let warm = Warm::new("ena-guard");
+    let archive = warm.lib.join("librte_net_ena.a");
+    ena_archive(&warm.tree.0, &archive, false);
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "the build takes an ENA driver that releases a null queue slot:\n{}",
+        refused.stderr
+    );
+    let named = std::format!(
+        "{}'s ena_rx_queue_release holds no branch on a 64-bit zero test, the null test of a \
+         queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close of a port \
+         that holds a null slot reads through a null pointer; rebuild with \
+         crates/spdk-sys/native/install.sh",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    ena_archive(&warm.tree.0, &archive, true);
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(
+        built.passed,
+        "the build refuses an ENA driver that holds the null test:\n{}",
+        built.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive() {
+    let mut warm = Warm::new("lane-rows");
+    let rows = archive_rows(&warm.lib);
+    let file = warm.tree.0.join("rows");
+    let summed = |rows: &str| {
+        std::fs::write(&file, rows).unwrap();
+        sha256(&file)
+    };
+    let measure = summed(&rows);
+    warm.rows = Some(rows.clone());
+    let built = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(built.passed, "each copy matches its row:\n{}", built.stderr);
+    let script = built.script.expect("Cargo reports the build script's run");
+    let plan = std::fs::read_to_string(script.out.join("link-plan.txt")).unwrap();
+    let first = |kind: &str| {
+        let line = plan.lines().find_map(|line| line.strip_prefix(kind));
+        PathBuf::from(line.unwrap_or_else(|| std::panic!("no line of {kind}in {plan}")))
+    };
+    let (whole, bundled) = (first("archive "), first("static "));
+    // The build checks each linked archive copy against its lane row whether build.txt is empty,
+    // contains only Patches, or also contains the archive rows.
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let patches = std::format!("Patches: {}\n", "5".repeat(64));
+    for recorded in [String::new(), std::format!("{patches}{rows}"), patches] {
+        std::fs::write(&record, &recorded).unwrap();
+        for archive in [&whole, &bundled] {
+            let (stood, measured) = (std::fs::read(archive).unwrap(), sha256(archive));
+            archive_of(&warm.tree.0, archive, "changed_behind_the_measure", "rs");
+            let refused = warm.cargo(&["build"], measure.as_str(), None);
+            let named = std::format!(
+                "the copy of {} has the SHA-256 {}, and the lane measured {measured} for that \
+                 archive, so the archive changed behind the lane's measure",
+                archive.display(),
+                sha256(archive)
+            );
+            std::fs::write(archive, stood).unwrap();
+            assert!(
+                !refused.passed && refused.stderr.contains(&named),
+                "{recorded:?}: {}",
+                refused.stderr
+            );
+        }
+        let again = warm.cargo(&["build"], measure.as_str(), None);
+        assert!(again.passed, "{recorded:?}: {}", again.stderr);
+    }
+    let row = std::format!("  {}", whole.file_name().unwrap().to_str().unwrap());
+    let kept = rows.lines().filter(|line| !line.ends_with(&row));
+    let fewer: String = kept.map(|line| std::format!("{line}\n")).collect();
+    let repeated = rows.lines().find(|line| line.ends_with(&row)).unwrap();
+    let twice = std::format!("{rows}{repeated}\n");
+    for (stated, reason) in [
+        (fewer, "the lane's measure holds no row for"),
+        (twice, "the lane's measure holds two rows for"),
+    ] {
+        let measure = summed(&stated);
+        warm.rows = Some(stated);
+        let refused = warm.cargo(&["build"], measure.as_str(), None);
+        let named = std::format!("{reason} {}", whole.display());
+        assert!(
+            !refused.passed && refused.stderr.contains(&named),
+            "{named}: {}",
+            refused.stderr
+        );
+    }
+    warm.rows = None;
+    let alone = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(alone.passed, "the digest alone builds:\n{}", alone.stderr);
+    warm.rows = Some(std::format!("{rows}\n"));
+    let changed = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(
+        !changed.passed
+            && changed
+                .stderr
+                .contains("SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256"),
+        "a change of the rows alone reruns the script: {}",
+        changed.stderr
+    );
+    warm.rows = Some(rows);
+    for (stated, named) in [(Some("measured"), "measured"), (None, "none")] {
+        let refused = warm.cargo(&["build"], stated, None);
+        let reason = std::format!(
+            "SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256 {measure}, and SPDK_SYS_ARCHIVES \
+             states {named}; a lane exports both from one measure"
+        );
+        assert!(
+            !refused.passed && refused.stderr.contains(&reason),
+            "{reason}: {}",
+            refused.stderr
+        );
+    }
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -6185,22 +8009,16 @@ fn measure_lists_every_archive_under_a_globignore_of_its_caller_s_start_up_file(
     }
 }
 
-/// The stand-in launcher of [`PLANTING_LAUNCHER`] without its plant, which first writes the two
-/// toolchain homes and the pip file it starts under as one line of `started`.
-const HOMES_LAUNCHER: &str = "printf '%s\\n' \"${RUSTUP_HOME-} ${CARGO_HOME-} ${PIP_CONFIG_FILE-}\" >> \"$REPLIES/started\"\n\
+/// The build test uses `HOMES_LAUNCHER` to observe which toolchain homes each invocation inherits.
+const HOMES_LAUNCHER: &str = "printf '%s\\n' \"${RUSTUP_HOME-} ${CARGO_HOME-}\" >> \"$REPLIES/started\"\n\
     case $2 in\n  \
     prefix) printf '%s\\ndirectory %s\\n' \"$3\" \"$(stat -c '%d %i' -- \"$3\")\" ;;\n  \
     identity) stat -L -c '%d %i' -- \"$3\" ;;\n  \
     cleared) shift 3; exec env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=\"$TMPDIR\" \"$@\" ;;\n\
     esac\n";
 
-/// The script changes directory ahead of each start of the launcher and of `make install`, so it
-/// makes a relative `RUSTUP_HOME`, `CARGO_HOME` and `PIP_CONFIG_FILE` absolute against its
-/// caller's directory, as it does `TMPDIR`. Each start of the stand-in launcher, from the crate,
-/// from the clone and from the directory `build` installs into, sees the three by their full
-/// paths under the caller's directory.
 #[test]
-fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_caller_s_directory() {
+fn the_build_resolves_its_caller_s_relative_homes_against_the_caller_s_directory() {
     let tree = Tree::new("install-relative-homes");
     let root = &tree.0;
     let stub = root.join("stub");
@@ -6221,7 +8039,6 @@ fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_calle
             ("REPLIES", replies.as_os_str()),
             ("RUSTUP_HOME", OsStr::new("rustup-home")),
             ("CARGO_HOME", OsStr::new("cargo-home")),
-            ("PIP_CONFIG_FILE", OsStr::new("pip.conf")),
         ],
         directory: Some(&caller),
     };
@@ -6232,10 +8049,7 @@ fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_calle
         built.stderr
     );
     let started = std::fs::read_to_string(replies.join("started")).unwrap();
-    let line = std::format!(
-        "{0}/rustup-home {0}/cargo-home {0}/pip.conf",
-        caller.display()
-    );
+    let line = std::format!("{0}/rustup-home {0}/cargo-home", caller.display());
     let others: Vec<&str> = started.lines().filter(|seen| *seen != line).collect();
     assert!(others.is_empty(), "a start saw {others:?}, not {line}");
     assert!(
@@ -6391,6 +8205,15 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
+    executable(
+        &stub,
+        "rm",
+        "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+         [[ $(command -v rm) != \"$0\" ]] || exit 97\n\
+         case \"$*\" in *src/generated/outputs/*)\n\
+         if flock -n src/generated/lock true; then echo free; else echo held; fi \
+         >> \"$here/rm.lock\" ;;\nesac\nexec rm \"$@\"\n",
+    );
     let mut sweep = started(regenerating(&own, &stub, &[]));
     let waited = waits_at_the_lock(&mut sweep, &stub);
     std::fs::rename(&pending, tree_of.join("installs/second")).unwrap();
@@ -6405,6 +8228,12 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     );
     assert!(waited, "the sweep ran while the case held the lock");
     assert_eq!(standing, BTreeSet::from([first, second.to_string()]));
+    let locked = std::fs::read_to_string(stub.join("rm.lock")).unwrap_or_default();
+    assert_eq!(
+        locked, "held\n",
+        "(what a second open of the lock read at each removal of an output): the sweep's one \
+         removal, of {unnamed}, runs while the script holds the lock"
+    );
 }
 
 /// The reader holds the shared lock between its read of the records and its read of the
@@ -6800,6 +8629,21 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         copied(),
         chosen,
         "the handed files are the ones selected ahead of the sweep"
+    );
+    let (passed, _, stderr, again) = script();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "a second build into one OUT_DIR: {again:?} {stderr}"
+    );
+    let names = output_names(&krate);
+    let named = names.first().expect("the second regeneration's output");
+    let second = generated.join(OUTPUTS).join(named);
+    let renewed = files.map(|name| std::fs::read(second.join(name)).ok());
+    assert_ne!(renewed, chosen, "the record names another output");
+    assert_eq!(
+        copied(),
+        renewed,
+        "a second build replaces the copy with the output the record names now"
     );
 }
 

@@ -345,8 +345,8 @@ fn identity_records_the_first_line_java_writes_whatever_its_exit() {
     }
 }
 
-/// A missing Java, a missing jar and a jar without a manifest end the run with exit 2 ahead of the
-/// first write into the evidence directory.
+/// A missing Java, a missing jar, a jar that is no zip and a jar without a manifest end the run with
+/// exit 2 ahead of the first write into the evidence directory.
 #[test]
 fn identity_refuses_a_missing_java_a_missing_jar_and_a_jar_without_a_manifest() {
     let fixture = Fixture::new();
@@ -355,6 +355,8 @@ fn identity_refuses_a_missing_java_a_missing_jar_and_a_jar_without_a_manifest() 
     let bare = Lane::new(&fixture, "bare", HEALTHY_JAVA, &other);
     let java = lane.dir.join("jdk/bin/absent");
     let jar = lane.dir.join("absent.jar");
+    let unzipped = lane.dir.join("unzipped.jar");
+    placed(&unzipped, b"not a zip\n", 0o644);
     let evidence = lane.evidence();
     let missing = |path: &Path| format!("[Errno 2] No such file or directory: '{}'", shown(path));
     let no_member = "\"There is no item named 'META-INF/MANIFEST.MF' in the archive\"";
@@ -368,6 +370,11 @@ fn identity_refuses_a_missing_java_a_missing_jar_and_a_jar_without_a_manifest() 
             "jar",
             lane.run(&fixture, &lane.java, &jar, &evidence),
             missing(&jar),
+        ),
+        (
+            "zip",
+            lane.run(&fixture, &lane.java, &unzipped, &evidence),
+            "File is not a zip file".to_owned(),
         ),
         ("manifest", bare.ran(&fixture), no_member.to_owned()),
     ];

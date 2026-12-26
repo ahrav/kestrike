@@ -1,0 +1,30 @@
+[Unit]
+Description=The clock daemon that the cache's owners read
+After=chronyd.service
+Wants=kestrike-clock-record.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=chrony
+# The group that holds the users of the owners' processes and nobody else.
+Group=kestrike
+UMask=0022
+RuntimeDirectory=kestrike-clock
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStartPre=+/bin/chmod a+r /dev/vmclock0
+ExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer
+# Removes a segment file whose size is not the segment's 80 bytes. The daemon keeps a short file whose header is whole, as a
+# program that cut the file leaves it, and maps the file as it finds it.
+ExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e "$$f" ] || [ "$$(stat -c %%s "$$f")" = 80 ] || rm -f "$$f"'
+# chronyd's own reading of its configuration, printed by `chronyd -p`: the daemon's bound grows from chronyd's root dispersion, so the
+# maxclockerror that chronyd takes must equal --max-drift-rate below, and the daemon counts the error of the network card's hardware clock
+# only when started with --phc-ref-id and --phc-interface.
+ExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ "$$(echo "$$c" | grep -i "^maxclockerror " | tail -n 1)" = "maxclockerror 50" ] && ! echo "$$c" | grep -qi "^refclock PHC " || { echo "chronyd runs without maxclockerror 50, or with a refclock PHC" >&2; exit 1; }'
+ExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

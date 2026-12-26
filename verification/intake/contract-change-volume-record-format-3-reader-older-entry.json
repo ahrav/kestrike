@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-record-format-3-reader-older-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of volume-record-format-3-reader says over which full record Attach::of leaves a new attach open. It named a gone entry that binds an instance and whose removal makes no attach, detach or force-detach the latest event of another host. VolumeRecord::removable_gone in failover/records.rs now also keeps a gone entry of another host that stands behind an older attach or ended entry of its own host, so a full record whose only gone entry is that one closes the attach. The statement now names a gone entry that stands behind no such entry. No writer leaves such a record, because a host takes no new entry while the record holds its attach or ended entry (own_entry_closed in failover/standbys.rs); the decoder admits one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-record-format-3-reader",
+    "reason": "The invariant states the change in \"stands behind no older attach or ended entry of its host\". failover::reconcile_deposition_tests::a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate reads Closed::of, which Attach::of reports, as EntryCap for a host with no entry over each of its six full records, where the kept gone entry is the only one, and as no bound where another host's removable gone entry stands beside it."
+  }
+}

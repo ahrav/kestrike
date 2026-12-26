@@ -69,6 +69,8 @@ pub(crate) mod checkpoint;
 mod checkpoint_run_tests;
 mod clock;
 #[cfg(test)]
+mod clock_step_back_tests;
+#[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
@@ -101,6 +103,9 @@ mod label_tests;
 pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+mod following;
+#[cfg(test)]
+mod following_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -211,6 +216,8 @@ mod sealed_sim_tests;
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
+#[cfg(test)]
+mod suffix_closed_end_tests;
 #[cfg(test)]
 mod suffix_failed_tail_tests;
 #[cfg(test)]

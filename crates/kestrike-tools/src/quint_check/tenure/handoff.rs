@@ -63,7 +63,8 @@ pub static REFUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static RACE: LazyLock<Vec<String>> = LazyLock::new(|| {
     [
         &ISSUED[..],
-        &acts(&["fenceEnd", "fenceMark", r#"takeoverStart("h2")"#]),
+        &fence(&["h1", "h3"]),
+        &acts(&[r#"takeoverStart("h2")"#]),
     ]
     .concat()
 });
@@ -88,7 +89,7 @@ pub const TAKEOVER_BUMPS: Replacement = (
 );
 #[rustfmt::skip]
 pub static PENDING_REQUEST: LazyLock<Vec<String>> = LazyLock::new(|| acts(&[
-    "fenceEnd", "fenceMark", r#"takeoverStart("h2")"#, "decideAny", "reply(2)", "takeoverReport1(2)", "restartBump(2)", "reply(2)",
+    r#"fenceEnd("h1")"#, r#"fenceMark("h1")"#, r#"takeoverStart("h2")"#, "decideAny", "reply(2)", "takeoverReport1(2)", "restartBump(2)", "reply(2)",
     "takeoverReport1(2)", "takeoverPreempt(2)", "restartReport2(2)", r#"nameStandby("h3")"#, "planDrain(2)",
 ]));
 #[rustfmt::skip]
@@ -98,7 +99,7 @@ pub static TARGET_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| [
 ].concat());
 
 #[rustfmt::skip]
-pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 19]> = LazyLock::new(|| [
+pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 20]> = LazyLock::new(|| [
     ("handoffTargetReachesFb", HANDOFF_FB.clone(), concat!(
         r#"witnessHandoffFb and procs.get(1).phase == "transferred" and rec.owner == "h2" "#,
         r#"and rec.standby == "" and rec.e == 3 and rec.g == 1 and rec.active == "v1" "#,
@@ -145,7 +146,7 @@ pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 19]> = LazyLock::new(|| [
         r#"and not(retired.contains("v1"))"#,
     ), vec![edit(EMAX_FOUR)]),
     ("handoffTargetLostFreshHostRecovers", [
-        &TRANSFERRED[..], &acts(&[r#"nameStandby("h3")"#]), &r_fenced_takeover("h3", 2),
+        &TRANSFERRED[..], &acts(&[r#"nameStandby("h3")"#]), &r_fenced_takeover(&["h2", "h1"], "h3", 2),
     ].concat(), concat!(
         r#"fb.keys().contains(2) and holder == "h3" and preempts == Set(("h3", "h1", true)) "#,
         r#"and rec.owner == "h3" and rec.g == 1 and rec.active == "v1" "#,
@@ -160,23 +161,23 @@ pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 19]> = LazyLock::new(|| [
     ("handoffTransferAdmitsNoTargetPreempt", TRANSFERRED.clone(),
      r#"not(preemptAdmitted("h2", "h1")) and rec.owner == "h2" and rec.e == 2"#, Vec::new()),
     ("handoffOlderAttemptCommandsAfterTransfer", [
-        r_fenced_takeover("h2", 2).as_slice(),
+        r_fenced_takeover(&["h1"], "h2", 2).as_slice(),
         &acts(&[r#"nameStandby("h3")"#, "planDrain(2)", "transferStart(2)", "decideAny", "command(1)"]),
     ].concat(), concat!(
         r#"commands.exists(c => c._1 == 1) and procs.get(2).phase == "transferring" "#,
         r#"and handoffs.exists(h => h.by == 2) and rec.owner == "h3" and rec.e == 3"#,
-    ), vec![constant("EMAX", 3, 5)]),
+    ), [vec![constant("EMAX", 3, 5)], owner_alone()].concat()),
     ("handoffStalePreemptAfterTransfer", [&STALE_TAKEOVER[..], &acts(&[
         "planDrain(4)", "transferStart(4)", "decideAny", "takeoverPreempt(2)",
     ])].concat(), r#"holder == "h3" and rec.owner == "h4" and rec.e == 6 and handoffs.size() == 2"#,
-     vec![constant("EMAX", 3, 7), hosts(4)]),
+     [vec![constant("EMAX", 3, 7), hosts(4)], owner_alone()].concat()),
     ("handoffStalePreemptAfterTargetBump", [&STALE_TAKEOVER[..], &acts(&[
         "planDrain(4)", "transferStart(4)", "decideAny", r#"restartRecords("h4")"#,
         "restartReady(5)", "restartReport1(5)", "restartBump(5)", "decideAny", "reply(5)", "takeoverPreempt(2)",
     ])].concat(), concat!(
         r#"holder == "h3" and rec.owner == "h4" and rec.e == 7 and handoffs.size() == 2 "#,
         r#"and procs.get(5).phase == "bumped" and activations.contains((1, 6, 5))"#,
-    ), vec![constant("EMAX", 3, 8), constant("REQUESTS", 4, 5), hosts(4)]),
+    ), [vec![constant("EMAX", 3, 8), constant("REQUESTS", 4, 5), hosts(4)], owner_alone()].concat()),
     ("handoffLastAttemptRestarts", [&LAST_ATTEMPT[..], &acts(&["any { transferStart(2), planRestart(2) }"])].concat(),
      concat!(
         r#"ev.act == "planRestart" and transfers == Set() and rec.owner == "h1" "#,
@@ -199,13 +200,21 @@ pub static HANDOFF_RUNS: LazyLock<[HandoffRun; 19]> = LazyLock::new(|| [
         r#"and holding and holder == "h1" and not(retired.contains("v1"))"#,
     ), Vec::new()),
     ("handoffEndedTargetFreshHostRecovers", [
-        &TARGET_ENDED[..], &acts(&[r#"nameStandby("h3")"#, FENCE[1]]), &r_takeover("h3", 2),
+        &TARGET_ENDED[..], &acts(&[r#"nameStandby("h3")"#, r#"fenceMark("h2")"#]), &fence(&["h1"]), &r_takeover("h3", 2),
     ].concat(), concat!(
         r#"fb.keys() == Set(1, 2) and procs.keys() == Set(1, 2) "#,
         r#"and procs.get(2).host == "h3" and holder == "h3" "#,
         r#"and preempts == Set(("h3", "h1", true)) and rec.owner == "h3" "#,
         r#"and rec.e == 3 and rec.g == 1 and rec.active == "v1" "#,
         r#"and rc.attaches.get(2).state == "ended" and not(retired.contains("v1"))"#,
+    ), Vec::new()),
+    ("handoffTargetArmWaitsForHolderMark", [&TRANSFERRED[..], &acts(&[
+        r#"nameStandby("h3")"#, r#"fenceEnd("h1")"#, r#"restartRecords("h2")"#, "restartReady(2)", "restartReport1(2)",
+        r#"fenceMark("h1")"#,
+    ]), &target(3)].concat(), concat!(
+        r#"procs.get(2).phase == "refusedUnfenced" and procs.get(2).prkey == "" and not(fencing.contains(2)) "#,
+        r#"and fb.keys().contains(3) and preempts == Set(("h2", "h1", true)) and holder == "h2" "#,
+        r#"and rec.owner == "h2" and rec.e == 3 and not(retired.contains("v1"))"#,
     ), Vec::new()),
 ]);
 
@@ -287,7 +296,7 @@ pub static HANDOFF_MUTANTS: LazyLock<[HandoffMutant; 19]> = LazyLock::new(|| {
     ("transfer-keeps-owner", "TransferNamesStandby", decided(),
      applied(r#"else if (r.kind == "transfer") { ...s, e: r.e + 1, standby: "" }"#)),
     ("transfer-leaves-no-lineage", "NoPreemptOfForeignKey", [
-        &TRANSFERRED[..], &acts(&[r#"nameStandby("h3")"#]), but_last(&r_fenced_takeover("h3", 2)),
+        &TRANSFERRED[..], &acts(&[r#"nameStandby("h3")"#]), but_last(&r_fenced_takeover(&["h2", "h1"], "h3", 2)),
     ].concat(), vec![edit((
         concat!(
             r#"else if (ok and r.kind == "transfer") lineage.union(Set((r.to, r.owner, rec.standby, "#,
@@ -296,12 +305,12 @@ pub static HANDOFF_MUTANTS: LazyLock<[HandoffMutant; 19]> = LazyLock::new(|| {
         r#"else if (ok and r.kind == "transfer") lineage"#,
     ))]),
     ("transfer-by-deposed-owner", "TransferByOwnTenure", acts(&[
-        "planDrain(1)", "fenceEnd", "fenceMark", r#"takeoverStart("h2")"#, "decideAny", r#"nameStandby("h3")"#,
+        "planDrain(1)", r#"fenceEnd("h1")"#, r#"fenceMark("h1")"#, r#"takeoverStart("h2")"#, "decideAny", r#"nameStandby("h3")"#,
         "transferStart(1)", "decideAny",
-    ]), vec![edit(EMAX_FOUR), edit((
+    ]), [vec![edit(EMAX_FOUR), edit((
         "fb.keys().contains(p), q.host == rec.owner, q.g == rec.g,\n      q.n + 1 == rec.e, rec.e + 1 < EMAX,",
         "fb.keys().contains(p), rec.e + 1 < EMAX,",
-    ))]),
+    ))], owner_alone()].concat()),
     ("transfer-spends-last-attempt", "TransferLeavesBump",
      [&LAST_ATTEMPT[..], &acts(&["transferStart(2)", "decideAny"])].concat(), vec![edit((
         r#"q.n + 1 == rec.e, rec.e + 1 < EMAX, rec.standby != """#,
@@ -334,10 +343,10 @@ pub static HANDOFF_MUTANTS: LazyLock<[HandoffMutant; 19]> = LazyLock::new(|| {
     ))),
     ("transfer-over-pending-request", "TransferAckMatchesCommit", [&PENDING_REQUEST[..], &acts(&[
         "transferStart(2)", "decideOf(2)", "decideOf(2)", "transferReply(2)",
-    ])].concat(), vec![edit(EMAX_FOUR), edit(TAKEOVER_BUMPS), edit((
+    ])].concat(), [vec![edit(EMAX_FOUR), edit(TAKEOVER_BUMPS), edit((
         r#"not(pending.exists(r => r.id == p)), tick("transferStart", p),"#,
         r#"tick("transferStart", p),"#,
-    ))]),
+    ))], owner_alone()].concat()),
     ("handoff-target-preempts-on-read", "TransferRetainsVolume", but_last(&TARGET_ON_READ).to_vec(),
      vec![edit(on_read.replacements()[0]), edit(ON_READ)]),
     ]

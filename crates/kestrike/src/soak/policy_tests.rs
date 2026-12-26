@@ -180,7 +180,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
 }
 
 #[test]
-fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_writes_the_atomic_root_alone()
+fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_declares_the_sealed_root()
  {
     use crate::failover::rollout::{Family, FormatSet};
     let setup = Setup::new();
@@ -220,9 +220,10 @@ fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_wri
     );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(
         versions.writes,
-        (atomic, atomic),
-        "the recovery block's declared write range leaves the sealed version out, beside a soak that opens no store for a single-reach row"
+        (atomic, sealed),
+        "every build declares writes of the sealed root, beside a soak that opens no store for a single-reach row: a soak that read its admission from the format table would open one"
     );
 }

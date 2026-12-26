@@ -54,7 +54,7 @@ use crate::storage::checkpoint::{
 use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
     CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Leftovers, Panicked,
-    Platform, Readiness, UnitDone, UnitRefused,
+    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
 };
 
 /// The failed or unequal commands of one unit that a pass stages again; one more ends the pass abandoned. The count
@@ -78,7 +78,6 @@ pub(super) struct Capture {
     pub(super) start_at: u64,
     pub(super) refused: u64,
     pub(super) abandoned: u64,
-    /// `side_list` is `true` once a walk of the tenure finds its pass abandoned at the side-list bound.
     pub(super) side_list: bool,
     #[cfg(test)]
     pub(super) published: u64,
@@ -163,7 +162,7 @@ pub(super) enum Unit {
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// [`Duties::capturing`] admits a storage with a sequence arena.
+    /// Setting `ADMIT_ARENA` to `true` bypasses the `SequenceArena` refusal in tests.
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -187,6 +186,38 @@ pub enum CaptureRefusal {
     /// The capture budget falls below [`Cut::turn_reserve`] for an empty copy. That reserve covers the first chunk
     /// and chunk list needed to copy one member. Below it, every walk that visits a member abandons its pass.
     Budget,
+}
+
+impl CaptureRefusal {
+    pub(in crate::host) fn of_arena(arena: bool) -> Option<Self> {
+        #[cfg(test)]
+        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_arena = false;
+        if arena && !admit_arena {
+            return Some(Self::SequenceArena);
+        }
+        None
+    }
+
+    pub(in crate::host) fn of(
+        policy: &CapturePolicy,
+        mut budget: EngineBudget,
+        arena: bool,
+    ) -> Option<Self> {
+        #[cfg(test)]
+        let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_side_list = false;
+        if let Some(refused) = Self::of_arena(arena) {
+            return Some(refused);
+        }
+        if !policy.covers_snapshot() && !admit_side_list {
+            return Some(Self::SideList);
+        }
+        let reserve = Cut::new().turn_reserve();
+        budget.charge(reserve).is_err().then_some(Self::Budget)
+    }
 }
 
 /// Duties whose capture policy [`Duties::capturing`] refused, returned with no policy, and the cause.
@@ -255,28 +286,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Result<(), CaptureRefusal> {
         #[cfg(test)]
         super::tests::building(super::tests::Builder::Capturing);
-        #[cfg(test)]
-        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_arena = false;
-        #[cfg(test)]
-        let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_side_list = false;
-        let snapshot = policy.n_max().min(policy.slot_bound());
-        let mut scratch = budget;
         let refusal = match self.capture {
             Some(_) => None,
-            None if self.lane.storage().has_sequence_arena() && !admit_arena => {
-                Some(CaptureRefusal::SequenceArena)
+            None => {
+                let arena = self.lane.storage().has_sequence_arena();
+                CaptureRefusal::of(&policy, budget, arena)
             }
-            None if policy.side_cap().entries < snapshot && !admit_side_list => {
-                Some(CaptureRefusal::SideList)
-            }
-            None if scratch.charge(Cut::new().turn_reserve()).is_err() => {
-                Some(CaptureRefusal::Budget)
-            }
-            None => None,
         };
         if let Some(cause) = refusal {
             return Err(cause);
@@ -309,7 +324,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// one a view period while a refusal lasts, and refused encode dispatches and stages. `abandoned` counts passes
     /// that ended unpublished after their start: a walk or a unit command that failed, a refused proof, and a
     /// refused Publish, including one whose store error leaves its outcome unknown and which may have committed.
-    /// `side_list` is `true` once a walk of the tenure finds its pass abandoned at the side-list bound.
     pub fn captures(&self) -> Captures {
         let counts = self.capture.as_ref();
         Captures {
@@ -444,12 +458,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let free = possible.free_slot().is_some();
         let view_us = self.periods.view_us;
-        // `with_suffix` fails `Unavailable`, `Poisoned` or `Closed`, each an error the start's own arms read. `place`
+        // `with_suffix_counted` fails `Unavailable`, `Poisoned` or `Closed`, each an error the start's own arms read,
+        // and counts an `Unavailable` as one lost try of the owner thread. `place`
         // positions a log that never opened and leaves an opened one as it is.
         let placed = match (self.open_again, &self.read) {
             (true, Some(read)) => {
                 let start = checkpoint::suffix_start(read.value());
-                owner.storage().with_suffix(|log| log.place(start))
+                owner.storage().with_suffix_counted(|log| log.place(start))
             }
             _ => Ok(false),
         };
@@ -544,8 +559,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 cut,
                 input,
             },
-            Walked::Abandoned(cut, bound) => {
-                self.counts().side_list |= bound;
+            Walked::Abandoned { cut, side_list } => {
+                self.counts().side_list |= side_list;
                 self.release(owner);
                 self.retire(owner, cut);
                 self.abandon(counter)
@@ -861,14 +876,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
+                self.wrote = vec![submitted];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
-                if matches!(refusal, WriteRefused::Store(_)) {
+                if let WriteRefused::Store(error) = refusal {
                     self.read = None;
+                    // The record may name this checkpoint only where the request may have committed.
+                    if error.may_commit() {
+                        self.wrote.push(submitted);
+                    }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
                             prior,
@@ -1003,12 +1023,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 }
 
 /// `More` carries the copy with unvisited slots. `Done` carries the whole cut and its byte count outside the side
-/// list's charge. `Abandoned` carries the copy to empty and a flag indicating whether the pass reached its
-/// side-list bound.
+/// list's charge. `Abandoned` carries the copy to empty; its `side_list` is `true` when the turn's visit read the
+/// pass's side-list mark set or left it unread.
 pub(super) enum Walked {
     More(Cut),
     Done(Cut, usize),
-    Abandoned(Cut, bool),
+    Abandoned { cut: Cut, side_list: bool },
 }
 
 /// The budget a walk turn of `cut` runs under while the tenure keeps `kept` bytes of unit buffers: the capture
@@ -1037,40 +1057,40 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit(counter, UNIT_ENTRIES as usize, |entry| {
+    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
-    if !copied {
-        return Walked::Abandoned(cut, false);
-    }
-    let saved = visited.and_then(|walked| match walked {
-        0 => storage.capture_saved(counter).map(Some),
-        _ => Ok(None),
-    });
-    match saved {
-        Ok(Some(saved)) => {
-            cut.save(saved);
-            let input = cut.bytes();
-            Walked::Done(cut, input)
-        }
-        Ok(None) | Err(CaptureError::Unavailable) => Walked::More(cut),
-        // The walk reads `capture_side_overflowed` to distinguish side-list overflow from other causes of
-        // abandonment. When `capture_side_overflowed` returns `CaptureError::Unavailable`, the walk retains `cut`
-        // for a retry.
-        Err(CaptureError::Abandoned) => marked(cut, storage.capture_side_overflowed(counter)),
-        Err(_) => Walked::Abandoned(cut, false),
+    match visited {
+        // `copied` turns false only inside the sink, which `capture_visit_marked` runs for an unabandoned pass.
+        _ if !copied => Walked::Abandoned {
+            cut,
+            side_list: false,
+        },
+        Ok(0) => match storage.capture_saved(counter) {
+            Ok(saved) => {
+                cut.save(saved);
+                let input = cut.bytes();
+                Walked::Done(cut, input)
+            }
+            Err(CaptureError::Unavailable) => Walked::More(cut),
+            Err(_) => Walked::Abandoned {
+                cut,
+                side_list: false,
+            },
+        },
+        Ok(_) => Walked::More(cut),
+        Err(Unvisited {
+            error: CaptureError::Unavailable,
+            ..
+        }) => Walked::More(cut),
+        Err(Unvisited { side_list, .. }) => Walked::Abandoned {
+            cut,
+            side_list: side_list != SideMark::Clear,
+        },
     }
 }
 
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
-}
-
-pub(super) fn marked(cut: Cut, mark: Result<bool, CaptureError>) -> Walked {
-    match mark {
-        Ok(bound) => Walked::Abandoned(cut, bound),
-        Err(CaptureError::Unavailable) => Walked::More(cut),
-        Err(_) => Walked::Abandoned(cut, false),
-    }
 }

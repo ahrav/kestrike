@@ -4,6 +4,7 @@
 //! started with it blocked reaches the handler. `drop` runs on that thread. It blocks the
 //! signal if it was blocked before the install, then restores the saved action.
 
+#[cfg(test)]
 use std::io::Write;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -102,22 +103,17 @@ impl Serving {
         Ok(Claim(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn start(limit: Duration) -> Self {
-        #[cfg_attr(
-            not(test),
-            expect(unused_mut, reason = "only the test build records the limit")
-        )]
         let mut serving = Self::installed();
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "owner serving until {limit:?} or SIGTERM"
-        );
-        #[cfg(test)]
-        {
-            serving.start = Instant::now();
-            serving.limit = limit;
-        }
+        let _ = writeln!(std::io::stderr().lock(), "{}", Self::banner(limit));
+        serving.start = Instant::now();
+        serving.limit = limit;
         serving
+    }
+
+    pub(crate) fn banner(limit: Duration) -> String {
+        format!("owner serving until {limit:?} or SIGTERM")
     }
 
     pub(crate) fn installed() -> Self {

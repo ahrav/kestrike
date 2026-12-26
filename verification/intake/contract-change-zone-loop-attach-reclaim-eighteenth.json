@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-eighteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim has an attachment identifier that is no instance ID drop a listing the release kept ahead of it. The record had a survey listing that holds such an identifier plan no release and be kept for none, while ZoneLoop::forget_seen and ZoneLoop::saw (failover/zone_loop/reclaim.rs) dropped a kept listing only for an identifier equal to the entry's instance, so a listing kept before the identifier appeared stood across it and the release wrote the entry gone on the first clean listing after the identifier left, one listing short of the record's \"released two settled listings after the identifier leaves\". The identifier can be the entry's own instance, as the empty entry of an in-use volume whose attachment record the control plane leaves out is. Both now drop every kept listing of the volume on an identifier InstanceId::new refuses, in a survey row and in a step's own listing. Each step that writes a release takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"such an identifier, which can be the entry's instance\" and ends at \"drops a listing the release kept ahead of it\". failover::zone_loop::tests::reclaim::an_unreadable_identifier_between_the_two_clean_listings_restarts_the_release_pair keeps a lost standby's first listing, then ten ticks later lists a malformed identifier or the empty entry in the survey's row of the volume, or a malformed identifier in the release step's own listing, for one tick, and asserts the release at least a tick and a settle period behind that tick; at the loop that dropped a kept listing for the entry's instance alone the malformed row releases 190 s after that tick, one settle period behind the kept listing."
+  }
+}

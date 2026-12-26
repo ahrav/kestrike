@@ -28,11 +28,16 @@
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
+//!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
+//!   that write, and their source names what their last shard read returned at the tenure the write made, a
+//!   record they judge again by the layout and the page cap alone (LAST-READ-JUDGED in `failover::takeover` and
+//!   `failover::restart`); the suffix-only check is of the step-1 record.
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
-//!   rate and uncertainty bounds. The shared contract is a deployment precondition the warm path does not check: no
-//!   record carries the writer's scale, so attach compares the clock with the local configuration alone.
+//!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
+//!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
+//!   with the scale in the recovering host's [`ClockContract`].
 //! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
 //!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
@@ -61,6 +66,7 @@
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
+//!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -125,14 +131,14 @@ use super::super::layout::record_len;
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
-use super::super::portable::recovery::{Recovery, Withheld};
+use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
-use super::super::recovery::delta_replay::{SuffixReport, lsns};
+use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -148,8 +154,8 @@ use super::report::RecoveryPhase;
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
 /// against and which equals the live coverage until `LoadComplete` (SOURCE-LICENSES).
-/// A restart or takeover mints one from the record its own write committed, so the value licenses the bootstrap
-/// (SOURCE-LICENSES).
+/// A restart or takeover mints one from the record it completes on, under the session its own acknowledged write
+/// activated, so the value licenses the bootstrap (SOURCE-LICENSES).
 #[derive(Debug, Clone)]
 pub struct WarmSource {
     shard: Shard,
@@ -163,8 +169,9 @@ pub struct WarmSource {
 
 impl WarmSource {
     /// The source `record` names under `layout` for the tenure of `session`, with a copy of `coverage`, or `None` for a
-    /// record naming no checkpoint, whose tenure starts cold; such a record holds no suffix, since restart and takeover
-    /// refuse a suffix-only record at step 1. Only a restart's or takeover's step 9 builds one in production.
+    /// record naming no checkpoint, whose tenure starts cold; a step-1 record of that kind holds no suffix, since
+    /// restart and takeover refuse a suffix-only record at step 1, and a record that a later read returns is not
+    /// judged for it again. Only a restart's or takeover's step 9 builds one in production.
     pub(crate) fn new(
         record: &ShardRecord,
         layout: Layout,
@@ -321,6 +328,18 @@ pub(super) fn certified(
         .collect()
 }
 
+pub(super) fn lowest_missed(
+    ancestry: &Ancestry,
+    cut: u64,
+    layout: &Layout,
+    report: &SuffixReport,
+) -> Option<u64> {
+    let read =
+        |lsn: &u64| replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn));
+    let missed = report.unread.iter().copied().filter(read).min();
+    missed.filter(|_| report.missed > 0)
+}
+
 /// The entries a lane installs, and the pairs a destination publishes, in one tick at most.
 #[cfg(not(test))]
 pub(super) const INSTALL_RUN: usize = 1 << 20;
@@ -423,6 +442,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
+    expired: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -459,6 +480,7 @@ thread_local! {
     /// A planted defect for a negative control: a conversion this thread runs restores an entry whose pair is
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -487,6 +509,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        expired: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -512,8 +535,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
-            // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
-            // later fill can reuse the units either omission frees.
+            // entry.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
                 out.omitted += 1;
@@ -525,13 +547,21 @@ pub(super) fn convert(job: Convert) -> Converted {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
-            if deadline == Err(Withheld::Expired)
-                || job
-                    .coverage
-                    .excludes(&named.key, CacheVersion(named.version))
+            // A fence exclusion takes precedence over deadline expiry in the omission count.
+            if job
+                .coverage
+                .excludes(&named.key, CacheVersion(named.version))
             {
                 out.omitted += 1;
                 continue;
+            }
+            if deadline == Err(Withheld::Expired) {
+                out.expired += 1;
+                continue;
+            }
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
@@ -607,14 +637,6 @@ fn live_only(pair: (u64, u32)) -> bool {
         return false;
     }
     absent(pair)
-}
-
-/// Whether `pair` is [`PortableExpiry::ABSENT`].
-fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
-    PortableExpiry {
-        deadline_ns,
-        lifetime_ms,
-    } == PortableExpiry::ABSENT
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -1160,6 +1182,7 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
+    expired: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1222,7 +1245,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
     /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
     /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
-    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
+    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses a load that may hold a present pair, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
     /// entries installs the rest and keeps its damage as the loss record, which the recovery report carries.
@@ -1247,15 +1270,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let holed = load.damage.as_ref().is_some_and(failed);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(LoadRefusal::Entries | LoadRefusal::Units)
-                if load.refused_by_final_set() && suffix.missed > 0 =>
-            {
+            Err(LoadRefusal::Entries) if load.refused_by_final_set() && suffix.missed > 0 => {
                 Some((LoadRefusal::Unreadable, overlong))
             }
             Err(refusal) => Some((refusal, load.cause)),
@@ -1282,7 +1304,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let sample = self.recovery_sample();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-        let refused = refused.or(clock.is_err().then_some(clocked));
+        // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
+        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        let judges = || {
+            let paired = || load.shards.iter().flatten().any(Chunk::paired);
+            #[cfg(test)]
+            if KEPT_PAIRS_ALONE.with(std::cell::Cell::get) {
+                let pairs = (load.shards.iter().flatten()).flat_map(Chunk::placed);
+                let pairs = pairs.map(|(_, entry, _)| (entry.deadline_ns, entry.lifetime_ms));
+                return clock.is_err() && !pairs.into_iter().all(absent);
+            }
+            clock.is_err() && (holed || suffix.paired > 0 || paired())
+        };
+        let refused = refused.or_else(|| judges().then_some(clocked));
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
@@ -1328,6 +1362,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
+            expired: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1483,6 +1518,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        let missed = lowest_missed(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        self.recovery.warm_missed(missed);
         self.stage_warm(load, source.coverage, certified);
     }
 
@@ -1685,10 +1722,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm.payload + converted.payload,
         );
         warm.omitted += converted.omitted;
+        warm.expired += converted.expired;
         warm.converted.push(converted);
         if warm.queued.is_empty() && warm.converting == 0 {
             warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted);
+            self.recovery.warm_converted(warm.omitted, warm.expired);
         }
     }
 
@@ -1704,9 +1742,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
         let cpus = self.storage.recovery.cpus;
+        let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
+        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
+            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {
             routed[piece.destination] += piece.placed.len() + piece.late.len();
@@ -1834,7 +1876,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(warm) = self.metadata.warm.as_mut() else {
             return access.release();
         };
-        let mut capture = match pool.capture_lock() {
+        let mut capture = match pool.capture_lock_counted() {
             Ok(capture) => capture,
             Err(GateError::Contended) => return access.release(),
             Err(GateError::Poisoned) => {

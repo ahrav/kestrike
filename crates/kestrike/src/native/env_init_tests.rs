@@ -171,9 +171,15 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     let result = Environment::initialize_with(config, script, None, None).map(|env| {
         assert_eq!(env.probe_log(), "probe report\n");
     });
+    let steps = std::mem::take(&mut script.steps);
+    // A refusal counts as probed exactly where the steps reached the native initialization.
+    if let Err(refused) = result {
+        let reached = steps.contains(&Step::Init);
+        assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
+    }
     Observed {
         result,
-        steps: std::mem::take(&mut script.steps),
+        steps,
         options: script.options.take(),
         latched: latch.load(Ordering::Acquire),
     }

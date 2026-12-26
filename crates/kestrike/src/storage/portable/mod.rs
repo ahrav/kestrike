@@ -8,6 +8,12 @@
 //! - A provider's `read` does constant work, never blocks, allocates or calls into storage, and runs outside every storage gate.
 
 mod clock;
+mod clock_record;
+#[cfg(test)]
+mod clock_record_tests;
+mod clock_writer;
+#[cfg(test)]
+mod clock_writer_tests;
 mod contract;
 #[cfg(test)]
 mod contract_provider_tests;
@@ -40,6 +46,10 @@ mod segment_v2_tests;
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;
 pub use clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
+pub use clock_record::{MAPPING_WAIT, inspect_writer};
+pub use clock_writer::{
+    AUDITED_WRITERS, AuditedWriter, ClockWriter, RecordRefusal, WriterRecord, living_start,
+};
 pub(crate) use contract::CONTRACT_LEN;
 #[cfg(test)]
 pub(crate) use contract::Malformed;
@@ -50,5 +60,6 @@ pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
 pub use segment_v2::{
-    DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, SegmentV2, SegmentV2Error, SegmentV2Inputs,
+    DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, START_WAIT, SegmentV2,
+    SegmentV2Error, SegmentV2Inputs,
 };

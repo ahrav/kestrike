@@ -13,6 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
+use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
@@ -72,15 +73,15 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         .parse()
         .expect("the bound is a count");
     assert!(
-        mib < 12 << 10,
-        "the bound stands under a build runner's memory maximum of 12 GiB"
+        mib < 16 << 10,
+        "the bound stands under the memory maximum of 16 GiB that a build runner of this lane gives its service"
     );
     let at = mib << 10;
     let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
     for named in [
-        "a module tree's unit tests",
-        "a test target",
-        "a build step of their own",
+        "the compile of Kestrike's whole module tree to shrink",
+        "test support",
+        "each target of the tree compiles again",
     ] {
         assert!(
             remedy_line[1].contains(named),
@@ -216,6 +217,157 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
             }
         }
     }
+}
+
+#[test]
+fn a_build_step_that_fails_states_its_peak_and_its_remedy_ahead_of_the_lane_s_failure() {
+    if tool::host().is_none() {
+        return;
+    }
+    let script = lane_script();
+    let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    let mib: u64 = first(r"(?m)^COMPILER_PEAK_MIB=(\d+)$", &script)[1]
+        .parse()
+        .expect("the bound is a count");
+    let at = mib << 10;
+    let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
+    let remedy = format!("; {}", &remedy_line[1]);
+    let said = |end: &str, figure: u64, word: &str| {
+        format!(
+            "the largest process of the build-net step, cargo ({end}) peaked at {figure} MiB resident, {word} its bound of {mib} MiB"
+        )
+    };
+    let other = "; the bound is judged on two Cargo jobs, and this build ran on 8";
+    let cases: [(&str, Option<String>, &str, Option<String>); 6] = [
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "2",
+            Some(format!("{}{remedy}", said("exit 101", mib + 1, "above"))),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\tsignal 9\t{}\n", at + 1)),
+            "2",
+            Some(format!("{}{remedy}", said("signal 9", mib + 1, "above"))),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{at}\n")),
+            "2",
+            Some(said("exit 101", mib, "within")),
+        ),
+        (
+            "build-net-peak.txt",
+            None,
+            "2",
+            Some("no peak resident memory recorded: No such file or directory: ".to_owned()),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "8",
+            Some(format!("{}{other}", said("exit 101", mib + 1, "above"))),
+        ),
+        (
+            "other-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "2",
+            None,
+        ),
+    ];
+    let lane = Lane::new();
+    for (count, (record, row, jobs, verdict)) in cases.into_iter().enumerate() {
+        let evidence = lane.path(&format!("evidence-{count}"));
+        made(&evidence);
+        let written = row.map_or_else(String::new, |row| {
+            format!(
+                "printf %s {} > \"$PEAK_RSS_RECORD\"; ",
+                shell_word(row.as_ref())
+            )
+        });
+        let build = format!("{written}echo 'error: the unit does not compile'; exit 101");
+        let program = format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
+             EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\n{}\ncompiler_bound() {{{bound}\n}}\nstep() {{{step}\n}}\n\
+             step build-net env PEAK_RSS_RECORD=\"$EVIDENCE/{record}\" bash -c {}\necho behind the step\n",
+            shell_word(&evidence),
+            &remedy_line[0],
+            shell_word(build.as_ref()),
+        );
+        let mut command = bash(&lane, &program);
+        command.current_dir(top()).env("CARGO_BUILD_JOBS", jobs);
+        let judged = lane.run(command);
+        let shown = format!("case {count}: {judged:?}");
+        let mut lines = judged.stdout.lines();
+        let took = lines.next().unwrap_or_default();
+        assert!(
+            took.starts_with("build-net took ") && took.ends_with(" s"),
+            "{shown}"
+        );
+        assert_eq!(
+            lines.next(),
+            Some("error: the unit does not compile"),
+            "{shown}"
+        );
+        if let Some(verdict) = verdict {
+            let stated = lines.next().unwrap_or_default();
+            match verdict.strip_suffix(": ") {
+                Some(_) => assert!(stated.starts_with(&verdict), "{shown}"),
+                None => assert_eq!(stated, verdict, "{shown}"),
+            }
+        }
+        assert_eq!(
+            (
+                lines.next(),
+                lines.next(),
+                judged.code,
+                judged.stderr.as_str()
+            ),
+            (
+                Some("build-net failed; see build-net.txt in the evidence"),
+                None,
+                Some(1),
+                ""
+            ),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn a_build_step_that_fails_states_its_failure_where_the_peak_s_check_does_not_answer() {
+    let script = lane_script();
+    let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    assert_eq!(bound.matches("limited=(timeout 30s)").count(), 1, "{bound}");
+    let lane = Lane::new();
+    let (root, evidence) = (lane.path("root"), lane.path("evidence"));
+    made(&root.join("scripts"));
+    made(&evidence);
+    executable(&root.join("scripts/tool.sh"), "#!/bin/sh\nexec sleep 600\n");
+    let program = format!(
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
+         EVIDENCE={}\nCOMPILER_PEAK_MIB=1\nCOMPILER_REMEDY=remedy\ncompiler_bound() {{{bound}\n}}\nstep() {{{step}\n}}\n\
+         step build-net env PEAK_RSS_RECORD=\"$EVIDENCE/build-net-peak.txt\" false\n",
+        shell_word(&evidence),
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(&root).env("CARGO_BUILD_JOBS", "2");
+    let began = Instant::now();
+    let judged = lane.run_within(command, Duration::from_secs(300));
+    let lines: Vec<&str> = judged.stdout.lines().collect();
+    assert_eq!(
+        (&lines[1..], judged.code),
+        (
+            &[
+                "the peak record of the build-net step gave no verdict inside 30 s",
+                "build-net failed; see build-net.txt in the evidence"
+            ][..],
+            Some(1)
+        ),
+        "{judged:?}"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(30), "{judged:?}");
 }
 
 /// The stand-in Cargo of the feature comparison: a `tree` call prints the file `part` of
@@ -1271,6 +1423,63 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
 }
 
+/// The `printf` override makes the uppercase host target empty, exercising `runner_variable`'s
+/// error path.
+#[test]
+fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
+    let lane = Lane::new();
+    executable(&lane.bin().join("rustc"), RUSTC);
+    let script = lane_script();
+    let function = format!(
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
+        body(&script, "runner_variable")
+    );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
+    let mut named = bash(
+        &lane,
+        &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
+    );
+    named.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(named);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        )
+    );
+    let attributed = format!(
+        "declare -l LC_ALL\ndeclare -p LC_ALL\n{function}runner_variable\necho \"$RUNNER\"\n"
+    );
+    let mut attributed = bash(&lane, &attributed);
+    attributed.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(attributed);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "declare -xl LC_ALL=\"tr_TR.UTF-8\"\nCARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        ),
+        "a lowercase attribute on LC_ALL"
+    );
+}
+
 #[test]
 fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_reason() {
     let script = lane_script();
@@ -1291,6 +1500,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     let lane = Lane::new();
     made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
+    let other = "rustc +1.99.0 -vV names a host target of another form than lowercase letters, \
+                 digits, `_` and `-`: ";
+    let two = regex::escape(&format!("{other}$'a-b\\nc-d'\n"));
+    let slash = regex::escape(&format!("{other}a/b\n"));
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
         (
@@ -1300,6 +1513,18 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
             true,
         ),
         ("rustc fails", "exit 1", command, false),
+        (
+            "two host lines",
+            "echo 'host: a-b'; echo 'host: c-d'",
+            two.as_str(),
+            true,
+        ),
+        (
+            "a host with a slash",
+            "echo 'host: a/b'",
+            slash.as_str(),
+            true,
+        ),
     ] {
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");

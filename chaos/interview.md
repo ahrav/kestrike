@@ -60,9 +60,9 @@ and its adoption.
   `campaign`: the archive that `campaign sim archive` writes on this aarch64 worker,
   named by its build digest, and swept into a new root for each run.
   Agreed at: the request, as chaos-contract settles it in "Words" (copy, build) and KTD1.
-  Who else uses the worker and `/data/tsw/campaigns`, and when: ruled in part. For the
+  Who else uses the worker and its campaign directory, and when: ruled in part. For the
   time of the workstream that built this contract, each of its workers and that
-  worker's `/data/tsw/campaigns` were used by that workstream alone.
+  worker's campaign directory were used by that workstream alone.
   Ruled: on the owner's behalf by the owner's delegate, 24 November 2026. This file
   holds the ruling from 25 November 2026, and the last record of this part says how
   it entered.
@@ -95,12 +95,12 @@ and its adoption.
   What the campaign found, which is the campaign's statement and no answer of the
   owner: the record that the campaign's driver gives each session, outside the
   repository, says that nothing but the campaign's own sessions runs on the worker
-  and that `/data/tsw/campaigns` belongs to the worker's user at mode 0700. A reader
+  and that the worker's campaign directory belongs to the worker's user at mode 0700. A reader
   of the repository cannot check that record, and it names no hours. The workstream's
   lead states (decision L222, 2026-11-24 20:03 UTC) that each sweep of this campaign ran
   on a worker the campaign's driver built for one chain of tickets, that a chain runs
   one session at a time, that review-loop sessions of the campaign's pull requests
-  follow on the same worker one at a time, that `/data/tsw/campaigns` on a worker is
+  follow on the same worker one at a time, that the campaign directory of a worker is
   written by those sessions' sweeps alone, each into a new root, and that the workers
   are removed at the campaign's teardown. That statement is about the campaign's own
   workers, and it is no answer to this part and writes no default.
@@ -119,7 +119,7 @@ and its adoption.
   Their last makes stand at commit `5755aacea` (the seven of build `7899890b4d5f`), and the
   rehearsal's own seven of build `3b9e5e9f1598` at commit `caded992b`. Their sweeps started on 2026-11-25 from 06:51Z to
   07:19Z, after the session's fence check and its listing of the worker's processes and of
-  `/data/tsw/campaigns`, which showed no other session (`chaos/loop/log.md`, amendment of
+  the worker's campaign directory, which showed no other session (`chaos/loop/log.md`, amendment of
   2026-11-25). One sweep of an earlier series started at 06:45Z the same day; its records
   stay outside the repository. The fixture sweep `chaos/tests/runs/fixture-reach-live` was
   recorded again at 07:35Z on the same footing. That is thirteen sweeps. The footing of these sweeps is the workstream lead's
@@ -169,8 +169,8 @@ and its adoption.
   The worker's credentials reach further: an AWS role and a GitHub token. Their
   fences are under A5.
   Agreed at: the request, as chaos-contract settles it in KTD4.
-- **A5. Fences.** The campaign runs as the worker's Unix user `tsw`, with the AWS
-  role `bsw-ct1-worker-host` and the GitHub login of the owner. It must be unable to
+- **A5. Fences.** The campaign runs as the worker's Unix user, with the
+  worker's instance role and the GitHub login of the owner. It must be unable to
   reach the live fleets' object storage and compute resources, to create a paid
   resource and to push a workflow file. Each of the four has a fence row with a probe
   and a refused receipt under `chaos/receipts/fences/`. The two fleet probes reach no
@@ -545,7 +545,7 @@ values noted below.
 - **From A1, the first part** Who else used the workers of the workstream that built
   this contract, and when.
   Ruled on the owner's behalf by the owner's delegate, 24 November 2026: for the time
-  of that workstream, each of its workers and that worker's `/data/tsw/campaigns` were
+  of that workstream, each of its workers and that worker's campaign directory were
   used by that workstream alone. A1 records the sweeps that started before this file
   held the ruling.
 

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-match-on-root-1-of-every-scenario-fence-overdue",
+  "kind": "contract-change",
+  "changed": "The scripted handoff whose target's attach ended (Scenario::HandoffEnded) fires fence-overdue beside its four rows. The takeover fence had counted an ended owner's bound from the first survey on which its steps ran, which asks for a named standby, so the rounds in which the shard named none raised nothing. It now counts from the first survey that shows the ended entry. In this scenario the parked target owns the shard with an ended entry, no standby is named for 22 rounds, and the mark follows 70 rounds behind the entry's first survey, past the bound of 63. With the row stated by a set, fleet-alarm-rows-no-judged-scenario-expects lists forty-four rows and no longer names fence-overdue. No other scenario of the listed root changes its set.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+    "reason": "The invariant states the row in the clause that begins \"and its form whose target's attach ended (Scenario::HandoffEnded)\". net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root holds each scenario's set on root 1, and net::takeover_history_tests::fleet::alarm_tests::the_catalog_rows_no_judged_scenario_expects_are_the_written_list holds the list."
+  }
+}

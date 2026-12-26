@@ -44,9 +44,9 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
-- `cc`, `pkg-config`, and `ar` and `nm` of GNU binutils, which the build
-  script of `spdk-sys` starts, along with Bash and the standard utilities of a
-  base system.
+- `cc`, `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
+  build script of `spdk-sys` starts, along with Bash and the standard utilities
+  of a base system.
 - The system libraries that the install's pkg-config metadata names, `libnuma`
   and `libuuid` among them, with their development files: the link takes them
   from the host, and a host that built the install holds them.
@@ -77,8 +77,15 @@ cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it. Run with no subcommand, it names its
-subcommands.
+so none of the commands above builds it; the command below does. Run with no
+subcommand, it names its subcommands.
+
+```sh
+cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
+```
+
+This command leaves the five programs of the second command as that command
+built them.
 
 ## A first result without a device
 

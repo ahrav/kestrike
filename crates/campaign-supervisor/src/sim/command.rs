@@ -966,7 +966,7 @@ pub(super) fn input_store_error(error: store::Error, context: &str) -> Stop {
             rejected(format!("{context}: {error}"))
         }
         store::Error::Unreadable(error) => input_read_error(&error, context),
-        store::Error::Refused(error) => rejected(format!("{context}: {error:?}")),
+        store::Error::Refused(error) => rejected(format!("{context}: {error}")),
         error => incomplete(format!("{context}: {error}")),
     }
 }

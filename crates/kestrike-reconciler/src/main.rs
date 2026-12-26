@@ -5,8 +5,8 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
-//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
+//! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
+//! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
@@ -20,9 +20,10 @@ use kestrike::failover::report::status::SCHEMA;
 use kestrike::failover::rollout::Family;
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
-use kestrike_reconciler::check::{self, Refused};
+use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
-use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::config::{self, GuardError, Service};
+use kestrike_reconciler::install::{self, Order, Real, Stopped};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
@@ -60,17 +61,37 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (config, serve): (_, fn(&Service) -> u8) = match command {
+    type Load = fn(&Path) -> Result<Service, config::ConfigError>;
+    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {
             config,
             candidate,
-            prior,
-        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
-        Command::Init { config } => (config, init),
-        Command::Run { config } => (config, run),
-        Command::Verdict { config } => (config, verdict),
+            words,
+        } => return ExitCode::from(check(&config, &candidate, &words)),
+        Command::Install {
+            config,
+            candidate,
+            sha256,
+            lock,
+            directory,
+            words,
+        } => {
+            let order = Order {
+                config: &config,
+                candidate: &candidate,
+                sha256: &sha256,
+                lock: &lock,
+                directory: &directory,
+                words: &words,
+            };
+            return ExitCode::from(install(&order));
+        }
+        Command::Init { config } => (config, config::load, init),
+        Command::Run { config } => (config, config::load, run),
+        Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Help => return ExitCode::from(help()),
     };
-    let service = match config::load(&config) {
+    let service = match load(&config) {
         Ok(service) => service,
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
@@ -80,13 +101,35 @@ fn main() -> ExitCode {
     ExitCode::from(serve(&service))
 }
 
-fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
+fn help() -> u8 {
+    use std::os::fd::AsFd;
+    let text = format!(
+        "{}guide: {} (in the source repository)\n",
+        cli::USAGE,
+        cli::GUIDE
+    );
+    let written = kestrike::soak::limits_as_errors()
+        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(text.as_bytes()));
+    match written {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("the help text: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
+}
+
+fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
-    match check::check(config, candidate, prior) {
+    match check::check(config, candidate, words) {
         Ok(checked) => {
             let _ = writeln!(
                 std::io::stdout(),
-                "kestrike-reconciler: candidate {shown}: {checked}"
+                "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
+                 SHA-256 of its bytes {}",
+                checked.digest
             );
             cli::EXIT_OK
         }
@@ -101,18 +144,51 @@ fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
     }
 }
 
+fn install(order: &Order<'_>) -> u8 {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return cli::EXIT_OPEN;
+    }
+    let shown = order.candidate.display();
+    match install::install(order, &mut Real) {
+        Ok(installed) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "kestrike-reconciler: candidate {shown}: {}\nkestrike-reconciler: candidate {shown}: {installed}",
+                installed.checked
+            );
+            cli::EXIT_OK
+        }
+        Err(Stopped::Refused(None, Refused::Config(error))) => {
+            cli::report(format_args!("{}: {error}", order.config.display()));
+            cli::EXIT_CONFIG
+        }
+        Err(stopped) => {
+            cli::report(format_args!("candidate {shown}: {stopped}"));
+            stopped.code()
+        }
+    }
+}
+
 fn init(service: &Service) -> u8 {
     if let Err(error) = kestrike::soak::limits_as_errors() {
         cli::report(format_args!("signal handlers: {error}"));
         return cli::EXIT_OPEN;
     }
     let locked = LockedState::create(service.state());
-    if let Err(error) = locked
+    match locked
         .as_ref()
         .map_or(Ok(()), |locked| service.outside(locked))
     {
-        cli::report(format_args!("{error}"));
-        return cli::EXIT_CONFIG;
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => {
+            cli::report(format_args!("{refused}"));
+            return cli::EXIT_CONFIG;
+        }
+        Err(GuardError::State(error)) => {
+            refused_state(service, &error);
+            return cli::EXIT_STATE;
+        }
     }
     match locked
         .and_then(LockedState::swept)
@@ -123,7 +199,7 @@ fn init(service: &Service) -> u8 {
                 std::io::stdout(),
                 "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
                 service.state().display(),
-                service.times()
+                service.opening()
             );
             cli::EXIT_OK
         }
@@ -146,13 +222,8 @@ fn refused_state(service: &Service, error: &StateError) {
 fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = run::serve(
-        service,
-        || aws::table(service),
-        instances,
-        volumes,
-        signal::boot_us,
-    );
+    let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
+    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
     match &exit {
         Exit::Stopped => {}
         Exit::State(error) => refused_state(service, error),

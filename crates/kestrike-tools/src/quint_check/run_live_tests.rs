@@ -1,6 +1,6 @@
 //! Replay compares each case directory with the recorded file inventory.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -13,16 +13,48 @@ use crate::process::Interrupt;
 #[path = "run_dispatch_fixture.rs"]
 pub(super) mod dispatch_fixture;
 
+struct Progress<'a> {
+    lines: &'a mut Vec<u8>,
+    shim: std::path::PathBuf,
+    installed: Option<u64>,
+}
+
+impl std::io::Write for Progress<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.lines.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.installed.is_none()
+            && let Ok(text) = fs::read(&self.shim)
+        {
+            let mode = fs::metadata(&self.shim)?.permissions().mode() & 0o7777;
+            crate::stand_in::install(&self.shim, &text, mode, |_| {})?;
+            self.installed = Some(fs::metadata(&self.shim)?.ino());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn stub(document: &Object) -> String {
+    const RECORDED: &str = "exec sleep 5 ;;";
+    let recorded = text(document.get("quint").unwrap());
+    assert_eq!(
+        recorded.matches(RECORDED).count(),
+        2,
+        "the recorded stub sleeps in its deadline arm and in its signal arm"
+    );
+    recorded.replace(RECORDED, "exec sleep 3600 ;;")
+}
+
 fn fixture(row: &Object, document: &Object, root: &Path) -> Environ {
     let fault = text(row.get("fault").unwrap());
     let bin = root.join("tools");
     fs::create_dir(&bin).unwrap();
     script(&bin.join("cargo"), text(document.get("cargo").unwrap()));
     if fault != "missing-quint" {
-        script(
-            &root.join("quint 'stub"),
-            text(document.get("quint").unwrap()),
-        );
+        script(&root.join("quint 'stub"), &stub(document));
     }
     let report = root.join("report");
     fs::write(&report, text(row.get("report").unwrap())).unwrap();
@@ -151,6 +183,46 @@ pub(super) fn signal_of(probe: &str) -> Option<i32> {
 
 const WAITER: Duration = Duration::from_secs(30);
 
+/// For a `deadline` row with a nonempty recorded `quint.log`, the start hook `wait` waits up
+/// to `LONG` for the stub's log to reach the recorded line count.
+pub(super) struct Logged {
+    lines: usize,
+    read: std::cell::Cell<Option<std::io::Result<bool>>>,
+}
+
+impl Logged {
+    pub(super) fn of(row: &Object) -> Self {
+        let lines = match (text(row.get("probe").unwrap()), row.get("files")) {
+            ("deadline", Some(Value::Object(files))) => match files.get("quint.log") {
+                Some(Value::String(log)) => log.to_str().unwrap().lines().count(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        Self {
+            lines,
+            read: std::cell::Cell::new(None),
+        }
+    }
+
+    pub(super) fn wait(&self, directory: &Path) {
+        use crate::quint_check::run::tests::{LONG, lines_within};
+        if self.lines > 0 {
+            let log = directory.join("quint.log");
+            self.read.set(Some(lines_within(&log, self.lines, LONG)));
+        }
+    }
+
+    pub(super) fn checked(self, label: &str) {
+        let read = self.read.take();
+        assert!(
+            self.lines == 0 || matches!(read, Some(Ok(true))),
+            "{label}: the stub writes its {} lines ahead of the cutoff: {read:?}",
+            self.lines
+        );
+    }
+}
+
 pub(super) fn signaled_at_marker<T>(
     log: &Path,
     interrupt: &Arc<Interrupt>,
@@ -208,8 +280,17 @@ fn actual(
     let source = dispatch_fixture::fault_source(&case, fault, top, &root.0).unwrap_or(source);
     let signal = signal_of(probe);
     let seconds = if signal.is_some() { 600 } else { 10 };
-    let mut runner =
-        Runner::new(&env, &interrupt, &mut stdout).with_bounds(seconds, Duration::from_secs(1));
+    let shim = directory.join("bin/quint");
+    let mut progress = Progress {
+        lines: &mut stdout,
+        shim: shim.clone(),
+        installed: None,
+    };
+    let logged = Logged::of(row);
+    let hook = |directory: &Path| logged.wait(directory);
+    let mut runner = Runner::new(&env, &interrupt, &mut progress)
+        .with_bounds(seconds, Duration::from_secs(1))
+        .with_start_hook(&hook);
     let log = directory.join("quint.log");
     let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
         runner.run_case(
@@ -223,6 +304,17 @@ fn actual(
     });
     if let Err(reason) = signaled {
         panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
+    }
+    let status = runner.child_status();
+    logged.checked(text(row.get("label").unwrap()));
+    if status.is_some() {
+        let standing = fs::metadata(&shim).ok().map(|shim| shim.ino());
+        assert_eq!(
+            progress.installed,
+            standing,
+            "{}: the shim a child met is the one the stand-in writer installed",
+            text(row.get("label").unwrap())
+        );
     }
     let mask = |content: &str| mask(content, &root.0, top);
     let made = directory.exists();
@@ -257,7 +349,7 @@ fn actual(
     (
         end,
         Evidence {
-            status: recorded_status(runner.child_status()),
+            status: recorded_status(status),
             stdout: mask(std::str::from_utf8(&stdout).unwrap()),
             stderr: String::new(),
             made,
@@ -363,6 +455,8 @@ fn live_case_replay_rejects_a_changed_child_status() {
 
 #[test]
 fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
+    use crate::gameday::test_support::within_deadline;
+
     let scratch = Scratch::new("quint-run-live-marker");
     let log = scratch.0.join("quint.log");
     let ended = || {
@@ -393,16 +487,22 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
     fs::write(&log, "arg=session.qnt\nsignal-ready\n").unwrap();
     let late = Err(LATE.to_owned());
     assert_eq!(waited(&ended()), late, "a line read behind the run's end");
-    let (running, run) = mpsc::channel::<()>();
-    let mut running = Some(running);
-    let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
-    let read = || {
-        running.take();
-        Ok(reads.next().expect("two readings").as_bytes().to_vec())
+    let ending = || {
+        let (running, run) = mpsc::channel::<()>();
+        let mut running = Some(running);
+        let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
+        let read = || {
+            running.take();
+            Ok(reads.next().expect("two readings").as_bytes().to_vec())
+        };
+        let unheard = Interrupt::new();
+        let missed = signal_at_marker(read, &unheard, libc::SIGTERM, &run);
+        (missed, unheard.recorded())
     };
-    let missed = signal_at_marker(read, &quiet, libc::SIGTERM, &run);
+    let missed = within_deadline("the waiter's readings of a run that ends at a miss", ending);
     assert_eq!(
-        missed, late,
+        missed,
+        (late, None),
         "a run that ends at a miss, with the line behind it"
     );
     fs::remove_file(&log).unwrap();
@@ -413,24 +513,29 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
         "{unread}"
     );
     assert_eq!(quiet.recorded(), None);
-    let interrupt = Interrupt::new();
     let (running, run) = mpsc::channel::<()>();
-    let mut reads = [
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-        Ok(b"arg=session.qnt\n".to_vec()),
-        Ok(b"arg=session.qnt\nsignal-ready".to_vec()),
-        Ok(b"arg=session.qnt\nsignal-ready\n".to_vec()),
-    ]
-    .into_iter();
-    let read = || {
-        reads
-            .next()
-            .expect("the waiter reads no log behind the line")
+    let readings = move || {
+        let mut reads = [
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Ok(b"arg=session.qnt\n".to_vec()),
+            Ok(b"arg=session.qnt\nsignal-ready".to_vec()),
+            Ok(b"arg=session.qnt\nsignal-ready\n".to_vec()),
+        ]
+        .into_iter();
+        let read = || {
+            reads
+                .next()
+                .expect("the waiter reads no log behind the line")
+        };
+        let heard = Interrupt::new();
+        let signaled = signal_at_marker(read, &heard, libc::SIGINT, &run);
+        (signaled, reads.len(), heard.recorded())
     };
-    let signaled = signal_at_marker(read, &interrupt, libc::SIGINT, &run);
+    let (signaled, unread, recorded) =
+        within_deadline("the waiter's readings of a run that is running", readings);
     assert_eq!(signaled, Ok(()), "the wait lasts while its run is running");
-    assert_eq!(reads.len(), 0, "each reading ahead of the line is a miss");
-    assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
+    assert_eq!(unread, 0, "each reading ahead of the line is a miss");
+    assert_eq!(recorded, Some(libc::SIGINT));
     drop(running);
 }
 

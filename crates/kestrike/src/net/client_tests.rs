@@ -327,19 +327,38 @@ fn sealed_header(
 ) -> [u8; HEADER_LEN] {
     let mut encoded = [0u8; HEADER_LEN];
     encode(crc, header, payload, &mut encoded).expect("canonical");
+    seal_encoded(ring, &mut encoded, payload, direction);
+    encoded
+}
+
+fn seal_encoded(
+    ring: &KeyRing,
+    encoded: &mut [u8; HEADER_LEN],
+    payload: [&[u8]; 2],
+    direction: Direction,
+) {
     let mut digest = [0; 16];
-    let input = ring
-        .mac_input(
+    let toward_client = encoded[10] == Kind::PutData as u8 && direction == Direction::OwnerToClient;
+    let input = if toward_client {
+        // Owner-to-client PUT DATA tags cover a 16-byte zero digest.
+        super::frame::MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: encoded.first_chunk().expect("176 of 192 bytes"),
+            body: [&[0; 16], &[]],
+        }
+    } else {
+        ring.mac_input(
             PeerId(0),
-            &encoded,
+            encoded,
             payload,
             (ENDPOINT, direction),
             &mut digest,
         )
-        .expect("a canonical frame");
+        .expect("a canonical frame")
+    };
     let tag = ring.tag(PeerId(0), &input).expect("a key");
-    seal(&mut encoded, tag);
-    encoded
+    seal(encoded, tag);
 }
 
 /// Encodes, tags and sends one owner frame, returning whether the transport took or failed it.
@@ -2926,6 +2945,64 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
     assert_eq!(bytes, source, "the GET delivered the owner's exact bytes");
 }
 
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
+    let source = object(4_000, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let mut queued = Vec::new();
+    for turn in start..start + 100 {
+        net.borrow_mut().advance(turn);
+        let _ = client.poll(turn * 100);
+        owner.turn(&mut owner_end, turn * 100);
+        net.borrow_mut().retain(0, |frame| {
+            queued.push(frame.to_vec());
+            false
+        });
+        if queued.len() >= 2 {
+            break;
+        }
+    }
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(sent, [Kind::Start, Kind::Data], "premise: the reply");
+    let honest = parse(crc, &queued[1], false).unwrap();
+    let (header, body) = (honest.header(), [honest.raw_body(), &[]]);
+    let mut encoded = [0u8; HEADER_LEN];
+    let wrong = honest.body_crc() ^ 1;
+    super::frame::encode_with_body_crc(crc, &header, body, wrong, &mut encoded).unwrap();
+    seal_encoded(&owner.ring, &mut encoded, body, Direction::OwnerToClient);
+    let sealed = [&encoded[..], body[0]].concat();
+    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+    assert!(refused.is_err(), "premise: the body fails its crc");
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    let report = client.poll(now);
+    assert_eq!((report.accepted, client.admitted(id)), (1, 1), "the START");
+    net.borrow_mut().inject(0, &sealed);
+    let report = client.poll(now + 100);
+    assert_eq!((report.accepted, report.dropped), (0, 1));
+    assert_eq!(client.admitted(id), 1, "the count leaves the DATA out");
+    let duplicates = client.session_report().duplicate;
+    net.borrow_mut().inject(0, &queued[1]);
+    let _ = client.poll(now + 200);
+    assert_eq!(
+        client.session_report().duplicate,
+        duplicates + 1,
+        "premise: the session admitted the sealed frame's sequence"
+    );
+}
+
 /// A logical request's account in the campaign's ledger: the client's terminal observation, a refusal at
 /// admission, a generator that never handed the request to the client, or an admitted request still undecided
 /// at the cutoff.
@@ -3750,7 +3827,7 @@ fn pinned_session<'m>(
 }
 
 /// The 192 bytes of the lone GET [`a_lone_get_leaves_in_one_datagram_of_the_pinned_bytes`] sends.
-const LONE_GET: &str = "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101013a64418d000000000000000000000001cf6575b568c14be88434085aa5d64b55";
+const LONE_GET: &str = "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e8010101010101010101010101010101010101010101010101010101010101010152daeed2000000000000000000000001a36fb71c159ee4c09030db3ccf0aeeba";
 
 /// One `Client::get` and one poll under fixed keys, boot nonces and times put one 192-byte datagram toward the owner,
 /// and its bytes equal [`LONE_GET`]: a lone GET's datagram is fixed byte for byte, so an owner that reads one frame
@@ -3800,15 +3877,15 @@ fn take_start(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the GET
 /// first, in send order.
 const GET_THEN_ACK: [&str; 2] = [
-    "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101446aa765000000000000000000000001a567ba61f84e8d4ecc9e1e2178e9e317",
-    "494d474e455430310003080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c400000000000000005000000000000000000000000000000080000000000000000010101010101010101010101010101010101010101010101010101010101010172bb7a5a000000000000000000000001b12e53f8ad69a9d459cff5d2751b54f5",
+    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101012cd4083a000000000000000000000001338ede8fe4c2da3ad7f9f7eb5c9f36de",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c40000000000000000500000000000000000000000000000008000000000000000001010101010101010101010101010101010101010101010101010101010101011a05d505000000000000000000000001d9c371515dbe9953ab11e496ab178968",
 ];
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the ACK
 /// first, in send order.
 const ACK_THEN_GET: [&str; 2] = [
-    "494d474e455430310003080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c400000000000000005000000000000000000000000000000080000000000000000010101010101010101010101010101010101010101010101010101010101010111cce7bd000000000000000000000001ffa7bb670227559607000d3ffc0de789",
-    "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101014a330aa20000000000000000000000016b047fd753f29c54ca3f1a7f8f98f6bb",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000000000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101797248e200000000000000000000000187d882a53bb6c1fbbf1cb1022a360418",
+    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101228da5fd00000000000000000000000139d9e654c2ab12017490ebf0a2ab467a",
 ];
 
 /// A poll that hands out one GET and one ACK sends two 192-byte datagrams in hand-out order, each frame under the next
@@ -3897,3 +3974,4 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
 mod accepted;
 mod packed;
 mod policy_items;
+mod request_numbers;

@@ -1,0 +1,970 @@
+//! The C program of the hosted client's exercise and its reload host build
+//! from the one header, load, refuse their words and reach the library's
+//! start.
+//!
+//! The target is the two programs' build: it compiles `native/c_client.c`
+//! and `native/c_reload.c` against `include/kestrike.h` under [`BUILD`] and
+//! places each beside the library [`shipped::library`] builds. The service
+//! is linked against that library; the reload host names none and loads it
+//! through `dlopen`.
+//!
+//! No case starts a runtime: each holds what a process shows without one,
+//! as its own comment states. The ready line's case runs a `serve` to its
+//! end over `c_client/scripted.c`, a stand-in for the library whose start
+//! answers with no runtime behind it. The service's loop, its steps and its
+//! threads run against a started runtime alone, on the lab's host pair.
+//!
+//! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
+//! on its default path, a procfs at `/proc`, and the native install, and a
+//! target directory on a file system of the rule of owner's list that no
+//! other user can write, with the directories above it, under a mask that
+//! makes a directory so, and with no link in its path: the programs hold a
+//! key file and a state directory to that rule.
+//! They have no skip. The start's answer also needs a CPU below the native
+//! environment's limit on a core's number for the polling thread, as the
+//! `header` target's first program does, and the `stop` case a host whose
+//! free hugepages of its least pool by name stand still through the case.
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+#[expect(
+    dead_code,
+    reason = "the target places each program beside the library and runs it there, so the helper's own run of a program stays unused"
+)]
+mod shipped;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, ErrorKind, Read};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::{SocketAddr, UnixDatagram};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The words each program compiles and links under: C11, pedantic, each
+/// warning an error, `-O2`, a run path of the program's own directory, and
+/// every symbol bound at the load, where a first call cannot fail.
+const BUILD: &str = "-std=c11 -pedantic -Wall -Wextra -Werror -O2 -Wl,-rpath,$ORIGIN -Wl,-z,now";
+
+/// Compiles `native/<name>.c` against the header with `link`'s words and
+/// places the program beside the shipped library, under `name`. The
+/// compiler writes into a directory of this call's own, and one rename then
+/// puts the program in place, so a test process that runs the program
+/// meanwhile keeps the file it started.
+fn built(name: &str, link: &[&str]) -> PathBuf {
+    let library = shipped::library();
+    let directory = library.parent().expect("the library has a directory");
+    let (own, placed) = (shipped::own_dir("c_client"), directory.join(name));
+    let mut compile = Command::new("cc");
+    compile.args(BUILD.split(' ')).arg("-I");
+    compile.arg(shipped::crate_dir().join("include"));
+    compile.arg(shipped::crate_dir().join(format!("native/{name}.c")));
+    compile.arg("-o").arg(own.join(name)).arg("-L");
+    shipped::output(compile.arg(directory).args(link));
+    fs::rename(own.join(name), &placed).expect("the program is put in place");
+    fs::remove_dir(own).expect("the compiler's directory is removed");
+    placed
+}
+
+/// The service, linked against the shipped library, built once a process.
+fn client() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| built("c_client", &["-lkestrike_c", "-pthread"]))
+}
+
+/// The reload host, which names no library at link time, built once.
+fn reload() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| built("c_reload", &["-ldl"]))
+}
+
+/// What `program` did with `words`, started with an empty environment, so
+/// with no library path but its own run path and no notify socket: its
+/// status, its standard output and its error stream. It runs under
+/// `timeout`, which kills a program that is still up two minutes on.
+fn ran(program: &Path, words: &[String]) -> (Option<i32>, String, String) {
+    let mut run = Command::new("timeout");
+    let run = run.args(["-s", "KILL", "120"]).arg(program).args(words);
+    let run = run.env_clear().output();
+    let run: Output = run.unwrap_or_else(|error| panic!("{program:?} did not start: {error}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (run.status.code(), text(&run.stdout), text(&run.stderr))
+}
+
+fn entries(directory: &Path) -> Vec<String> {
+    let listed = fs::read_dir(directory);
+    let listed = listed.unwrap_or_else(|error| panic!("{directory:?}: {error}"));
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry is read").file_name();
+    let names = listed.map(|entry| name(entry).to_string_lossy().into_owned());
+    names.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// The service linked against `c_client/scripted.c`, a stand-in for the
+/// library, each built under [`BUILD`] in the directory `own`: the stand-in
+/// under the library's file name, where the service's run path finds it.
+/// The stand-in's start answers with no runtime behind it, and its `poll`
+/// holds back the answer for the service's first line as a run's script says.
+fn scripted(own: &Path) -> PathBuf {
+    let source = |name: &str| shipped::crate_dir().join(name);
+    let compiler = || {
+        let mut compile = Command::new("cc");
+        compile.args(BUILD.split(' ')).arg("-I");
+        compile.arg(source("include"));
+        compile
+    };
+    let mut library = compiler();
+    library.args(["-shared", "-fPIC"]);
+    library.arg(source("tests/c_client/scripted.c"));
+    shipped::output(library.arg("-o").arg(own.join("libkestrike_c.so")));
+    let mut service = compiler();
+    service.arg(source("native/c_client.c")).arg("-o");
+    service.arg(own.join("c_client")).arg("-L").arg(own);
+    shipped::output(service.args(["-lkestrike_c", "-pthread"]));
+    own.join("c_client")
+}
+
+/// The bound of a line of the service, which its source states as `TOLD_MS`.
+fn bound() -> Duration {
+    let source = fs::read_to_string(shipped::crate_dir().join("native/c_client.c"));
+    let source = source.expect("the service's source is read");
+    let stated = source
+        .lines()
+        .find_map(|line| line.strip_prefix("#define TOLD_MS "));
+    let stated = stated.expect("the line of the bound").parse();
+    Duration::from_millis(stated.expect("the bound is a number"))
+}
+
+/// How far past its bound a late line is held: the service counts the time
+/// of a line in whole microseconds, and the stand-in cuts its half of the
+/// bound to a whole millisecond.
+const PAST: Duration = Duration::from_millis(10);
+/// How long one look at the notify socket waits for a datagram.
+const TURN: Duration = Duration::from_millis(50);
+/// How long a `serve` over the stand-in has to end.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// What a `serve` over the stand-in left: its status, the lines of its
+/// standard output that hold a byte, its error stream, and each datagram
+/// that reached the notify socket.
+#[derive(Debug)]
+struct Served {
+    status: Option<i32>,
+    lines: Vec<String>,
+    err: String,
+    told: Vec<String>,
+}
+
+/// Sends the process `id` the service manager's stop, SIGTERM, through the
+/// shell's `kill`.
+fn stopped(id: u32) {
+    let mut kill = Command::new("/bin/sh");
+    kill.args(["-c", "kill -TERM \"$1\"", "sh"]);
+    shipped::output(kill.arg(id.to_string()));
+}
+
+/// Runs `service`, the service over the stand-in, with the scene's words as
+/// a service manager runs a unit: its notify socket is a datagram socket of
+/// this call's own, under the first free name of the abstract namespace
+/// among those of this process's id and a count, its standard output is a
+/// pipe that this call reads to its end, and the first datagram is answered
+/// with the stop. A run that told nothing is waited for with no stop: a
+/// start whose ready went unreported ends by itself.
+///
+/// Without `late`, the run's script is `inside`: the stand-in holds back
+/// its answer that standard output has room for a tenth of a second and
+/// fills nothing, so the `READY` line goes out that long behind its start.
+///
+/// With `late`, the run's script is `late`: the stand-in holds that answer
+/// back half the service's bound and then fills the pipe, between the
+/// service's wait for room and its write of the `READY` line. This call
+/// then reads one byte, the filler's first, which frees no room, and reads
+/// on only once `late` has passed on the monotonic clock since that byte.
+/// The service read its clock for the line ahead of the stand-in's half,
+/// so the line's write returns later than that half and `late` behind that
+/// read, whatever the host's load makes of either process.
+///
+/// # Panics
+///
+/// Panics where a step of the run fails, where the first byte of a late
+/// run is no filler's, with what the service left, and where the service
+/// is still up at [`LIMIT`], which ends it.
+fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
+    let named = |count: u32| {
+        let name = format!("kestrike-c_client-{}-{count}", process::id());
+        let address = SocketAddr::from_abstract_name(&name).expect("an abstract name");
+        match UnixDatagram::bind_addr(&address) {
+            Ok(manager) => Some((name, manager)),
+            Err(error) if error.kind() == ErrorKind::AddrInUse => None,
+            Err(error) => panic!("the notify socket could not be bound: {error}"),
+        }
+    };
+    let (name, manager) = (0..).find_map(named).expect("one of the names is free");
+    let waits = manager.set_read_timeout(Some(TURN));
+    waits.expect("the notify socket's wait is set");
+    let (mut out, room) = io::pipe().expect("a pipe is made");
+    let mut run = Command::new(service);
+    run.args(scene.words(&scene.key)).env_clear();
+    run.env("NOTIFY_SOCKET", format!("@{name}"));
+    let script = if late.is_some() { "late" } else { "inside" };
+    run.env("KESTRIKE_SCRIPT_READY", script);
+    run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
+    let mut unit = run.spawn().expect("the service starts");
+    // The command holds the pipe's write end, and the pipe ends only without it.
+    drop(run);
+    if let Some(late) = late {
+        let mut first = [0];
+        if out.read_exact(&mut first).is_err() || first != *b"\n" {
+            let _ = unit.kill();
+            let left = unit.wait_with_output().expect("the service is waited for");
+            panic!("no filler stood ahead of the line, which began {first:?}: {left:?}");
+        }
+        let held = Instant::now();
+        while held.elapsed() < late {
+            thread::sleep(late.saturating_sub(held.elapsed()));
+        }
+    }
+    let rest = thread::spawn(move || {
+        let mut text = Vec::new();
+        out.read_to_end(&mut text).map(|_| text)
+    });
+    let (began, mut told, mut datagram) = (Instant::now(), Vec::new(), [0; 64]);
+    let mut heard = |manager: &UnixDatagram| {
+        let length = manager.recv(&mut datagram).ok()?;
+        told.push(String::from_utf8_lossy(&datagram[..length]).into_owned());
+        Some(told.len())
+    };
+    let status = loop {
+        if heard(&manager) == Some(1) {
+            stopped(unit.id());
+        }
+        let ended = unit.try_wait().expect("the service is waited for");
+        if let Some(status) = ended {
+            break status;
+        }
+        if began.elapsed() > LIMIT {
+            let _ = unit.kill();
+            panic!("the service was still up {LIMIT:?} behind its line");
+        }
+    };
+    // The service has ended, so the socket's queue holds every datagram it sent.
+    let still = manager.set_nonblocking(true);
+    still.expect("the notify socket's wait is taken off");
+    while heard(&manager).is_some() {}
+    let text = rest.join().expect("the reader ends");
+    let text = text.expect("the service's standard output is read");
+    let lines = String::from_utf8_lossy(&text);
+    let lines = lines.lines().filter(|line| !line.is_empty());
+    let mut err = String::new();
+    let mut stream = unit.stderr.take().expect("the error stream's pipe");
+    let read = stream.read_to_string(&mut err);
+    read.expect("the service's error stream is read");
+    Served {
+        status: status.code(),
+        lines: lines.map(str::to_owned).collect(),
+        err,
+        told,
+    }
+}
+
+/// A whole command line of `serve`, with a scene's three paths for `STATE`,
+/// `MAPPINGS` and `KEY`: the `header` target's first program's values.
+const WORDS: &str = "serve --state STATE --mappings MAPPINGS --peer 10.0.2.7:9000 --shard 1 --principal 7 --endpoint 1 --key-file KEY --slots 64 --idle-sleep-us 0 --pool read-response:1x16384 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused";
+
+/// A directory of a case's own, which the case removes once its checks
+/// passed, with what a start's words name: a state directory, a key file of
+/// principal 7 closed to its group and to others, and no mappings file.
+struct Scene {
+    own: PathBuf,
+    state: PathBuf,
+    key: PathBuf,
+}
+
+impl Scene {
+    fn made() -> Self {
+        let own = shipped::own_dir("c_client");
+        let (state, key) = (own.join("state"), own.join("key"));
+        fs::create_dir(&state).expect("the state directory is made");
+        keyed(&key, &format!("7={}\n", "5a".repeat(32)), 0o600);
+        Self { own, state, key }
+    }
+
+    /// [`WORDS`] with `key` as the key file.
+    fn words(&self, key: &Path) -> Vec<String> {
+        let path = |path: &Path| path.to_str().expect("the path is text").to_owned();
+        let named = |word: &str| match word {
+            "STATE" => path(&self.state),
+            "MAPPINGS" => path(&self.own.join("bind/mappings")),
+            "KEY" => path(key),
+            word => word.to_owned(),
+        };
+        WORDS.split(' ').map(named).collect()
+    }
+
+    /// Leaves an `end` record of bytes of the case's own in the state
+    /// directory, for a step that is to change nothing there.
+    fn seeded(&self) {
+        fs::write(self.state.join("end"), SEED).expect("a record stands");
+    }
+
+    /// Holds the state directory to the entries `names` and to the seeded
+    /// record's bytes, behind the step `step`.
+    fn kept(&self, names: &[&str], step: &str) {
+        assert_eq!(entries(&self.state), names, "{step}");
+        let end = fs::read_to_string(self.state.join("end"));
+        assert_eq!(end.ok().as_deref(), Some(SEED), "{step}");
+    }
+}
+
+/// The bytes of a case's own `end` record.
+const SEED: &str = "a record of the case\n";
+
+fn keyed(path: &Path, text: &str, mode: u32) {
+    fs::write(path, text).expect("the key file is written");
+    let mode = fs::Permissions::from_mode(mode);
+    fs::set_permissions(path, mode).expect("the key file's mode is set");
+}
+
+/// The reason of THE RULE OF OWNER for a path that reads a file system
+/// outside its list, as a directory of the kernel's `sysfs` does, which
+/// root owns and nobody else can write.
+const OTHER: &str = "its path reads a file system that shows no owner of the kernel's own";
+
+/// `line` with `value` in the place of the value of its word `word`.
+fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
+    let mut line = line.to_vec();
+    let at = line.iter().position(|held| held == word);
+    line[at.expect("the line holds the word") + 1] = value.to_owned();
+    line
+}
+
+/// The values the programs state again in C, one a line: a Rust source
+/// below the cache crate's `src`, a line of it, the C source below this
+/// crate's `native`, and the line of it that follows the Rust line, with
+/// ` :: ` between the four. The pairing is the table's own: a case reads
+/// text and evaluates no expression of either language. The rows hold each
+/// constant's declaration and, for a member of the record, its use.
+const STATED: &str = "\
+native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
+native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
+native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
+native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
+native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
+net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
+native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
+native/hosted.rs :: const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US; :: c_words.h :: #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
+native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h :: #define SILENCE_FLOOR_US UPLOAD_RETRY_US
+net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
+host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
+host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
+bind/local_fs.rs :: pub(crate) const LOCAL: [Magic; 7] = [ :: c_words.h :: static const long LOCAL[7] = {
+bind/local_fs.rs :: libc::TMPFS_MAGIC, :: c_words.h :: TMPFS_MAGIC,
+bind/local_fs.rs :: libc::EXT4_SUPER_MAGIC, :: c_words.h :: EXT4_SUPER_MAGIC,
+bind/local_fs.rs :: libc::XFS_SUPER_MAGIC, :: c_words.h :: XFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::BTRFS_SUPER_MAGIC, :: c_words.h :: BTRFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::F2FS_SUPER_MAGIC, :: c_words.h :: F2FS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::BCACHEFS_SUPER_MAGIC, :: c_words.h :: BCACHEFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::OVERLAYFS_SUPER_MAGIC, :: c_words.h :: OVERLAYFS_SUPER_MAGIC,
+native/hosted/words.rs :: pub(crate) const ENTRIES: u32 = 8; :: c_words.h :: #define ENTRIES 8
+native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #define METADATA 48
+native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
+native/hosted.rs :: retry_us: FetchConfig::DEFAULT_RETRY_US, :: c_words.h :: client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
+native/hosted.rs :: attempts: FetchConfig::DEFAULT_ATTEMPTS, :: c_words.h :: client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
+native/hosted.rs :: boxes: self.slots.saturating_mul(WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
+native/hosted.rs :: retry_us: UPLOAD_RETRY_US, :: c_words.h :: client->upload_retry_us = UPLOAD_RETRY_US;
+native/hosted.rs :: attempts: UPLOAD_ATTEMPTS, :: c_words.h :: client->upload_attempts = UPLOAD_ATTEMPTS;
+native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: client->bootstrap_retry_us = BOOTSTRAP_RETRY_US;
+native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: client->bootstrap_attempts = BOOTSTRAP_ATTEMPTS;
+native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
+native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
+native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
+native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
+native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
+native/hosted.rs :: body_cap: words::BODY_CAP, :: c_words.h :: config->body_cap = BODY_CAP;
+native/hosted.rs :: backoff_ceiling_us: BACKOFF_CEILING_US, :: c_words.h :: config->backoff_ceiling_us = BACKOFF_CEILING_US;
+native/hosted.rs :: silence_floor_us: SILENCE_FLOOR_US, :: c_words.h :: config->silence_floor_us = SILENCE_FLOOR_US;
+native/hosted/words.rs :: const FILL: [u32; 4] = [8_192, 15_743, 200_000, 241_011]; :: c_client.c :: static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
+native/hosted/words.rs :: const PUT: u32 = 30_000; :: c_client.c :: #define PUT 30000
+native/hosted/words.rs :: const PUT_FIRST: u8 = 100; :: c_client.c :: #define PUT_FIRST 100
+native/hosted/words.rs :: const PUT_LAST: u8 = ABSENT - 1; :: c_client.c :: #define PUT_LAST (ABSENT - 1)
+native/hosted/words.rs :: const ABSENT: u8 = 255; :: c_client.c :: #define ABSENT 255
+native/hosted/words.rs :: const TTL_MS: u32 = 3_600_000; :: c_client.c :: #define TTL_MS 3600000
+native/hosted/words.rs :: const VERSION: u64 = 1; :: c_client.c :: #define VERSION 1
+native/hosted/words.rs :: const AGAIN: Duration = Duration::from_millis(1); :: c_client.c :: #define AGAIN_US 1000
+native/hosted/words.rs :: pub(crate) const SOCKET: &str = \"requests\"; :: c_client.c :: #define SOCKET \"requests\"
+native/containment.rs :: pub const FRAME: usize = 4096; :: c_client.c :: #define FRAME 4096
+native/hosted.rs :: const TOLD: Duration = Duration::from_secs(2); :: c_client.c :: #define TOLD_MS 2000
+native/hosted.rs :: const TURN: Duration = Duration::from_millis(50); :: c_client.c :: #define TURN_MS 50
+soak/mod.rs :: let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x9E37_79B9_7F4A_7C15; :: c_client.c :: uint64_t stream = ((uint64_t)object.number << 32 | object.generation) ^ UINT64_C(0x9E3779B97F4A7C15);
+soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
+soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
+soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
+";
+
+/// A program of the backing's case: it prints the pages that `backing_pages`
+/// of the words' header gives for a start's words, the figure `serve` takes.
+const PROBE: &str = "#define _GNU_SOURCE
+#include \"c_words.h\"
+int main(int argc, char **argv)
+{
+\tstatic struct start start;
+
+\tif (!start_read(argc - 1, argv + 1, &start))
+\t\treturn 2;
+\tprintf(\"%llu\\n\", (unsigned long long)backing_pages(&start));
+\treturn 0;
+}
+";
+
+/// The cases stand in a module of their own, so the test inventory names
+/// them as cases the target must hold.
+mod program {
+    use std::fs;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
+
+    use super::{
+        OTHER, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, ran, reload,
+        scripted, served, shipped, symlink, valued,
+    };
+
+    /// Both programs compile under [`BUILD`] against the one header and
+    /// stand beside the shipped library. The service needs that library, by
+    /// its bare file name, and the reload host needs none; each binds every
+    /// symbol at its load; the loader keeps the library mapped behind its
+    /// last handle, which the reload host's
+    /// close rests on. The service loads: started with no word, it reaches
+    /// its own refusal, which a process whose library the loader did not
+    /// find never does.
+    #[test]
+    fn the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load() {
+        let dynamic = |file: &Path| {
+            let mut read = Command::new("readelf");
+            shipped::output(read.arg("-d").arg(file).env("LC_ALL", "C"))
+        };
+        for (program, needed) in [(client(), 1), (reload(), 0)] {
+            let dynamic = dynamic(program);
+            let entry = |tag: &str, value: &str| {
+                let named = |line: &&str| line.contains(tag) && line.contains(value);
+                dynamic.lines().filter(named).count()
+            };
+            assert_eq!(entry("PATH)", "[$ORIGIN]"), 1, "the run path of: {dynamic}");
+            let needs = entry("(NEEDED)", "[libkestrike_c.so]");
+            assert_eq!(needs, needed, "the library in: {dynamic}");
+            assert_eq!(entry("(FLAGS)", "BIND_NOW"), 1, "the binding of: {dynamic}");
+        }
+        let library = dynamic(shipped::library());
+        let kept = |line: &str| line.contains("(FLAGS_1)") && line.contains("NODELETE");
+        assert!(library.lines().any(kept), "the flags of: {library}");
+        assert_eq!(ran(client(), &[]).0, Some(2));
+    }
+
+    /// A line either program refuses ends it at status 2 with its usage
+    /// line on the error stream, nothing on standard output and the state
+    /// directory as it stood, with no start attempted. Each line of `serve`
+    /// is the whole line, which reaches the start and ends at 1, with one
+    /// defect: no word, a first word that names no step, alone and ahead of
+    /// the line's words, a word outside the table, left out, with no value
+    /// or given twice, words behind `--`, a seventh pool, and one value that
+    /// its word refuses: a port above a port's range, a page of no size, a
+    /// state directory, mappings or a key file that is no absolute path,
+    /// mappings of another last name, a peer with no port, a pool with no
+    /// count, a number with a letter, a node above its range and an IOMMU
+    /// word of neither value. A `stop` is refused with no `--`, no words
+    /// behind it or such a path, and its words, which would make an entry
+    /// of the state directory, do not run.
+    #[test]
+    fn a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect() {
+        let scene = Scene::made();
+        let whole = scene.words(&scene.key);
+        let with = |more: &str| {
+            let more = more.split(' ').map(str::to_owned);
+            whole.iter().cloned().chain(more).collect::<Vec<_>>()
+        };
+        let shard = whole.iter().position(|word| word == "--shard");
+        let shard = shard.expect("its shard");
+        let without = [&whole[..shard], &whole[shard + 2..]].concat();
+        let unvalued = [&without[..], &["--shard".to_owned()]].concat();
+        let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
+        let state = scene.state.to_str().expect("the path is text");
+        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe";
+        let changed = changed.split(' ').collect::<Vec<_>>();
+        let changed = changed.chunks(2).map(|at| valued(&whole, at[0], at[1]));
+        let lines = [
+            vec![],
+            vec!["nonsense".to_owned()],
+            unnamed,
+            with("--verbose 1"),
+            without,
+            unvalued,
+            with("--shard 2"),
+            with("-- true"),
+            with("--pool read-response:1x16384 ".repeat(4).trim_end()),
+        ];
+        let lines = lines.into_iter().chain(changed).collect::<Vec<_>>();
+        let made = format!("{state}/made");
+        let stops = [
+            vec!["stop", "--state", state],
+            vec!["stop", "--state", state, "--"],
+            vec!["stop", "--state", "state", "--", "touch", &made],
+        ];
+        let stops = stops.map(|line| line.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        scene.seeded();
+        let refused = |program: &Path, name: &str, line: &Vec<String>| {
+            let (status, out, err) = ran(program, line);
+            let usage = format!("usage: {name} serve --state <dir> --mappings ");
+            assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
+            assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
+            scene.kept(&["end"], &format!("{name} {line:?}"));
+        };
+        for line in lines.iter().chain(&stops) {
+            refused(client(), "c_client", line);
+            refused(reload(), "c_reload", line);
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A whole command line whose mappings file does not stand reaches the
+    /// library's start, which answers with the header's number for the
+    /// mappings, 109, ahead of any native step. The service says that
+    /// number on the error stream, ends at 1 and leaves its lock's entry
+    /// and no record and no socket: an earlier start's two records and its
+    /// socket are gone behind it, where an entry `requests` that is no
+    /// socket refuses the start and stays with them. The reload host reads
+    /// the number through both its loads and asks no stop. The line with one
+    /// word's value changed reads the header's number for that word's
+    /// member, the budget's being the last check a start makes of its
+    /// record: each of the eight reaches its own member, and the whole
+    /// line's record passes every check. Where a service is up, the hosted
+    /// program's by its lock or this program's by its own, the start is
+    /// refused with every entry as it stood, and so it is with a lock's
+    /// entry that is open to others or has a second name, with a state
+    /// directory its group can write, and with one on a file system outside
+    /// the rule of owner's list, where nothing is made.
+    #[test]
+    fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
+        let scene = Scene::made();
+        let words = scene.words(&scene.key);
+        let ended = |text: &str| (Some(1), String::new(), format!("c_client: {text}\n"));
+        let held = |name: &str| {
+            let lock = fs::File::open(scene.state.join(name)).expect("the lock's entry");
+            lock.lock().expect("the lock is taken");
+            lock
+        };
+        keyed(&scene.state.join("bind.lock"), "", 0o600);
+        scene.seeded();
+        let hosted = held("bind.lock");
+        let up = ended("a hosted service holds the state directory's lock");
+        assert_eq!(ran(client(), &words), up);
+        scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        drop(hosted);
+        let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
+        fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");
+        fs::write(scene.state.join("requests"), "").expect("a file stands");
+        let file = ended("the state directory's entry requests is no socket");
+        assert_eq!(ran(client(), &words), file);
+        scene.kept(&all, "an entry requests that is no socket");
+        fs::remove_file(scene.state.join("requests")).expect("the file is removed");
+        let state = fs::File::open(&scene.state).expect("the state directory");
+        let stale = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
+        drop(UnixListener::bind(stale).expect("a socket stands"));
+        assert_eq!(ran(client(), &words), ended("the start returned 109"));
+        assert_eq!(entries(&scene.state), all[..2]);
+        let line = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
+        let reloaded = (Some(1), line.to_owned(), String::new());
+        assert_eq!(ran(reload(), &words), reloaded);
+        let kernel = "/sys/kernel/mm/hugepages";
+        let stood = entries(Path::new(kernel));
+        let other = ended(&format!("--state: {OTHER}"));
+        assert_eq!(ran(client(), &valued(&words, "--state", kernel)), other);
+        assert_eq!(entries(Path::new(kernel)), stood);
+        let members = [
+            ("--recovery-ms", "0", 103),
+            ("--teardown-ms", "0", 104),
+            ("--port", "65535", 105),
+            ("--batch", "0", 112),
+            ("--reserve", "1024", 113),
+            ("--slots", "0", 114),
+            ("--engine-bytes", "0", 123),
+            ("--shard", "0", 124),
+        ];
+        for (word, value, number) in members {
+            let run = ran(client(), &valued(&words, word, value));
+            let returned = format!("the start returned {number}");
+            assert_eq!(run, ended(&returned), "{word}");
+        }
+        scene.seeded();
+        let own = held("c_client.lock");
+        let closed = ended("the state directory's lock is held, or is no closed file");
+        assert_eq!(ran(client(), &words), closed);
+        scene.kept(&all[..3], "this program's service is up");
+        drop(own);
+        let entry = scene.state.join("c_client.lock");
+        keyed(&entry, "", 0o644);
+        assert_eq!(ran(client(), &words), closed);
+        scene.kept(&all[..3], "a lock's entry that is open to others");
+        keyed(&entry, "", 0o600);
+        fs::hard_link(&entry, scene.own.join("a second name")).expect("the entry's second name");
+        assert_eq!(ran(client(), &words), closed);
+        fs::set_permissions(&scene.state, fs::Permissions::from_mode(0o770)).expect("its mode");
+        let wide = ended("--state: a mode of its path is open to another user");
+        assert_eq!(ran(client(), &words), wide);
+        scene.kept(&all[..3], "a state directory its group can write");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The service tells the service manager that it is ready only behind
+    /// a `READY` line whose write and flush returned inside the line's
+    /// bound, one bound over its wait for room and its write. Both runs
+    /// are a `serve` over the stand-in for the library, whose start
+    /// answers with no runtime behind it, as a unit whose notify socket
+    /// the case reads. In the control the stand-in holds the answer that
+    /// standard output has room back a tenth of a second, so the line goes
+    /// out far inside the bound and far past a bound of as many
+    /// microseconds: the datagram `READY=1` follows, and behind the stop
+    /// that answers it the `end` record reads `ready=true`. In the late
+    /// run the stand-in holds that answer back half the bound and then
+    /// fills the pipe at standard output, between the service's wait for
+    /// room and its write, and the case reads the pipe on only once the
+    /// other half has passed: the wait and the write each stay inside the
+    /// bound, and the two together pass it. That line goes out whole, past
+    /// its bound, and its start ends as one whose ready went unreported: no
+    /// datagram, no wait for a stop, status 1 and an `end` record of
+    /// `ready=false`. The control's status follows the host's counts of
+    /// free hugepages, so the case leaves it unread, and its line rests on
+    /// a service that runs from its read of the clock to the flush's return
+    /// inside the bound.
+    #[test]
+    fn the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let recorded = |pair: &str| {
+            let end = fs::read_to_string(scene.state.join("end"));
+            let end = end.expect("the end record is read");
+            end.lines().any(|held| held == pair)
+        };
+        let lined = |run: &Served| {
+            run.lines
+                .first()
+                .is_some_and(|line| line.starts_with("READY "))
+        };
+        let control = served(&scene, &service, None);
+        assert_eq!(control.told, ["READY=1"], "the control: {control:?}");
+        assert!(lined(&control), "the control's line: {control:?}");
+        assert!(recorded("ready=true"), "the control's record: {control:?}");
+        let late = served(&scene, &service, Some(bound() / 2 + PAST));
+        assert_eq!(late.told, [""; 0], "a late line was told: {late:?}");
+        assert!(lined(&late), "the late line: {late:?}");
+        assert!(recorded("ready=false"), "the late start's record: {late:?}");
+        assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The key file is held to its rule ahead of any effect: each state
+    /// below ends either program at 1 with the rule's reason and no start
+    /// asked, and leaves a record of the state directory to stand, where
+    /// the line with the scene's own key file reaches the start. The
+    /// states: a file its group or others can read or write, a directory
+    /// above the file that its group can write, a link above the file and
+    /// at its own name, a separator behind its name, a path of a proc file
+    /// system and one of a file system outside the rule's list, a file of
+    /// one byte more than the bound, where one of the bound's bytes is read
+    /// whole and refused for its line, another principal's line, a
+    /// second line, a key of 62 digits, and one of 64 with a letter that is
+    /// no digit. The two owners' clauses take a second user, which no case
+    /// has: another user's file, and an owner that reads as the kernel's
+    /// overflow user ID.
+    #[test]
+    fn the_key_file_is_refused_in_each_state_of_its_rule_ahead_of_any_start() {
+        let scene = Scene::made();
+        let at = |name: &str| scene.own.join(name);
+        let key = format!("7={}\n", "5a".repeat(32));
+        fs::create_dir(at("wide")).expect("the directory is made");
+        keyed(&at("wide/key"), &key, 0o600);
+        fs::set_permissions(at("wide"), fs::Permissions::from_mode(0o770)).expect("its mode");
+        keyed(&at("state/key"), &key, 0o600);
+        scene.seeded();
+        symlink(&scene.state, at("linked")).expect("the link above the file is made");
+        symlink(&scene.key, at("link")).expect("the link at the file's name is made");
+        keyed(&at("other"), &format!("8={}\n", "5a".repeat(32)), 0o600);
+        keyed(&at("two"), &format!("{key}{key}"), 0o600);
+        keyed(&at("short"), &format!("7={}\n", "5a".repeat(31)), 0o600);
+        keyed(&at("letter"), &format!("7={}5g\n", "5a".repeat(31)), 0o600);
+        let mode = "a mode of its path is open to another user";
+        let link = "an entry of its path does not stand, or is a link or of another kind";
+        let line = "it does not hold the one line of the words' principal";
+        let proc = "its path reads a proc file system";
+        let size = "it cannot be read or holds more than 65,536 bytes";
+        let mut states = vec![
+            (at("wide/key"), mode),
+            (at("linked/key"), link),
+            (at("link"), link),
+            (format!("{}/", scene.key.display()).into(), link),
+            ("/proc/self/status".into(), proc),
+            ("/sys/kernel/mm/hugepages/key".into(), OTHER),
+            (at("other"), line),
+            (at("two"), line),
+            (at("short"), line),
+            (at("letter"), line),
+        ];
+        for bits in [0o640, 0o604, 0o620, 0o602] {
+            keyed(&at(&format!("mode {bits:o}")), &key, bits);
+            states.push((at(&format!("mode {bits:o}")), mode));
+        }
+        for (name, bytes, reason) in [("most", 65_536, line), ("over", 65_537, size)] {
+            keyed(&at(name), &"7".repeat(bytes), 0o600);
+            states.push((at(name), reason));
+        }
+        for (path, reason) in states {
+            for (program, name) in [(reload(), "c_reload"), (client(), "c_client")] {
+                let said = format!("{name}: --key-file: {reason}\n");
+                let run = ran(program, &scene.words(&path));
+                assert_eq!(run, (Some(1), String::new(), said), "{path:?}");
+            }
+        }
+        scene.kept(&["end", "key"], "the key file's states");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The pages `serve` takes as the arena's backing are the cache crate's
+    /// validator's for the same pools and page size. A program of the
+    /// case's own, [`PROBE`], prints the C figure for a start's words, and
+    /// the case holds it to `BufferConfig::validate` and to a figure worked
+    /// by hand, for three sets: the scene's, whose pools fill nine pages
+    /// with no padding; pools out of the order of their kinds that the
+    /// layout pads to three pages, where the sum of their bytes and their
+    /// layout in the words' order give two; and pools of the 1 GiB page.
+    #[test]
+    fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
+        let scene = Scene::made();
+        let (source, probe) = (scene.own.join("probe.c"), scene.own.join("probe"));
+        fs::write(&source, PROBE).expect("the probe's source is written");
+        let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
+        let mut compile = Command::new("cc");
+        compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
+        compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
+        shipped::output(compile.arg(&probe));
+        let names =
+            "read-response receive-write maintenance packet-receive packet-header reservation";
+        let names = names.split(' ').collect::<Vec<_>>();
+        let words = scene.words(&scene.key);
+        let sets = "2M 9 read-response:1x16384 packet-receive:1024x16384 packet-header:508x4096
+2M 3 packet-receive:1x2097152 read-response:1x4096 packet-header:1x4096
+1G 2 reservation:1x1073741824 read-response:3x1048576";
+        for set in sets.lines() {
+            let pools = set.split(' ').collect::<Vec<_>>();
+            let (page, pages, pools) = (pools[0], pools[1], &pools[2..]);
+            let spec = |pool: &&str| {
+                let (name, size) = pool.split_once(':').expect("a kind");
+                let (count, bytes) = size.split_once('x').expect("a count");
+                let kind = names.iter().position(|held| *held == name);
+                let kind = PoolKind::ALL[kind.expect("its kind")];
+                let (count, buffer_len) = (count.parse().expect("a count"), bytes.parse());
+                let buffer_len = buffer_len.expect("a length");
+                PoolSpec {
+                    kind,
+                    count,
+                    buffer_len,
+                }
+            };
+            let specs = pools.iter().map(spec).collect::<Vec<_>>();
+            let hugepage = [HugepageSize::TwoMiB, HugepageSize::OneGiB][usize::from(page == "1G")];
+            let nodes = NodeMask::from_nodes(&[0]).expect("a node");
+            let config = BufferConfig {
+                hugepage,
+                nodes,
+                pools: &specs,
+            };
+            let valid = config.validate().expect("the validator takes the pools");
+            let valid = (valid.backing_len() / hugepage.bytes()).to_string();
+            assert_eq!(valid, pages, "the validator's pages for: {set}");
+            let more = format!("--page {page} --pool {}", pools.join(" --pool "));
+            let kept = |pair: &&[String]| pair[0] != "--pool" && pair[0] != "--page";
+            let line = words[1..].chunks(2).filter(kept).flatten().cloned();
+            let line = line
+                .chain(more.split(' ').map(str::to_owned))
+                .collect::<Vec<_>>();
+            let printed = (Some(0), format!("{valid}\n"), String::new());
+            assert_eq!(ran(&probe, &line), printed, "the C figure: {set}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// Each value of [`STATED`] stands once in its Rust source, as the
+    /// whole line the table states, and once in its C source, as the whole
+    /// line that follows it: a Rust line that changes fails here until its
+    /// row moves, and the row holds the C line to change beside it.
+    #[test]
+    fn each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c() {
+        let stands = |path: PathBuf, line: &str| {
+            let text = fs::read_to_string(&path);
+            let text = text.unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            text.lines().filter(|held| held.trim() == line).count()
+        };
+        for row in STATED.lines() {
+            let parts: Vec<&str> = row.split(" :: ").collect();
+            let [rust, declared, c, follows] = parts[..] else {
+                panic!("`{row}` holds no four parts");
+            };
+            let declaring = shipped::crate_dir().join("../kestrike/src").join(rust);
+            assert_eq!(stands(declaring, declared), 1, "`{declared}` in {rust}");
+            let stating = shipped::crate_dir().join("native").join(c);
+            assert_eq!(stands(stating, follows), 1, "`{follows}` in {c}");
+        }
+    }
+
+    /// `stop` runs its words as a child and judges what they leave, by the
+    /// hosted `stop`'s rule. It ends at 0 only where the words ended at 0,
+    /// a whole `ready` record named a run ahead of them and no `end` record
+    /// stood, the `end` record behind them is the writer's and that run's,
+    /// its verdict is `ok=true`, and the host's free hugepages, which the
+    /// case reads from the kernel's own file, are the record's first count;
+    /// on a host with no free page of any pool no record passes, and the
+    /// passing states read the host's count as their reason. It reads the
+    /// record behind the exit of the lock's holder: words that leave a
+    /// holder of the entry the first `stop` made, which writes the record a
+    /// second later, pass as well, and words that leave a holder beside a
+    /// `ready` record of another run end at 1 at once. Each other state ends
+    /// at 1 with its
+    /// reason: words that end at 3, with and without a record standing, a
+    /// record that stood ahead of the words, a record of another run, a
+    /// stage held, a first count of one page more than the host's, a
+    /// record of 1,024, 1,013 and 1,014 pages over a backing of nine, of
+    /// which one came back, where one of 1,022 passes on to the host's
+    /// count, a record that is not the writer's (cut ahead of its last line
+    /// feed, a pair given twice, a pair left out, another format, the
+    /// hosted program's among them, a shortfall that is not the first count
+    /// less the third, a verdict that its own rule does not give again,
+    /// over a third count above the first among them), one its group can
+    /// write, no record, a `ready`
+    /// record cut ahead of its last line feed, and a state directory its
+    /// group can write or on a
+    /// file system outside the rule of owner's list. Where the host's count
+    /// moved during the case, each failure says so first.
+    #[test]
+    fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
+        let scene = Scene::made();
+        let (state, end) = (scene.state.to_str().expect("text"), scene.state.join("end"));
+        let pools = Path::new("/sys/kernel/mm/hugepages");
+        let count = |pool: &str| {
+            let free = fs::read_to_string(pools.join(pool).join("free_hugepages"));
+            let free = free.expect("its count").trim().parse::<u64>();
+            free.expect("a number")
+        };
+        let pool = entries(pools).into_iter().max_by_key(|pool| count(pool));
+        let pool = pool.expect("a hugepage pool");
+        let (size, free) = (
+            pool.strip_prefix("hugepages-").expect("its name"),
+            count(&pool),
+        );
+        // A start's second count is below its first, so no record passes for a pool with no free page.
+        let first = free.max(1);
+        let record = |run: &str, held: &str, counts: [u64; 3], backing: u64, verdict: &str| {
+            let short = counts[0] as i64 - counts[2] as i64;
+            let [first, second, third] = counts.map(|pages| format!("{size}:{pages}"));
+            let facts = format!("run={run}\nready=true\nfailed=none\nheld={held}");
+            let counts = format!("first={first}\nsecond={second}\nthird={third}");
+            let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
+            format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
+        };
+        let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
+        let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+        let stop = |script: &str| {
+            let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
+            let (status, _, err) = ran(client(), &words.map(str::to_owned));
+            let _ = fs::remove_file(&end);
+            (status, err)
+        };
+        let leaves = |record: &str| format!("printf '%s' '{record}' > '{state}/end'");
+        let failed = |reason: &str| (Some(1), format!("c_client: {reason}\n"));
+        let other = "the host's free hugepages are not the count ahead of the start: ";
+        let other = failed(&format!("{other}{size}:{free}"));
+        let passes = |count: u64| {
+            if count == free {
+                (Some(0), String::new())
+            } else {
+                other.clone()
+            }
+        };
+        let near = [first, first - 1, first];
+        let whole = record("a", "none", near, 1, "true");
+        let leaving = leaves(&whole);
+        let held = format!("exec 9<'{state}/c_client.lock'; flock 9; (sleep 1; {leaving}) &");
+        let mut runs = vec![
+            (stop(&leaving), passes(first)),
+            (stop(&held), passes(first)),
+        ];
+        let replaced = ready.replace("run=a", "run=b");
+        let taken = "exec 9<'{state}/c_client.lock'; flock 9; (sleep 1) & printf '%s' '{replaced}'";
+        let taken = taken
+            .replace("{state}", state)
+            .replace("{replaced}", &replaced);
+        let theirs = failed("another start than the noted one holds the state directory");
+        runs.push((stop(&format!("{taken} > '{state}/ready'")), theirs));
+        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+        let unrun = failed("the stop's words did not run to an exit at 0");
+        runs.push((stop("exit 3"), unrun.clone()));
+        fs::write(&end, &whole).expect("a record stands");
+        runs.push((stop("exit 3"), unrun));
+        fs::write(&end, &whole).expect("a record stands");
+        let stood = "an end record stood ahead of the stop's words: no served start was up";
+        runs.push((stop("true"), failed(stood)));
+        let another = failed("the end record is another start's than the one that was up");
+        let theirs = record("b", "none", near, 1, "true");
+        runs.push((stop(&leaves(&theirs)), another));
+        let unfreed = failed("the end record reads no stop that freed");
+        let stage = record("a", "3", near, 1, "false");
+        runs.push((stop(&leaves(&stage)), unfreed.clone()));
+        let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
+        runs.push((stop(&leaves(&more)), other.clone()));
+        // Eleven pages left the pool over a backing of nine: one came back, and then nine.
+        let short = record("a", "none", [1024, 1013, 1014], 9, "false");
+        runs.push((stop(&leaves(&short)), unfreed));
+        let back = record("a", "none", [1024, 1013, 1022], 9, "true");
+        runs.push((stop(&leaves(&back)), passes(1024)));
+        let none = failed("the state directory holds no whole end record");
+        let unwritten = [
+            whole.trim_end().to_owned(),
+            whole.replace("ok=true\n", "ok=true\nok=true\n"),
+            whole.replace("failed=none\n", ""),
+            whole.replace("format=c1", "format=1"),
+            whole.replace("shortfall=0", "shortfall=1"),
+            record("a", "none", [1024, 1013, 1014], 9, "true"),
+            record("a", "none", [first, first - 1, first + 1], 1, "true"),
+            record("a", "3", near, 1, "true"),
+            record("a", "none", near, 1, "false"),
+        ];
+        for record in &unwritten {
+            runs.push((stop(&leaves(record)), none.clone()));
+        }
+        runs.push((stop(&format!("umask 002; {leaving}")), none.clone()));
+        runs.push((stop("true"), none));
+        fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
+        let unbound = "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start";
+        runs.push((stop(&leaving), failed(unbound)));
+        let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
+        let (status, _, err) = ran(client(), &words.map(str::to_owned));
+        runs.push(((status, err), failed(&format!("--state: {OTHER}"))));
+        fs::set_permissions(&scene.state, fs::Permissions::from_mode(0o770)).expect("its mode");
+        let wide = failed("--state: a mode of its path is open to another user");
+        runs.push((stop("true"), wide));
+        let moved = if count(&pool) == free {
+            ""
+        } else {
+            "the host's count moved: "
+        };
+        for (run, (ended, expected)) in runs.into_iter().enumerate() {
+            assert_eq!(ended, expected, "{moved}run {run}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+}

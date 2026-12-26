@@ -1,0 +1,32 @@
+AArch64 K1-clock-writer-fence-dropped
+(* The update without the writer's fence. A store-release orders the odd
+   generation behind the stores before it and leaves the body stores
+   after it free to reach the reader first, so the reader can load a new
+   body word and still read the old even generation twice.
+   Events: P0 is the writer, a store-release of the odd generation 3,
+   the two body stores and a store-release of the even generation 4; P1
+   is the reader, its opening header load, DMB ISHLD, the two body loads,
+   DMB ISHLD and its closing header load.
+   Accepted body of another generation: both header loads read one even
+   generation (1:X5 and 1:X8 both 2, or both 4) and the body loads 1:X6
+   and 1:X7 are not that generation's pair.
+   The body stands as two words. The test leaves out how the kernel's
+   copy inside a positioned read loads the bytes, a move of the reader to
+   another processor between two reads, the wrap of the 16-bit
+   generation, a restart of the daemon, and freshness. The module
+   documentation of crates/kestrike/src/storage/portable/segment_v2.rs
+   states the reader's premises on the system call and on the move. *)
+{
+uint16_t g=2; x=0; y=0;
+0:X0=g; 0:X1=x; 0:X2=y; 0:X3=3; 0:X4=1; 0:X5=4;
+1:X0=g; 1:X1=x; 1:X2=y;
+}
+ P0              | P1              ;
+ STLRH W3,[X0]   | LDRH W5,[X0]    ;
+ STR W4,[X1]     | DMB ISHLD       ;
+ STR W4,[X2]     | LDR W6,[X1]     ;
+ STLRH W5,[X0]   | LDR W7,[X2]     ;
+                 | DMB ISHLD       ;
+                 | LDRH W8,[X0]    ;
+
+exists (1:X5=2 /\ 1:X8=2 /\ not (1:X6=0 /\ 1:X7=0) \/ 1:X5=4 /\ 1:X8=4 /\ not (1:X6=1 /\ 1:X7=1))

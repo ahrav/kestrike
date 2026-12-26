@@ -26,7 +26,7 @@ impl Told {
     }
 }
 
-pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
+fn emit(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
     STDOUT.write(&mut io::stdout().lock(), |out| {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         crate::sys::stdout_takes_writes()?;
@@ -34,12 +34,27 @@ pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
     });
 }
 
+pub fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let _held = crate::sys::hold_output_signal();
+    emit(write);
+}
+
 pub fn line(text: impl Display) {
     print(|out| writeln!(out, "{text}"));
 }
 
+pub fn launch_line(text: impl Display) {
+    emit(|out| writeln!(out, "{text}"));
+}
+
 pub fn failure() -> Option<&'static str> {
     STDOUT.line()
+}
+
+pub fn block_output_signal_through_the_exit_flush() {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    std::mem::forget(crate::sys::hold_output_signal());
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -83,6 +98,19 @@ pub(crate) mod tests {
             told.line(),
             Some("campaign: standard output: No space left on device (os error 28)")
         );
+    }
+
+    #[test]
+    fn reading_a_kept_failure_leaves_the_threads_signal_mask_as_it_was() {
+        super::STDOUT.write(&mut Full, |out| writeln!(out, "a result"));
+        let read = std::thread::spawn(|| {
+            let before = crate::sys::output_signal_blocked();
+            let kept = super::failure().is_some();
+            (kept, before, crate::sys::output_signal_blocked())
+        });
+        let (kept, before, after) = read.join().expect("the thread ends");
+        assert!(kept, "the failed write is kept");
+        assert_eq!((before.ok(), after.ok()), (Some(false), Some(false)));
     }
 
     #[test]

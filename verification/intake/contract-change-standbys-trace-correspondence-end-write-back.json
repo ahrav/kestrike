@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-trace-correspondence-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. endWrite of quint/standbys.qnt left the shard record's version alone. It now raises it once, by the end's write-back or, where a designation moved the version first, by the write of Reconciler::confirm_ends ahead of the detach, and records which in its result. Four recipes and the root endingDesignation place a designation's shard read behind the end, since the write-back refuses one that read ahead of it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-trace-correspondence",
+    "reason": "The invariant states the change in \"its write of the shard record back at the version endRead read\" and in \"an end that lands returning its witness where the model records ended and Conflict where it records conflict\". committed_standbys_traces_replay_and_reach_every_step_choice pins both results; negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay plants a detach behind a refused write-back with no confirm_ends, and negative_control_an_altered_standbys_trace_fails_at_the_altered_state a conflict recorded for an end whose write-back commits."
+  }
+}

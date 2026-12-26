@@ -5,7 +5,8 @@
 //!
 //! The tool's files other than its `_tests.rs` cases name `std`, the `measure` module and each other alone,
 //! but for the entry, `run` of `command`, which also names the crate's `stream` module, for the file size
-//! signal alone.
+//! signal alone, and for `behind`, which names the crate `libc` for the status, the offsets and the write
+//! of the two standard streams.
 //! [`schedule`] builds the tape again from the workload and the seed, [`raw`] refuses a samples file that
 //! differs from it, `derive` computes the lines, `record` writes each part's raw figures as one JSON object
 //! and `arrival` states, for standard error alone, how the reads of the volume's open part arrived.

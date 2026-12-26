@@ -123,7 +123,8 @@
 //!   approved modules on aarch64, whose mmap sets the guest mapping's
 //!   memory type.
 //! - Each owner is one state directory, named by `--state-dir`, holding its
-//!   [`OwnerLock`] and its mappings file; one owner per volume and N owners
+//!   [`OwnerLock`], its mappings file and, while one stands, the mark of the
+//!   boot ([`BOOT_MARK_NAME`]); one owner per volume and N owners
 //!   per host use N directories. Binding, release and the owner's run
 //!   serialize on their directory's lock, which the owner holds for its whole
 //!   run, so a second owner binds and releases its own devices while the
@@ -148,7 +149,26 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
-//!   The state directory must reside on a local file system type.
+//!   Every replay of an ENI's network state, in a release and in a failed
+//!   bind's rollback, also holds the host's one route-step lock, an entry
+//!   of the device lock directory (`RouteStepLock` in `lock.rs`), from
+//!   ahead of its read of the host's routes to behind its last route
+//!   command, so of two owners' releases at once neither's route commands
+//!   write over a route the other's wrote, where the later one's read
+//!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
+//!   a read can leave out). Each `ip` that writes a replay's routes holds
+//!   the lock's open file to its exit, so the lock stands until the replay
+//!   has returned and every such `ip` has exited. That lock is taken last,
+//!   behind the owner lock and the device locks, and nothing is acquired
+//!   under it. It waits for its holder, for 180 seconds at the most, where
+//!   every other lock of the module refuses at once, and a holder keeps it
+//!   for one route read and the route commands behind it. A route of the recorded key that
+//!   another program adds behind the release's read can still be written
+//!   over by the `replace`, since the kernel's replace writes over the
+//!   first route of the key whatever device holds it. The host-wide lock
+//!   does not close that case.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -181,7 +201,13 @@
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/thread-self/fd/<n>`, where
 //!   `<n>` is the device directory's file descriptor in the calling thread's
-//!   own descriptor table. [`Host::in_initial_pid_namespace`]
+//!   own descriptor table. [`OwnerLock::acquire`] reads
+//!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
+//!   where no lock entry stands and `/proc/thread-self/status` for its
+//!   staging sweep, and opens a lock file that stands, and a staged record
+//!   the sweep reads, through `/proc/thread-self/fd/<n>`, where `<n>` is
+//!   its pin of the entry.
+//!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
@@ -228,6 +254,13 @@
 //!   disposition. Another waiter in the same process can also reap the
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
+//! - The supervisor of an owner process (`supervise`), which tests and the
+//!   lab build alone compile, starts each incarnation as its child and reads
+//!   that child's end through the process descriptor
+//!   `kept_threads::descriptor::of_child` opened for it, behind that
+//!   function's wait and parent check. It signals through that descriptor
+//!   alone, by no process ID, and the one signal it sends is `SIGTERM`
+//!   (`supervise`, `descriptor`).
 
 mod authority;
 #[cfg(test)]
@@ -240,6 +273,12 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod block_device;
+#[cfg(test)]
+mod block_device_tests;
+mod boot_mark;
+#[cfg(test)]
+mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
@@ -255,9 +294,14 @@ mod count_cut_tests;
 mod cut_tests;
 #[cfg(test)]
 mod derived_flags_tests;
+mod descriptor;
+#[cfg(test)]
+mod descriptor_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
+#[cfg(test)]
+mod eni_listings_tests;
 #[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
@@ -301,6 +345,8 @@ mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
+#[cfg(test)]
+mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
 mod kind_guard_tests;
@@ -314,6 +360,8 @@ mod lock_contention_tests;
 mod lock_directory_tests;
 #[cfg(test)]
 mod lock_file_tests;
+#[cfg(test)]
+mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
@@ -341,6 +389,8 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
+#[cfg(test)]
+mod record_exchange_tests;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -357,6 +407,8 @@ mod release_replay_tests;
 mod release_retry_record_tests;
 #[cfg(test)]
 mod release_same_key_tests;
+#[cfg(test)]
+mod release_two_owners_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -377,13 +429,22 @@ mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]
+mod route_step_lock_tests;
+#[cfg(test)]
+mod shown_ids_tests;
+#[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
+// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+#[cfg(any(test, kestrike_lab))]
+pub mod supervise;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
+#[cfg(test)]
+mod unused_again_tests;
 #[cfg(test)]
 mod uptime_tests;
 mod walk;
@@ -422,6 +483,8 @@ pub(crate) use authority::{
     state_file_cause,
 };
 #[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
@@ -429,13 +492,18 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub use block_device::Part;
+pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
+pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+#[cfg(test)]
+pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
-pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
+pub(crate) use held_directory::{Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -450,8 +518,12 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{
+    DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
+};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{

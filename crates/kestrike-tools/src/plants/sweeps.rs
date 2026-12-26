@@ -30,6 +30,7 @@ use super::seed::Manifest;
 use super::status::profile_runs;
 use super::suspects::Suspect;
 use super::verdict::NoVerdict;
+use crate::environ::set;
 use crate::json::{Integer, Object};
 use crate::ownership::{PathError, ignored, make_private};
 use crate::text::{Text, text};
@@ -96,7 +97,7 @@ impl Run<'_> {
             argv: &argv,
             what: &what,
             cwd,
-            env: env.unwrap_or(self.inputs.env()),
+            env: env.unwrap_or(self.inputs.given()),
             session: false,
             work: self.work(),
         };
@@ -279,12 +280,12 @@ impl Run<'_> {
             patch.as_os_str(),
         ];
         let _ = self.git(tree, &apply).and_then(Done::checked)?;
-        let mut dated = vec![
-            ("GIT_AUTHOR_DATE", OsStr::new(&self.date)),
-            ("GIT_COMMITTER_DATE", OsStr::new(&self.date)),
-        ];
-        dated.extend(IDENTITY.map(|(name, value)| (name, OsStr::new(value))));
-        let env = self.env_with(&dated);
+        let mut env = self.inputs.env().clone();
+        let dates =
+            ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"].map(|name| (name, self.date.as_str()));
+        for (name, value) in dates.into_iter().chain(IDENTITY) {
+            set(&mut env, name, OsString::from(value));
+        }
         let message = os(&text!("plant ", plant.id()));
         let commit = [
             OsStr::new("commit"),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-fifth",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume adds to its LIMITS what a commit in the three relisting windows leaves: the relisted owner attached to the displaced volume, its entry ended by the retirement behind the flip (RETIRE-ENDS), until the retirement's detach of the instances listed on the retired volume (LEFTOVER-DETACH) takes effect, and the reading of ENDED-GRANTS-NOTHING for its host in that time: its poll that reads the shard record or the volume record stops every I/O to the volume, its restart, a takeover and its planned transfer refuse, and until such a poll its serving machine admits I/O within its serving window on the displaced volume, which the shard record names in no role. tla/README.md states the same under both windows and in the relisting limit, which now covers the relisting window up to the barrier behind a loop's next listing, with the code's lines.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The model, its cases and its pins are unchanged, and FlipUnreachable claims what it claimed: the added clause states the cost of the windows the record's LIMITS already name, read from the code at this change (FLIP-MARK in marked, RETIRE-ENDS in ended_live under Reconciler::retire, ZoneLoop::leftovers, and the rules of ENDED-GRANTS-NOTHING in the owner's poll, the restart, the takeover and the planned transfer). loss-fence and loss-fence-turning pass with FlipUnreachable among Safety's invariants, and LfNoLandOverRelisting, LfNoLandBehindListing and LfNoLandBehindReturn reach the three windows."
+  }
+}

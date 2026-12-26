@@ -739,7 +739,14 @@ fn a_reserved_host_that_stops_ahead_of_its_attach_request_is_ended_by_the_stuck_
                 target,
             },
         ),
-        (34, Step::End { shard, host }),
+        (
+            34,
+            Step::End {
+                shard,
+                host,
+                fenced: false,
+            },
+        ),
     ];
     assert_eq!(history, expected);
     assert_eq!(protected, Some(39));
