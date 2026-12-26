@@ -1041,7 +1041,10 @@ length of time, a window, an interval and a deadline are written with their
 unit; a name that ends in `_us` counts microseconds. In a command, a name in
 braces behind `$` or `%` is the shell's or curl's own and no parameter.
 `{directory_edit}` stands in this README alone, which states it where
-[Editing the directory file](#editing-the-directory-file) uses it.
+[Editing the directory file](#editing-the-directory-file) uses it. So do
+`{soak_receipts}` and `{acceptance_records}`, which
+[reading a host you were just given](#reading-a-host-you-were-just-given)
+states.
 
 Some `site` values are one zone's or one host's, and the operator file holds a
 value for each zone or host. A zone's: `{config}` and the five names of its
@@ -1073,7 +1076,6 @@ step that needs one stops.
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
-| `{soak_receipts}`, `{acceptance_records}` | Where the operator file names one: the place that keeps the receipts of soak runs, and the place that keeps the outputs of the soak's acceptance mode. | site |
 | `{report_viewer}` | The tool that shows an operator a host report. | site |
 | `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance and a zone's return use. | site |
 | `{origin_rate_source}` | The reader of the origin's request rate. | site |
