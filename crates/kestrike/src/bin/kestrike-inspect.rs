@@ -100,22 +100,15 @@ mod clock_probe {
     //!
     //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
-    //! reading and prints reads 1 and 2 as that reading observed them. On x86-64 with both inputs open, where a
-    //! wait applies, it prints read 3 as blocked and its exit status is 1, whatever the sample shows, a fresh
-    //! trusted reading inside the width among them: one sample is no verdict of a wait that was given no bound.
-    //! Where an input did not open, and on AArch64, read 3 is printed as the reading with its cause, as in a run
-    //! with a bound, and the status is 1. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
+    //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
     //! which stands and can end 0.
     //!
-    //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
-    //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
+    //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
     //! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
     //! exit status is 1. Reads 1 and 2 are taken with each reading and are kept or dropped with it: the three lines
     //! of a report are of the one reading the run stands on, and the count of readings and the time waited are
-    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
-    //! trusts no reading, and where the segment or the marker device did not open at the reader's construction, it
-    //! takes one reading and waits for none.
+    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands.
     //!
     //! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
     //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
@@ -129,9 +122,7 @@ mod clock_probe {
     //! without it where that open fails; an input whose open fails stays absent for the reader's life, and the
     //! reader opens no path. A path that opens as a pipe is refused by the kind of the opened descriptor, ahead of
     //! the first line: the word ends 2 at once with a sentence on standard error that names the input and with no
-    //! line on standard output. An owner's open of such a path waits for a writer, and the reader reads no pipe.
-    //! Every other kind of file is handed to the reader, a device among them, and is read as an owner's reader
-    //! reads it.
+    //! line on standard output. The reader reads no pipe.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
@@ -488,10 +479,8 @@ mod clock_probe {
     /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
     /// writer returns at once. The input is `None` where every open fails, as for an absent file.
     ///
-    /// A FIFO is refused, by the kind of the opened descriptor and never by the path's, with a sentence that names
-    /// the input as `named`: an owner's open of that path waits for a writer, and the reader's positioned reads
-    /// take no pipe. Every other kind is admitted. An admitted descriptor is set to wait again, so the reads the
-    /// reader makes through it are the reads an owner's reader makes.
+    /// `admitted` returns an error naming `named` when the opened descriptor's metadata identifies a FIFO. It
+    /// admits a descriptor of every other kind and clears `O_NONBLOCK` on it.
     fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
         let open = |flags: &libc::c_int| {
             OpenOptions::new()
