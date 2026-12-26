@@ -509,11 +509,11 @@ pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
 
 /// [`patterned`] tests each root slot in 4,096-byte blocks.
 pub(crate) const PATTERN_BLOCK: usize = 4096;
-/// A block holds a pattern when any byte value occurs more than `BLOCK_BOUND` times in it. A block of
-/// independent uniform bytes holds one with a chance of about 6.4e-18.
+/// A block holds a pattern when any byte value occurs more than `BLOCK_BOUND` times across the sectors that
+/// [`patterned`] counts. A block of independent uniform bytes holds one with a chance of about 6.4e-18.
 pub(crate) const BLOCK_BOUND: usize = 64;
-/// A 512-byte sector holds a pattern when any byte value occurs more than `SECTOR_BOUND` times in it. A sector
-/// of independent uniform bytes holds one with a chance of about 4.9e-17.
+/// A 512-byte sector that [`patterned`] counts holds a pattern when any byte value occurs more than
+/// `SECTOR_BOUND` times in it. A sector of independent uniform bytes holds one with a chance of about 4.9e-17.
 pub(crate) const SECTOR_BOUND: usize = 24;
 
 /// `Pattern` identifies which threshold [`patterned`] reports. The block threshold takes precedence; otherwise,
@@ -532,9 +532,8 @@ pub enum Pattern {
 /// The RESET-sector check tests the first sector's header and zero tail in both encodings. The check accepts a
 /// later sector only in `BlockWrite::Sealed` mode, when the sector has at least `TAG` bytes and every byte from
 /// `TAG / 2` onward is zero. `patterned` skips blocks whose sectors all pass the zero-sector or the RESET-sector
-/// check, even when their byte counts exceed a threshold. For every other block, `patterned` counts all sectors
-/// in the block when `torn` is false. When `torn` is true, it counts only sectors that fail the zero-sector and
-/// RESET-sector checks.
+/// check, even when their byte counts exceed a threshold. In every other block, `patterned` counts the sectors
+/// that hold a nonzero byte. When `torn` is true, it counts only those that also fail the RESET-sector check.
 pub(crate) fn patterned(slot: &[u8], write: BlockWrite, torn: bool) -> Option<(u32, Pattern)> {
     let (sealed, own) = match write {
         BlockWrite::Sealed => (true, SECTORED),
@@ -556,9 +555,10 @@ pub(crate) fn patterned(slot: &[u8], write: BlockWrite, torn: bool) -> Option<(u
         let mut whole = [0_u16; 256];
         let (mut foreign, mut sector) = (false, None);
         for (at, bytes) in block.chunks(SECTOR).enumerate() {
-            let ours = zero(bytes) || reset(index * sectors + at, bytes);
+            let zeros = zero(bytes);
+            let ours = zeros || reset(index * sectors + at, bytes);
             foreign |= !ours;
-            if ours && torn {
+            if zeros || ours && torn {
                 continue;
             }
             let mut counts = [0_u16; 256];

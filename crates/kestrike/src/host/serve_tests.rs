@@ -2938,6 +2938,66 @@ fn a_cold_restart_over_each_image_of_other_data_holds_names_it_in_its_entry_and_
     assert_eq!((held, formatted), (35, 12));
 }
 
+#[test]
+fn a_cold_restart_formats_over_whole_sectors_of_seeded_words_that_zeros_follow_and_holds_a_boot_sector_and_a_raid_member()
+ {
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::foreign_images::{Held, dense_heads, images};
+    use crate::storage::volume_fixture::{MEDIA, Unit};
+    let seeded = || {
+        let _fill = Fill::RANDOM.hold();
+        media(MEDIA)
+    };
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        let (mut held, mut formatted) = (Vec::new(), 0);
+        for image in dense_heads(unit) {
+            let name = format!("unit {unit}: {}", image.name);
+            let store = seeded();
+            image.written(&mut store.borrow_mut());
+            match image.held {
+                Held::Formats => {
+                    let (end, outcome, writes, status) = cold_started(4, &store);
+                    assert_eq!(
+                        (end, outcome),
+                        (Rising::Live, MetadataOutcome::Open),
+                        "{name}"
+                    );
+                    assert!(writes >= 2, "{name}: both RESET roots");
+                    assert_eq!(status, None, "{name}");
+                    formatted += 1;
+                }
+                Held::Pattern(..) | Held::Signature => {
+                    held_back(&store, &name);
+                    held.push(image.name.clone());
+                }
+            }
+        }
+        assert_eq!(
+            held,
+            [
+                "6 sectors of base64 text at slot A, then zeros",
+                "7 sectors of base64 text at slot A, then zeros",
+                "6 sectors of base64 text at slot B, then zeros",
+                "7 sectors of base64 text at slot B, then zeros",
+                "seeded boot code with four partitions, then zeros",
+            ],
+            "unit {unit}"
+        );
+        assert_eq!(formatted, 24, "unit {unit}");
+    }
+
+    let _unit = Unit::hold(16_384);
+    let store = seeded();
+    let raid = images(16_384)
+        .into_iter()
+        .find(|image| image.name.contains("RAID"));
+    raid.expect("the RAID member")
+        .moved(12_288)
+        .written(&mut store.borrow_mut());
+    held_back(&store, "a RAID member at the head of slot B");
+}
+
 fn landed(base: &Media, done: &Media, unit: usize, whole: [bool; 2]) -> Media {
     let media = copy_of(base);
     for slot in (0..2).filter(|&slot| whole[slot]) {
@@ -2971,14 +3031,19 @@ fn a_shared_reach_first_format_cut_at_each_unit_landing_formats_or_opens_at_the_
             crate::storage::device::BlockWrite::Atomic,
             "premise: the shared reach's area is atomic"
         );
-        for fill in Fill::ALL {
+        for (fill, head) in Fill::ALL
+            .into_iter()
+            .flat_map(|fill| [0, 512, 1024, 2048].map(|head| (fill, head)))
+        {
             let _fill = fill.hold();
             let fresh = media(MEDIA);
+            fresh.borrow_mut()[unit..][..head].fill(0);
             let first = copy_of(&fresh);
-            let writes = live(4, &first, &format!("{unit} {fill:?}: the first format"));
-            assert!(writes >= 2, "{unit} {fill:?}: both RESET roots");
+            let shape = format!("{unit} {fill:?}, {head} zero bytes at slot B");
+            let writes = live(4, &first, &format!("{shape}: the first format"));
+            assert!(writes >= 2, "{shape}: both RESET roots");
             for cut in LANDINGS {
-                let case = format!("{unit} {fill:?}: slots whole {cut:?}");
+                let case = format!("{shape}: slots whole {cut:?}");
                 let state = landed(&fresh, &first, unit, cut);
                 let second = copy_of(&state);
                 live(5, &second, &case);
@@ -3001,9 +3066,9 @@ fn a_shared_reach_first_format_torn_inside_slot_a_s_unit_is_held_back_with_no_wr
         let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
         for fill in Fill::ALL {
             let _fill = fill.hold();
-            let zeroed = match fill {
-                Fill::Zero => usize::MAX,
-                Fill::Seeded { zeroed, .. } => zeroed,
+            let head = match fill {
+                Fill::Zero => None,
+                Fill::Seeded { zeroed, .. } => Some(zeroed),
             };
             let fresh = media(MEDIA);
             let first = copy_of(&fresh);
@@ -3016,7 +3081,10 @@ fn a_shared_reach_first_format_torn_inside_slot_a_s_unit_is_held_back_with_no_wr
                     let torn = copy_of(&fresh);
                     let end = block * 4096 + sectors * 512;
                     torn.borrow_mut()[..end].copy_from_slice(&first.borrow()[..end]);
-                    if block >= zeroed {
+                    let kept = fresh.borrow()[end..(block + 1) * 4096]
+                        .iter()
+                        .any(|&byte| byte != 0);
+                    if block == 0 && kept {
                         held_back(&torn, &case);
                         held += 1;
                     } else {
@@ -3031,22 +3099,30 @@ fn a_shared_reach_first_format_torn_inside_slot_a_s_unit_is_held_back_with_no_wr
                     }
                 }
             }
-            outcomes.push((unit, zeroed.min(9), held, formatted));
+            outcomes.push((unit, head, held, formatted));
         }
     }
     assert_eq!(
         outcomes,
         [
-            (4096, 9, 0, 7),
-            (4096, 0, 7, 0),
-            (4096, 1, 0, 7),
-            (4096, 4, 0, 7),
-            (16_384, 9, 0, 28),
-            (16_384, 0, 28, 0),
-            (16_384, 1, 21, 7),
-            (16_384, 4, 0, 28),
+            (4096, None, 0, 7),
+            (4096, Some(0), 7, 0),
+            (4096, Some(4096), 0, 7),
+            (4096, Some(16_384), 0, 7),
+            (4096, Some(512), 7, 0),
+            (4096, Some(1024), 7, 0),
+            (4096, Some(2048), 7, 0),
+            (16_384, None, 0, 28),
+            (16_384, Some(0), 7, 21),
+            (16_384, Some(4096), 0, 28),
+            (16_384, Some(16_384), 0, 28),
+            (16_384, Some(512), 7, 21),
+            (16_384, Some(1024), 7, 21),
+            (16_384, Some(2048), 7, 21),
         ],
-        "the unit, the fill's count of leading zero blocks (9 for zeros throughout), and the tears that are \
-         held back and that format again: a tear is held back where it lies in a block that the fill seeds"
+        "the unit, the fill's count of leading zero bytes (`None` for zeros throughout), and the tears that \
+         are held back and that format again: a tear is held back where it leaves the slot's first sector, \
+         which the RESET root's header fills, in the first 4,096-byte block beside a sector of seeded bytes. \
+         A later sector of the RESET root is all zeros and is left out of both counts"
     );
 }

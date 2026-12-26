@@ -848,7 +848,7 @@ fn garble(sector: &mut [u8], choice: &mut SplitMix64) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fill {
     Zero,
-    /// Words of SplitMix64 from `seed` follow `zeroed` leading 4,096-byte blocks of zeros.
+    /// The fill starts with `zeroed` zero bytes, then continues with bytes generated from `seed`.
     Seeded {
         seed: u64,
         zeroed: usize,
@@ -858,13 +858,19 @@ pub(crate) enum Fill {
 impl Fill {
     const NEW_VOLUME: u64 = 0x0E57_F111_5EED_0600;
     pub(crate) const RANDOM: Self = Self::seeded(0);
-    pub(crate) const ONE_ZERO_BLOCK: Self = Self::seeded(1);
-    pub(crate) const FOUR_ZERO_BLOCKS: Self = Self::seeded(4);
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ONE_ZERO_BLOCK: Self = Self::seeded(4096);
+    pub(crate) const FOUR_ZERO_BLOCKS: Self = Self::seeded(16_384);
+    /// The zero prefixes span one, two, and four 512-byte sectors, respectively.
+    pub(crate) const ZERO_SECTORS: [Self; 3] =
+        [Self::seeded(512), Self::seeded(1024), Self::seeded(2048)];
+    pub(crate) const ALL: [Self; 7] = [
         Self::Zero,
         Self::RANDOM,
         Self::ONE_ZERO_BLOCK,
         Self::FOUR_ZERO_BLOCKS,
+        Self::ZERO_SECTORS[0],
+        Self::ZERO_SECTORS[1],
+        Self::ZERO_SECTORS[2],
     ];
 
     const fn seeded(zeroed: usize) -> Self {
@@ -897,7 +903,7 @@ impl Drop for Filled {
 pub(crate) fn media(capacity: u64) -> Media {
     let mut bytes = vec![0; usize::try_from(capacity).unwrap()];
     if let Fill::Seeded { seed, zeroed } = FILL.get() {
-        let from = (zeroed * 4096).min(bytes.len());
+        let from = zeroed.min(bytes.len());
         garble(&mut bytes[from..], &mut SplitMix64::new(seed));
     }
     Rc::new(RefCell::new(bytes))

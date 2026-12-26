@@ -279,16 +279,21 @@ fn drawn() -> FormatId {
     FormatId(id)
 }
 
-fn torn_block(fill: Fill, sectors: usize, landed: impl Fn(usize) -> bool) -> Option<u32> {
-    let zeroed = match fill {
-        Fill::Zero => usize::MAX,
-        Fill::Seeded { zeroed, .. } => zeroed,
-    };
-    let mixed = |block: &usize| {
-        let lands = (block * 8..block * 8 + 8).filter(|&at| landed(at)).count();
-        *block >= zeroed && (1..8).contains(&lands)
-    };
-    (0..sectors / 8).find(mixed).map(|block| block as u32)
+fn torn_held(fresh: &Media, landed: impl Fn(usize) -> bool) -> bool {
+    let fresh = fresh.borrow();
+    let kept = |at: usize| fresh[at * SECTOR..][..SECTOR].iter().any(|&byte| byte != 0);
+    landed(0) && (1..8).any(|at| !landed(at) && kept(at))
+}
+
+const TORN: &str = "with no mark on an atomic area a tear of slot A is held back where the RESET root's first \
+                    sector landed beside a later sector of block 0 that kept bytes other than zeros";
+
+const HEADS: [usize; 4] = [0, 512, 1024, 2048];
+
+fn headed(head: usize) -> Media {
+    let store = media(MEDIA);
+    store.borrow_mut()[unit() as usize..][..head].fill(0);
+    store
 }
 
 #[test]
@@ -297,9 +302,13 @@ fn a_new_volume_formats_under_each_fill_of_its_unwritten_blocks() {
         let _fill = fill.hold();
         for stand_in in STAND_INS {
             let _held = stand_in.hold();
-            for mark in MARKS {
-                let started = start(&media(MEDIA), mark.next());
-                assert_eq!(started, OPENED, "{fill:?} {stand_in:?} {mark:?}");
+            for (mark, head) in MARKS
+                .into_iter()
+                .flat_map(|mark| HEADS.map(|head| (mark, head)))
+            {
+                let started = start(&headed(head), mark.next());
+                let case = format!("{fill:?} {stand_in:?} {mark:?}, {head} zero bytes at slot B");
+                assert_eq!(started, OPENED, "{case}");
             }
         }
     }
@@ -309,9 +318,12 @@ fn a_new_volume_formats_under_each_fill_of_its_unwritten_blocks() {
 fn a_first_format_torn_at_each_write_and_sector_landing_formats_or_opens_under_its_pending_mark() {
     for fill in Fill::ALL {
         let _fill = fill.hold();
-        for stand_in in STAND_INS {
+        for (stand_in, head) in STAND_INS
+            .into_iter()
+            .flat_map(|stand_in| HEADS.map(|head| (stand_in, head)))
+        {
             let _held = stand_in.hold();
-            let (fresh, roots) = (media(MEDIA), formatted());
+            let (fresh, roots) = (headed(head), formatted());
             let sectors = unit() as usize / SECTOR;
             for mark in MARKS {
                 for (slot, cut, below) in (0..2)
@@ -322,17 +334,18 @@ fn a_first_format_torn_at_each_write_and_sector_landing_formats_or_opens_under_i
                         true => sector < cut,
                         false => sector == cut,
                     };
-                    let torn = torn_block(fill, sectors, landed)
-                        .filter(|_| slot == 0 && mark == Mark::Absent)
-                        .filter(|_| stand_in.write() == BlockWrite::Atomic);
-                    let expected =
-                        torn.map_or(OPENED, |block| pattern(Slot::A, block, Pattern::Block));
+                    let guarded =
+                        slot == 0 && mark == Mark::Absent && stand_in.write() == BlockWrite::Atomic;
+                    let expected = match guarded && torn_held(&fresh, landed) {
+                        true => pattern(Slot::A, 0, Pattern::Block),
+                        false => OPENED,
+                    };
                     let store = landing(&fresh, &roots, slot, landed);
                     assert_eq!(
                         start(&store, mark.next()),
                         expected,
-                        "{fill:?} {stand_in:?} {mark:?} slot {slot} sector {cut}, the sectors below it \
-                         ({below}) or that sector alone"
+                        "{fill:?} {stand_in:?} {mark:?} {head} zero bytes at slot B, slot {slot} sector \
+                         {cut}, the sectors below it ({below}) or that sector alone: {TORN}"
                     );
                 }
                 let both = landing(&fresh, &roots, 2, |_| false);
@@ -341,6 +354,42 @@ fn a_first_format_torn_at_each_write_and_sector_landing_formats_or_opens_under_i
             }
         }
     }
+}
+
+#[test]
+fn a_first_format_torn_at_each_mix_of_a_slot_s_first_eight_sectors_formats_or_opens_under_its_pending_mark()
+ {
+    let mut starts = 0;
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        for stand_in in STAND_INS {
+            let _held = stand_in.hold();
+            let (fresh, roots) = (media(MEDIA), formatted());
+            for (mark, slot) in MARKS.into_iter().flat_map(|mark| [(mark, 0), (mark, 1)]) {
+                for mix in 1..255_u8 {
+                    let landed = |sector: usize| sector < 8 && mix >> sector & 1 == 1;
+                    let guarded =
+                        slot == 0 && mark == Mark::Absent && stand_in.write() == BlockWrite::Atomic;
+                    let expected = match guarded && torn_held(&fresh, landed) {
+                        true => pattern(Slot::A, 0, Pattern::Block),
+                        false => OPENED,
+                    };
+                    let store = landing(&fresh, &roots, slot, landed);
+                    assert_eq!(
+                        start(&store, mark.next()),
+                        expected,
+                        "{fill:?} {stand_in:?} {mark:?} slot {slot}, landed sectors {mix:#010b}: {TORN}"
+                    );
+                    starts += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        starts,
+        7 * 5 * 3 * 2 * 254,
+        "each of the 254 mixes of landed and kept sectors, in either slot, under each mark, stand-in and fill"
+    );
 }
 
 #[test]
@@ -388,6 +437,19 @@ fn a_patterned_sector_holds_the_format_back_and_a_seeded_one_passes_slot_a_under
                             (Mark::Label | Mark::Store, Slot::A) => {
                                 let store = Rc::new(RefCell::new(garbled.borrow().clone()));
                                 assert_eq!(start(&store, mark.next()), OPENED, "{case}: seeded");
+                            }
+                            _ if stand_in.write() == BlockWrite::Atomic
+                                && (sector == 0 || sector >= 8) =>
+                            {
+                                let store = Rc::new(RefCell::new(garbled.borrow().clone()));
+                                assert_eq!(
+                                    start(&store, mark.next()),
+                                    OPENED,
+                                    "{case}: a seeded sector is the one sector counted in its block. \
+                                     Every other sector of that block is an all-zero sector of an \
+                                     atomic RESET root, since the block holds no sector 1 to 7 beside \
+                                     the root's first sector"
+                                );
                             }
                             _ => held_unchanged(&garbled, mark.next(), found(), &case),
                         }
@@ -533,6 +595,95 @@ fn raised(bytes: &mut [u8], value: u8, times: usize) {
         left -= 1;
     }
     assert_eq!(left, 0);
+}
+
+#[test]
+fn a_sector_of_zeros_is_left_out_of_both_counts_and_a_reset_sector_is_counted_unless_torn() {
+    let count = |bytes: &[u8], value: u8| bytes.iter().filter(|&&byte| byte == value).count();
+    for sector in 0..8 {
+        let mut slot = spread(4096);
+        slot[sector * SECTOR..][..SECTOR].fill(0);
+        assert_eq!(
+            patterned(&slot, BlockWrite::Atomic, false),
+            None,
+            "sector {sector} of zeros beside seven sectors that hold each byte value twice"
+        );
+        let mut slot = vec![0; 4096];
+        slot[sector * SECTOR..][..SECTOR].copy_from_slice(&spread(SECTOR));
+        assert_eq!(
+            patterned(&slot, BlockWrite::Atomic, false),
+            None,
+            "seven sectors of zeros beside sector {sector}, which holds each byte value twice"
+        );
+    }
+
+    let mut slot = spread(4096);
+    slot[..SECTOR].fill(0);
+    raised(&mut slot[3 * SECTOR..][..SECTOR], 0x41, 22);
+    assert_eq!(count(&slot[3 * SECTOR..][..SECTOR], 0x41), 24);
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        None,
+        "24 in a sector"
+    );
+    raised(&mut slot[3 * SECTOR..][..SECTOR], 0x41, 1);
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        Some((0, Pattern::Sector(3))),
+        "25 in a sector beside a sector of zeros"
+    );
+
+    let mut slot = spread(4096);
+    slot[..SECTOR].fill(0);
+    for sector in slot[SECTOR..].chunks_mut(SECTOR) {
+        raised(sector, 0x7E, 7);
+    }
+    raised(&mut slot[SECTOR..][..SECTOR], 0x7E, 1);
+    assert_eq!(
+        (count(&slot, 0x7E), count(&slot, 0)),
+        (64, 512 + 14),
+        "premise: 64 of one value and 14 zeros in the seven sectors that are not all zeros"
+    );
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        None,
+        "64 over the sectors that are not all zeros"
+    );
+    raised(&mut slot[SECTOR..][..SECTOR], 0x7E, 1);
+    assert_eq!(
+        patterned(&slot, BlockWrite::Atomic, false),
+        Some((0, Pattern::Block)),
+        "65 over the sectors that are not all zeros"
+    );
+
+    for stand_in in [StandIn::Atomic(4096), StandIn::Sealed] {
+        let _held = stand_in.hold();
+        let roots = formatted();
+        let root = roots.borrow()[..4096].to_vec();
+        for kept in 0..8 {
+            let mut slot = spread(4096);
+            slot[kept * SECTOR..][..SECTOR].copy_from_slice(&root[kept * SECTOR..][..SECTOR]);
+            let zeros = slot[kept * SECTOR..][..SECTOR]
+                .iter()
+                .all(|&byte| byte == 0);
+            assert_eq!(
+                zeros,
+                stand_in == StandIn::Atomic(4096) && kept > 0,
+                "premise: of a RESET root's sectors, the atomic root's later ones alone are all zeros"
+            );
+            let counted = match zeros {
+                true => None,
+                false => Some((0, Pattern::Block)),
+            };
+            let case = format!("{stand_in:?}: the RESET root's sector {kept} beside seven others");
+            assert_eq!(patterned(&slot, stand_in.write(), false), counted, "{case}");
+            assert_eq!(
+                patterned(&slot, stand_in.write(), true),
+                None,
+                "{case}, torn"
+            );
+        }
+    }
 }
 
 #[test]

@@ -240,20 +240,32 @@ fn a_crash_at_each_step_of_the_label_s_life_opens_or_formats_at_the_next_run() {
 #[test]
 fn a_first_format_torn_in_slot_a_formats_or_opens_under_the_store_s_pending_label_over_each_fill() {
     use crate::storage::device::sim::Fill;
-    for (at, fill) in Fill::ALL.into_iter().enumerate() {
+    use crate::storage::volume_fixture::Unit;
+    let shapes = || {
+        let fills = Fill::ALL.into_iter();
+        fills.flat_map(|fill| [0, 512, 1024, 2048].map(|head| (fill, head)))
+    };
+    for (unit, (at, (fill, head))) in [4096_usize, 16_384]
+        .into_iter()
+        .flat_map(|unit| shapes().enumerate().map(move |shape| (unit, shape)))
+    {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
         let _fill = fill.hold();
-        let (device, table, state, mut lock, format) = formatted(&format!("shared-torn-{at}"), 1);
+        let name = format!("shared-torn-{unit}-{at}");
+        let (device, table, state, mut lock, format) = formatted(&name, 1);
         let (roots, fresh) = (device.borrow().clone(), media(MEDIA));
-        let seeded = fresh.borrow()[..4096].iter().any(|&byte| byte != 0);
+        fresh.borrow_mut()[unit..][..head].fill(0);
+        let seeded = fresh.borrow()[..unit].iter().any(|&byte| byte != 0);
         let torn = |sectors: usize| {
             device.borrow_mut().copy_from_slice(&fresh.borrow());
             device.borrow_mut()[..sectors * 512].copy_from_slice(&roots[..sectors * 512]);
         };
+        let shape = format!("unit {unit} {fill:?}, {head} zero bytes at slot B");
         for sectors in 1..8 {
             torn(sectors);
             std::fs::write(label_path(&state), label_text("pending", Some(format))).unwrap();
             let again = run(&mut lock, &device, &table);
-            let case = format!("{fill:?}, {sectors} sectors: {again:?}");
+            let case = format!("{shape}, {sectors} sectors: {again:?}");
             assert_eq!(again.failure, None, "{case}");
             let code = if seeded {
                 "opened fresh"
@@ -264,10 +276,21 @@ fn a_first_format_torn_in_slot_a_formats_or_opens_under_the_store_s_pending_labe
             assert_eq!(again.format, Some(format), "{case}");
             assert_eq!(again.label, label_text("committed", Some(format)), "{case}");
         }
+        let kept = fresh.borrow()[3 * 512..4096].iter().any(|&byte| byte != 0);
         if seeded {
             torn(3);
             std::fs::write(label_path(&state), label_text("none", None)).unwrap();
+        }
+        if kept {
             refused_unchanged(&mut lock, &device, &table, MetadataOutcome::Unformatted);
+        } else if seeded {
+            let again = run(&mut lock, &device, &table);
+            let case = format!(
+                "{shape}: under no label, a RESET root's first three sectors over a zero block 0 and \
+                 seeded later blocks hold no counted sector with a pattern: {again:?}"
+            );
+            assert_eq!(again.failure, None, "{case}");
+            assert!(again.code("opened fresh"), "{case}");
         }
         drop(lock);
         remove(&state);

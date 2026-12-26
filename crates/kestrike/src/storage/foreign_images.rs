@@ -59,6 +59,13 @@ impl Image {
         self.held = Held::Pattern(slot, block);
         self
     }
+
+    pub(crate) fn moved(mut self, by: usize) -> Self {
+        for run in &mut self.runs {
+            run.0 += by;
+        }
+        self
+    }
 }
 
 fn words(len: usize, seed: u64) -> Vec<u8> {
@@ -457,7 +464,7 @@ fn table_text() -> Image {
     Image::new("200 bytes of a table in text", A0).put(0, &text.as_bytes()[..200])
 }
 
-fn base64(len: usize) -> Vec<u8> {
+pub(crate) fn base64(len: usize) -> Vec<u8> {
     const SYMBOLS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = Vec::with_capacity(len + 77);
     for line in words(len, 0xB6).chunks(57) {
@@ -646,4 +653,35 @@ pub(crate) fn images(unit: usize) -> Vec<Image> {
             &[0x0C, 0xB1, 0xBA, 0, 0, 0, 0, 0],
         ),
     ]
+}
+
+fn most(bytes: &[u8]) -> usize {
+    let count = |value: u8| bytes.iter().filter(|&&byte| byte == value).count();
+    (0..=255).map(count).max().unwrap_or(0)
+}
+
+pub(crate) fn dense_heads(unit: usize) -> Vec<Image> {
+    let mut images = Vec::new();
+    for slot in [Slot::A, Slot::B] {
+        let at = slot.block() as usize * unit;
+        for sectors in 1..=7 {
+            let blank = |what: &str, held: Held| {
+                let name = format!("{sectors} sectors of {what} at slot {slot:?}, then zeros");
+                Image::new(&name, held).zeros(0, 2 * unit)
+            };
+            let seed = 0xD0 + 8 * at as u64 + sectors as u64;
+            images.push(blank("seeded words", Held::Formats).words(at, sectors * 512, seed));
+            let text = base64(sectors * 512);
+            let held = match most(&text) > 64 || text.chunks(512).any(|sector| most(sector) > 24) {
+                true => Held::Pattern(slot, 0),
+                false => Held::Formats,
+            };
+            images.push(blank("base64 text", held).put(at, &text));
+        }
+    }
+    let boot = Image::new("seeded boot code with four partitions, then zeros", A0)
+        .zeros(0, 2 * unit)
+        .words(0, 440, 0xB0);
+    images.push(mbr_entries(boot, 4));
+    images
 }

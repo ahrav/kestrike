@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::{SMOKE, Soak, SoakConfig, SoakFailure, content};
 use crate::storage::device::sim::{Fill, Media, media, sim_attached};
-use crate::storage::foreign_images::{Held, images, mbr, prose};
+use crate::storage::foreign_images::{Held, dense_heads, images, mbr, prose};
 use crate::storage::owner_fixture::{
     DEPTH, SimControl, TICK, TestPlatform, arena_on, heap_storage_on,
 };
@@ -210,14 +210,91 @@ fn the_sector_count_alone_holds_four_partitions_and_200_bytes_of_prose_and_every
 }
 
 #[test]
+fn a_first_soak_formats_over_whole_sectors_of_seeded_words_that_zeros_follow_and_holds_a_boot_sector_and_a_raid_member()
+ {
+    let over = "one byte value stands more than ";
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        let (mut held, mut passed) = (Vec::new(), 0);
+        for image in dense_heads(unit) {
+            let name = format!("unit {unit}: {}", image.name);
+            let store = seeded();
+            image.written(&mut store.borrow_mut());
+            match image.held {
+                Held::Formats => {
+                    formatted(&store, &name);
+                    passed += 1;
+                }
+                Held::Pattern(slot, block) => {
+                    let check = refused_unchanged(&store, &name);
+                    let place = format!("root slot {slot:?}, its 4096-byte block {block}: ");
+                    let count = check.strip_prefix(&place);
+                    let count = count.unwrap_or_else(|| panic!("{name}: {check}"));
+                    held.push((image.name.clone(), count.to_owned()));
+                }
+                Held::Signature => unreachable!("{name}"),
+            }
+        }
+        let sector = format!("{over}24 times in the block's 512-byte sector 0");
+        let block = format!("{over}64 times in the block");
+        let text = |sectors: usize, slot: char| {
+            format!("{sectors} sectors of base64 text at slot {slot}, then zeros")
+        };
+        let expected = [
+            (text(6, 'A'), block.clone()),
+            (text(7, 'A'), block.clone()),
+            (text(6, 'B'), block.clone()),
+            (text(7, 'B'), block.clone()),
+            (
+                "seeded boot code with four partitions, then zeros".to_owned(),
+                sector,
+            ),
+        ];
+        assert_eq!(held, expected, "unit {unit}");
+        assert_eq!(
+            passed, 24,
+            "unit {unit}: one to seven sectors of seeded words and one to five of base64 text, in either slot"
+        );
+    }
+
+    let _unit = Unit::hold(16_384);
+    let store = seeded();
+    let raid = images(16_384)
+        .into_iter()
+        .find(|image| image.name.contains("RAID"));
+    raid.expect("the RAID member")
+        .moved(12_288)
+        .written(&mut store.borrow_mut());
+    assert!(
+        store.borrow()[12_288..16_384].iter().all(|&byte| byte == 0),
+        "premise: a zero block ahead of slot B"
+    );
+    assert_eq!(
+        refused_unchanged(&store, "a RAID member at the head of slot B"),
+        format!("root slot B, its 4096-byte block 0: {over}64 times in the block")
+    );
+}
+
+#[test]
 fn a_first_soak_formats_a_new_volume_under_each_fill_and_one_whose_data_starts_past_the_look_s_span()
  {
-    for fill in Fill::ALL {
-        let _fill = fill.hold();
-        formatted(&media(MEDIA), &format!("{fill:?}"));
-        let late = media(MEDIA);
-        late.borrow_mut()[1 << 20..][..4096].fill(0);
-        formatted(&late, &format!("{fill:?}: zeros from byte 1048576"));
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        for fill in Fill::ALL {
+            let _fill = fill.hold();
+            for head in [0, 512, 1024, 2048] {
+                let store = media(MEDIA);
+                store.borrow_mut()[unit..][..head].fill(0);
+                let case = format!("unit {unit} {fill:?}, {head} zero bytes at slot B");
+                formatted(&store, &case);
+            }
+            let late = media(MEDIA);
+            late.borrow_mut()[1 << 20..][..4096].fill(0);
+            formatted(
+                &late,
+                &format!("unit {unit} {fill:?}: zeros from byte 1048576"),
+            );
+        }
     }
 }
 
