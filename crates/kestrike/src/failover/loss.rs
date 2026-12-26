@@ -76,7 +76,8 @@
 //!   matches the record's.
 //! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no checkpoint,
 //!   cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the same record
-//!   when the caller passes a hold. A receipt it starts carries [`Cause::OwnerLostUnfenced`] in receipt format 3,
+//!   when the caller passes a hold. [`unfenced`] starts receipts with cause [`Cause::OwnerLostUnfenced`] in
+//!   receipt format [`RECEIPT_CAUSE_VERSION`],
 //!   which [`causes_written`] admits to a write; [`decide`] reads volume health alone.
 
 use std::marker::PhantomData;
