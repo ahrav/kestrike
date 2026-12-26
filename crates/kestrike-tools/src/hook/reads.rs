@@ -3,10 +3,12 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::process::Output;
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use crate::environ::Environ;
 use crate::git::{self as library, GitError, is_object_id};
+use crate::process::{Interrupt, captured_within};
 use crate::rust_text::{FUNCTION, IGNORE};
 use crate::text::{Text, strip_str, words};
 
@@ -318,6 +320,41 @@ pub(super) fn origin_main_object(reads: Reads<'_>) -> Result<Option<OsString>, F
         .lines()
         .find_map(|line| line.strip_prefix("refs/remotes/origin/main "));
     Ok(main.map(OsString::from))
+}
+
+const MAIN_WAIT: Duration = Duration::from_secs(10);
+
+/// `destination_main` returns the object ID advertised by `url` for `refs/heads/main` if that ID resolves to a commit in this clone.
+/// `destination_main` waits up to [`MAIN_WAIT`] for `git ls-remote`.
+/// `destination_main` returns `None` if the child runs past that wait or exits nonzero, if its output has no line that is a full object ID, a tab and `refs/heads/main`, or if `git cat-file -e` exits nonzero for that ID as a commit.
+///
+/// # Errors
+///
+/// `destination_main` maps `ls-remote` startup and capture I/O errors to [`GitError::Start`] before calling `probed`.
+/// It propagates errors from `probed` and from running `git cat-file -e` through [`output`].
+pub(super) fn destination_main(reads: Reads<'_>, url: &OsStr) -> Result<Option<OsString>, Failure> {
+    let started = library::git_spawned(reads.environ, |git| {
+        git.args(["ls-remote", "--"])
+            .arg(url)
+            .arg("refs/heads/main");
+        git.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+        git.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Ok(())
+    });
+    let answered = started
+        .and_then(|child| captured_within(child, MAIN_WAIT, &Interrupt::new()).unwrap_or(Ok(None)));
+    let Some(answer) = probed(reads, answered.map_err(GitError::Start))? else {
+        return Ok(None);
+    };
+    let listed = String::from_utf8_lossy(&answer.stdout);
+    let named = listed
+        .lines()
+        .find_map(|line| line.strip_suffix("\trefs/heads/main"));
+    let Some(main) = named.filter(|id| answer.status.success() && is_object_id(id)) else {
+        return Ok(None);
+    };
+    let held = output(reads, &["cat-file", "-e", &format!("{main}^{{commit}}")])?;
+    Ok(held.status.success().then(|| main.into()))
 }
 
 /// `sent_commits` returns the commits the push of `local` sends that are not in `earlier`, the commits

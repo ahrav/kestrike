@@ -206,12 +206,47 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
+fn bare(fx: &Fixture) -> String {
+    format!("{}.git", fx.temp.join("destination").display())
+}
+
+fn destination(fx: &Fixture, main: &str, at: &str) {
+    fx.git(&["init", "-q", "--bare", "--template=", &bare(fx)]);
+    let sent = format!("{main}:refs/heads/main");
+    fx.git(&["push", "-q", &bare(fx), &sent]);
+    served(fx, at);
+}
+
+fn served(fx: &Fixture, at: &str) {
+    let key = format!("url.{}.insteadOf", bare(fx));
+    fx.git(&["config", "--add", &key, at]);
+}
+
 fn new_branch_above_a_placed_record_of_main(fx: &Fixture) -> String {
     contract(fx);
     let main = fx.commit(&[("chaos/runs/old/run.json", PLACED)]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
     fx.git(&["config", "remote.origin.url", PROJECT]);
+    destination(fx, &main, &format!("{PROJECT}.git"));
     fx.commit(&[("crates/plain.rs", "a new branch\n")])
+}
+
+#[test]
+fn a_clone_pointed_at_the_project_unfetched_is_refused_for_a_record_the_destination_never_held() {
+    let fx = Fixture::new();
+    let held = contract(&fx);
+    let url = format!("{PROJECT}.git");
+    destination(&fx, &held, &url);
+    let other = fx.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &other]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    fx.git(&["rm", "-q", "--", "chaos/runs/old/run.json"]);
+    fx.git(&["commit", "-q", "-m", "delete"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = failed("chaos/runs/old/run.json", &other, HOSTED);
+    assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
 }
 
 #[test]
@@ -241,12 +276,15 @@ fn a_new_branch_pushed_by_a_url_is_refused_for_a_new_record_with_an_absolute_pat
 }
 
 #[test]
-fn a_clone_of_the_project_that_pushes_to_another_repository_by_url_reads_the_record_main_holds() {
+fn a_push_to_another_repository_by_url_reads_the_record_that_its_main_holds_too() {
     let fx = Fixture::new();
     let head = new_branch_above_a_placed_record_of_main(&fx);
     let main = fx.git(&["rev-parse", "refs/remotes/origin/main"]);
     let url = format!("{}.git", PROJECT.replace("github.com", "mirror.example"));
     assert_ne!(url, format!("{PROJECT}.git"), "the URL names another host");
+    served(&fx, &url);
+    let answer = fx.git(&["ls-remote", &url, "refs/heads/main"]);
+    assert_eq!(answer, format!("{main}\trefs/heads/main"));
     let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed("chaos/runs/old/run.json", &main, HOSTED);
@@ -254,7 +292,33 @@ fn a_clone_of_the_project_that_pushes_to_another_repository_by_url_reads_the_rec
 }
 
 #[test]
-fn origin_main_bounds_the_guard_s_history_where_origin_and_the_push_both_name_the_project() {
+fn a_destination_with_no_answer_or_with_a_main_this_clone_lacks_gives_no_bound() {
+    let fx = Fixture::new();
+    let head = new_branch_above_a_placed_record_of_main(&fx);
+    let main = fx.git(&["rev-parse", "refs/remotes/origin/main"]);
+    let url = format!("{PROJECT}.git");
+    let refused = |why: &str| {
+        fx.clear();
+        let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
+        assert_eq!(run.code, Some(1), "{why}: {}", run.stderr);
+        let line = failed("chaos/runs/old/run.json", &main, HOSTED);
+        assert!(run.stderr.contains(&line), "{why}: {line}: {}", run.stderr);
+    };
+    let (at, tree) = (
+        format!("--git-dir={}", bare(&fx)),
+        format!("{main}^{{tree}}"),
+    );
+    let unheld = fx.git(&[&at, "commit-tree", "-m", "unheld", &tree]);
+    fx.git(&[&at, "update-ref", "refs/heads/main", &unheld]);
+    let answer = fx.git(&["ls-remote", &url, "refs/heads/main"]);
+    assert_eq!(answer, format!("{unheld}\trefs/heads/main"));
+    refused("the destination's main is a commit this clone lacks");
+    fs::remove_dir_all(bare(&fx)).expect("the destination is removed");
+    refused("the destination is no repository");
+}
+
+#[test]
+fn a_line_that_holds_its_remote_commit_takes_no_bound_from_origin_main() {
     let fx = Fixture::new();
     let start = contract(&fx);
     let record = ("chaos/runs/old/run.json", PLACED);
@@ -263,19 +327,11 @@ fn origin_main_bounds_the_guard_s_history_where_origin_and_the_push_both_name_th
     let main = fx.commit(&[record]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
     let head = fx.commit(&[("crates/plain.rs", "a new branch\n")]);
-    fx.git(&[
-        "config",
-        "remote.origin.url",
-        "https://mirror.example/elsewhere",
-    ]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
     let run = pushed_at(&fx, "fork", PROJECT, &[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed(record.0, &main, HOSTED);
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
-    fx.clear();
-    fx.git(&["config", "remote.origin.url", PROJECT]);
-    let run = pushed_at(&fx, "fork", PROJECT, &[(&head, &held)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
 }
 
 #[test]

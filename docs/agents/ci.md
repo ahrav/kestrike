@@ -5980,13 +5980,18 @@ the remote commit of the ref line and each commit that a remote-tracking ref
 of REMOTE reaches, as of this clone's last fetch or push. REMOTE is the hook's
 first argument, the name of the remote the push goes to; a URL or a missing
 name selects no remote-tracking ref. Where the push's URL, the hook's second
-argument, names this repository and `git remote get-url origin` prints a URL
-of this repository too, the object of `refs/remotes/origin/main` bounds the
-history as well: the project's main branch holds what that ref reaches, and
-the push goes to the project. A push to another repository, by a URL or by a
-remote's name, takes no bound from that ref, so the guard reads a record in a
-commit that the project's main branch holds and that repository may lack.
-Where neither gives a bound, the remote commit alone bounds the
+argument, names this repository, the ref line's remote commit is no bound and
+no remote-tracking ref of REMOTE names a commit, the tool asks the
+destination. It runs `git ls-remote` on that URL for `refs/heads/main`, with
+`GIT_TERMINAL_PROMPT=0` and for at most 10 seconds, and the commit of the
+answer bounds the history as well where this clone holds it. A destination
+that gives no answer in that time, an answer with no line for that ref and a
+commit that this clone lacks give no bound; a fetch of `main` from this
+repository gives this clone the commit. `refs/remotes/origin/main` bounds the
+guard's history as a remote-tracking ref of REMOTE alone. A push to another
+repository, by a URL or by a remote's name, asks nothing, so the guard reads a
+record in a commit that the project's main branch holds and that repository
+may lack. Where nothing gives a bound, the guard reads the tip's whole
 history. The refs of another remote whose name starts with `REMOTE/` are left
 out, and a REMOTE whose own name starts with another remote's name and `/`
 selects no remote-tracking ref either. A refused record in a commit the

@@ -10,13 +10,13 @@ use std::fmt;
 
 use crate::environ::Environ;
 use crate::git::{is_object_id, push_environ};
-use crate::text::{Text, words};
+use crate::text::{Text, strip_str, words};
 
 use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
-    destination_refs, git, holds_check, holds_links_registry, links, null_id, origin_main_object,
-    project_origin, project_url, sent_commits, sources,
+    destination_main, destination_refs, git, holds_check, holds_links_registry, links, null_id,
+    project_url, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, cell_starts_input, cell_starts_own, chaos_change, gameday_input,
@@ -48,7 +48,7 @@ pub struct Plan {
     probe: Probe,
     tracked: Vec<OsString>,
     remote: bool,
-    project: bool,
+    project: Option<OsString>,
     comparisons: HashMap<(Text, Check), Vec<Comparison>>,
     planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
@@ -115,7 +115,7 @@ impl Plan {
             probe,
             tracked,
             remote,
-            project: false,
+            project: None,
             comparisons: HashMap::new(),
             planned: Vec::new(),
             scans: Vec::new(),
@@ -131,7 +131,7 @@ impl Plan {
     /// that classification from `url`.
     #[must_use]
     pub fn at(mut self, url: &OsStr) -> Self {
-        self.project = project_url(&url.to_string_lossy());
+        self.project = project_url(&url.to_string_lossy()).then(|| url.to_owned());
         self
     }
 
@@ -367,16 +367,16 @@ impl Plan {
     /// `record_commits` lists the commits under the record directories that `local` reaches and the
     /// destination is not known to hold: those the remote-tracking refs of the destination reach, and `held`
     /// and its ancestors, the remote commit of a line whose comparison base it is.
-    ///
-    /// The object of `refs/remotes/origin/main` is a further bound where the push's URL and the URL of
-    /// `origin` both name the project.
     fn record_commits(&self, local: &Text, held: Option<&Text>) -> Result<Vec<Text>, Failure> {
         let reads = self.reads();
-        let main = if self.project && project_origin(reads)? {
-            origin_main_object(reads)?
-        } else {
-            None
-        };
+        let mut main = None;
+        if let (Some(url), None) = (&self.project, held) {
+            let mut tracked = vec![OsString::from("rev-list"), "--max-count=1".into()];
+            tracked.extend(self.tracked.iter().cloned());
+            if self.tracked.is_empty() || strip_str(&git(reads, &tracked)?).is_empty() {
+                main = destination_main(reads, url)?;
+            }
+        }
         let mut args = vec![
             OsString::from("rev-list"),
             "--full-history".into(),
