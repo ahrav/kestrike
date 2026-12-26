@@ -88,8 +88,8 @@ impl Trace {
         })
     }
 
-    /// The replay stops ahead of the trace's end: it drives and compares the first `leading` steps alone, and its
-    /// report counts those.
+    /// The replay drives and compares the first `leading` steps alone, which may be all of them, and its report
+    /// counts those.
     ///
     /// # Errors
     ///
