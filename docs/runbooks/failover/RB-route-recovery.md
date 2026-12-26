@@ -556,9 +556,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      unverified mark where that reference carries one, and go on as behind a verified reference. Behind every other answer, and behind no
      answer, the handler sends for the record only once the record names it: ahead of the reads it writes into the
      record that this handler completes it, with the time. The condition of a write that names this handler is
-     both: the record's version is the one noted at the question, and no naming of another handler stands. Where
-     either is unmet, `{evidence_store}` refuses the whole write, the mark on a denied reference included, and the
-     handler returns to acts 6 to 8 as this act states below. Where the answer is that none stands, the handler so named
+     both: the record's version is the one noted at the question, and no naming of another handler stands. The
+     handler judges the second ahead of the write, from what the read at the question showed and from the time
+     elapsed since a naming's time against the Timeout's bound for a naming, since `{evidence_store}` is given no
+     clock, and sends no write where a naming of another handler stands; `{evidence_store}` holds the write to the
+     first, under which the record holds what that read showed, and refuses the whole write, the mark on a denied
+     reference included, where the version is another. Where either is unmet, the handler has changed nothing and
+     returns to acts 6 to 8 as this act states below. Where the answer is that none stands, the handler so named
      completes that record's reads and sends its escalation with each alarm record and handoff record the record holds
      attached; the escalation names each reference the record marks unverified. Where no answer comes, or the answer
      leaves open which escalation under the key is this record's, an answer that names an escalation outside the
