@@ -930,6 +930,16 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
 }
 
 #[test]
+fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
+    let case = typecheck("removed", None);
+    let quint = "#!/bin/sh\nrm session.qnt\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let path = ran.output.0.join("removed/session.qnt");
+    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
+    assert_eq!(ran.end, End::Failed(sentence));
+}
+
+#[test]
 fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
     let scratch = Scratch::new("quint-read");
     let file = scratch.0.join("file");

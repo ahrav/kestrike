@@ -317,6 +317,12 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         };
         case.insert("extra", Value::String("changed".into()));
     });
+    let faulted = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        row.insert("fault", Value::String("planted".into()));
+    });
     let relabelled = changed(DOCUMENT, |_, rows| {
         let Value::Object(row) = &mut rows[0] else {
             panic!("expected a case")
@@ -329,6 +335,10 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     let refused = replay(&other_case, unstarted).unwrap_err();
     let named = format!("loss-typecheck{}", recorded_tests::DIFFERS);
     assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(
+        replay(&faulted, unstarted),
+        Err("loss-typecheck: the row records a fault".into())
+    );
     assert_eq!(
         replay(&relabelled, unstarted),
         Err("different-case: differs from the loss roster at 0".into())
@@ -361,6 +371,21 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         replay(DOCUMENT, |_, _| None),
         Err("executed 0 of 196 loss rows".into())
     );
+}
+
+#[test]
+fn a_failed_run_differs_from_a_row_of_an_incomplete_or_a_stopped_one() {
+    let compared = |class: &str| {
+        let row = r#"{"status": 1, "code": 1, "result": null, "refusal": ["CLASS", "no"]}"#;
+        let row = json::parse_unique(&row.replace("CLASS", class)).unwrap();
+        let status = Value::Integer(1u64.into());
+        compare_end(object(&row), End::Failed("no".into()), &status)
+    };
+    assert_eq!(compared("RuntimeError"), Ok(()));
+    for class in ["Incomplete", "SystemExit"] {
+        let differs = Err("failure refusal differs".into());
+        assert_eq!(compared(class), differs, "{class}");
+    }
 }
 
 #[test]

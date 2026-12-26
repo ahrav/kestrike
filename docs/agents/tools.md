@@ -769,7 +769,9 @@ blob and the model's in `blobs`.
 `crates/kestrike-tools/src/quint_check/frozen_sources.json` holds the blobs of the two trees that the
 headers name. `frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads it: it gives
 the changed text's blob for a path that the document's `over.changed` lists and the second commit's
-blob for the other paths of `over.paths`, and for every other path the blob of the document's
+blob for the other paths of `over.paths`. For `quint/loss.qnt` and `quint/watchdog.qnt`, each of
+which changed once behind the document's `commit`, it gives the changed model's blob, which
+`loss_recorded.json` and `watchdog_recorded.json` name, and for every other path the blob of
 `commit`. Where only some rows were taken from the overlay, the header names them beside
 `over.command`, the recorder's command for them, and the other rows keep their first recording:
 `over.rows` counts them in the two family CLI recordings.
@@ -1042,7 +1044,12 @@ Their tests compare each run's name and recipe with the frozen rows. A change to
 or order fails the comparison. `crates/kestrike-tools/tests/fixture_writers.rs` compares the traces
 each writer produces with the committed traces. The recordings preserve the source values and
 provenance of the reference runner. When the witness declarations of grace, lookup, reclaim,
-register or report change, check and refresh that family's names recording against the model.
+register or report change, the runner's `<family>-reach-<witness>` cases change with them. Give each
+new case its entry in `tests` and `cases` of `verification/quint/expected.json` and take out the
+entry of each case that left; `crates/kestrike-tools/src/quint_check/names_tests.rs` fails until the
+registry and the runner agree. For grace and reclaim make the same change in the `tests` of the
+family's record in `verification/obligations.json`. Leave the family's recording as it is: its
+comparison passes over the reach rows while the model's blob differs from the recorded one.
 
 The fill and put writers take their shared recipes from their family declarations in
 `crates/kestrike-tools/src/quint_check/fill.rs` and `crates/kestrike-tools/src/quint_check/put.rs`.

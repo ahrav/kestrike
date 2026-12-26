@@ -116,13 +116,19 @@ fn each_table_holds_the_families_that_the_registry_s_case_names_name() {
         modules.push(group.unwrap()[0]);
     }
     modules.dedup();
-    assert_eq!(modules, ORDER.iter().map(|g| g[0]).collect::<Vec<_>>());
+    let order = "session detect tenure prefix coverage capture preserve suffix fill watchdog put \
+                 identity board read burst escrow mempool custody settle episode claims pool gate \
+                 grace window visit reclaim extent watermark loss lookup allowance report creation \
+                 standbys parked register marklog mint saturation keyops join binder overlap starting";
+    assert_eq!(modules, order.split(' ').collect::<Vec<_>>());
     for family in &born() {
         let own = generated.iter().map(Case::fields);
         let own = own.filter(|f| f.family == family.family).count();
         assert!(own > 0 && own == family.cases, "{}: {own}", family.family);
     }
+    let mut once = BTreeSet::new();
     for case in &*ADDED {
+        assert!(once.insert(&case.name), "{} has two rows", case.name);
         let at = generated.iter().position(|c| c.fields().name == case.name);
         let at = at.unwrap_or_else(|| panic!("no case is named {}", case.name));
         let ahead = generated[..at].last().map(|c| c.fields().name.as_str());

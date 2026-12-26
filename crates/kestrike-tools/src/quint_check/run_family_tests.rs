@@ -16,7 +16,7 @@ use crate::quint_check::{DISPATCH, RUN_TABLE, SessionModel};
 const STAND_IN: &str = "#!/bin/sh\n\
     printf '%s\\n' \"cwd=$PWD\" \"quint=$(command -v quint)\" \"tmp=${TMPDIR-none}\" \
     \"color=${FORCE_COLOR-none}\" \"$@\"\n\
-    cat \"$REPORT\"\n\
+    /bin/cat \"$REPORT\"\n\
     exit \"$EXIT\"\n";
 
 const COUNTS: &str = "6 states generated, 4 distinct states found, 0 states left on queue\n";
@@ -165,10 +165,7 @@ fn a_case_of_each_kind_of_every_family_runs_on_its_own_files_command_and_constan
         let (log, exit, facts) = passing(case, &session);
         fs::write(&report, &log).unwrap();
         let environ: Environ = vec![
-            (
-                "PATH".into(),
-                format!("{}:/usr/bin:/bin", tools.display()).into(),
-            ),
+            ("PATH".into(), tools.clone().into()),
             ("TMPDIR".into(), "/scratch".into()),
             ("REPORT".into(), report.clone().into()),
             ("EXIT".into(), exit.to_string().into()),
@@ -246,7 +243,12 @@ fn a_case_of_each_kind_of_every_family_runs_on_its_own_files_command_and_constan
         let listed = fs::read_dir(&directory).unwrap();
         let listed = listed.map(|entry| entry.unwrap().file_name().into_string().unwrap());
         assert_eq!(listed.collect::<BTreeSet<_>>(), files, "{name}");
-        let read = |file: &str| fs::read_to_string(directory.join(file)).unwrap();
+        let read = |file: &str| {
+            let path = directory.join(file);
+            let kind = fs::symlink_metadata(&path).unwrap();
+            assert!(kind.is_file(), "{name}: {file} is no regular file");
+            fs::read_to_string(path).unwrap()
+        };
         for (file, text) in &inputs {
             assert!(read(file) == *text, "{name}: {file}");
         }
