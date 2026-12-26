@@ -419,7 +419,7 @@ fn words(line: &str) -> Option<Vec<&str>> {
 }
 
 fn unread(path: &str, manifest: &str) -> Option<String> {
-    let mut open = false;
+    let (mut table, mut open) = (None::<Vec<&str>>, false);
     for line in manifest.lines().map(str::trim) {
         let refused = |reason: &str| {
             Some(format!(
@@ -456,10 +456,29 @@ fn unread(path: &str, manifest: &str) -> Option<String> {
                     "a `target` header of fewer than three names, or with a `]` in its quoted name",
                 );
             }
+            table = Some(names);
         } else if words.contains(&"=") {
+            let Some(table) = &table else {
+                return refused("a key ahead of the first header");
+            };
             let named = |pair: &[&str]| pair[0].starts_with('"') && ["=", "."].contains(&pair[1]);
             if words.iter().any(|word| word.starts_with('\'')) || words.windows(2).any(named) {
                 return refused("a single-quoted text or a quoted name");
+            }
+            let sibling = |word: &&str| {
+                let name = word.strip_prefix("\"../");
+                let name = name.and_then(|name| name.strip_suffix('"'));
+                name.is_some_and(|name| !name.is_empty() && name.chars().all(bare))
+            };
+            let strays = |at: usize| {
+                words[at] == "path"
+                    && words.get(at + 1) == Some(&"=")
+                    && !words.get(at + 2).is_some_and(sibling)
+            };
+            if table.iter().any(|name| name.ends_with("dependencies"))
+                && (0..words.len()).any(strays)
+            {
+                return refused("a dependency `path` other than `../NAME`");
             }
             let count = |bracket: &str| words.iter().filter(|word| **word == bracket).count();
             open = count("[") > count("]");
@@ -2341,4 +2360,29 @@ fn a_line_the_readers_take_otherwise_than_cargo_fails_both_rules_by_the_line() {
         )]);
     }
     assert_eq!(found, expected);
+}
+#[test]
+fn a_package_the_census_does_not_read_fails_it_by_the_line_that_declares_it() {
+    let files = workspace();
+    let keyed = edited(files.clone(), "Cargo.toml", |text| {
+        format!("project = {{ name = \"root\", version = \"0.1.0\", edition = \"2021\" }}\n{text}")
+    });
+    let pathed = edited(files, "crates/kestrike-tools/Cargo.toml", |text| {
+        const LIBC: &str = "libc = \"0.2.190\"\n";
+        assert_eq!(text.matches(LIBC).count(), 1);
+        text.replacen(
+            LIBC,
+            &format!("{LIBC}x = {{ path = \"../../extra/x\" }}\n"),
+            1,
+        )
+    });
+    let found = [members(&keyed).err(), members(&pathed).err()];
+    let expected = [
+        "Cargo.toml: the guard does not read the line \
+         `project = { name = \"root\", version = \"0.1.0\", edition = \"2021\" }`: \
+         a key ahead of the first header",
+        "crates/kestrike-tools/Cargo.toml: the guard does not read the line \
+         `x = { path = \"../../extra/x\" }`: a dependency `path` other than `../NAME`",
+    ];
+    assert_eq!(found, expected.map(|finding| Some(finding.to_owned())));
 }
