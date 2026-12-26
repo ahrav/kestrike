@@ -55,8 +55,10 @@ use super::config::{Charged, Config, ConfigError, Valid};
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report, Tell};
-use super::trust::{client_inventory, outside_proc, owned, private, trust};
-use crate::bind::{BootMarkRefusal, Host, MAPPINGS_NAME, Mappings, OwnerLock};
+use super::trust::{client_inventory, elsewhere, outside_proc, owned, pinned, private, trust};
+use crate::bind::{
+    BootMarkRefusal, Host, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
+};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
@@ -441,7 +443,7 @@ impl Observer for () {}
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the directory's path leads to another directory once the lock is held, where the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, or where the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -457,16 +459,28 @@ where
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
     let host = Host::system();
     let trusted = trust().map_err(refused)?;
-    let parent = private(&host, directory, trusted)
+    let admitted = private(&host, directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
-    outside_proc(&host, &parent.join(MAPPINGS_NAME)).map_err(refused)?;
-    let guard = OwnerLock::acquire(directory)
-        .map_err(|error| refused(format!("the lock of {directory:?}: {error}")))?;
+    let entry = admitted.path.join(MAPPINGS_NAME);
+    outside_proc(&host, &entry).map_err(refused)?;
+    let guard = admitted
+        .held
+        .and_then(|held| OwnerLock::acquire_held(&held, directory));
+    let guard = guard.map_err(|error| {
+        refused(match OtherDirectory::of(&error) {
+            Some(other) => format!("the mappings' directory: {}", elsewhere(directory, other)),
+            None => format!("the lock of {directory:?}: {error}"),
+        })
+    })?;
+    let pin = pinned(&guard, &entry).map_err(refused)?;
     let mut ruled = true;
-    let mappings = guard.mappings_where(|entry| {
+    let admit = |entry: &std::fs::Metadata| {
         ruled = owned(entry, trusted);
         ruled
-    });
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";

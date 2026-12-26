@@ -918,10 +918,9 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
     let refusals: Vec<&str> = takeovers
         .filter_map(|attempt| attempt.refused.as_deref())
         .collect();
-    assert!(!refusals.is_empty(), "{refusals:?}");
     assert!(
-        refusals.iter().all(|refused| *refused == "Stopped"),
-        "H0's waits stop under the loss fence with no takeover: {refusals:?}"
+        refusals.is_empty(),
+        "H3 reads healthy behind its held restart, so H0's waits take no witness: {refusals:?}"
     );
     let own = of(H0);
     let [
@@ -1252,6 +1251,12 @@ fn hosted(config: &Config) -> Fleet<'_> {
     fleet
 }
 
+fn held_at_an_unknown_bump(fleet: &Fleet<'_>) -> volumes::Held {
+    let unknown = crate::failover::restart::Check::Bump(crate::storage::store::StoreError::Unknown);
+    let refusal = super::super::host_tests::restart_refusal(fleet, KILLED, unknown);
+    volumes::Held::of_restart(Some(refusal))
+}
+
 /// The statuses of `volume` among those `member`'s agent takes this turn from a fleet with no tenure, as run and
 /// phase.
 fn taken(
@@ -1276,7 +1281,6 @@ fn taken(
 /// successor's.
 #[test]
 fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s() {
-    let held = || volumes::Held::of_restart(None);
     let legal = Config::supervised_kill(1);
     let ended = |fleet: &Fleet<'_>| {
         let first = fleet.start_run(0, KILLED);
@@ -1301,7 +1305,8 @@ fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s()
     let next = fleet.start_run(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
     assert!(!cell.waiting(), "the successor's publication replaced it");
-    fleet.held(KILLED, 0, held());
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
     assert_eq!(taken(&mut fleet, 0, volume), [(next, Phase::Held)]);
 
     let early = legal.hostile(Plant::EarlyStart, KILLED as u32);
@@ -1309,7 +1314,8 @@ fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s()
     let (first, volume) = ended(&fleet);
     let next = fleet.start_run(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
-    fleet.held(KILLED, 0, held());
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
 }
 
@@ -1433,7 +1439,8 @@ fn the_withdrawn_status_of_a_stopped_publication_carries_the_label_its_run_s_sta
     fleet.note_exit(0, KILLED, &Exit::Rerun(crate::host::Rerun::Records));
     let next = fleet.start_run(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
-    fleet.held(KILLED, 0, volumes::Held::of_restart(None));
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
     let labelled = |fleet: &mut Fleet<'_>| -> Vec<(Run, Phase, Option<Ended>)> {
         let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
         let now = fleet.detector_now();
@@ -1467,7 +1474,8 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
     let first = fleet.start_run(0, KILLED);
     let placement = fleet.cells[KILLED].placement;
     let volume = placement.volume;
-    fleet.held(KILLED, 0, volumes::Held::of_restart(None));
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Held)]);
     fleet.cells[KILLED].held.clear();
     let (_, next, ended, wire) = fleet.start(0, KILLED);
