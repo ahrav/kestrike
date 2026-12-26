@@ -99,5 +99,19 @@
    "count": {"fn retire_refuses_the_volume_of_an_issued_create() {": 1,
              "fn retire_passes_a_receipt_that_does_not_read_issued() {": 1,
              "fn retire_at_or_past_active_reads_no_receipt() {": 1,
-             "fn retire_refuses_an_issued_create_s_volume_that_names_no_shard() {": 1}}
+             "fn retire_refuses_an_issued_create_s_volume_that_names_no_shard() {": 1}},
+  {"case": "a_committed_stranded_volume_step_names_the_listings_that_count_and_the_verdict_read",
+   "document": "docs/runbooks/failover/RB-volume-unnamed.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": ["Status checks `insufficient-data`, or a volume the status listing leaves out, read no value whatever the state, and such a volume is no candidate.",
+          "Among the volumes with a value, state `error`, `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired or lost.",
+          "(RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes)",
+          "`sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config}` on `{reconciler_host}`",
+          "(RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)",
+          "The candidates are the lines that read `verdict=Impaired`",
+          "it names candidates and proves no volume unnamed"]},
+  {"case": "a_committed_stranded_volume_step_names_the_listings_that_count_and_the_verdict_read",
+   "document": "docs/runbooks/failover/RB-volume-unnamed.md",
+   "region": [{"row": "Required access"}],
+   "in": ["allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`"]}
 ]}
