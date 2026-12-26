@@ -423,7 +423,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             };
                             let gate = StandbyGate::qualified();
                             let listings = [clean(1), clean(2)];
-                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], || Err(crate::failover::attachments::Unlisted)) {
+                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], &[], || Err(crate::failover::attachments::Unlisted)) {
                                 Ok(()) => match modeled_instance(Some(witness.instance())) {
                                     Some(instance) => format!("ok {instance}"),
                                     None => format!("{witness:?}"),

@@ -1517,6 +1517,7 @@ impl Replay<'_> {
                         settle: 1,
                     },
                     &[],
+                    &[],
                     || Err(crate::failover::attachments::Unlisted),
                 )
                 .map_err(|error| format!("release_attach {error:?}"))?;

@@ -693,6 +693,7 @@
             "failover::reconcile_deposition_tests::a_fenced_end_binds_no_owner_entry_by_a_row_that_a_fresh_report_contradicts",
             "failover::reconcile_deposition_tests::a_fenced_end_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts",
             "failover::reconcile_deposition_tests::a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts",
+            "failover::reconcile_deposition_tests::a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts",
             "failover::reconcile_deposition_tests::an_end_whose_lookup_another_attach_entry_binds_ends_nothing",
             "failover::reconcile_deposition_tests::a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry",
             "failover::reconcile_deposition_tests::another_displaced_host_s_end_and_mark_pass_a_named_spare_behind_the_owner_s_mark_alone",

@@ -261,7 +261,7 @@ pub(crate) fn fence_among(
                 .detachable(&record, record.active, host, &[], &[])
                 .unwrap();
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[], || {
+                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], || {
                     Ok(Vec::new())
                 })
                 .unwrap();
@@ -5849,6 +5849,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                     &witness,
                     &listings,
                     settle,
+                    &[],
                     &[],
                     || Ok(Vec::new()),
                 )

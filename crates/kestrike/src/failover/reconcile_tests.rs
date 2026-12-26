@@ -12290,6 +12290,7 @@ fn detach_and_release(store: &Shared, h: u64) {
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -13576,6 +13577,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         &two,
         timing,
         &[],
+        &[],
         || Err(crate::failover::attachments::Unlisted),
     );
     assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
@@ -14118,6 +14120,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &settled,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -14148,6 +14151,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &early,
             &settled,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14253,6 +14257,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
                 &listings,
                 settle,
                 &[],
+                &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Conflict),
@@ -14269,6 +14274,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -14280,6 +14286,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &witness,
             &listings,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         )
@@ -14298,6 +14305,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &other,
             &listings,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14369,6 +14377,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -14400,6 +14409,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -14418,6 +14428,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &late,
             after,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -14429,6 +14440,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &witness,
             &late,
             after,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14481,6 +14493,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &listings,
                 SETTLE,
                 &[],
+                &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Store(StoreError::Unknown)),
@@ -14503,6 +14516,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted),
             )
@@ -14845,6 +14859,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
             ],
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -15083,6 +15098,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
@@ -15517,6 +15533,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             &settled,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         );
         let expected = match passes {
@@ -15555,6 +15572,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
                 &witness,
                 &settled,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted),
             )

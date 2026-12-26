@@ -1062,10 +1062,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
+        let stated = stated(&tick.view.hosts);
         let mut read = None;
         let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
-        let released = (self.reconciler)
-            .release_attach(gate, &record, &witness, &listings, timing, &peers, newest);
+        let released = (self.reconciler).release_attach(
+            gate, &record, &witness, &listings, timing, &peers, &stated, newest,
+        );
         if let Some(read) = read {
             self.saw(&mut tick.fresh, volume, &read);
         }
@@ -1077,6 +1079,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);
                 (Verdict::Wait(Reason::Unlisted), None)
+            }
+            Err(ReconcileError::RowMismatch) => {
+                self.clean.remove(&(shard, volume, seq));
+                (self.mismatched(), None)
             }
             Err(error) => (self.failed(error), None),
         }

@@ -753,7 +753,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         settle: SETTLE_US,
     };
     let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], || {
+        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], &[], || {
             Err(crate::failover::attachments::Unlisted)
         });
     released.expect("the fenced entry is recorded gone");
@@ -1881,6 +1881,7 @@ fn released(
             &settled(&shown),
             window,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         );
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
@@ -1910,6 +1911,7 @@ fn released(
                     &early,
                     window,
                     &[],
+                    &[],
                     || Err(crate::failover::attachments::Unlisted),
                 );
                 refused &= released == Err(ReconcileError::Conflict);
@@ -1931,6 +1933,7 @@ fn released(
         &witness,
         &settled(&listed),
         window,
+        &[],
         &[],
         || Err(crate::failover::attachments::Unlisted),
     );

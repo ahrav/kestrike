@@ -2413,6 +2413,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads gone, when the
     /// volume's record names another shard than the shard record's (HOLD-UNDER-NAMED-SHARD in
     /// [`flip`](crate::failover::flip)).
+    ///
+    /// For a host that the fence waits for, `release_attach` counts a row toward a listed instance only if the
+    /// row is consistent with the host's fresh report.
     #[expect(clippy::too_many_arguments)]
     pub fn release_attach(
         &mut self,
@@ -2422,6 +2425,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         listings: &[Listing<'_>],
         timing: Settle,
         peers: &[Peer],
+        stated: &[Peer],
         newest: impl FnOnce() -> Result<Vec<String>, Unlisted>,
     ) -> Result<(), ReconcileError> {
         reclaims(record, witness.volume)?;
@@ -2456,7 +2460,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let next = moved(held, seq, EventKind::Gone).ok_or(ReconcileError::Conflict)?;
         if fence_waits(held, record.owner, witness.host) {
-            listed_last(held, peers, &[], instance, newest)?;
+            let doubted =
+                |listing: &Listing<'_>| fence_misstated(held, peers, listing.instances, stated);
+            if listings.iter().any(doubted) {
+                return Err(ReconcileError::RowMismatch);
+            }
+            listed_last(held, peers, stated, instance, newest)?;
         }
         self.client.replace(&read, next)?;
         Ok(())

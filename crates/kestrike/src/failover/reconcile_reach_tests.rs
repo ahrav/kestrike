@@ -984,6 +984,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &listings,
                 SETTLE,
                 &[],
+                &[],
                 || Err(crate::failover::attachments::Unlisted),
             );
             let requests = recorder.take();

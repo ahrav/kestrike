@@ -1832,6 +1832,66 @@ fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
     }
 }
 
+/// BIND-STATED at the gone mark of a host that the takeover fence waits for. The owner is marked, the standby's
+/// entry binds none and its row alone accounts for an instance that every listing shows, and B's ended entry
+/// with no pair binds an instance that no listing shows.
+#[test]
+fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts()
+ {
+    let (owner, b, c) = (shard_record().owner, b_host(), c_host());
+    let stray = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let rows = [row(c, stray)];
+    let listed = rows_of(&[stray]);
+    let mismatch = Err(ReconcileError::RowMismatch);
+    let cases: [(&str, &[Peer], Result<(), ReconcileError>); 3] = [
+        ("no statement", &[], Ok(())),
+        (
+            "the standby states its row's instance",
+            &[row(c, stray)],
+            Ok(()),
+        ),
+        (
+            "the standby states another instance",
+            &[row(c, instance_of(c))],
+            mismatch,
+        ),
+    ];
+    let gate = StandbyGate::qualified();
+    for (what, stated, expected) in cases {
+        let store = world_with_b();
+        rewrite_volume(&store, |volume| {
+            for entry in &mut volume.events {
+                match entry.host == c {
+                    true => entry.instance = None,
+                    false => {
+                        (entry.kind, entry.instance) =
+                            (EventKind::Ended, Some(instance_of(entry.host)));
+                    }
+                }
+            }
+        });
+        let mut steps = steps(&store);
+        let witness = witness_of(&mut steps, &store, owner).unwrap();
+        let settled = [(15, &listed[..]), (20, &listed[..])];
+        let wrote = mark_with(&mut steps, &witness, &rows, settled, SETTLE);
+        assert_eq!(wrote, Ok(()), "{what}: the owner's mark");
+        rewrite_volume(&store, |volume| volume.pairs.retain(|pair| pair.host != b));
+        let record = shard_now(&store);
+        let ended = steps.detachable(&record, record.active, b, &rows, &[]);
+        let ended = ended.unwrap();
+        let before = volume_now(&store);
+        let listings = settled.map(|(at, instances)| Listing { at, instances });
+        let newest = || Ok(listed.clone());
+        let released = steps.release_attach(
+            &gate, &record, &ended, &listings, SETTLE, &rows, stated, newest,
+        );
+        assert_eq!(released, expected, "{what}");
+        let held = volume_now(&store);
+        assert_eq!(held == before, expected.is_err(), "{what}");
+        assert_eq!(held.fenced_beside(c).is_ok(), expected.is_ok(), "{what}");
+    }
+}
+
 /// BIND-LISTED at the deposed end. A's entry binds no instance, and A's lookup row names the instance that an
 /// unpinned gone entry binds. While the listing shows that instance and the gone entry is D's, the instance is
 /// attached for D: the end refuses `RowUnlisted` and writes nothing, so A's entry stays live and gives no detach

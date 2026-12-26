@@ -809,9 +809,16 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[], || {
-        Err(crate::failover::attachments::Unlisted)
-    });
+    let early = planted.release_attach(
+        &gate,
+        &cell.shard(1),
+        &witness,
+        &one,
+        timing,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -825,9 +832,16 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -4378,9 +4392,16 @@ fn release_through_others(cell: &mut Cell, host: Host) {
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -5286,6 +5307,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
             &two,
             timing,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -6010,9 +6032,16 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6555,9 +6584,16 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6761,6 +6797,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                             &two,
                             timing,
                             &peers,
+                            &[],
                             || Err(crate::failover::attachments::Unlisted),
                         )
                         .unwrap();
