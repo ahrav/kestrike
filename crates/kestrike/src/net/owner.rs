@@ -89,7 +89,9 @@ pub struct OwnerConfig {
     pub batch: u32,
     /// Retries one GET's lookup may make.
     pub lookup_retries: usize,
-    /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps.
+    /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps, which [`ParkedReport::work_exhausted`] counts.
+    ///
+    /// With joins on (`follow.followers` above zero) and an indexed storage whose largest fill table holds a record, start refuses a `lookup_work` below `F + 14 + 15 (1 + D)` by [`OwnerError::LookupWork`], whose documentation gives the terms: `F` is the records of the largest fill table of a shard ([`IndexConfig::fills`](crate::index::IndexConfig::fills)) and `D` the index's depth. Below that bound no join over the largest table succeeds. At or above it a join can still end on its budget: behind a dearer miss (a retried attempt pays its scan bound again, and each candidate of the key's chain two comparisons), behind a busy gate's further tries, over further records of the key's fingerprint, each one comparison, or through the mapping walk that a departed publication newer than every live upload asks.
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
@@ -270,6 +272,14 @@ pub enum OwnerError {
     ParkedAnswers {
         replies: u32,
         peer_followers: u32,
+    },
+    /// Joins are on and `lookup_work` lies below `minimum`, the least work under which a GET's lookup proves its key missing and its join over the storage's largest fill table succeeds. Under less no GET joins a fill of that table's shard: the join of a joinable fill there runs out of the work unless a busy or poisoned gate, a malformed table or a reached cap ends it first, and the GET then ends `Missing` behind its proved miss. With `F` the records of that table and `D` the index's depth, `minimum` is `F + 14 + 15 (1 + D)`, the least proved miss and the least join over the table:
+    /// - the miss's guard bundle (6) and hash pass (1), one attempt's scan bound of `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two comparisons of the bracket that confirms absence: `11 + 15 (1 + D)`;
+    /// - the join's one gate try, one visit for each record of the table, one comparison for the key's own upload and one update of the fill's observer count: `F + 3`.
+    ///
+    /// `F` is a shard's own figure, and the largest sets the bound for every shard, one with a smaller table included; the miss's term is one figure for the whole index and grows with the depth alone. A storage without an index, or one whose fill tables hold no record, joins nothing and is refused nothing here.
+    LookupWork {
+        minimum: usize,
     },
     Keys(KeyError),
     /// The PUT grant names a principal outside the peers, or one principal twice.
@@ -1419,7 +1429,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1537,6 +1547,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 bundle,
                 transport,
             );
+        }
+        if config.follow.followers > 0
+            && let Some(minimum) = storage.join_minimum()
+            && config.lookup_work < minimum
+        {
+            return refuse(OwnerError::LookupWork { minimum }, bundle, transport);
         }
         if let Err(error) = FragmentGeometry::new(inputs(&shape)) {
             return refuse(OwnerError::Geometry(error), bundle, transport);
@@ -2099,6 +2115,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn set_deferral_window(&mut self, window: u64) {
         self.volume.set_deferral_window(window);
+    }
+
+    /// Sets the work each later GET's lookup and join spend, below what start admits when a case needs it. The same member funds each later check and visit of the wake pass and gates a lone GET's lookahead. Start read the configured value: the receive window keeps the width start gave it, and the PUT core the copy start gave it.
+    #[cfg(test)]
+    pub(crate) fn set_lookup_work(&mut self, work: usize) {
+        self.config.lookup_work = work;
     }
 
     #[cfg(test)]
@@ -3749,8 +3771,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Status::RequestPressure
             }
             Err(KeyReadError::Join(JoinError::Contended)) => Status::Contended,
-            // The lookup proves the key missing before the join exhausts `lookup_work`, so the GET retains `Missing`.
-            Err(KeyReadError::Join(JoinError::BudgetExhausted)) => Status::Missing,
+            // The lookup proves the key missing before the join exhausts `lookup_work`, so the GET retains `Missing`, and the report counts the join that no cap refused.
+            Err(KeyReadError::Join(JoinError::BudgetExhausted)) => {
+                self.parked.exhausted();
+                Status::Missing
+            }
             // `seek` answers `NoFill` as `Missing`, and the lookup routed the key, so the index is live; `Corrupt` means a malformed table poisoned its gate.
             Err(KeyReadError::Join(
                 JoinError::NoIndex | JoinError::NoFill | JoinError::Corrupt,
