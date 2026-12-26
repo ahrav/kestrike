@@ -22,12 +22,35 @@ const NO_STORE: i32 = 50;
 const NO_REPORT: i32 = 51;
 const NO_PLACE: i32 = 52;
 
-const OTHER_MOUNT: &str = "stands on another mount than its directory";
 const NO_MOUNT_ID: &str = "the kernel reports no mount ID for the file";
 const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount namespace";
 
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
 type Rows = fn(&Path) -> Result<Vec<String>, i32>;
+
+fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
+    let id = |path: &Path| {
+        let mut pin = OpenOptions::new();
+        let held = pin.read(true).custom_flags(libc::O_PATH).open(path).ok()?;
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).ok()?;
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
+        id.trim().parse::<u64>().ok()
+    };
+    let (Some(file), Some(directory)) = (id(&dir.join(name)), id(dir)) else {
+        return Err(NO_PLACE);
+    };
+    Ok(format!(
+        "the file {name} stands on another mount (mount ID {file}) than its directory (mount ID \
+         {directory})"
+    ))
+}
+
+fn led<const N: usize>(seen: &[String]) -> (&[String; N], &[String]) {
+    let led = seen.split_first_chunk::<N>();
+    led.unwrap_or_else(|| {
+        panic!("premise: the copy's report leads with {N} placement texts: {seen:?}")
+    })
+}
 
 fn key(shard: u32) -> Key {
     Key::Shard(Shard::new(shard).unwrap())
@@ -141,6 +164,8 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
     )?;
     let mut held = over(&store)?;
     let mut rows = vec![
+        other_mount(&store, "shard-1")?,
+        other_mount(&store, "shard-2")?,
         admitted("a record on the store directory's mount", &mut held, 3),
         refused("another store's record mounted at shard-1", &mut held, 1),
         refused("an empty private file mounted at shard-2", &mut held, 2),
@@ -232,7 +257,8 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
             let Some(seen) = seen else {
                 return not_run(REFUSED_MOUNT);
             };
-            let mounted = |name: &str| untaken(format!("the file {name} {OTHER_MOUNT}"));
+            let ([first, second], seen) = led(&seen);
+            let mounted = |text: &String| untaken(text.clone());
             assert_eq!(
                 seen,
                 [
@@ -242,15 +268,13 @@ fn a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step() {
                     ),
                     format!(
                         "another store's record mounted at shard-1: {}; slot steps []",
-                        mounted("shard-1")
+                        mounted(first)
                     ),
                     format!(
                         "an empty private file mounted at shard-2: {}; slot steps []",
-                        mounted("shard-2")
+                        mounted(second)
                     ),
-                    format!(
-                        "a run over the store: Err(\"soak store: the file shard-1 {OTHER_MOUNT}; {UNPLACED}\")"
-                    ),
+                    format!("a run over the store: Err(\"soak store: {first}; {UNPLACED}\")"),
                 ],
                 "each file mounted at the name of a record is refused with the mount named and no slot step \
                  heard"
@@ -438,6 +462,9 @@ fn file_at_the_watermark_s_name(root: &Path) -> Result<Vec<String>, i32> {
         Ok(swept.map_err(|error| error.to_string()))
     };
     Ok(vec![
+        other_mount(&store, "watermark")?,
+        other_mount(&swept, "watermark")?,
+        other_mount(&unmarked, "watermark")?,
         format!("a run over the store: {:?}", run_over(&store)),
         format!("a load by the store's path: {:?}", loaded(log_of(&store))),
         format!(
@@ -469,7 +496,7 @@ fn log_of(dir: &Path) -> PathBuf {
 
 fn cause(error: &io::Error) -> &'static str {
     match Misplaced::of(error) {
-        Some(Misplaced::OtherMount(_)) => "OtherMount",
+        Some(Misplaced::OtherMount { .. }) => "OtherMount",
         Some(Misplaced::NoMountId(_)) => "NoMountId",
         Some(Misplaced::Unread(..)) => "Unread",
         None => "untyped",
@@ -785,6 +812,10 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
             ))
         };
     Ok(vec![
+        other_mount(&store, "watermark")?,
+        other_mount(&swept, "watermark")?,
+        other_mount(&covers[0].0, "shard-1.tmp")?,
+        other_mount(&covers[1].0, "page-1-0")?,
         format!("a reload whose file a mount covers behind its decode: {reload:?}"),
         format!(
             "the reset's look, the covering file under a local record's name: {:?}",
@@ -817,15 +848,17 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
             let Some(seen) = seen else {
                 return not_run(REFUSED_MOUNT);
             };
-            let mounted = format!("the file watermark {OTHER_MOUNT}");
-            let unplaced = format!(
-                "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, and \
-                 nothing is removed: {mounted}; {UNPLACED}\")"
-            );
-            let unheld = |name: &str| {
+            let ([mounted, swept, staged, paged], seen) = led(&seen);
+            let unplaced = |mounted: &String| {
+                format!(
+                    "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, \
+                     and nothing is removed: {mounted}; {UNPLACED}\")"
+                )
+            };
+            let unheld = |mounted: &String| {
                 format!(
                     "Err(\"soak store: an entry of the store directory cannot be held to the directory's \
-                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}; {UNPLACED}\")"
+                     mount, and nothing is removed: {mounted}; {UNPLACED}\")"
                 )
             };
             assert_eq!(
@@ -836,16 +869,20 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
                          {mounted:?}))"
                     ),
                     format!(
-                        "the reset's look, the covering file under a local record's name: {unplaced}"
+                        "the reset's look, the covering file under a local record's name: {}",
+                        unplaced(mounted)
                     ),
-                    format!("the reset's look, a marked stage beside the covered log: {unplaced}"),
+                    format!(
+                        "the reset's look, a marked stage beside the covered log: {}",
+                        unplaced(swept)
+                    ),
                     format!(
                         "the reset's look, a covered stage of the shard record: {}",
-                        unheld("shard-1.tmp")
+                        unheld(staged)
                     ),
                     format!(
                         "the reset's look, a covered first coverage page: {}",
-                        unheld("page-1-0")
+                        unheld(paged)
                     ),
                 ],
                 "each look behind the first open answers a covered watermark with its placement"
@@ -879,7 +916,7 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             let Some(seen) = seen else {
                 return not_run(REFUSED_MOUNT);
             };
-            let mounted = format!("the file watermark {OTHER_MOUNT}");
+            let ([mounted, in_swept, in_unmarked], seen) = led(&seen);
             let refused = format!("Err((InvalidData, {mounted:?}))");
             assert_eq!(
                 seen,
@@ -896,14 +933,14 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
                     format!(
                         "the sweep of a staged watermark that holds marks: Err({:?})",
                         format!(
-                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}; {UNPLACED}",
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {in_swept}; {UNPLACED}",
                             swept.display()
                         )
                     ),
                     format!(
                         "the sweep of a staged watermark that holds no mark: Err({:?})",
                         format!(
-                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {mounted}; {UNPLACED}",
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: {in_unmarked}; {UNPLACED}",
                             unmarked.display()
                         )
                     ),
@@ -956,6 +993,7 @@ fn file_at_the_watermark_s_staging_name(root: &Path) -> Result<Vec<String>, i32>
     let reset = emptied(&mut lock, &[]);
     let stands = super::names(&store) == stood;
     Ok(vec![
+        other_mount(&store, "watermark.tmp")?,
         format!(
             "an open: {opened:?}; write, sync and unlink steps reached: {changes}; the log keeps its \
              modification time: {unwritten}"
@@ -981,10 +1019,13 @@ fn file_at_a_local_record_s_name(root: &Path) -> Result<Vec<String>, i32> {
         .filter(|(step, _)| *step == RecordStep::Unlink)
         .count();
     let stands = [super::names(&store), super::names(state)] == stood;
-    Ok(vec![format!(
-        "a reset over a full store: {reset:?}; unlink steps reached: {removals}; every entry of the store \
-         and the state directory stands: {stands}"
-    )])
+    Ok(vec![
+        other_mount(state, "authority")?,
+        format!(
+            "a reset over a full store: {reset:?}; unlink steps reached: {removals}; every entry of the \
+             store and the state directory stands: {stands}"
+        ),
+    ])
 }
 
 /// The bind mount exposes a copy of the store's own `watermark` at `watermark.tmp`. The open's sweep rejects
@@ -1032,7 +1073,7 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
             let (Some(seen), Some(recorded)) = (seen, recorded) else {
                 return not_run(REFUSED_MOUNT);
             };
-            let cause = format!("the file watermark.tmp {OTHER_MOUNT}");
+            let (([cause], seen), ([authority], recorded)) = (led(&seen), led(&recorded));
             let open = format!(
                 "soak watermark: kept the staging entry \"watermark.tmp\" in /state/soak-store: its open failed: \
                  {cause}; {UNPLACED}"
@@ -1060,7 +1101,7 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
             );
             let record = format!(
                 "local records: the entry \"authority\" cannot be held to the state directory's mount, and \
-                 nothing is removed: the file authority {OTHER_MOUNT}; {UNPLACED}"
+                 nothing is removed: {authority}; {UNPLACED}"
             );
             assert_eq!(
                 recorded,

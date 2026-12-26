@@ -1125,3 +1125,33 @@ fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
          `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
     );
 }
+
+/// `/proc/self/mountinfo` lists each mount's ID in its first field and its parent mount's ID in its second. The
+/// parent of the mount at `/proc` is the mount that holds the directory `/`.
+#[test]
+fn a_placement_refusal_prints_the_mount_id_of_the_entry_and_then_its_directory_s() {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let listed: Vec<[&str; 2]> = (table.lines())
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let ids = [fields.next()?, fields.next()?];
+            (fields.nth(2)? == "/proc").then_some(ids)
+        })
+        .collect();
+    let [[entry, directory]] = listed[..] else {
+        panic!("premise: the mount table lists one mount at /proc: {listed:?}");
+    };
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let refused = root.placed(OsStr::new("proc")).map(drop);
+    assert_eq!(
+        refused.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            ErrorKind::InvalidData,
+            format!(
+                "the file proc stands on another mount (mount ID {entry}) than its directory (mount ID \
+                 {directory})"
+            )
+        )),
+        "the placement of `/proc`, read through a descriptor of `/`"
+    );
+}
