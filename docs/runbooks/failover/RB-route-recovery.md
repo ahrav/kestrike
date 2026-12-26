@@ -318,8 +318,8 @@ executable whose digest is an entry of its table of audited executables, which h
 `crates/kestrike/clock-daemon/README.md`: behind another executable, or with no record, the reader reads untrusted.
 Where the reader reads untrusted and no earlier refusal stands, a load of absent pairs and no failed data unit opens empty
 with no operator, each kept entry `omitted`, never `expired`; a present pair or a failed data unit holds it
-`unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, the owner acknowledges and
-serves each FILL with no portable expiry pair (`Absent::Untrusted` of `portable` in
+`unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, a FILL that is admitted and
+published takes an absent portable expiry pair (`Absent::Untrusted` of `portable` in
 `storage/portable/expiry.rs`), no object written in that span is installed at the next load, and no report row shows
 it: read a load behind such a span as a cold start for its objects.
 
