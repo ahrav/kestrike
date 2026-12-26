@@ -216,6 +216,31 @@ fn an_upload_one_fragment_short_of_its_count_asks_with_a_cancel_and_gives_back_i
     });
 }
 
+/// An upload that waits has no fragment due. Each retry of the one-fragment upload marks its PREPARE and its fragment due, and the case's polls take the PREPARE alone, as a send batch with room for one frame does, so the fragment is still due at the retry that finds the resends spent. There the upload waits: the core names no frame due and its deadline as its next time, a send with room for DATA takes nothing, and the fragment's slot stays held.
+#[test]
+fn an_upload_that_waits_has_no_fragment_due() {
+    run(8, 1, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "the one fragment is sent");
+        for retry in 0..=ATTEMPTS {
+            assert_eq!(run.retry(retry), (vec![Kind::PutPrepare], None, 1));
+        }
+        assert_eq!(
+            run.retry(ATTEMPTS + 1),
+            (vec![], None, 1),
+            "the upload waits behind its spent resends"
+        );
+        assert_eq!(
+            run.core.wake(run.requests),
+            (false, Some(DEADLINE_US)),
+            "no frame is due, and the deadline is the core's next time"
+        );
+        assert!(run.send().is_empty(), "a send with room for DATA");
+        let slots = run.core.slots().iter();
+        assert_eq!(slots.filter(|slot| slot.piece().is_some()).count(), 1);
+    });
+}
+
 /// An upload that waits takes a late receipt as any upload does. The receipt of its one fragment arrives at the retry that found its resends spent and gives back the fragment's slot, and the upload asks for its RESULT again one interval on.
 #[test]
 fn a_late_receipt_starts_the_resends_of_an_upload_that_waits_again() {
