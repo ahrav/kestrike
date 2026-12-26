@@ -457,6 +457,8 @@ pub enum Reason {
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
     /// The gate also refuses an authorization whose `until_us` lies more than `authorization_us` above its clock.
+    /// `Gate::advance` holds with reason `Authorization` while the installed wave's zone differs from
+    /// `observation.zone`.
     Authorization,
     /// An earlier color of the release lacks full evidence, or the release is installed and that color awaits
     /// the tick that publishes `Done` for it.
@@ -3272,8 +3274,7 @@ impl Gate {
         let renewed = (self.wave.as_ref()).is_some_and(|started| {
             (started.release.id, started.authorization.wave) == (release.id, wave)
         });
-        let lapsed = (self.wave.as_ref()).is_some_and(|started| started.lapsed);
-        let renewal = renewed && lapsed && !rollback;
+        let renewal = renewed && !rollback && self.wave.as_ref().is_some_and(|held| held.lapsed);
         let other = (self.unreleased()).any(|action| match action.release() {
             Some(id) => id != release.id,
             None => !renewal,
