@@ -1518,8 +1518,8 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
 /// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
 /// the fake kernel and keeps the trait's body for that method: asked for a
 /// route batch with an open file, it answers `Unsupported` in a line that
-/// names the method, feeds and finishes no program, and the fake kernel
-/// runs no command line.
+/// names the method, starts, feeds and finishes no program, and the fake
+/// kernel runs no command line.
 #[test]
 fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
     let fixture = Fixture::new(512);
@@ -1535,12 +1535,13 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
         (error.kind(), named)
     };
     let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held.as_fd())).map_err(told);
-    let (ran, noted) = (fake.runs.borrow().len(), kernel.events.borrow().len());
+    let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
+    let noted = kernel.events.borrow().len();
     assert_eq!(
-        (answer, ran, noted),
-        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0),
-        "(the answer, as its kind and whether its line names the method; the command lines the fake \
-         kernel ran; the feeds and finishes noted)"
+        (answer, started, ran, noted),
+        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0),
+        "(the answer, as its kind and whether its line names the method; the programs the fake kernel \
+         started; the command lines it ran; the feeds and finishes noted)"
     );
 }
 
