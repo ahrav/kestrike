@@ -2910,7 +2910,11 @@ in their places, behind the call's read and behind its write; the tenure
 whose call it is stands there as it was read ahead of the call. The module's
 head holds the calls of every step, the compared variables and their offsets,
 and what no trace reaches. A mismatch names the trace, the state's index and
-the component.
+the component. A tenure's stale mark is compared while the tenure is live: the
+model leaves the mark (1, 0) standing behind the withdrawal of tenure 1 at
+state 16 of `coverLosesToSuccessorFence` and states 12 and 13 of
+`successorFenceBeforeCover`, where no action reads it, and the replay fails on
+such a mark at any other state.
 
 On these traces the model and the code differ at two places. The replay
 holds the client there to the model's set less the one element that differs,
@@ -2936,16 +2940,17 @@ so a model or a client that closes a difference fails it.
 The traces take the nine alternatives of `step`, or eleven actions as the
 model defines them, of which `submit` and `withdraw` run inside others:
 `fence` 50 times, `invalidate` 17, `applyId` 65, `rejectId` 1, `replyId` 63,
-`timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12. The model has no
+`timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12, with `submit` in 67
+of these steps and `withdraw` in 3. The model has no
 recovery step, so no trace reaches a warm load; the record
 `a-warm-load-omits-a-covered-live-entry` holds what a load omits.
 
-A driver with no `cover_begin`, no re-read or no saturation fails at the
-state of that step, the client under each of two planted defects fails at a
-named state, each of the listed edits of a recorded state, one or more for
-each compared variable, fails its trace, and a trace of another model text or
-step count, or whose recipe names another action, is refused ahead of the
-replay. The `coverage-replay` case makes the
+A driver with no `cover_begin`, no re-read or no saturation, or that asks a
+fill of the coverage alone, fails at a named state, and so does the client
+under each of two planted defects. Each of the listed edits of a recorded
+state, one or more for each compared variable, fails its trace, and a trace of
+another model text, recipe or step count, or that records another action than
+its recipe's, is refused ahead of the replay. The `coverage-replay` case makes the
 traces again with `coverage_fixtures`, requires each to equal its committed
 fixture byte for byte and replays them, so a changed model fails it. The
 replay is a simulation result: it shows agreement on these fifteen schedules
