@@ -22278,6 +22278,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     );
 }
 
+mod refused;
 mod takeover;
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.

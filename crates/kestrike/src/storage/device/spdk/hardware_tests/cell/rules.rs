@@ -357,10 +357,10 @@ impl<'t> Takeover<'t> {
         Ok(Boundary {
             here,
             former: self.former.session,
-            successor: self.successor.session,
+            successor: Some((self.successor.session, self.store)),
             last_seq: self.last_seq,
+            probed: None,
             replies: self.replies,
-            store: self.store,
             silent: self.silent,
             ended: self.ended,
         })
@@ -369,17 +369,17 @@ impl<'t> Takeover<'t> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` and `successor` record the two tenures' open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
+/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` records the former tenure's open record's `session` at exclusion. `successor` records the successor's open record's `session` at exclusion with its store, or `None` for a successor that was refused on a volume one host alone reaches and opened nothing: the former owner's authority stands, and rule 6 holds it to its service behind the refusal. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
 ///
 /// `Some(last_seq)` requires the case to hold the former owner's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     here: bool,
     former: u64,
-    successor: u64,
+    successor: Option<(u64, Store)>,
     last_seq: Option<u64>,
+    probed: Option<Line>,
     replies: &'b [(Op, Outcome)],
-    store: Store,
     silent: bool,
     ended: Option<(&'b str, &'b str)>,
 }
@@ -399,6 +399,43 @@ impl<'b> Boundary<'b> {
             (true, Some((cause, at))) => Some(Former::Ended { cause, at }),
             (true, None) => None,
         }
+    }
+
+    /// At successor refusal, the case's own cell is the former owner for session `former`. When present, `probed` identifies the fill line expected in the former owner's ledger.
+    pub(crate) fn refused(
+        former: u64,
+        last_seq: Option<u64>,
+        probed: Option<(u64, u64, u64)>,
+        replies: &'b [(Op, Outcome)],
+        silent: bool,
+    ) -> Self {
+        let probed = probed.map(|(seq, key, version)| Line {
+            seq,
+            op: Op::Fill,
+            key,
+            version,
+            session: former,
+        });
+        Self {
+            here: true,
+            former,
+            successor: None,
+            last_seq,
+            probed,
+            replies,
+            silent,
+            ended: None,
+        }
+    }
+
+    pub(crate) fn witnessed(&self, ledger: &Ledger) -> bool {
+        let at = |line: &Line| usize::try_from(line.seq).ok();
+        let held = |line: &Line| at(line).and_then(|at| ledger.lines.get(at)) == Some(line);
+        self.successor.is_some() || self.probed.as_ref().is_some_and(held)
+    }
+
+    fn store(&self) -> Option<Store> {
+        self.successor.map(|(_, store)| store)
     }
 
     fn behind(&self, line: &Line) -> bool {
@@ -439,6 +476,12 @@ pub(crate) enum Six {
     Silent,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,
+    /// Behind a refused successor, the former owner answered its fill with another reply than an acknowledgment or its get with another reply than a hit.
+    Unserved,
+    /// Behind a refused successor, the judged open is another than the former owner's open at the refusal.
+    Restarted,
+    /// Behind a refused successor, the ledger's first line past the boundary is no fill under the former owner's session.
+    Unledgered,
     /// The version floor is the highest version among the former ledger's lines and the former pattern's first act past those lines. Rule 6 fails with `Version` when a line of the successor's ledger, or an act of the pattern of a successor case, has a version at or below the floor.
     Version,
     Covered,
@@ -625,12 +668,13 @@ impl Case<'_> {
     /// For a successor whose takeover carried the former's store, rules 2 and 3 read the former's lines at or below `carried` with the successor's own.
     fn carried(&self) -> Option<Boundary<'_>> {
         let successor = self.event == Event::Successor && self.here() == Some(false);
-        (self.boundary).filter(|boundary| successor && boundary.store != Store::Apart)
+        let held = |store: Store| successor && store != Store::Apart;
+        (self.boundary).filter(|boundary| boundary.store().is_some_and(held))
     }
 
     /// Rule 3 requires the successor's takeover open to be warm and to hit each fill the former owner acknowledged.
     fn took_over(&self) -> bool {
-        (self.carried()).is_some_and(|boundary| boundary.store == Store::Carried)
+        (self.carried()).is_some_and(|boundary| boundary.store() == Some(Store::Carried))
     }
 
     /// The case inherits the former owner's lines at or below the carried boundary.
@@ -675,10 +719,13 @@ impl Case<'_> {
         (own != other && !refused).then_some((own, other))
     }
 
-    fn mismatched(&self) -> Option<Boundary<'_>> {
+    /// `mismatched` returns the boundary's former and successor sessions where they are not the two opens' sessions with the former's below. A refused successor opened under no session, so its boundary names no pair: rule 6 holds the judged open to the former's session.
+    fn mismatched(&self) -> Option<(u64, u64)> {
         let pair = self.boundary?;
-        if pair.former >= pair.successor {
-            return Some(pair);
+        let (successor, store) = pair.successor?;
+        let stated = Some((pair.former, successor));
+        if pair.former >= successor {
+            return stated;
         }
         let (own, other) = self.partners()?;
         let opens = if pair.here {
@@ -686,13 +733,13 @@ impl Case<'_> {
         } else {
             (other, own)
         };
-        // When the successor's cell reopens the store, `pair.successor` identifies the takeover open and must be less than `opens.1`.
-        let later = pair.store == Store::Reopened && !pair.here;
-        let successor = match later {
-            true => pair.successor < opens.1,
-            false => pair.successor == opens.1,
+        // When the successor's cell reopens the store, `successor` identifies the takeover open and must be less than `opens.1`.
+        let later = store == Store::Reopened && !pair.here;
+        let held = match later {
+            true => successor < opens.1,
+            false => successor == opens.1,
         };
-        (pair.former != opens.0 || !successor).then_some(pair)
+        stated.filter(|_| pair.former != opens.0 || !held)
     }
 
     /// `boundary.here` identifies the former participant: `true` selects the local participant; `false` selects the peer.
@@ -853,15 +900,21 @@ impl Case<'_> {
             unwritten = past.next();
         }
         let untenured = |boundary: Boundary<'_>| {
-            !Session::is_activated(boundary.former) || !Session::is_activated(boundary.successor)
+            let sessions = [
+                Some(boundary.former),
+                boundary.successor.map(|(session, _)| session),
+            ];
+            sessions
+                .into_iter()
+                .flatten()
+                .any(|session| !Session::is_activated(session))
         };
         if self.boundary.is_some_and(untenured) {
             return Err("the takeover boundary names a session no tenure activated".to_owned());
         }
-        if let Some(pair) = self.mismatched() {
+        if let Some((former, successor)) = self.mismatched() {
             return Err(format!(
-                "the takeover boundary's pair, former {} and successor {}, is not the two opens' sessions with the former's below",
-                pair.former, pair.successor
+                "the takeover boundary's pair, former {former} and successor {successor}, is not the two opens' sessions with the former's below"
             ));
         }
         if let Some(boundary) = self.boundary {
@@ -1050,12 +1103,38 @@ impl Judged<'_> {
             .max()
     }
 
+    /// Rule 6 behind a refused successor passes where the former owner serves on under the open of the refusal: its two replies are an acknowledged fill and a hit, the judged open holds the former's session, and the ledger's first line past the boundary is a fill under that session.
+    fn rule_6_alone(&self, boundary: &Boundary<'_>) -> Result<(), Six> {
+        let case = self.case;
+        if boundary.silent {
+            return Err(Six::Silent);
+        }
+        if boundary.replies != [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)] {
+            return Err(Six::Unserved);
+        }
+        if case.open.session != Some(boundary.former) {
+            return Err(Six::Restarted);
+        }
+        if !boundary.witnessed(case.ledger) {
+            return Err(Six::Unledgered);
+        }
+        let later = |line: &Line| line.session > boundary.former;
+        match case.ledger.lines.iter().any(later) {
+            true => Err(Six::Restarted),
+            false => Ok(()),
+        }
+    }
+
     fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
+        if let Some(boundary) = (case.boundary).filter(|boundary| boundary.successor.is_none()) {
+            return self.rule_6_alone(&boundary);
+        }
         if case.partners().is_none() {
             return Err(Six::Peer);
         }
         let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
+        let (successor, _) = boundary.successor.ok_or(Six::BoundaryAbsent)?;
         let Roles {
             here,
             formers,
@@ -1070,10 +1149,7 @@ impl Judged<'_> {
         }
         let tenure =
             (formers.lines.iter().map(|line| line.session)).fold(boundary.former, u64::max);
-        if !formers
-            .lines
-            .iter()
-            .all(|line| line.session < boundary.successor)
+        if !formers.lines.iter().all(|line| line.session < successor)
             || !(successors.lines.iter()).all(|line| line.session > tenure)
             || (here && case.hits().next().is_some())
         {
