@@ -385,7 +385,12 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             headed(&digest, &"0".repeat(64)),
-            whole("the header names another workload file's digest"),
+            whole(&format!(
+                "the header names another workload file's digest: it names {}, and the workload \
+                 file's is {}",
+                "0".repeat(64),
+                workload().sha256()
+            )),
         ),
         (
             headed("\"seed\":1", "\"seed\":3"),

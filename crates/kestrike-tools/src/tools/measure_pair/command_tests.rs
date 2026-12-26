@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use super::super::fixtures::{
     Desk, SEED, SUSTAINED, WIDE, WORKLOAD, admitted, counted, driver, driver_for, ended, errored,
     flying, gate, gate_of, held, latencies, member, noted, number, recorded, rows, stamp, text,
-    with, workload,
+    uncounted, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{Behind, Ended, created as published, entered, linked, written};
@@ -114,8 +114,9 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
         assert_eq!(line.matches("members").count(), 1, "{line}");
     }
     let note = "measure-pair: 3 samples are neither a hit nor an acknowledged fill and count for \
-                no measure";
+                no measure: 0 planned misses, 1 refused, 2 failed";
     assert_eq!(ended.err, [note]);
+    assert_eq!(uncounted(&gate), note);
 }
 
 /// A driver's file made from the tape, with 368 counting samples or more for each p99 row, gives
@@ -140,7 +141,7 @@ fn the_driver_s_file_prints_the_seven_lines() {
     let misses = count("\"miss\"");
     let note = format!(
         "measure-pair: {misses} samples are neither a hit nor an acknowledged fill and count for \
-         no measure"
+         no measure: {misses} planned misses, 0 refused, 0 failed"
     );
     assert_eq!(noted(&ended), [note]);
 }
@@ -249,8 +250,13 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     other[0].replace_range(at..=at, turned);
     let ended = desk.lines(&other, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    let refusal = "the header names another workload file's digest";
-    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    let refusal = format!(
+        "the header names another workload file's digest: it names {}, and the workload file's \
+         is {}",
+        &other[0][at..at + 64],
+        &debug[0][at..at + 64]
+    );
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
     desk.unrecorded(&text(&other), &ended);
 
     let bare = headed("}");
@@ -511,9 +517,7 @@ fn a_row_without_a_rank_gives_a_note_and_no_line() {
             large => format!("{large} samples give no upper order rank at 95 percent"),
         };
         let notes = [
-            "measure-pair: 3 samples are neither a hit nor an acknowledged fill and count for no \
-             measure"
-                .to_owned(),
+            uncounted(&lines),
             format!("measure-pair: hit-latency-large-p99: {note}"),
         ];
         assert_eq!(ended.err, notes);
@@ -545,12 +549,6 @@ fn others(row: &str, others: usize, expected: usize) -> String {
 /// refused fill is a row the file may hold.
 #[test]
 fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
-    let uncounted = |count: usize| {
-        format!(
-            "measure-pair: {count} samples are neither a hit nor an acknowledged fill and count \
-             for no measure"
-        )
-    };
     let desk = Desk::new();
     let record = |lines: &[String], name: &str| recorded(&desk, lines, name);
 
@@ -569,7 +567,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let larges = larges.count();
     let (ended, stated) = record(&gate, "under.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
-    assert_eq!(ended.err, [uncounted(3)]);
+    assert_eq!(ended.err, [uncounted(&gate)]);
     let counts = |requests: usize, others: usize| {
         format!(r#"{{"requests": {requests}, "others": {others}}}"#)
     };
@@ -584,10 +582,14 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
         counts(larges, 0)
     );
     assert_eq!(held(&stated, &["expected"]), whole);
-    let (ended, stated) = record(&ended_as(hit(false), "\"error\""), "over.json");
+    let errored_hit = ended_as(hit(false), "\"error\"");
+    let (ended, stated) = record(&errored_hit, "over.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..4]));
     let hits = ROWS[..3].iter().map(|row| others(row, 4, 3200));
-    let notes: Vec<String> = [uncounted(4)].into_iter().chain(hits).collect();
+    let four = "measure-pair: 4 samples are neither a hit nor an acknowledged fill and count for \
+                no measure: 0 planned misses, 1 refused, 3 failed";
+    assert_eq!(uncounted(&errored_hit), four);
+    let notes: Vec<String> = [four.to_owned()].into_iter().chain(hits).collect();
     assert_eq!(ended.err, notes);
     assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(3200, 4));
     let ended = desk.lines(&ended_as(hit(true), "\"miss\""), &[]);
@@ -613,7 +615,10 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!((hits.len(), misses, under), (2_401, 799, 2));
     let (ended, stated) = record(&failed(under), "driver-under.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS));
-    assert_eq!(noted(&ended), [uncounted(misses + under)]);
+    let two_failed = "measure-pair: 801 samples are neither a hit nor an acknowledged fill and \
+                      count for no measure: 799 planned misses, 0 refused, 2 failed";
+    assert_eq!(noted(&ended), [two_failed]);
+    assert_eq!(uncounted(&failed(under)), two_failed);
     assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(2_401, 2));
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 0));
     // The large row expects the large object's GETs of a key of the population alone: the
@@ -639,7 +644,9 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
     let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
-    let notes: Vec<String> = [uncounted(misses + 3)].into_iter().chain(hits).collect();
+    let three = uncounted(&failed(under + 1));
+    assert!(three.ends_with(": 799 planned misses, 0 refused, 3 failed"), "{three}");
+    let notes: Vec<String> = [three].into_iter().chain(hits).collect();
     assert_eq!(noted(&ended), notes);
 
     let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
@@ -652,9 +659,12 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     let (ended, stated) = record(&admitted(&refused), "fills-over.json");
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
+    let one_refused = "measure-pair: 800 samples are neither a hit nor an acknowledged fill and \
+                       count for no measure: 799 planned misses, 1 refused, 0 failed";
+    assert_eq!(uncounted(&admitted(&refused)), one_refused);
     assert_eq!(
         noted(&ended),
-        [uncounted(misses + 1), others(ROWS[4], 1, 799)]
+        [one_refused.to_owned(), others(ROWS[4], 1, 799)]
     );
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 1));
 }
@@ -695,16 +705,17 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
     };
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
     let desk = Desk::new();
-    for (lines, uncounted) in [
-        (ended_as("\"hit\"", Some(compared)), misses - 1),
-        (ended_as("\"refused\"", None), misses),
+    for (lines, count, refused) in [
+        (ended_as("\"hit\"", Some(compared)), misses - 1, 0),
+        (ended_as("\"refused\"", None), misses, 1),
     ] {
-        let (ended, record) = recorded(&desk, &lines, &format!("record-{uncounted}.json"));
+        let (ended, record) = recorded(&desk, &lines, &format!("record-{count}.json"));
         assert_eq!(targets(&ended.out), kind_rows(&printed));
         let notes = [
             format!(
-                "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill \
-                 and count for no measure"
+                "measure-pair: {count} samples are neither a hit nor an acknowledged fill and \
+                 count for no measure: {} planned misses, {refused} refused, 0 failed",
+                misses - 1
             ),
             others(ROWS[4], 1, 799),
         ];

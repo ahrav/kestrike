@@ -239,7 +239,12 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         return Err("the header names another kind than the workload file".to_owned());
     }
     if driven.workload_sha256 != workload.sha256() {
-        return Err("the header names another workload file's digest".to_owned());
+        return Err(format!(
+            "the header names another workload file's digest: it names {}, and the workload \
+             file's is {}",
+            driven.workload_sha256,
+            workload.sha256()
+        ));
     }
     if !workload.seeds().contains(&driven.seed) {
         return Err(NO_SEED.to_owned());

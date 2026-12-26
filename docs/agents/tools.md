@@ -4277,6 +4277,43 @@ configuration file alone in a scratch `CARGO_HOME`. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
 projection and to a refusal with none of Cargo's output.
 
+## The raw measure tools
+
+`measure-tape`, `measure-judge` and `measure-raw` share the module
+`crates/kestrike-tools/src/measure/`. Each tool's usage text, which a usage fault prints on standard
+error, states its inputs, its refusals and its exit codes. This section lists the commands and
+states how to read their lines.
+
+| Command | What it does |
+| --- | --- |
+| `measure-tape tape` | writes the tape of a workload file and a seed |
+| `measure-tape fio-job` | prints the fio job file of the raw mode |
+| `measure-tape fio-shape-job` | prints the job file of the raw mode at a shape, with each device named as text |
+| `measure-judge samples` | judges a samples file against its workload file and the tape of its seed |
+| `measure-judge fio` | judges a raw fio output, which a receipt of form 1 binds to its run |
+| `measure-judge fio-run` | starts fio on one device, or with `--shape` and `--devices` on the devices it holds open, and publishes the run's receipt |
+| `measure-judge fio-shape` | judges the output of a shape run, which a receipt of form 2 binds to its run |
+| `measure-raw` | runs `fio-run` and `fio` as one raw measure of a cell and writes the cell's record |
+
+A `MEASURE` line holds `value`, `low` and `high` in one unit, which follows from the target's name:
+
+- milliseconds with three decimals: `hit-latency-p50`, `hit-latency-p90`, `hit-latency-p99`,
+  `hit-latency-large-p99`, `fill-latency-p99`, `raw-read-p50`, `raw-read-p90`, `raw-read-p99`,
+  `raw-read-large-p99` and `raw-write-p99`;
+- seconds with six decimals: `first-recovered-hit` and `refill-time`;
+- bytes a second: `hit-throughput`, `fill-throughput`, `raw-read-rate`, `raw-write-rate`,
+  `raw-shape-read-rate` and `raw-shape-write-rate`;
+- a count of fills: `origin-load`.
+
+A line states a figure. No line and no exit status of these tools states that a target is met:
+exit 0 means that the lines were written whole, and `--targets` selects which lines are printed.
+
+`measure-raw` counts the prefill inside `KESTRIKE_CELL_LIMIT_S`. Its admission refuses a limit that
+is not above 365 seconds plus the prefill's seconds plus the workload's timed sections, three of
+`durations.steady_s` and two of `durations.saturation_s`. The prefill's seconds are one for each
+4 GiB of the span, rounded up. A device that takes the prefill's writes more slowly spends the
+difference inside the limit as well.
+
 ## The tool lane-supervise
 
 ```sh

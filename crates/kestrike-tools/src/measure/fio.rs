@@ -566,6 +566,7 @@ pub fn shape_job_file(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Unreadable(Fault),
+    Terminated(usize),
     Unfit(String),
     Shape(String),
     Global(String),
@@ -611,6 +612,10 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Unreadable(fault) => write!(f, "{fault}"),
+            Refusal::Terminated(at) => write!(
+                f,
+                "byte {at}: the output ended early: fio wrote there that a signal ended its run"
+            ),
             Refusal::Unfit(reason) => write!(f, "{reason}"),
             Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
             Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
@@ -761,6 +766,10 @@ fn one_device(name: &str) -> bool {
 /// holds `;`, `#` or a control byte.
 pub fn device_word(path: &str) -> Option<String> {
     Some(path.replace(':', "\\:")).filter(|word| one_device(word))
+}
+
+pub fn device_path(word: &str) -> String {
+    word.replace("\\:", ":")
 }
 
 /// `global_name` returns the output's global `filename` where it is a string. It returns `None`
@@ -963,10 +972,18 @@ pub fn shape_judge(
     workload: &Workload,
     shape: &Shape,
     devices: &Devices,
+    opened: Option<&Devices>,
     output: &[u8],
 ) -> Result<Verdict, Refusal> {
     shape_fit(workload, shape)?;
-    let expected = shape_jobs(workload, shape, devices);
+    let opened = opened.unwrap_or(devices);
+    let (names, words) = (devices.names.len(), opened.names.len());
+    if names != words {
+        return Err(Refusal::Listed(format!(
+            "holds {names} names where fio opened {words} devices"
+        )));
+    }
+    let expected = shape_jobs(workload, shape, opened);
     judged(workload, &expected, output, Mode::Shape(devices))
 }
 
@@ -1013,6 +1030,19 @@ fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
 }
 
+const TERMINATING: &[u8] = b"fio: terminating on signal ";
+
+fn terminated(output: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(TERMINATING) {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
 fn syncing(job: &Job) -> bool {
     job.options.iter().any(|(key, _)| *key == "fsync")
 }
@@ -1024,6 +1054,9 @@ fn judged(
     mode: Mode,
 ) -> Result<Verdict, Refusal> {
     let output = stripped(expected, output);
+    if let Some(at) = terminated(output) {
+        return Err(Refusal::Terminated(at));
+    }
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));
