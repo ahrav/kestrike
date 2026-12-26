@@ -266,9 +266,11 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
+/// Root and the test's effective user alone can rename or remove an entry along the scratch base path. Mode
+/// `0o700` reserves entry creation in the returned directory for its owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
+    let base = crate::scratch::temp_base(crate::bind::fixture::euid());
+    crate::scratch::own_dir(&base, name, 0o700)
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
