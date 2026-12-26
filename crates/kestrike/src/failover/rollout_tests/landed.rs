@@ -33,7 +33,7 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (6, 6), (6, 6)),
+    ("Link", (7, 7), (7, 7)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
