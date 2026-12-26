@@ -1040,3 +1040,42 @@ fn the_cell_s_state_rule_reads_no_member_of_its_base_but_the_state_path() {
         assert!(!passed.contains("base."), "{passed}");
     }
 }
+
+#[test]
+fn the_successor_s_prepare_lays_the_record_under_the_key_of_the_second_attach_entry() {
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    let _live = Live::enter();
+    let mut cycle = Cycle::new();
+    let words = taken();
+    handed(&mut cycle, words.each_ref().map(String::as_str));
+    wiped(&mut cycle);
+    let mut out = Vec::new();
+    let root = (own_euid(), (0, &host));
+    let prepared = super::successor::prepared_by;
+    assert_eq!(prepared(&cycle.var(), root, &mut out, &placed), 0);
+    assert!(out.starts_with(b"\nAUTHORITY "), "{out:?}");
+    mapped(&cycle);
+    let lock = OwnerLock::acquire(&cycle.state).unwrap();
+    let laid = LocalSource::local(&lock.0).unwrap();
+    drop(lock);
+    assert_eq!(laid.pair().exhid.bytes(), [2; 16]);
+    assert_eq!(
+        Some(laid.pair().key),
+        crate::failover::records::attachment_key(1)
+    );
+    assert_eq!(laid.binding().instance, words[0]);
+    assert_eq!(
+        local(&cycle),
+        Err(Local::Binding),
+        "the gated owner's own source refuses the successor's key"
+    );
+    assert_eq!(
+        prepared(&cycle.var(), root, &mut out, &placed),
+        1,
+        "a second run"
+    );
+}
