@@ -4284,13 +4284,18 @@ fn a_ring_moved_onto_a_read_number_during_the_ring_pass_is_in_use() {
 
 /// A ring a child inherits at a fork stays held as a descriptor when the
 /// parent exits, and the namespace it holds registered stays in use. Here
-/// the holder forks and exits each time the in-use check reads another
-/// process's ring, at each of its first `READINGS` opens of that ring's
-/// record, where a listener holds the reader, so each fork runs after a
-/// listing of the process table passed the holder's ID. Each child's ID is
-/// one no listing returned and lists after the other process, so a pass
-/// that lists the table once finds the holder vanished and never lists its
-/// child.
+/// the holder forks and exits at each of the in-use check's first
+/// `READINGS` opens of another process's ring record, where a listener
+/// holds the reader. Those opens are the check's first reading of that
+/// process, in the first round of its first run, so each fork runs after
+/// that round's listing of the process table passed the holder's ID. Each
+/// child's ID is one no listing had returned and lists after the other
+/// process, so that round finds the holder vanished and lists no child.
+/// The last child holds the ring from then on, and every later listing of
+/// the check returns it: the case holds that the check lists the process
+/// table again behind the forks and reads the process it then finds. A
+/// run of one round passes the case, since the run behind it lists the
+/// last child.
 #[test]
 fn a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use() {
     exact_child::run(
