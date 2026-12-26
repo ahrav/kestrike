@@ -47,8 +47,7 @@ struct Doubled {
     limits: ReservationLimits,
     /// Whether the double takes its rig for the records' volume. The simulated medium has none of its own.
     bound: bool,
-    /// Whether the double answers that its rig holds a driver whose stop is unproven, or a start that did not settle. The
-    /// simulated rig keeps no record of either, and [`failing_its_stop`] has this one kept.
+    /// Whether the double answers that its rig holds a start that did not settle. The simulated rig has no such record.
     latched: Rc<Cell<bool>>,
     /// Runs where the tenure asks its limits a second time, behind its look at the store's name and ahead of its claim
     /// of that name.
@@ -122,14 +121,6 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
         let bytes = disk.geometry().capacity;
         capped(disk.into_inner().into_disk(), bytes)
     }
-}
-
-/// Scripts `rig` to fail its stop, and has that stop set `latched`. A failed stop clears the simulated rig's attachment
-/// and contains nothing, so the latch alone tells of it, whatever the script reads afterwards.
-fn failing_its_stop(rig: &mut Sim<'_>, latched: &Rc<Cell<bool>>) {
-    let latched = Rc::clone(latched);
-    rig.stop_refuses = true;
-    rig.watch = Some(Box::new(move |started| latched.set(started.is_none())));
 }
 
 /// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
@@ -771,7 +762,10 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
 /// - The rig refuses its start in the same plain words, and its own record then says that the start did not settle. The
 ///   tenure asks for that record behind the connect.
 /// - The rig's start unwinds, so it gave no word at all.
-/// - The recovery ends with a command under way. Its table stays with the rig, contained once.
+/// - The recovery ends with a command under way. Its table stays with the rig.
+///
+/// The rig's own word needs no other record. In the last three the tenure has the rig contain what may still reach the
+/// arena, once.
 #[test]
 fn a_start_of_the_driver_that_did_not_settle_reads_unproven() {
     let shape = shape();
@@ -810,12 +804,12 @@ fn a_start_of_the_driver_that_did_not_settle_reads_unproven() {
         .set(Some(Box::new(move || latched.set(true))));
     let (cut, contained) = run(&refuses(false), latches);
     assert!(cut.what.ends_with("; connect: driver-start"), "{cut:?}");
-    assert_eq!((cut.unproven, contained), (true, 0), "{cut:?}");
+    assert_eq!((cut.unproven, contained), (true, 1), "{cut:?}");
     let unwinds = |rig: &mut Sim<'_>| {
         rig.watch = Some(Box::new(|_| panic!("a planted start of the driver")));
     };
     let (cut, contained) = run(&unwinds, doubled());
-    assert_eq!((cut.unproven, contained), (true, 0), "{cut:?}");
+    assert_eq!((cut.unproven, contained), (true, 1), "{cut:?}");
     let _cleared = Cleared(&KEEPS_COMMAND);
     let conflicted = doubled();
     conflicted.control.borrow_mut().mutation_status = Some(CONFLICT);
@@ -827,8 +821,8 @@ fn a_start_of_the_driver_that_did_not_settle_reads_unproven() {
 
 const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 
-/// CONTAINED-OR-STOPPED in three tenures. Each returns behind the rig's one stop of its driver, with nothing contained
-/// and nothing attached, and its cut reads unproven only where that stop failed:
+/// CONTAINED-OR-STOPPED in three tenures. Each returns behind the rig's one stop of its driver, with nothing attached,
+/// and its cut reads unproven, and the rig contains what may still reach the arena, only where that stop failed:
 ///
 /// - The device answers the fencer's Register with a reservation conflict, so the recovery ends refused with the bare
 ///   driver in hand and no command under way. The invariant has the tenure stop a driver that a refused step hands
@@ -838,8 +832,8 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 ///   the arena, so the cut names the exit and that stop and reads unproven.
 /// - Both: the refused recovery's cut carries the failed stop and reads unproven.
 ///
-/// A rig whose stop failed refuses the next tenure over it, in a state directory of its own, as one that holds an
-/// earlier driver: that tenure makes no store and starts no driver.
+/// A rig whose stop failed refuses the next tenure over it, by another double, in a state directory of its own and with
+/// its script cleared, as one that holds an earlier driver: that tenure makes no store and starts no driver.
 ///
 /// One more served tenure ends where the rig's stop unwinds with the driver in its hands. No stop is counted, and the cut
 /// reads unproven in words where the caller would see the unwind and no word of the driver.
@@ -856,13 +850,11 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
         let (stop, mut watched) = (AtomicBool::new(true), false);
-        let doubled = doubled();
-        if fails {
-            failing_its_stop(&mut rig, &doubled.latched);
-        }
-        doubled.control.borrow_mut().mutation_status = status;
+        let conflicted = doubled();
+        rig.stop_refuses = fails;
+        conflicted.control.borrow_mut().mutation_status = status;
         let records = owner_records(&setup);
-        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+        let ended = tenure(&mut rig, &conflicted, (&plan, records), &stop, &mut |_| {
             watched = true;
         });
         let cut = ended.expect_err("a refused fence or a failed stop");
@@ -876,12 +868,12 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
             }
         }
         let left = (cut.unproven, rig.stops, rig.contained, rig.attached());
-        assert_eq!(left, (fails, 1, 0, false), "{cut:?}");
+        assert_eq!(left, (fails, 1, u32::from(fails), false), "{cut:?}");
         if fails {
             rig.stop_refuses = false;
             let next = owner_setup();
             let records = owner_records(&next);
-            let again = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {});
+            let again = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
             let held = Cut::unproven("the rig holds an earlier driver");
             assert_eq!((again, rig.stops), (Err(held), 1));
             assert!(!next.state.join(STORE_DIR).exists());
@@ -897,5 +889,5 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
     let unwound = Cut::unproven("serve: Stopped; stop the rig's stop unwound");
     assert_eq!(ended, Err(unwound));
-    assert_eq!((rig.stops, rig.contained), (0, 0));
+    assert_eq!((rig.stops, rig.contained), (0, 1));
 }

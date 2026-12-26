@@ -37,8 +37,9 @@
 //! - CONTAINED-OR-STOPPED: a tenure returns behind the stop of its driver, also where a refused step hands the driver
 //!   back with no command under way. A driver or a command table that may still reach the arena stays with the rig
 //!   (`CellRig::contain`). The cut reads unproven wherever no stop is proven: there, behind a stop that failed, behind a
-//!   start that the rig did not settle, and behind a step that unwound with the driver in its hands. The caller then
-//!   keeps the arena mapped.
+//!   start that the rig did not settle, and behind a step that unwound with the driver in its hands. In the last three
+//!   nothing is left in hand, and the tenure has the rig contain that alone, so a rig that counts what it contains
+//!   refuses the next tenure over it. The caller then keeps the arena mapped.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
@@ -535,7 +536,7 @@ where
     let stopped = |disk: W::Disk| {
         let stopped = contain(|| rig.borrow_mut().stop_driver(adapter.unwrap(disk)));
         let stopped = stopped.unwrap_or_else(|_| Err(Cut::new("the rig's stop unwound")));
-        stopped.map_err(|cut| Cut::unproven(cut.what))
+        stopped.map_err(|cut| kept(&rig, (), &cut.what))
     };
     let tenure = match recovered {
         Recovery::Tenure(tenure) => tenure,
@@ -547,7 +548,7 @@ where
                 Release::Driver(disk) => stopped(disk),
                 Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
                 Release::Unconnected if unsettled => {
-                    Err(Cut::unproven("the rig did not settle its driver's start"))
+                    Err(kept(&rig, (), "the rig did not settle its driver's start"))
                 }
                 Release::Unconnected => Ok(()),
             };
@@ -603,7 +604,7 @@ where
         )
     };
     // The attach takes the driver, and an unwind of it leaves by this call with the driver dropped.
-    let brought = contain(bring_up).map_err(|_| Cut::unproven("the bring-up unwound"))?;
+    let brought = contain(bring_up).map_err(|_| kept(&rig, (), "the bring-up unwound"))?;
     let owner = match brought {
         Ok(owner) => owner,
         Err(unbrought) => {
@@ -680,7 +681,7 @@ where
                 let what = format!("shutdown: {ending:?} {:?}", held.1);
                 Err(kept(&rig, held, &what))
             }
-            Err(_) => Err(Cut::unproven("the owner's release unwound")),
+            Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
         };
         match contain(|| drop(duties.map(Duties::end))) {
             Ok(()) => ended,
