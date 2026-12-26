@@ -440,6 +440,7 @@ mod columns;
 mod command;
 mod comparison;
 mod controls;
+mod curtailed;
 #[cfg(test)]
 pub(crate) mod edits_support;
 mod floors;
@@ -503,6 +504,7 @@ pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub(crate) use command::unresolved;
 pub use command::{checkout_sources, run};
 pub use comparison::check_comparison;
+pub use curtailed::settled;
 pub use floors::floor_kind;
 pub use frame::{TERM_KEYS, check_frame, check_term};
 pub use gates::parent_gates;
