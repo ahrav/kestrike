@@ -10071,7 +10071,10 @@ fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_exclud
 /// for the search by name. A reader that keeps an exempt root among the path holders searches
 /// `crates/kestrike/mod.rs` for the name `mod.rs` and refuses the leaf as declared elsewhere. A
 /// root that keeps its stop is a path holder as every binary root is: with the grandchild
-/// returning into the crate, the stop stands beside that refusal.
+/// returning into the crate, the stop stands beside that refusal. So is a root whose walk
+/// passes and whose exemption the package undoes by including a file it reaches: the leaf,
+/// classified first, gets the same refusal under the root's stop. A reader that leaves every
+/// root whose walk passes out of the path holders lists the leaf there as production.
 #[test]
 fn an_exempt_binary_root_names_no_file_for_the_search_by_name() {
     let unrelated = ("../mod.rs", "#[path = \"src/real/target.rs\"]\nmod live;\n");
@@ -10090,8 +10093,16 @@ fn an_exempt_binary_root_names_no_file_for_the_search_by_name() {
     let stop = line_of_stop(SHIM_PLACE, super::BINARY);
     assert_eq!(
         stopped(&root, LEAF),
-        (vec![], vec![], vec![elsewhere], Some(stop)),
+        (vec![], vec![], vec![elsewhere.clone()], Some(stop.clone())),
         "a root that keeps its stop"
+    );
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[unrelated], &[]);
+    let later = [LEAF, "crates/kestrike/program/adapter_tests.rs"];
+    let (production, left_out, refusals, stopped_at) = ordered(&root, &later);
+    assert_eq!(
+        (production, left_out, refusals.first(), stopped_at),
+        (vec![], vec![], Some(&elsewhere), Some(stop)),
+        "a root whose exemption the package undoes"
     );
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[unrelated], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "the tree with the root");
