@@ -4445,6 +4445,16 @@ fn plan_silent_under(
     silent: &BTreeSet<Shard>,
     failed: &[(Shard, Host)],
 ) -> Plan {
+    plan_silent_of(scene, &scene.observation(), bounds, silent, failed)
+}
+
+fn plan_silent_of(
+    scene: &Scene,
+    observed: &Observation,
+    bounds: &ZoneBounds,
+    silent: &BTreeSet<Shard>,
+    failed: &[(Shard, Host)],
+) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
         bounds,
@@ -4457,7 +4467,7 @@ fn plan_silent_under(
         overdue: &BTreeSet::new(),
         silent,
         slots: &Slots::failing(scene.shards[0].record.active, failed),
-        units: &counted(&scene.observation()),
+        units: &counted(observed),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
@@ -4467,7 +4477,7 @@ fn plan_silent_under(
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
-    plan(&scene.observation(), &context)
+    plan(observed, &context)
 }
 
 #[test]
@@ -4597,13 +4607,26 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
     );
     assert!(end_ready(volume, host(12)).is_none());
     let silent = BTreeSet::from([shard(1)]);
-    let plan = plan_silent_under(
-        &scene,
-        &bounds_with(|_| {}),
-        &silent,
-        &[(shard(1), host(12))],
-    );
+    let failed = [(shard(1), host(12))];
+    let plan = plan_silent_under(&scene, &bounds_with(|_| {}), &silent, &failed);
     assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
+    assert_eq!(plan.mismatched, []);
+
+    let mut restated = scene.observation();
+    let view = restated.zone.as_mut().ok().unwrap();
+    let slot = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(12));
+    slot.unwrap().stated = Some(instance(99));
+    let held = plan_silent_of(&scene, &restated, &bounds_with(|_| {}), &silent, &failed);
+    let end = Step::End {
+        shard: shard(1),
+        host: host(12),
+        fenced: false,
+    };
+    assert_eq!(ends(&held), [0u64; 0], "{:?}", held.steps);
+    assert_eq!(held.mismatched, [end]);
 }
 
 #[test]

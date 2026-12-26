@@ -2357,7 +2357,7 @@ impl<'a> Zone<'a> {
     /// active volume, and plans none over an active volume whose record names another shard, as `Zone::ends` plans
     /// none.
     fn crowded(
-        &self,
+        &mut self,
         records: &ShardRecords,
         plan: &ShardPlan,
         ends: &[Host],
@@ -2400,6 +2400,17 @@ impl<'a> Zone<'a> {
         let bound = attaches().find(|&(_, host)| end_ready(volume, host).is_some());
         let binds = |host: Host| !self.end_waits(volume, host) && self.binds(volume, host);
         let (seq, host) = bound.or_else(|| attaches().find(|&(_, host)| binds(host)))?;
+        if self.end_misstated(volume, host) {
+            let end = Step::End {
+                shard: record.shard,
+                host,
+                fenced: false,
+            };
+            if !self.mismatched.contains(&end) {
+                self.mismatched.push(end);
+            }
+            return None;
+        }
         let need = self.need(records)?;
         let mut freed = records.clone();
         let entry = freed
