@@ -672,7 +672,10 @@ impl Agent {
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);
-                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                    let kept = own.recovery.outcome != Some(RecoveryOutcome::Refused)
+                        || self.nominates(&own, now, inputs.clock, healthy);
+                    own.recovery.age_us =
+                        (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
                 let entry = VolumeEntry {
                     phase: Some(status.phase),
@@ -730,6 +733,15 @@ impl Agent {
             Ok(report) => out.report = Some(report),
             Err(refusal) => out.seal_refused = Some(refusal),
         }
+    }
+
+    fn nominates(&self, entry: &VolumeEntry, now: u64, clock: Clock, healthy: bool) -> bool {
+        self.kept.iter().any(|kept| {
+            let nominated = &kept.nominated;
+            nominated.shard == entry.shard
+                && held_tenure(nominated.nomination.target) == entry.tenure
+                && self.watch.stands(nominated, now, clock, healthy)
+        })
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
