@@ -1847,9 +1847,13 @@ What these checks reach, and what stays with the code:
 With the resume, the restart schedule's six searches report 6,327,461
 distinct states where they reported 6,322,245, and the takeover schedule's
 twelve report 8,397,440 where they reported 8,381,889. Every other pinned
-count of the family stands. One run of the family's 499 TLC cases over this
-model gave each of them its registered outcome and each of the 167 pinned
-counts; the Quint lane's paragraph of `docs/agents/ci.md` states that run.
+count of the family stands. One run of the family's 499 TLC cases over the
+model with the resume gave each of them its registered outcome and each of
+the 167 pinned counts; the Quint lane's paragraph of `docs/agents/ci.md`
+states that run. Over the model that also holds READY-COVERS-RECLAIM, one
+run of the family's 532 TLC cases gave each of them its registered outcome
+and each of the 180 pinned counts, the restart schedule's six searches at
+6,327,461 and the takeover schedule's twelve at 8,397,440 among them.
 
 ### Reclaim schedule
 
@@ -2231,7 +2235,16 @@ for the checker's limit and judges no clause by it: beside `reclaimStep`, the
 three actions of the planned transfer take the model that Quint sends for
 the case past the 20,000,000 characters the checker's server reads of one
 string, and the server refuses it. The schedule on the model's own fence
-stands on the directed cases above. The prefix leaves one process number and one
+stands on the directed cases above. For the same limit the search and its
+mutant read a copy of the model whose lines that open with `///` are
+removed (`UNDOCUMENTED` in `quint_check/tenure/ready.rs`, `undocumented` in
+`quint_check/tenure/family.rs`): Quint repeats each doc comment of a case's
+copy in that string, twice in its table and once in its modules. With the
+resume of a first acquisition in the model the search's string holds
+20,323,562 characters over the copy with its doc comments, which the server
+refuses with `error: error`, and 19,815,899 over the copy without them;
+every other line of the copy stands, and every other case of the family
+reads its copy with its doc comments. The prefix leaves one process number and one
 increment of `E`, so the search admits one further attempt and one further
 committed write, holds at most one unended process a host, and meets the
 ready step's wait alone; the takeover's and the arm's Register waits rest on
