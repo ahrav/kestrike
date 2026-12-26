@@ -2429,7 +2429,10 @@ A call that needs credentials while that read still runs waits for it
 inside its own wait, and starts a read of its own inside the same wait
 where the one it waited for fails. So a metadata service that takes
 200 ms a request ends a client's first call with `TimedOut` and serves
-the calls behind it. Neither a client's end nor the process's exit waits
+the calls behind it. A start makes one such call, the table's open, and a
+`verdict` run ends at its first failed call. Each holds no credentials, so
+under that metadata service every start exits 1 and every `verdict` run
+exits 5. Neither a client's end nor the process's exit waits
 for a running read, and the exit ends it. A read that fails with unexpired ones held leaves them in use where
 the clock still reads them unexpired behind the read, and prints no line.
 A read that fails with none held, or behind which the held ones read
