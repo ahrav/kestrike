@@ -1,7 +1,9 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
+use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::device::sim::{Media, SimConfig, media, sim_attached};
-use super::super::device::{BlockWrite, Operation};
+use super::super::device::{AttachFacts, BlockWrite, Operation, TransferLimits};
 use super::super::ledger::EngineBudget;
 use super::super::owner_fixture::{
     CHUNK_LEN, FIXTURE, TestPlatform, arena, arena_on, heap_storage_on, storage_prefixed_as,
@@ -20,27 +22,83 @@ const ROUNDS: usize = 400;
 enum StandIn {
     Atomic(u32),
     Sealed,
+    Wide(u32),
 }
 
-const STAND_INS: [StandIn; 3] = [
+const STAND_INS: [StandIn; 5] = [
     StandIn::Atomic(4096),
     StandIn::Atomic(16_384),
     StandIn::Sealed,
+    StandIn::Wide(4096),
+    StandIn::Wide(16_384),
 ];
 
+thread_local! {
+    static BLOCK: Cell<u32> = const { Cell::new(SECTOR as u32) };
+}
+
+struct Block;
+
+impl Block {
+    fn hold(bytes: u32) -> Self {
+        BLOCK.set(bytes);
+        Self
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        BLOCK.set(SECTOR as u32);
+    }
+}
+
+fn facts_of(capacity: u64) -> AttachFacts {
+    let block = BLOCK.get();
+    if block == SECTOR as u32 {
+        return facts_for(capacity, BUFFER);
+    }
+    let fields = Fields {
+        lbads: u8::try_from(block.trailing_zeros()).expect("a block below 2^32 bytes"),
+        awupf: u16::try_from(unit() / block - 1).expect("a unit of at most BUFFER bytes"),
+        nsfeat: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: None,
+        limits: TransferLimits {
+            namespace_max: BUFFER,
+            boundary: 0,
+            command: BUFFER,
+        },
+        ..EBS
+    };
+    AttachFacts {
+        block_write: BlockWrite::Atomic,
+        ..facts_sized(fields, capacity / SECTOR as u64)
+    }
+}
+
 impl StandIn {
-    fn hold(self) -> (Option<Unit>, Option<OneBlock>) {
+    fn hold(self) -> (Option<Unit>, Option<OneBlock>, Block) {
+        let block = Block::hold(self.block() as u32);
         match self {
-            Self::Atomic(4096) => (None, None),
-            Self::Atomic(bytes) => (Some(Unit::hold(bytes)), None),
-            Self::Sealed => (None, Some(OneBlock::hold(BlockWrite::Sealed))),
+            Self::Atomic(4096) | Self::Wide(4096) => (None, None, block),
+            Self::Atomic(bytes) | Self::Wide(bytes) => (Some(Unit::hold(bytes)), None, block),
+            Self::Sealed => (None, Some(OneBlock::hold(BlockWrite::Sealed)), block),
         }
     }
 
     fn write(self) -> BlockWrite {
         match self {
-            Self::Atomic(_) => BlockWrite::Atomic,
+            Self::Atomic(_) | Self::Wide(_) => BlockWrite::Atomic,
             Self::Sealed => BlockWrite::Sealed,
+        }
+    }
+
+    fn block(self) -> usize {
+        match self {
+            Self::Atomic(_) | Self::Sealed => SECTOR,
+            Self::Wide(_) => 4096,
         }
     }
 }
@@ -86,7 +144,7 @@ fn started_over(
         capacity,
         ..config_for(7)
     };
-    let (disk, control) = sim_attached(config, Rc::clone(store), facts_for(capacity, BUFFER));
+    let (disk, control) = sim_attached(config, Rc::clone(store), facts_of(capacity));
     let mut volume = Volume::attach(
         storage,
         arena,
@@ -99,6 +157,11 @@ fn started_over(
     )
     .map_err(|(error, _)| error)
     .expect("attach");
+    assert_eq!(
+        volume.table.geometry().block_size(),
+        BLOCK.get(),
+        "premise: the device reports the stand-in's logical block"
+    );
     volume.guard_first_format();
     let mut out = Vec::with_capacity(16);
     let mut barred = false;
@@ -206,12 +269,18 @@ fn a_garbage_sector_bars_the_format_except_in_slot_a_of_a_sealed_area_under_a_pe
         let sectors = unit / SECTOR;
         for slot in 0..2 {
             let root = roots.borrow()[slot * unit..][..unit].to_vec();
-            assert!(!occupied(&root, SECTOR, stand_in.write()), "{stand_in:?}");
+            assert!(
+                !occupied(&root, stand_in.block(), stand_in.write()),
+                "{stand_in:?}"
+            );
             for sector in 0..sectors {
                 let case = format!("{stand_in:?} slot {slot} sector {sector}");
                 let mut torn = root.clone();
                 torn[sector * SECTOR..][..SECTOR].fill(0xA5);
-                assert!(occupied(&torn, SECTOR, stand_in.write()), "{case}");
+                assert!(
+                    occupied(&torn, stand_in.block(), stand_in.write()),
+                    "{case}"
+                );
                 if ![0, 1, sectors - 1].contains(&sector) {
                     continue;
                 }
@@ -300,13 +369,18 @@ fn a_blank_volume_s_look_reads_consecutive_places_in_one_command_as_far_as_a_buf
             look_reads(StandIn::Atomic(4096), 16_384),
             look_reads(StandIn::Sealed, 16_384),
             look_reads(StandIn::Atomic(16_384), 16_384),
+            look_reads(StandIn::Wide(4096), 16_384),
+            look_reads(StandIn::Wide(16_384), 16_384),
             look_reads(StandIn::Atomic(4096), 4096),
         ],
-        [10, 10, 10, 34],
+        [10, 10, 10, 10, 10, 34],
         "the read commands of a look over a blank volume. Under a unit of 4,096 bytes and a maintenance \
          buffer of 16,384, blocks 4 and 16 go alone and blocks 32 to 63 four to a command; under a unit of \
          16,384, blocks 1 and 4 and each of blocks 8 to 15 go alone; under a buffer of one unit of 4,096 \
-         bytes, each of the 34 blocks goes alone"
+         bytes, each of the 34 blocks goes alone. The fleet history's cold bring-up over a zeroed \
+         replacement takes 8 turns and one more for each of these commands, and its alarm cells fire \
+         `producer-missing` on three consecutive reports, which a bring-up holds from 21 turns on: three \
+         more commands under the buffer of 16,384 turn those cells"
     );
 }
 

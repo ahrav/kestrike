@@ -385,6 +385,41 @@ fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_
 }
 
 #[test]
+fn a_committed_write_cut_at_each_of_its_steps_ends_label_behind_the_two_roots_and_the_next_run_opens()
+ {
+    let first_run = |name: &str, outcomes: &[(RecordStep, Scripted)]| {
+        let (device, table) = (media(MEDIA), registry());
+        let (state, mut lock) = scratch(name);
+        let pending = |text: Option<&str>| text.is_some_and(|text| text.contains("pending"));
+        let (cut, reached, back) = watched((&mut lock, &device, &table), outcomes, pending);
+        (cut, (reached, back), (device, table, state, lock))
+    };
+    let (whole, (reached, back), (_, _, state, lock)) = first_run("shared-committed", &[]);
+    assert!(whole.code("opened fresh"), "{whole:?}");
+    assert_eq!(whole.label, label_text("committed", whole.format));
+    assert!(whole.writes > 2, "premise: fills follow the two roots");
+    drop(lock);
+    remove(&state);
+    for step in WRITE_STEPS {
+        let name = format!("shared-committed-cut-{step:?}");
+        let (cut, _, (device, table, state, mut lock)) =
+            first_run(&name, &cut_at(&reached, back, step));
+        assert_eq!(cut.failure, Some(SoakFailure::Label), "{step:?}: {cut:?}");
+        assert_eq!(cut.writes, 2, "{step:?}: the two roots alone: {cut:?}");
+        assert!(cut.format.is_some(), "{step:?}: {cut:?}");
+        let held = ["pending", "committed"].map(|word| label_text(word, cut.format));
+        assert!(held.contains(&cut.label), "{step:?}: {cut:?}");
+        let next = run(&mut lock, &device, &table);
+        assert_eq!(next.failure, None, "{step:?}: {next:?}");
+        assert!(next.code("opened cold"), "{step:?}: {next:?}");
+        assert_eq!(next.format, cut.format, "{step:?}: {next:?}");
+        assert_eq!(next.label, label_text("committed", cut.format), "{step:?}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
+#[test]
 fn an_earlier_form_store_adopts_the_volume_it_formatted_behind_a_cut_at_each_step_of_the_adoption()
 {
     let (device, table, state, mut lock, format) = formatted("shared-earlier-form", 2);

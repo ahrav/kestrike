@@ -24,10 +24,9 @@
 //! hands one out for writing. A command the bucket cannot hold stays staged with
 //! its buffer and is offered again at a later tick, and a command the device turns away returns its charge, so each
 //! charged metadata command the device accepts was charged at the tick it was accepted. The attach's two root probes
-//! and its RESET roots, with each failed root write retried up to `metadata_retries` times, so at most
-//! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
-//! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
-//! bucket is empty one interval after its last charge.
+//! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
+//! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains
+//! with elapsed time regardless of command completion.
 //! During a sealed cold bootstrap or at a sealed warm bootstrap's gate under a label other than `Labeled::Shared`, `Volume::submit` charges the recovery I/O share the submitted byte length for each later piece of a longer slot A, each piece of slot B read at the offset a verified longer slot A names, and each piece of a slot B candidate.
 //! The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
@@ -61,8 +60,8 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owner draining `bytes / owners` per `interval` ticks from a bucket of at most that many bytes. While the host runs
 /// at most `owners` owners, none attaching again within one interval of its previous attach's last charge, the
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
-/// `2 * bytes`. The gate's two nominal root probes and the root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
-/// the share.
+/// `2 * bytes`. The gate's two nominal root probes, root writes, and guarded first-format signature reads run
+/// outside the share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {
     /// The host's recovery device bytes per interval, across all its owners.
