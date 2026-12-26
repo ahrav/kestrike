@@ -54,9 +54,10 @@ const LIVE: [Wait; 13] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 10] = [
+const ENDED: [Wait; 11] = [
     Wait::ListingUnread,
     Wait::ListingLate,
+    Wait::StandbyUnlisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -248,6 +249,7 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 Wait::DetachLingers,
                 Wait::WriteUnanswered,
                 Wait::ListingLate,
+                Wait::StandbyUnlisted,
             ];
             let sends = sends.contains(&wait);
             assert_eq!(

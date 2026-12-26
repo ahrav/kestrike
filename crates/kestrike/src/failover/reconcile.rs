@@ -818,10 +818,10 @@ fn listed_last(
     peers: &[Peer],
     own: InstanceId,
     newest: impl FnOnce() -> Result<Vec<String>, Unlisted>,
-) -> Result<(), ReconcileError> {
+) -> Result<Vec<String>, ReconcileError> {
     let newest = newest().map_err(|Unlisted| ReconcileError::Unlisted)?;
     let clear = recorded(held, peers, &newest, own) && !shows_marked(held, newest.iter());
-    clear.then_some(()).ok_or(ReconcileError::Conflict)
+    clear.then_some(newest).ok_or(ReconcileError::Conflict)
 }
 
 /// The takeover fence checks ATTACH-OUTSIDE-DESIRED-STATE against the attachment listing for `held`'s volume.
@@ -2260,7 +2260,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let both = [first.instances, second.instances];
         let next = mark_successor(held, (witness.standby, host), instance, peers, &both)
             .ok_or(ReconcileError::Conflict)?;
-        listed_last(held, peers, instance, newest)?;
+        let newest = listed_last(held, peers, instance, newest)?;
+        if standby_awaited(held, witness.standby, &newest) {
+            return Err(ReconcileError::Stale);
+        }
         self.client.replace(&read, next)?;
         Ok(())
     }
@@ -4600,6 +4603,11 @@ pub(crate) fn standby_listed(
     let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
     read && (shows(bound.or_else(looked_up)) || !shows(own))
+}
+
+pub(crate) fn standby_awaited(held: &VolumeRecord, standby: Host, listing: &[String]) -> bool {
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    bound.is_some_and(|bound| omits(listing, Some(bound)))
 }
 
 pub(crate) fn bindable(

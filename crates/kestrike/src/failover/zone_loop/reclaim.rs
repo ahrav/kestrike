@@ -52,7 +52,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, shows_marked, unrecorded as foreign,
+    mark_successor, shows_marked, standby_awaited, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -1010,6 +1010,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (self.fencing(tick, waited, entry, Reason::Settling), None);
         };
         if fenced {
+            let standby = record.standby;
+            if standby.is_some_and(|standby| standby_awaited(held, standby, survey)) {
+                return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
+            }
             return self.mark(
                 gate,
                 tick,
