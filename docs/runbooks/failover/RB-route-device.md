@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -164,7 +164,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   under `/sys/class/nvme/` reads the handed-over volume's id without its hyphen; for a file, the handover's
   record of it. With a link missing or differing, stop.
 - **Action:** `kestrike-inspect --image <image>`, run alone, with each stream sent to a new file outside the
-  image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
+  image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256. The report
+  holds one line for each record found, under 512 bytes for a record of one chunk and 9 bytes more for each
+  further chunk, so the record lines of an image that holds a one-chunk record in every unit stay under an
+  eighth of the image's length: ahead of the scan, read the free room of the file system that takes the
+  standard output's file.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan reads every unit of the image, so its time grows with the image's length, and
