@@ -179,6 +179,8 @@ pub enum OpenRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Predecessor {
     /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
+    /// `Read` requires the caller of a successor to pass the [`ZoneLoop::handover`] record of that reading to
+    /// [`ZoneLoop::rebuild_deploy`].
     Read,
     /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,

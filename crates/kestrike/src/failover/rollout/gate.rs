@@ -293,6 +293,7 @@ impl MoveId {
 
 /// A controller or operator command. A repeated command returns the decision of its first effect; a `Start` or
 /// `Rollback` of an earlier color of the installed release returns `Accepted` and leaves the installed wave.
+/// [`Gate::start_head`] decides a `Start` that repeats the release and authorization of a lapsed wave as a new command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Start {

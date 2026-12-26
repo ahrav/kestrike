@@ -171,8 +171,7 @@
   The read that would end such a hold reads `TBD - BLOCKS EXECUTION` (Deviation).
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
   it and stop. A refusal other than `unknown` shows that the gate admitted no action under this id. `unknown`
-  shows the opposite: the gate already holds an action under this id, and it is not this handoff of this shard at
-  this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt for
+  shows the opposite: the gate already holds an action under this id, or the first retry of one, and it is not this handoff of this shard at this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt for
   its whole life, a released or abandoned one included (`Gate::command` in `failover/rollout/gate.rs`), so a
   resend under that id refuses `unknown` again: send under a new id. A gate that takes its predecessor's handover holds the row of each unreleased or abandoned handoff (`Gate::handover`, `Gate::parted`): a copy under that id reads `Admitted` with a receipt's detail and admits nothing, so send no copy under it; it takes no receipt of a handoff its predecessor verified, so a copy of that one is decided as new: `moved`, unless a refusal below returns first. Rebuilt with no handover it holds each logged handoff as a row. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included ([RB-wave](RB-wave.md) step 3). A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and

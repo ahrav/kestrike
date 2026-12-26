@@ -333,7 +333,7 @@
           "The bound counts from the last copy of the operation that a loop can still send",
           "`Gate::tick` takes a queued `Abandon` ahead of that phase's sends",
           "so the phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a `Refused` decision releases nothing and starts no bound",
-          "A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`",
+          "A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`), and so does a rebuild that takes a handover read ahead of that `Abandon`: the action returns to step 2 for a new `Abandon`",
           "The bound therefore starts at the tick whose decision of the `Abandon` reads `Accepted` on the last gate that held the action unreleased, and only once the controller's log holds the action no longer and its record holds a handover read behind that `Abandon` (`ZoneLoop::handover`), so that no rebuild can restore it.",
           "the read that applies the bound orders the two, by a stated bound on their offset that is added to the transit bound or by readings of one clock",
           "is `TBD - BLOCKS EXECUTION` with the readbacks of step 2's target proof, and the wait ends by the bound only once that read exists too"]},

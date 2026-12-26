@@ -720,7 +720,7 @@
   {"case": "a_committed_wave_reads_its_list_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "4", "field": "Action"}],
-   "in": ["`authorization` clears only when the gate installs a current authorization (`Gate::start`): an accepted `Start` or `Rollback` of the installed release for the wave's color or a later one, or of another release id once no unreleased action of another release stands. Each such send goes through step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action makes its format comparison record check, its current deployment check and its read of the two lists ahead of it"]},
+   "in": ["`authorization` clears only when the gate installs a current authorization (`Gate::start`): an accepted `Start` or `Rollback` of the installed release for the wave's color or a later one, or of another release id once no unreleased action of another release stands. On a gate whose held wave names another zone than its view no send clears it: no `Start` and no `Rollback` installs there (`Gate::start_head`), so send none and escalate to `{escalation_owner}` with the record that the gate's rebuild took. Each such send goes through step 2, or for a `Rollback` through [RB-rollback](RB-rollback.md) step 2, whose action makes its format comparison record check, its current deployment check and its read of the two lists ahead of it"]},
   {"case": "a_committed_rollback_names_its_partial_end_on_a_single_reach_owner",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Deviation"}],
@@ -1211,7 +1211,7 @@
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Revision"}],
-   "equals": "89"},
+   "equals": "90"},
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1", "field": "Action"}],
@@ -1335,7 +1335,7 @@
   {"case": "a_committed_rollback_and_wave_hold_a_build_to_the_shard_formats_it_writes",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Revision"}],
-   "equals": "89"},
+   "equals": "90"},
   {"case": "a_committed_rollback_and_wave_hold_a_build_to_the_shard_formats_it_writes",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"section": "## What the code does"}],
@@ -1462,5 +1462,5 @@
    "in": ["pub const MAX_SLOTS: usize = 4096;"]},
   {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "docs/runbooks/failover/RB-rollback.md", "region": [{"section": "## What the code does"}], "in": ["A rollback of the installed release for the same color, under a current authorization that expires no later than the one the gate holds, reads `Accepted` the same way, where an expired copy reads `authorization`: the gate takes it for a copy of an authorization that the held one replaced.", "So a renewal that is to install, and to clear a halt, carries a later expiry than the authorization it replaces (`Gate::start_head`)."]},
   {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"step": "4", "field": "Action"}], "in": ["So does a `Start` or `Rollback` of the installed release for the installed color under a current authorization that expires no later than the installed one, a `Start` only while no halt is latched: the gate takes it for a copy of an authorization that the installed one replaced, so the renewal that clears an `authorization` hold carries a later expiry than the authorization it replaces (`Gate::start_head`)."]},
-  {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    fn start_head("}, {"before": "\n    fn start(\n"}], "in": ["&& authorization.until_us <= granted.until_us", "if installed.is_some_and(|at| order < at) || copied {"]}
+  {"case": "a_committed_copy_of_a_replaced_authorization_installs_nothing", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    fn start_head("}, {"before": "\n    fn start(\n"}], "in": ["let live = !started.lapsed && authorization.until_us <= started.authorization.until_us;", "if installed.is_some_and(|at| order < at) || copied {"]}
 ]}
