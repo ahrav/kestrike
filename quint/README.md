@@ -2649,70 +2649,96 @@ model's SHA-256. `prefix_fixtures` writes them.
 an image of the layout's prefix. The model starts with slot 0 named, so the
 replay first publishes a capture into slot 0, builds the tenure's set anew
 over the record that names it and reads the record again, which is no step.
-`capture(n)` stages `n` units of 41 rows, lands each unit in the image with
-its read-back and publishes, or is the constructor's refusal; `confirm` is
-`confirm` over the read the host holds; `apply` is the store's application of
-that call's one write, or of one write the store parked; `succeed` is the
-call's acknowledged reply; `unresolved` makes no call, since the write's
-unknown reply came at its submission; `read` is the client's read; and
+`capture(n)` stages unit 0, which holds the counts, and `n` data units of 41
+rows, lands all `n + 1` in the image with their read-backs and publishes, or
+is the constructor's refusal, which stages and lands no unit; `confirm` is
+`confirm` over the read the host holds; `apply` is the double's application
+of that call's one write, or of one write parked; `succeed` is the call's
+acknowledged reply; `unresolved` makes no call, since the write's unknown
+reply came at its submission; `read` is the client's one read; and
 `recover` reads the stored record's checkpoint, cut and chain through a
 `SlotReader` driven to its end, with no Confirm ahead of it. Where a write's
 `apply` directly follows its submission, one call spans the submission, the
 `apply` and the `succeed`: eight of the sixteen writes. The driver makes that
-call at the `apply`. The store parks each of the other eight at its
-submission and answers unknown.
+call at the `apply`. A store of the replay's own stands ahead of the double:
+it keeps each of the other eight at its submission, answers it unknown, and
+at its `apply` gives up that one write to the double, which must commit it or
+refuse it on its version.
 
 At every state the replay compares the named slot, its capture and the
 version of the stored record; the writes committed; the writes in flight, by
-number, slot, capture and version; the read the host holds; the successes it
-adopted; the leading bytes of each slot, as many as its capture staged,
-against the staged units, or at a slot no capture wrote the bytes the image
-was made with; the stages made and their count; and `ev`, which tells a
-staged capture from each refusal. At `recover` the load must be warm with no
-damage and hold the named capture's entries. The set's slots and its
-quarantine are compared outside a call. A mismatch names the state and the
-variable. The successes, the count of stages and each stage's capture number
-are the driver's own, taken from the replies it adopted and the stages the
-constructor gave it, and `ev` is the recipe's action at each step but a
-`capture`. A model capture is the code's capture number less one, a model
-version is the record's less the setup's, and the model's cap of two entries
-is the layout's cap of 82 rows. The write of a call not yet made is compared
-as the slot, the capture and the version the driver is about to hand it. The
-stored record's chain is empty at every state, so the reader replays no
-suffix block. The model's `nextId`, `prior`, `priorSubmits`, `turn` and
-`pending` are compared nowhere.
+number, slot, capture and version, the parked ones as that store received
+them; the read the host holds; the successes it adopted; the leading bytes of
+each slot, as many as its capture staged, against the staged units, or at a
+slot no capture wrote the bytes the image was made with; the stages made and
+their count; and `ev`, which tells a staged capture from each refusal. At
+`recover` the load must be warm with no damage, withhold nothing, be one that
+installs, and hold the rows the named capture staged. The set's slots and its
+quarantine are compared at the 36 states outside a `publish` or `confirm`
+call. A mismatch names the state and the variable.
 
-The model's `pending` holds the own writes whose reply the host awaits and
-drops a write at `unresolved`; `PossiblyNamed` keeps an own write pending
-until a success settles the set or a later write of its slot supersedes it.
-The two sets differ at state 2 of `cxA2` and state 10 of `confirmExact`, so
-`pending` is compared at no state. The set that safety reads is the possibly
-named slots, the model's `possible` against `PossiblyNamed::slots`, which is
-compared at every state, and no invariant of the model reads `pending`. That
+The successes, the count of stages and each stage's capture number are the
+driver's own, taken from the replies it adopted and the stages the constructor
+gave it, and `ev` is the recipe's action at each step but a `capture`. A
+write's number is the driver's too, its count of submissions or the recipe's
+argument, since the store receives none. `succeeded` thus follows the recipe
+once a call gave its acknowledged reply, and a fault of the code fails that
+step and not that comparison. `committed` can differ: a write counts only if
+the double's count of commits rose at its `apply`. A model capture is the
+code's capture number less one, a model version is the record's less the
+setup's, and the model's cap of two entries is the layout's cap of 82 rows.
+The write of a call not yet made is compared as the slot, the capture and the
+version the driver is about to hand it. The stored record's chain is empty at
+every state, so the reader replays no suffix block. The model's `nextId`,
+`prior`, `priorSubmits`, `turn` and `pending` are compared nowhere.
+
+The difference that is ruled reads: "The model's `pending` holds the own
+writes whose reply the host awaits and drops a write at `unresolved`;
+`PossiblyNamed` keeps an own write pending until a success settles the set or
+a later write of its slot supersedes it. The two sets differ at state 2 of
+`cxA2` and state 10 of `confirmExact`, so `pending` is compared at no state.
+The set that safety reads is the possibly named slots, the model's `possible`
+against `PossiblyNamed::slots`, which is compared at every state, and no
+invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
 at the `apply`. This leaves the set uncompared at 16 of the 52 states, the
-eight calls each at the submission and at its `apply`.
+eight calls each at the submission and at its `apply`. At state 2 of `cxA2`
+the model counts no pending write and the set one, and at state 10 of
+`confirmExact` the model two and the set one, which one case holds. For the
+same reasons the counts were read to differ, with no case that holds them, at
+state 3 of `cxA2` and states 2 and 3 of `cxA2f`, none and one, and at states 8
+and 9 of `confirmExact`, one and none and then two and one.
 
 The traces take `capture` 16 times, three of them refused, `apply` 11,
 `succeed` 8, `unresolved` 2, `read` 3, `confirm` 3 and `recover` 2. No trace
 takes `stale`, since a written slot never becomes free in the unchanged
 model. Nor do they reach a write submitted at a version the record has
 passed, so no call returns the store's refusal; a parked write that commits
-when it is applied; a `read` that returns a record the host does not already
-hold; a success that leaves the set unshrunk; a cold recovery; or a damaged
-slot. The store's exact-version condition is the double's, and the image
-loses, tears or delays no unit write.
+when it is applied, since each of the three is refused on its version; a
+`read` that returns a record the host does not already hold; a success that
+leaves the set unshrunk; a cold recovery; or a damaged slot. The store's
+exact-version condition is the double's, and the image loses, tears or delays
+no unit write.
 
-A driver that makes no Confirm fails `cxA2` at state 5 on `ver`, one that
-lands no unit fails `ceWarm` at state 1 on `content`, a store that applies a
-write whatever its condition fails `cxA2f` at state 8 on `named`, and a set
-that abandons a write of unknown outcome fails `cxA2` at state 1 on
-`possible`. One edit of a recorded state for each compared variable fails at
-that state on that variable. A trace of another model text or step count, or
-whose recipe calls another action than the recorded one, is refused ahead of
-the replay. The `prefix-replay` case makes the traces again with
+A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
+`confirmExact`, whose Confirm is parked, at state 5 on `inflight`; one that
+lands no unit fails `ceWarm` at state 1 on `content`; and one that skips the
+`read` fails `cxA2` at state 3. An image that loses slot 0 behind the setup
+fails `cxA2` at state 0 on `content`. A store that applies a write whatever
+its condition fails `cxA2f` at state 8 on `named`, and one that refuses a
+parked write on its size fails `cxA2` at state 7. A set that abandons a write
+of unknown outcome fails `cxA2` at state 1 on `possible`. At state 4 of
+`ceWarm` a flipped byte in what the slot reader reads fails on `recovered`,
+and a stored checkpoint of no unit, a chain with a suffix the layout has no
+block for and a capture staged from other rows each fail the `recover`. One
+edit of a recorded state for each compared variable fails at that state on
+that variable, and a recorded state of another shape is refused under its
+index. A trace of another model text, step count or recipe, an argument of an
+entry included, is refused ahead of the replay.
+
+The `prefix-replay` case makes the traces again with
 `prefix_fixtures`, requires each to equal its committed fixture byte for byte
 and replays them, so a changed model fails it. The replay is a simulation
 result: it shows agreement on these seven schedules and is exhaustive over no

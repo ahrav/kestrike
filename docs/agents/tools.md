@@ -226,8 +226,8 @@ revision, which [the CI guide](ci.md#hardware-and-fis) gives as
 `judge`, and `readiness-admission`, and the `quint` lane of `scripts/rust-lane.sh`. The lane builds into a
 new `target/quint-tools.XXXXXX` of the checkout ahead of its runner, exports that build's binary as
 `KESTRIKE_REPLAY_TOOLS`, and removes the directory behind the runner or at an earlier exit; `tools` of
-`crates/kestrike/src/bind/fixture.rs` starts that binary for the generated-traces tests of the binder, detect,
-route and detect-witness replays, and starts `bash scripts/tool.sh` where the variable is unset. The receipt verifier's starts of `judge-genmc`
+`crates/kestrike/src/bind/fixture.rs` starts that binary for each generated-traces test that
+[The command](#the-command) lists, and starts `bash scripts/tool.sh` where the variable is unset. The receipt verifier's starts of `judge-genmc`
 run the shared binary, which neither a fresh build nor the check of the
 checked checkout's tracked files binds to the revision. Each rerun
 makes the directory inside a directory of its own under the
@@ -869,7 +869,9 @@ recording of that directory names the blob of the deleted script scripts/judge-q
 
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
-`crates/kestrike/src/failover/creation_replay_tests.rs`, and each trace that the `detect_witness_fixtures`
+`crates/kestrike/src/failover/creation_replay_tests.rs`, each trace that the `prefix_fixtures` tool declares
+for `generated_prefix_traces_replay` of `crates/kestrike/src/storage/prefix_replay_tests.rs`, and each trace
+that the `detect_witness_fixtures`
 tool declares for `generated_detect_witness_traces_replay` of
 `crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
 model's states, so the workspace replay of the committed fixtures replays the model's traces. In

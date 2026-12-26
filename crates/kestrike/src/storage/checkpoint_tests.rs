@@ -17,7 +17,7 @@ use crate::storage::recovery::{Capture, CutIntact, LSN_SHIFT, SideCap};
 use crate::storage::recovery::{CaptureEntry, GuardedLoad, LoadRefusal, guarded_load};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Key, Outcome, Refusal};
+use crate::storage::store::{Key, Outcome, Refusal, Store};
 use crate::storage::store_tests::{OWNER, client, record, shard, stored};
 
 /// The tenure session `g·2^32 + 2E` of the seeded record, `g = 3` and `E = 1`.
@@ -215,7 +215,7 @@ fn cut_under(tenure: (crate::net::ownership::Shard, u64), counter: u32) -> CutIn
     capture.intact(tenure, CaptureEpoch::default()).unwrap()
 }
 
-pub(crate) fn read(client: &mut Client<Shared, MemLog>) -> Read<ShardRecord> {
+pub(crate) fn read(client: &mut Client<impl Store, MemLog>) -> Read<ShardRecord> {
     client.read::<ShardRecord>(Key::Shard(shard())).unwrap()
 }
 
