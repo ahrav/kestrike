@@ -611,6 +611,24 @@ fn each_walk_reads_the_table_as_it_stands_then() {
         "a walk behind the reading at the limit sees the stop"
     );
     assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
+    // A record whose group field cannot be read stands at the reading at the limit, behind a
+    // walk that listed member 9 as running. The last walk's error is the proof's answer; a proof
+    // that answers with the earlier walk's list names a member from a table it could not read.
+    restate(&proc, 9, "R", 7);
+    let table = proc.clone();
+    let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+    clocks.on_read = RefCell::new(Box::new(move |at| {
+        if at == 1 {
+            let record = table.join("9").join("stat");
+            fs::write(record, "9 (kestrike) R 1 x\n").expect("the record is written");
+        }
+    }));
+    let failed = stopped(7, limit, &proc, &mut clocks);
+    assert!(
+        matches!(&failed, Err(StopError::Processes(CustodyError::Number(field))) if *field == "x"),
+        "{failed:?}"
+    );
+    assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
 }
 
 #[test]

@@ -775,8 +775,9 @@ fn a_case_that_records_an_unproven_device_stop_is_the_defect() {
 /// it was.
 ///
 /// The case rejects a judge that reads none of the three, which credits a receipt whose other
-/// members pass; one that reads them only behind a `stop`; and one that puts their sentence ahead
-/// of the stop's, the descendants' or the containment's.
+/// members pass; one that reads them only behind a `stop`, or only in a role that holds no
+/// `kill`; and one that puts their sentence ahead of the stop's, the descendants' or the
+/// containment's.
 #[test]
 fn a_case_that_records_the_lane_s_close_or_stop_is_the_defect() {
     assert_eq!(defects("pair", "[]"), Vec::<String>::new());
@@ -790,6 +791,12 @@ fn a_case_that_records_the_lane_s_close_or_stop_is_the_defect() {
             );
         }
     }
+    // A role that holds `kill` reads its case's exit by another rule, and the check stands in it
+    // as well: a judge that reads the three only where it reads a summary credits this receipt.
+    assert_eq!(
+        alone("killed", r#"[[["section", "cases", 0, "stopped"], null]]"#),
+        format!("{K} records that the lane closed or stopped it: stopped")
+    );
     let closed = r#"[[["section", "cases", 0, "stop"], "lane signal 15"],
                      [["section", "cases", 0, "grace"], "exited within grace"],
                      [["section", "cases", 0, "close_requested"], 1.57]]"#;

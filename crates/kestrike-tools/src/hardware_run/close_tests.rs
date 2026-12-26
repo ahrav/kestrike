@@ -240,7 +240,7 @@ fn child_role() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
         "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null"
-        | "brief-member" | "deadline-clean" | "deadline-failed" => libc::SIG_IGN,
+        | "brief-member" | "deadline-clean" | "deadline-failed" | "deadline-gone" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -267,7 +267,7 @@ fn child_role() {
     }
     fs::write(root.join("armed"), "").unwrap();
     let leaves = match name.as_str() {
-        "brief-member" | "deadline-clean" => Some(0),
+        "brief-member" | "deadline-clean" | "deadline-gone" => Some(0),
         "deadline-failed" => Some(7),
         _ => None,
     };
@@ -810,6 +810,7 @@ fn close_receipts_and_group_disposition() {
         ("slow-null", "slow", true, "wrong"),
         ("deadline-clean", "clean", true, "ack"),
         ("deadline-failed", "failed", true, "ack"),
+        ("deadline-gone", "clean", true, "ack"),
         ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
@@ -1016,14 +1017,19 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         // The leader runs at every sample of its grace and ends at the reading that finds the
         // grace spent, behind the last of those samples: only an observation behind that reading
         // sees the exit. A close that reports from the sample ahead of it writes `alive after
-        // grace` and `device_stop` for either row, and asks the controller to contain the case
-        // that exited 0. A last observation that took any exit for a clean close would leave the
-        // case that exited 7 uncontained.
+        // grace` and `device_stop`, and asks the controller to contain the case that exited 0.
+        // A last observation that took any exit for a clean close would leave the case that
+        // exited 7 uncontained. In the row `deadline-gone` the leader is also reaped at that
+        // reading, so the last observation fails.
         let leave = token.place().join("leave");
+        let reaped = name == "deadline-gone";
         lane.clocks.before_read = Some(Box::new(move |now| {
             if now >= CLOSE_NS + 125_000_000 && !leave.exists() {
                 fs::write(&leave, "").unwrap();
                 until(|| matches!(held(pid).unwrap(), Held::Ended(_)));
+                if reaped {
+                    reap(i32::try_from(pid).unwrap());
+                }
             }
         }));
     }
@@ -1085,6 +1091,18 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
                 method(&mut lane, &case, e, &handle, cmd.as_ref(), seconds)
             });
         }
+    } else if name == "deadline-gone" {
+        // The error of the last observation passes out ahead of any word on the grace. A `wait`
+        // that took a failed last observation for a timeout would write `alive after grace`.
+        let lost = lane
+            .close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
+            .unwrap_err();
+        assert!(
+            matches!(&lost, Error::Process(error) if error.raw_os_error() == Some(libc::ECHILD)),
+            "{lost}"
+        );
+        assert_eq!(entry.get("grace"), None);
+        return;
     } else {
         rejects(&mut entry, &replying, "exit with survivors", |e| {
             lane.contain_or_hold(&case, e, &handle, cmd.as_ref(), seconds)
@@ -1125,6 +1143,13 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             lane.clocks.pauses
         );
         assert!((125_000_000..5_000_000_000).contains(&elapsed));
+        if name == "deadline-clean" {
+            // The close ends at the observation behind the reading that finds the grace spent.
+            // A `wait` that pauses between that reading and its last observation adds a pause
+            // and its length here.
+            assert_eq!(lane.clocks.pauses, grace);
+            assert_eq!(elapsed, 125_000_000);
+        }
     }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);

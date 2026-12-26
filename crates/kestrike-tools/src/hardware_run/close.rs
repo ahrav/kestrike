@@ -104,7 +104,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// stripped answer `contained <case id>` within `seconds` authorize SIGKILL.
     ///
     /// The receipt records `stopped` and `containment`. `Ok(())` also covers an expired stop proof,
-    /// an unanswered request and members still present ten seconds after SIGKILL. The caller passes
+    /// an unanswered request and members still present twenty seconds after SIGKILL. The caller passes
     /// the original checked declaration and its unmodified entry. A failure after `claim_close`
     /// succeeds consumes the shared attempt. The caller then uses [`Lane::end`] for custody or reap.
     ///
