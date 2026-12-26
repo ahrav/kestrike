@@ -26,6 +26,7 @@ mod ops;
 mod ops_tests;
 pub(super) mod owner;
 mod owner_tests;
+mod point;
 mod reading;
 mod reading_tests;
 mod relay;

@@ -4176,3 +4176,23 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
 }
+
+#[test]
+fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_the_limit() {
+    use super::hold::Armed;
+    use super::instant::Instant;
+    let default = 1_000_000;
+    for point in Instant::POINTS {
+        let slot = point.name().starts_with("checkpoint");
+        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let expected = if slot { 10_000_000_000 } else { default };
+        assert_eq!(ceiling, expected, "{}", point.name());
+        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        assert_eq!(later, default, "{}: a later tenure", point.name());
+    }
+    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
+    assert_eq!(
+        (plain, super::commands::ceiling(Armed::Nothing, 160)),
+        (default, default)
+    );
+}

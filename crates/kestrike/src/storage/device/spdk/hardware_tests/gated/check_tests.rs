@@ -299,3 +299,24 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
         "the judgment reads no word: {read}"
     );
 }
+
+#[test]
+fn a_check_of_the_reading_refuses_a_point_under_either_arm() {
+    let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+    for arm in [None, Some("event"), Some("control")] {
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_POINT" => Some(OsString::from("segment-write")),
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            _ => None,
+        };
+        let runs = Cell::new(0);
+        let cell = |printed: &mut Vec<u8>, _: &Witness| {
+            runs.set(runs.get() + 1);
+            printed.extend_from_slice(&whole);
+            0
+        };
+        let mut out = Vec::new();
+        let ended = check_by(&var, own_euid(), cell, &mut out);
+        assert_eq!((ended, runs.get(), out.len()), (2, 0, 0), "{arm:?}");
+    }
+}

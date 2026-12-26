@@ -360,6 +360,7 @@ pub(crate) enum Armed {
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records,
     /// where the command's admission finds no earlier start that entered a tenure ([`preceded`]).
     First(Instant),
+    Pointed(Instant),
     /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
     /// which runs unrecorded.
     Later(Instant, u64),
@@ -369,7 +370,9 @@ impl Armed {
     pub(crate) fn instant(self) -> Option<Instant> {
         match self {
             Self::Nothing => None,
-            Self::First(instant) | Self::Later(instant, _) => Some(instant),
+            Self::First(instant) | Self::Pointed(instant) | Self::Later(instant, _) => {
+                Some(instant)
+            }
         }
     }
 }
@@ -477,6 +480,7 @@ pub(crate) struct Writes {
     /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
+    pointed: bool,
 }
 
 /// Whether two device ranges, each a start and a length in bytes, share a byte.
@@ -540,7 +544,12 @@ impl Writes {
             hold: None,
             parked: false,
             flying: Vec::new(),
+            pointed: false,
         }
+    }
+
+    pub(crate) fn pointed(&mut self) {
+        self.pointed = true;
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
@@ -568,6 +577,7 @@ impl Writes {
             first_root: None,
             filled: None,
             landing: None,
+            behind: self.pointed.then(Behind::default),
             turn: Box::new(std::hint::spin_loop),
             park,
         }));
@@ -595,12 +605,15 @@ impl Writes {
         let Some(hold) = self.hold.as_deref() else {
             return false;
         };
-        let line = json!({ "armed": {
+        let mut armed = json!({
             "instant": hold.of.instant.name(),
             "delta": hold.delta,
             "payload": hold.payload,
-        } });
-        self.line(&line)
+        });
+        if hold.behind.is_some() {
+            armed["behind"] = PUBLICATION.into();
+        }
+        self.line(&json!({ "armed": armed }))
     }
 
     /// `laid` holds the hold's regions to `layout`, the layout of the volume record that the tenure's
@@ -1278,6 +1291,7 @@ pub(crate) struct Hold {
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
+    behind: Option<Behind>,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -1302,11 +1316,16 @@ fn shaped(instant: Instant, (start, len): (u64, u32)) -> bool {
         Instant::RootSlotWrite | Instant::RootSlotLanded => {
             len <= MAX_ROOT_UNIT && (start == 0 || start == len)
         }
-        Instant::SuffixWrite | Instant::SuffixLanded => filled && len == unit,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => filled && len == unit,
         Instant::SegmentWrite
         | Instant::SegmentLanded
         | Instant::HeaderWrite
-        | Instant::HeaderLanded => filled,
+        | Instant::HeaderLanded
+        | Instant::CheckpointWrite
+        | Instant::CheckpointLanded => filled,
     }
 }
 
@@ -1325,11 +1344,31 @@ pub(crate) fn placed(instant: Instant, (delta, payload): (u64, u64), range: (u64
         | Instant::SegmentLanded
         | Instant::HeaderWrite
         | Instant::HeaderLanded => start >= payload,
-        Instant::SuffixWrite | Instant::SuffixLanded => start >= delta && end <= payload,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => start >= delta && end <= payload,
+        Instant::CheckpointWrite | Instant::CheckpointLanded => end <= delta,
     }
 }
 
 impl Hold {
+    fn replaying(of: &Header, (delta, payload): (u64, u64), behind: Option<Behind>) -> Self {
+        Self {
+            dir: PathBuf::new(),
+            of: of.clone(),
+            delta,
+            payload,
+            void: None,
+            first_root: None,
+            filled: None,
+            landing: None,
+            behind,
+            turn: Box::new(|| {}),
+            park: Box::new(|| {}),
+        }
+    }
+
     /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
     /// the hold's instant names, by the writes a driver took ahead of it ([`Hold::passed`]) and the shape
     /// of the state's write ([`shaped`]). The activation record is the
@@ -1346,9 +1385,13 @@ impl Hold {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
             return false;
         }
+        if (self.behind.as_ref()).is_some_and(|behind| behind.published == 0) {
+            return false;
+        }
         let (start, end) = (range.0, range.0 + u64::from(range.1));
         let payload = start >= self.payload;
         let (first, filled) = (self.first_root, self.filled);
+        let behind = self.behind.as_ref();
         let named = match self.of.instant {
             Instant::ActivationWrite => true,
             Instant::RootSlotWrite => first.is_none(),
@@ -1361,6 +1404,13 @@ impl Hold {
             }
             Instant::SuffixWrite | Instant::SuffixLanded => {
                 filled.is_some() && start >= self.delta && end <= self.payload
+            }
+            Instant::CheckpointWrite | Instant::CheckpointLanded => {
+                end <= self.delta && behind.is_some_and(|behind| behind.captured)
+            }
+            Instant::InvalidationWrite | Instant::InvalidationLanded => {
+                (start >= self.delta && end <= self.payload)
+                    && behind.is_some_and(|behind| !behind.fed)
             }
         };
         named && shaped(self.of.instant, range)
@@ -1383,7 +1433,49 @@ impl Hold {
         if start >= self.payload {
             self.filled = Some(start);
         }
+        let block = shaped(Instant::SuffixWrite, range)
+            && placed(Instant::SuffixWrite, (self.delta, self.payload), range);
+        if let Some(behind) = self.behind.as_mut() {
+            behind.fed |= start >= self.payload;
+            if block && behind.fed {
+                behind.blocks.push(range);
+            }
+            behind.fed &= !block;
+        }
     }
+
+    fn landed(&mut self, range: (u64, u32), whole: bool) {
+        let regions = (self.delta, self.payload);
+        let Some(behind) = self.behind.as_mut() else {
+            return;
+        };
+        let slot = Instant::CheckpointWrite;
+        behind.slotted |= whole && shaped(slot, range) && placed(slot, regions, range);
+        let Some(at) = behind.blocks.iter().position(|block| *block == range) else {
+            return;
+        };
+        behind.blocks.swap_remove(at);
+        if !whole {
+            return;
+        }
+        behind.published += 1;
+        if behind.published == 1 {
+            behind.captured = behind.slotted;
+            (self.first_root, self.filled) = (None, None);
+        }
+    }
+}
+
+pub(crate) const PUBLICATION: &str = "publication";
+
+#[derive(Debug, Default)]
+struct Behind {
+    /// A payload write sets `fed`; the next one-unit write within the delta region clears `fed`.
+    fed: bool,
+    blocks: Vec<(u64, u32)>,
+    published: u64,
+    slotted: bool,
+    captured: bool,
 }
 
 /// `refuted` is whether the regions and the writes stated ahead of a hold's write prove that the hold
@@ -1433,23 +1525,51 @@ pub(crate) fn refuted(
         let first = starts.next();
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
-    let mut hold = Hold {
-        dir: PathBuf::new(),
-        of: of.clone(),
-        delta,
-        payload,
-        void: None,
-        first_root: None,
-        filled: None,
-        landing: None,
-        turn: Box::new(|| {}),
-        park: Box::new(|| {}),
-    };
+    let mut hold = Hold::replaying(of, (delta, payload), None);
     ahead.iter().any(|range| {
         let named = hold.takes(*range);
         hold.passed(*range);
         named
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken {
+    pub(crate) range: (u64, u32),
+    pub(crate) number: usize,
+    pub(crate) done: usize,
+    pub(crate) whole: bool,
+}
+
+pub(crate) fn publications(
+    of: &Header,
+    regions: (u64, u64),
+    taken: &[Taken],
+    (held, bound): ((u64, u32), usize),
+) -> Option<u64> {
+    if !placed(of.instant, regions, held) {
+        return None;
+    }
+    let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
+    let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
+    for write in taken.iter().filter(|write| write.number < bound) {
+        events.push((write.number, true, write));
+        if write.done <= bound {
+            events.push((write.done, false, write));
+        }
+    }
+    events.sort_by_key(|(place, submitted, _)| (*place, *submitted));
+    for (_, submitted, write) in events {
+        if !submitted {
+            hold.landed(write.range, write.whole);
+        } else if hold.takes(write.range) {
+            return None;
+        } else {
+            hold.passed(write.range);
+        }
+    }
+    let published = hold.behind.map_or(0, |behind| behind.published);
+    (published > 0).then_some(published)
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
@@ -2033,8 +2153,19 @@ impl<D: Disk> HoldAt<D> {
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
             self.picked.remove(at);
             if let Some(handed) = entry {
+                let whole = completion.status.classify(handed.len) == Classification::Success;
+                self.landed(handed.number, whole);
                 self.forget(|passed| passed.number == handed.number);
             }
+        }
+    }
+
+    fn landed(&mut self, number: u64, whole: bool) {
+        let mut writes = self.writes.borrow_mut();
+        let flying = (writes.flying.iter()).find(|(flying, ..)| *flying == number);
+        let range = flying.map(|&(_, start, len)| (start, len));
+        if let (Some(range), Some(hold)) = (range, writes.hold.as_mut()) {
+            hold.landed(range, whole);
         }
     }
 

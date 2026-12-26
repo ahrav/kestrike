@@ -98,7 +98,7 @@ const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
-const TIME_CEILING_NS: u64 = 1_000_000;
+pub(crate) const TIME_CEILING_NS: u64 = 1_000_000;
 const PACED_UNIT_NS: u64 = 100_000;
 /// The least report and preempt timeout the tenure admits, in microseconds of the turn clock. A tenure over a driver
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
@@ -292,6 +292,7 @@ pub(crate) struct Gated<'g> {
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
+    pub(crate) ceiling_ns: u64,
     /// The serving turn calls `opened` when the open record's writer reports success and the socket listens.
     pub(crate) opened: &'g dyn Fn(),
     /// The serving turn takes requests from the socket only while `intake` returns true.
@@ -1472,6 +1473,10 @@ where
     // `release`, the caller's stop of the custody, set it, so an exit that parks ends its park before the first
     // role read.
     let halt = AtomicBool::new(false);
+    let captured = CaptureConfig {
+        time_ceiling_ns: gated.ceiling_ns,
+        ..CAPTURE
+    };
     let incarnation = Composition {
         announce: Announce {
             link: &link,
@@ -1506,7 +1511,7 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((CAPTURE, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited())),
             roll: None,
             requests: None,
             status_us: None,

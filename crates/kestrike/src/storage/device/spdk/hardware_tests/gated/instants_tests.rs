@@ -91,6 +91,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         *reads.borrow(),
         [
             "KESTRIKE_CELL_INSTANT",
+            "KESTRIKE_CELL_POINT",
             "KESTRIKE_CELL_STREAM_ROUNDS",
             "KESTRIKE_CELL_STREAM_PACE_MS"
         ]
@@ -110,7 +111,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 3);
+    assert_eq!(Given::names().len(), 4);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
@@ -2399,4 +2400,61 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         (Some(1), stated),
         "the answer to the case's ask and its counts: {record:?}"
     );
+}
+
+#[test]
+fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
+    let names = [
+        "segment-write",
+        "segment-landed",
+        "header-write",
+        "header-landed",
+        "suffix-write",
+        "suffix-landed",
+        "checkpoint-write",
+        "checkpoint-landed",
+        "invalidation-write",
+        "invalidation-landed",
+    ];
+    let listed = names.join(", ");
+    for name in names {
+        let read = given(&[("POINT", name)]).unwrap();
+        let instant = read.instant.expect(name);
+        let point = instant.point().expect(name);
+        assert_eq!(
+            (point.name(), instant.word(), instant.held()),
+            (name, name, true)
+        );
+        assert_eq!(point.keeps(), name.ends_with("-write"), "{name}");
+        let passed = [("KESTRIKE_CELL_POINT".to_owned(), name.to_owned())];
+        assert_eq!(read.passed(), passed, "{name}");
+        let word = serde_json::to_string(&instant).unwrap();
+        assert_eq!(word, format!("\"{name}\""));
+        assert_eq!(serde_json::from_str::<Instant>(&word).ok(), Some(instant));
+        assert_eq!(
+            Instant::parse(name),
+            None,
+            "{name}: no word of the instant's variable"
+        );
+        let beside = given(&[("INSTANT", "streaming"), ("POINT", name)]).unwrap_err();
+        assert!(
+            beside.starts_with("KESTRIKE_CELL_POINT: it admits no word beside"),
+            "{beside}"
+        );
+    }
+    assert_eq!(given(&[("POINT", "")]), Ok(Given::default()));
+    let others = [
+        "root-slot-write",
+        "root-slot-landed",
+        "activation-write",
+        "streaming",
+        "payload-write-outstanding",
+        "Segment-write",
+        "segment",
+    ];
+    for word in others {
+        let refused = given(&[("POINT", word)]).unwrap_err();
+        let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
+        assert_eq!(refused, admits, "{word:?}");
+    }
 }

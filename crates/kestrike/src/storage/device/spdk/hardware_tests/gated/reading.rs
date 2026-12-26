@@ -154,7 +154,8 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
 use super::hold::{
-    Header, LINE_LIMIT, PIECE, TRIP, Trip, WRITES, attested, placed, refuted, summary,
+    Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, placed,
+    publications, refuted, summary,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -285,6 +286,8 @@ struct Stated {
     /// where the profile it derives from that attach's facts gives the same ([`attributed`]).
     qualified: bool,
     fate: Fate,
+    /// `done` counts writes the record states before this write's `completed` line.
+    done: Option<usize>,
 }
 
 fn digest(value: &Value) -> Option<String> {
@@ -454,6 +457,7 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
             digests,
             qualified,
             fate,
+            done: None,
         });
         return Some(());
     }
@@ -471,7 +475,11 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
         if line["ok"].as_bool()? != whole {
             return None;
         }
-        return fated(writes, &line["completed"], Fate::Completed(whole));
+        let stated = writes.len();
+        fated(writes, &line["completed"], Fate::Completed(whole))?;
+        let number = usize::try_from(line["completed"].as_u64()?).ok()?;
+        writes.get_mut(number)?.done = Some(stated);
+        return Some(());
     }
     if keyed(&["read"]) {
         // The wrapper states a read of the cache's that starts in the root area, from the range it was handed.
@@ -535,7 +543,7 @@ impl Parked {
 /// no name, and an edge that is no byte a layout's regions begin at: each is a whole number of units,
 /// the delta region begins at or past the first checkpoint slot's unit, and the payload begins at or
 /// past the delta region's first byte.
-fn armed_by(line: &Value) -> Option<(Instant, (u64, u64))> {
+fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
     let armed = line.get("armed")?.as_object()?;
     let instant = Instant::parse(armed.get("instant")?.as_str()?)?;
     let edge = |name: &str| {
@@ -546,7 +554,16 @@ fn armed_by(line: &Value) -> Option<(Instant, (u64, u64))> {
     };
     let (delta, payload) = (edge("delta")?, edge("payload")?);
     let placed = delta >= FIRST_SLOT_UNIT * PIECE as u64 && payload >= delta;
-    (armed.len() == 3 && placed).then_some((instant, (delta, payload)))
+    let behind = match armed.get("behind") {
+        None => false,
+        Some(word) => word.as_str()? == PUBLICATION,
+    };
+    let members = 3 + usize::from(armed.contains_key("behind"));
+    (armed.len() == members && placed && behind == (members == 4)).then_some((
+        instant,
+        (delta, payload),
+        behind,
+    ))
 }
 
 /// `parked` is the hold that `line`, a hold's line of the record, states: `None` for a line of another form,
@@ -1116,7 +1133,7 @@ pub(crate) fn replay_within(
     let mut reach: Option<(u64, usize)> = None;
     // The regions the record's hold was armed by, where the record's first line behind its header
     // states them.
-    let mut regions: Option<(u64, u64)> = None;
+    let mut regions: Option<((u64, u64), bool)> = None;
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             // A last line with no line feed is an append the tenure's end cut. The wrapper appends no line
@@ -1150,7 +1167,7 @@ pub(crate) fn replay_within(
         // The wrapper states the regions its hold was armed by once, behind the header and ahead of its
         // first attach's line, under the instant of its record: a line of them at another place, or
         // of another instant, is none of its lines.
-        if let Some((instant, armed)) = stated.as_ref().and_then(armed_by) {
+        if let Some((instant, armed, behind)) = stated.as_ref().and_then(armed_by) {
             if at > 0 || instant != header.instant {
                 let line = at + 2;
                 return Err(format!(
@@ -1159,7 +1176,7 @@ pub(crate) fn replay_within(
                      header"
                 ));
             }
-            regions = Some(armed);
+            regions = Some((armed, behind));
         }
         let taken = match &stated {
             Some(line) => retained.take(line, (pieces, attaches, writes)),
@@ -1237,13 +1254,24 @@ pub(crate) fn replay_within(
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
     // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
+    let mut counted = None;
     if let Some(hold) = &parked {
-        let Some(regions) = regions else {
+        let Some((regions, behind)) = regions else {
             return Err(format!(
                 "{WRITES} states a hold and no line of the regions its hold was armed by"
             ));
         };
-        if preempted(&header, regions, hold, ahead) {
+        if behind {
+            let taken = completed(&writes);
+            let held = ((hold.start, hold.len), ahead.len());
+            counted = publications(&header, regions, &taken, held);
+            if counted.is_none() {
+                return Err(format!(
+                    "{WRITES} states the hold of a write that is not the first its state names \
+                     behind a publication"
+                ));
+            }
+        } else if preempted(&header, regions, hold, ahead) {
             let why = match placed(header.instant, regions, (hold.start, hold.len)) {
                 true => "a write stated ahead of it, with its completion, is one the state names",
                 false => "it lies outside the region its state names its write in",
@@ -1267,9 +1295,25 @@ pub(crate) fn replay_within(
         parked,
         landed,
         stood,
+        published: counted,
         reach,
         sha256: sha256_of(record),
     })
+}
+
+fn completed(writes: &[Stated]) -> Vec<Taken> {
+    let taken = |(number, write): (usize, &Stated)| {
+        let Fate::Completed(whole) = write.fate else {
+            return None;
+        };
+        Some(Taken {
+            range: (write.start, write.len as u32),
+            number,
+            done: write.done?,
+            whole,
+        })
+    };
+    writes.iter().enumerate().filter_map(taken).collect()
 }
 
 /// What the writes ahead of a landed hold's write left at one piece of that write, as the record states
@@ -2562,6 +2606,9 @@ pub(crate) struct Replay {
     /// for a record that states no hold.
     /// An image has at most the held piece's length, and [`Replay::lost`] compares it over its own length.
     pub(crate) stood: Vec<Beneath>,
+    /// `published` counts the publications ahead of the held write ([`publications`]). It is `Some` only
+    /// for a hold whose `armed` line states `behind`.
+    pub(crate) published: Option<u64>,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper
