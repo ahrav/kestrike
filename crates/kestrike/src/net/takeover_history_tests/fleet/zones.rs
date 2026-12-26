@@ -135,9 +135,6 @@ pub(crate) struct ZoneLog {
     /// The volume-record commits of the outage that end one leftover entry and change nothing else, by shard and
     /// host.
     pub(crate) down_ends: Vec<(u32, u64)>,
-    /// Each end the down zone's loop committed during the outage, by shard and host: an `End` step with a committed
-    /// write of the loop's own incarnation that moved the entry to `Ended`, with the round of its tick and whether
-    /// the zone host hold held on that tick. An entry that another writer ended has no tick here.
     pub(crate) end_ticks: Vec<(u32, u64, u64, bool)>,
     /// The leftover entries counted by both `dropped` and `detached` whose latest entry in the volume record is a
     /// `Gone` event by the run's end ([`Fleet::reclaims`]).
@@ -147,6 +144,8 @@ pub(crate) struct ZoneLog {
     /// and those whose instance the zone double logged a detach for after the return ([`Fleet::reclaims`]).
     pub(crate) dropped: usize,
     pub(crate) detached: usize,
+    pub(crate) ended: Vec<(u32, u64)>,
+    pub(crate) commits_at_return: Vec<Option<(Key, usize)>>,
     /// The zone double's request log length at the return.
     pub(crate) events_at_return: usize,
     /// Each leftover entry's active volume record at the return, the count of pairs the serving duties' committed
@@ -374,6 +373,12 @@ impl Fleet<'_> {
         self.paired_at_return = (self.zone_log.leftover.iter())
             .map(|&(shard, host)| self.leftover_pair(shard, host) == Some(true))
             .collect();
+        self.zone_log.commits_at_return = (self.zone_log.leftover.iter())
+            .map(|&(shard, _)| {
+                let key = self.volume_key(shard)?;
+                Some((key, self.store.0.borrow().commit_count(&key)))
+            })
+            .collect();
         self.zone_log.drops_at_return = (self.zone_log.leftover.iter())
             .map(|&(shard, host)| {
                 let key = self.volume_key(shard)?;
@@ -444,7 +449,9 @@ impl Fleet<'_> {
     /// [`Fleet::rerun_refused`] runs the next incarnation through this restart again. An incarnation that ends with a
     /// rerun exit or a failed role read queues the next one under either record. A held process's next incarnation is
     /// queued once the device of the cell's volume completes commands again ([`Fleet::rerun_held`]), and its return
-    /// stays open across the hold ([`Fleet::held_returns`]); the restart a stall's end queues for the record's owner
+    /// stays open across the hold ([`Fleet::held_returns`]); under the fleet's rerun arm it is queued where the hold
+    /// is recorded ([`Fleet::held_as_marked`]), and this restart reads that entry as it reads a rerun exit's; the
+    /// restart a stall's end queues for the record's owner
     /// ([`Fleet::restart_named`]) runs such a return through this restart too. Under a record that names another
     /// owner each incarnation appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's
     /// error for the incarnation that ended, and behind it the check of the next incarnation when the record still
@@ -470,8 +477,9 @@ impl Fleet<'_> {
                 if self.refused.contains_key(&(at, member)) {
                     self.returning.insert((at, member));
                 } else if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
-                    // A held process's next incarnation is queued when its hold ends (`Fleet::rerun_held`), and the
-                    // return stays open from then.
+                    // A held process with no next incarnation queued keeps its return open across the hold. The
+                    // script's rerun of the hold (`Fleet::rerun_held`) queues that incarnation and moves the marker
+                    // to `Fleet::returning`; the hold stands until the incarnation starts.
                     self.held_returns.insert((at, member));
                 }
             }
@@ -613,26 +621,33 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// Logs each of `ends`, the entries that one actuation of the loop of an outage's down zone ended by a committed
-    /// write of its own, with whether the zone host hold held on the tick that planned them.
-    pub(super) fn down_ends(&mut self, zone: Zone, ends: &[(u32, u64)], held: bool) {
-        if self
-            .outage
-            .as_ref()
-            .is_none_or(|outage| outage.zone != zone)
-        {
-            return;
+    pub(super) fn leftover_ended(&mut self, zone: Zone, (shard, host): (u32, u64)) {
+        let open = (self.outage.as_ref()).is_some_and(|outage| outage.zone == zone);
+        let returned = self.zone_log.leftover.contains(&(shard, host));
+        if open || returned {
+            let round = self.round - self.host_start;
+            self.zone_log.end_ticks.push((shard, host, round, returned));
         }
-        let round = self.round - self.host_start;
-        (self.zone_log.end_ticks)
-            .extend(ends.iter().map(|&(shard, host)| (shard, host, round, held)));
     }
 
-    /// Whether `host` held a leftover live entry of `shard` when the open outage of `zone` began.
-    pub(super) fn down_leftover(&self, zone: Zone, shard: u32, host: Host) -> bool {
-        let outage = self.outage.as_ref().filter(|outage| outage.zone == zone);
-        let mut volumes = outage.into_iter().flat_map(|outage| &outage.volumes);
-        volumes.any(|of| of.shard == shard && of.leftover.contains(&host.get()))
+    pub(super) fn ended_behind_the_return(&self) -> Vec<(u32, u64)> {
+        let mut ended = Vec::new();
+        let returns = self.zone_log.commits_at_return.iter();
+        for (&(shard, host), &at) in self.zone_log.leftover.iter().zip(returns) {
+            let Some((key, commits)) = at else {
+                continue;
+            };
+            let store = self.store.0.borrow();
+            let versions: Vec<VolumeRecord> = (store.versions(&key).iter())
+                .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
+                .collect();
+            let ends = (commits.max(1)..versions.len()).filter(|&at| {
+                let moved = ends_one_leftover(&versions[at - 1], &versions[at], &[]);
+                moved.is_some_and(|moved| moved.get() == host)
+            });
+            ended.extend(ends.map(|_| (shard, host)));
+        }
+        ended
     }
 
     /// The witness of the one detach request [`Plant::DownDetach`] sends into an outage's down zone: an ended entry
