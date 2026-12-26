@@ -141,12 +141,27 @@ acknowledged invalidation as an entry of 48 bytes (`ENTRY_LEN` in
 `crates/kestrike/src/storage/cache/coverage.rs`) in one of its `B` store
 pages, each of at most `C_page` bytes. Coverage never shrinks, and a page
 past `C_page` is written saturated, which refuses every version of every key
-on it. So a shard takes at most `B x C_page / 48` distinct invalidated keys
-over its whole life before its pages saturate, fewer where a key holds
-several intervals. Both values are fixed when the shard is created
+on it. Both values are fixed when the shard is created
 (`crates/kestrike/src/failover/records.rs`), so they are chosen once, for the
-shard's life. No document names the rate at which a service invalidates
-distinct keys: whoever creates a shard needs that figure first.
+shard's life.
+
+Two bounds hold the distinct keys that a shard invalidates over its whole
+life, and the lower one binds:
+
+- **The pages.** They hold at most `B x C_page / 48` such keys before they
+  saturate, fewer where a key holds several intervals.
+- **The start budget.** A warm start charges a copy of the coverage's table
+  to the start budget, beside its other charges (`Planned::of` in
+  `crates/kestrike/src/storage/volume/warm.rs`). The plan holds no page
+  count, so nothing holds that copy to the room the other charges leave
+  (`crates/kestrike/src/host/plan.rs`). Where the budget does not hold it,
+  the volume's attach refuses the start (`AttachError::Envelope`) or the warm
+  load ends unfit (`Volume::refuse_unfit`). This page gives no count for
+  this bound: the room shrinks as the sizing's entries and the journal's
+  blocks grow, and no case holds a figure for it.
+
+No document names the rate at which a service invalidates distinct keys:
+whoever creates a shard needs that figure first.
 
 ## When a host or a volume is lost
 
