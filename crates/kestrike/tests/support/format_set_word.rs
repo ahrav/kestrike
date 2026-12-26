@@ -1,10 +1,12 @@
 //! What a program's word `format-set` owes, for the case of each program beside the inspector that has the
 //! word. A test target includes this file by path and gives [`printed_set`] the program it built.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The family rows of the set this build declares, written here from the set's own ranges: one row
 /// for each family in the set's order, the family by its variant's name, the read range ahead of the write
@@ -54,16 +56,53 @@ fn working_directory() -> PathBuf {
     std::ffi::OsString::from_vec(template).into()
 }
 
+/// Starts `program` with the word on a standard output that is a regular file at the process's file size
+/// limit, and returns the run with the file's length behind it. A shell sets that limit to zero and becomes
+/// the program. The file has no name, in the directory for temporary files, so the run leaves no entry. The
+/// premise shows that under the same limit a write to the same file ends a process that keeps the limit's
+/// signal at its default disposition, as the shell itself does: a case whose own process ignored the signal
+/// would hand that to its children, and a word that never took the signal as an error would pass there.
+fn at_the_file_size_limit(program: &Path) -> (Output, u64) {
+    let nameless = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(std::env::temp_dir())
+        .unwrap();
+    let limited = |script: &str, words: &[&OsStr]| -> Output {
+        Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", script, "sh"])
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(nameless.try_clone().unwrap())
+            .output()
+            .unwrap()
+    };
+    let premise = limited("ulimit -f 0; echo line", &[]);
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+    );
+    let output = limited(
+        "ulimit -f 0; exec \"$@\"",
+        &[program.as_os_str(), "format-set".as_ref()],
+    );
+    (output, nameless.metadata().unwrap().len())
+}
+
 /// Starts `program` with the one word `format-set`, an empty environment and no standard input, and holds the
 /// run to the word's contract: exit status 0, nothing on standard error, and on standard output the form
 /// line, the digest line with the SHA-256 of `program`'s own file, as [`hashed`] gives it, and the rows of
 /// the set this build declares, with nothing behind them. A program that printed another file's digest, in
 /// the same 64 digits, fails the comparison. The reader of one set takes the text back as that digest and
-/// that set. A second run, on a standard output opened for reading alone, is held to exit status 2 and the
-/// line `<name>: format-set: writing the answer: ` with the kernel's error: a program that printed through
-/// the process's own handle, which reports such a write as done, would end 0 there. Both runs start in
-/// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
-/// there. Returns the set's text.
+/// that set. Three further runs, on a standard output that takes no set, are each held to exit status 2 and
+/// the line `<name>: format-set: writing the answer: ` with the kernel's error: a descriptor opened for
+/// reading alone, where a program that printed through the process's own handle, which reports such a write
+/// as done, would end 0; a device that takes no byte; and a regular file at the process's file size limit,
+/// where a word that kept the limit's signal at its default disposition would end by the signal, with no
+/// status. The runs with a working directory start in [`working_directory`], which holds no entry behind
+/// them: a word that made a file beside its set fails there. Returns the set's text.
 pub fn printed_set(program: &Path, name: &str) -> String {
     let dir = working_directory();
     let run = |unwritable: Option<File>| {
@@ -79,6 +118,9 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         command.output().unwrap()
     };
     let unwritten = run(Some(File::open(program).unwrap()));
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let full = run(Some(full.unwrap()));
+    let (limited, taken) = at_the_file_size_limit(program);
     let output = run(None);
     let left: Vec<_> = (fs::read_dir(&dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -88,12 +130,35 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         "{program:?} left {left:?} in its working directory {dir:?}"
     );
     fs::remove_dir(&dir).unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&unwritten.stderr),
-        format!("{name}: format-set: writing the answer: Bad file descriptor (os error 9)\n"),
-        "{program:?}"
-    );
-    assert_eq!(unwritten.status.code(), Some(2), "{program:?}");
+    for (refused, error, stream) in [
+        (
+            &unwritten,
+            "Bad file descriptor (os error 9)",
+            "a descriptor opened for reading alone",
+        ),
+        (
+            &full,
+            "No space left on device (os error 28)",
+            "a device that takes no byte",
+        ),
+        (
+            &limited,
+            "File too large (os error 27)",
+            "a file at the file size limit",
+        ),
+    ] {
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("{name}: format-set: writing the answer: {error}\n"),
+            "{program:?}, standard output on {stream}"
+        );
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "{program:?}, standard output on {stream}: {refused:?}"
+        );
+    }
+    assert_eq!(taken, 0, "{program:?}: the file at the limit took no byte");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
     assert_eq!(stderr, "", "{program:?}");
