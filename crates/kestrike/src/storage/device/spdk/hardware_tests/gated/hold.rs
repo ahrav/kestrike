@@ -14,7 +14,6 @@
 //!   caller's that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal. The read at a hold is the wrapper's own and
 //!   has no line: the hold's line, or the line of the arming's end, states what came of it.
-//!   An unwind that leaves the read outstanding latches the record before either line.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
 //!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
@@ -35,9 +34,9 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records and an armed gated owner's endings record, only behind that start's
-//!   tenure record, so one of them that stands with no tenure record is of a tenure whose record is gone, and
-//!   counts as an entered tenure too ([`ran`]). With no record behind an earlier entered tenure, that
+//!   open, ready, took and end records, only behind that start's tenure record, so one of them that stands
+//!   with no tenure record is of a tenure whose record is gone, and counts as an entered tenure too
+//!   ([`ran`]). With no record behind an earlier entered tenure, that
 //!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
 //!   no reading replays a record whose writer stands behind an earlier entered tenure.
 //! - ONE-HOLD: An armed record ([`Writes::arm`]) holds the first write of its tenure that the record's
@@ -72,8 +71,7 @@
 //!   publish's return: the command says, past a deferral of its lines, that
 //!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
-//!   write over the held range that a driver still holds,
-//!   a driver lost by the completion of that read or of the held write, a held write the
+//!   write over the held range that a driver still holds, a held write the
 //!   driver refuses, a completion that states no whole transfer and a stop of the driver ahead of that
 //!   completion end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
@@ -285,19 +283,15 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
     Ok(None)
 }
 
-/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
-/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
-/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
-/// of an owner. The list is not every record that an owner alone writes: the gated start's record
-/// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
-const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+/// The kinds of the records that the cell's owner of a start writes behind that start's tenure record, and
+/// that no other command of the cell writes: the open record, accepted or refused; the ready record, behind
+/// an accepted open; the took record, once the owner holds the device; and the end record, behind the
+/// tenure's return.
+const OWNED: [&str; 4] = ["open", "ready", "took", "end"];
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
-/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
+/// the name of one of the records that only an owner that entered its tenure writes ([`OWNED`]). The cell's
 /// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
 /// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
 /// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
@@ -695,10 +689,6 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
 /// line states it.
 const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
 
-/// If the driver loses its device while the read at the hold is outstanding, the owner reports `LOST` and the
-/// held write's submit unwinds with `LOST` as the payload.
-const LOST: &str = "the driver lost its device with the read at the hold outstanding";
-
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
 struct Passed {
@@ -1051,7 +1041,7 @@ fn marked(dir: &Path, of: &Header) -> bool {
             ));
             false
         }
-        Err(state::Unlodged { error, .. }) => {
+        Err(error) => {
             told(format_args!(
                 "{TRIP} is not published: {PENDING}, which marks its publish as pending, is not \
                  proven durable: {:?}; the owner does not park",
@@ -1721,13 +1711,11 @@ impl<D: Disk> HoldAt<D> {
     /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
     /// not the one the hold was armed by, where the submit of an earlier write unwound in the driver,
     /// where an earlier write over the range is still with a driver,
-    /// where the read's completion finds the driver lost,
     /// where the driver refuses the read or the device fails it, and where the trip record's line would
     /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
     /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
     /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
-    /// If a look finds the driver lost before the read completes, the wait unwinds with [`LOST`].
     ///
     /// # Safety
     ///
@@ -1845,8 +1833,6 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
-    /// If a look finds the driver lost before the read completes, `stood` unwinds with [`LOST`], and the read
-    /// stays outstanding until a later pick takes its completion or the driver's stop is proven.
     ///
     /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
     /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
@@ -1854,7 +1840,6 @@ impl<D: Disk> HoldAt<D> {
     /// # Errors
     ///
     /// The reason, for a read the driver refuses and for one whose completion states no whole transfer.
-    /// If the read's completion finds the driver lost, the reason says so.
     ///
     /// # Safety
     ///
@@ -1881,17 +1866,13 @@ impl<D: Disk> HoldAt<D> {
                 Some(read) if read.token == token => break read.status,
                 Some(other) => self.picked.push_back(other),
                 None if self.disk.lost() => {
-                    told(format_args!("{WRITES}: {LOST}; the record stays latched"));
-                    std::panic::resume_unwind(Box::new(LOST));
+                    panic!("the driver lost its device with the read at the hold outstanding")
                 }
                 None => turn(),
             }
         };
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
-        }
-        if self.disk.lost() {
-            return Err("the driver lost its device by the read's completion".to_owned());
         }
         // SAFETY: The read's completion is picked, so the driver no longer holds the buffer, whose mapped
         // and initialized bytes are the caller's alone for this call. The slice ends with this function.
@@ -2020,18 +2001,13 @@ impl<D: Disk> HoldAt<D> {
                 continue;
             }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
-                let why = match completion.status.classify(trip.len) {
-                    Classification::Success if !self.disk.lost() => {
-                        return self.tripped(&trip, Some(completion.status), hold);
-                    }
-                    Classification::Success => {
-                        "the driver lost its device by the held write's completion".to_owned()
-                    }
-                    _ => format!(
-                        "the held write's completion states no whole transfer: {:?}",
-                        completion.status
-                    ),
-                };
+                if completion.status.classify(trip.len) == Classification::Success {
+                    return self.tripped(&trip, Some(completion.status), hold);
+                }
+                let why = format!(
+                    "the held write's completion states no whole transfer: {:?}",
+                    completion.status
+                );
                 self.unheld(trip.of.instant, (trip.start, trip.len), &why);
             }
             let entry = (self.passed.iter()).find(|passed| passed.token == completion.token);

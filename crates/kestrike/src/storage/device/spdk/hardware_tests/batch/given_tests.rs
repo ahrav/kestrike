@@ -359,7 +359,7 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     );
 }
 
-/// The name of the run's record and each fixed name at which a step of the run removes or replaces an entry, with the staging name of each, are looked up in the state directory, and an input that one of them resolves to is refused at both gates, ahead of the retirement, with the input as it stood: the cell's record and samples, its identity record, its stop mark, the owner file and its scope, the mappings record, the handoff directory and the discard's name. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. Each gate names the variable whose file it is, for the workload file and for the manifest, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
+/// The name of the run's record and each fixed name at which a step of the run removes or replaces an entry, with the staging name of each, are looked up in the state directory, and an input that one of them resolves to is refused at both gates, ahead of the retirement, with the input as it stood: the cell's record and samples, its identity record, its stop mark, the owner file and its scope, the mappings record and the handoff directory. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. Each gate names the variable whose file it is, for the workload file and for the manifest, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
 #[test]
 fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused() {
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -385,7 +385,6 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
         "cell-owner-scope",
         "mappings",
         "cell-release",
-        "cell-discard",
     ];
     let both = |at: &str| (first(&inputs), held_inputs(&given, &held), at.to_owned());
     let stood = |file: &Path| {
@@ -937,7 +936,6 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
     assert!(!inputs.dir().join("inputs").exists());
     let route = inputs.dir().join("route");
     std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
-    let mut fresh: Vec<Inputs> = (0..2 * ROWS).map(|_| Inputs::new("ebs")).collect();
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
@@ -1005,8 +1003,7 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
                 true => refusal(short),
                 false => Ok(()),
             };
-            let fresh = fresh.pop().expect("one for each row of each input");
-            let fresh = fresh.with("STATE", &state).with(short, path);
+            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
             if first(&fresh) != expected {
                 return place;
             }

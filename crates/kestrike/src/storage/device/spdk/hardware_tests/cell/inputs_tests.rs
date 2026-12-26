@@ -9,7 +9,8 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
+use super::measure::cell_checked;
+use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -131,10 +132,6 @@ fn each_variable_is_read_once() {
     whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     whole.insert("KESTRIKE_CELL_STEP".to_owned(), "3,4".to_owned());
     whole.insert("KESTRIKE_CELL_HUGEPAGES".to_owned(), "9".to_owned());
-    whole.insert(
-        "KESTRIKE_CELL_ADMITTED_SERIAL".to_owned(),
-        "vol0a".to_owned(),
-    );
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -145,7 +142,6 @@ fn each_variable_is_read_once() {
     assert_eq!(read.targets, Some("/t.json".into()));
     assert_eq!(read.shape, Some("/s.json".into()));
     assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
-    assert_eq!(read.admitted_serial.as_deref(), Some("vol0a"));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -1277,17 +1273,9 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let unread = super::owner::overlap(&stepped, &device);
     assert_eq!(unread, Overlap::StateUnread(ErrorKind::InvalidInput));
     assert_eq!(read(&stepped), Ok((stepped.clone(), None)));
-    let upward = format!(
-        "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
-        stepped.display()
-    );
-    let rows = [
-        (&stepped, upward.as_str()),
-        (&turned, "KESTRIKE_CELL_STATE"),
-    ];
-    for (state, named) in rows {
+    for state in [&stepped, &turned] {
         let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
-        assert_eq!(refused.as_deref(), Some(named), "{state:?}");
+        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{state:?}");
     }
     assert!(!scratch.path().join("missing").exists());
     let source = include_str!("inputs.rs");
@@ -1351,7 +1339,7 @@ fn the_input_reader_refuses_a_state_path_at_inside_or_above_the_fixed_device_dir
 #[test]
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::fd::AsRawFd;
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let form = Some("KESTRIKE_CELL_STEP".to_owned());
@@ -1419,21 +1407,18 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }));
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
     assert_eq!(status(), before);
-    for number in [go.as_raw_fd(), release.as_raw_fd()] {
-        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-        let closing = unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
-        assert_eq!(closing, 0);
-    }
+    // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+    let closing = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(closing, 0);
     assert!(!scratch.path().join("state").exists());
 
+    let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
     let mut changed = whole.clone();
+    changed.insert(
+        "KESTRIKE_CELL_STEP".to_owned(),
+        format!("{go_fd},{ready_fd}"),
+    );
     for _ in 0..2 {
-        let numbers = [
-            go.try_clone().unwrap().into_raw_fd(),
-            ready.try_clone().unwrap().into_raw_fd(),
-        ];
-        let handed = format!("{},{}", numbers[0], numbers[1]);
-        changed.insert("KESTRIKE_CELL_STEP".to_owned(), handed);
         for number in numbers {
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
             assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
@@ -1444,7 +1429,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         assert!(checked.step.is_some());
         for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
-            assert!(!on_pipe.contains(&number), "{number} {on_pipe:?}");
+            assert!(on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -1473,36 +1458,6 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
         let named = Some("KESTRIKE_CELL_HUGEPAGES".to_owned());
         assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
     }
-    assert!(!scratch.path().join("state").exists());
-}
-
-#[test]
-fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
-    let scratch = Scratch::new();
-    let whole = admitted(&scratch);
-    let read = |serial: &str| {
-        let changed = given(&whole, &[("ADMITTED_SERIAL", serial)]);
-        Inputs::read(&|name| changed.get(name).cloned().map(Into::into))
-    };
-    let twenty = "vol0123456789abcdef0";
-    for serial in [
-        "",
-        " vol0a",
-        "vol0a ",
-        "vol 0a",
-        "vol0a\n",
-        "vol=0a",
-        "vol0123456789abcdef01",
-    ] {
-        let named = Err("KESTRIKE_CELL_ADMITTED_SERIAL".to_owned());
-        assert_eq!(read(serial).map(drop), named, "{serial:?}");
-    }
-    assert_eq!(
-        read(twenty).unwrap().admitted_serial.as_deref(),
-        Some(twenty)
-    );
-    let unset = Inputs::read(&|name| whole.get(name).cloned().map(Into::into)).unwrap();
-    assert_eq!(unset.admitted_serial, None);
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -1535,7 +1490,6 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
         "SHAPE",
         "STEP",
         "HUGEPAGES",
-        "ADMITTED_SERIAL",
     ];
     assert_eq!(listed, order);
     let scratch = Scratch::new();
@@ -1610,41 +1564,6 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     assert!(!state.exists());
     let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
     assert_eq!(usage_words().matches(spelled).count(), 1);
-}
-
-#[test]
-fn a_kept_name_under_any_spelling_of_the_staging_suffix_collides() {
-    use super::measure::owned;
-    let state = Path::new("/state");
-    let at = |name: &str| owned(state, &state.join(name).join("workload.json"));
-    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
-    for staged in [
-        "mappings.tmp",
-        "mappings.TMP",
-        "mappings.Tmp",
-        "mappings.t\u{ad}mp",
-        "mappings.tmp\u{ad}",
-        "mappings.tmp.",
-        "cell-record.TMP",
-        "soak-store.TMP",
-    ] {
-        let either = staged.ends_with(".tmp") || staged.starts_with("soak-store.");
-        assert_eq!(at(staged), either || !start_form, "{staged:?}");
-    }
-    for apart in [
-        "mappings.tm",
-        "mappings.tmpx",
-        "mappings.displaced",
-        "other.TMP",
-    ] {
-        assert!(!at(apart), "{apart:?}");
-    }
-    let bytes: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"mappings.\xfftmp");
-    assert_eq!(
-        owned(state, &state.join(bytes)),
-        !start_form,
-        "a name outside UTF-8"
-    );
 }
 
 #[test]

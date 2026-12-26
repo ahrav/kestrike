@@ -15,7 +15,7 @@ use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
     Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
 };
-use super::super::cell::owner::{Cpus, Cut, ENGINE_BUDGET, Opened, Refused};
+use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
@@ -345,8 +345,8 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
     let over = "    fn over<C: FnMut() -> Option<u64>>(";
     let standing = body(STANDING_BENCH, over, end);
     assert!(standing.contains("(self.sessions.drawn,self.started)=(authorities,started);ended"));
-    assert!(standing.contains("let(lock,authorities)=self.sessions.lent();letmutrig=Spdk{lock,"));
-    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;let(lock,authorities)="));
+    assert!(standing.contains("lock:&*self.sessions.lock,"));
+    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;letmutrig=Spdk{"));
     assert_eq!(body(OWN, over, end), standing);
     assert_eq!(OWN.matches(over).count(), 1, "one bench of the module");
     let guard = "    pub(crate) fn stopped(&self) -> Result<(), Cut> {";
@@ -388,7 +388,6 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
         cycle: 4,
         bytes: batch.shape.bytes,
         depth: batch.shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: true,
         io: None,
         started: Vec::new(),

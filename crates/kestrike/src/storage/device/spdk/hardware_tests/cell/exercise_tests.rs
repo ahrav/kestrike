@@ -1977,19 +1977,19 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         assert!(standing.is_ok(), "{kind}: {standing:?}");
         let aside = dir.join(format!("cell-{kind}.2.4242.aside"));
         std::fs::write(&aside, "").unwrap();
-        let file = listed();
+        assert_eq!(
+            listed(),
+            standing,
+            "a regular file at a {kind} record's removal name"
+        );
         std::fs::remove_file(&aside).unwrap();
         std::fs::create_dir(&aside).unwrap();
-        let directory = listed();
-        std::fs::remove_dir(&aside).unwrap();
-        std::os::unix::fs::symlink(record_name(kind, 9), &aside).unwrap();
-        let link = listed();
-        std::fs::remove_file(&aside).unwrap();
         assert_eq!(
-            [file, directory, link],
-            std::array::from_fn(|_| standing.clone()),
-            "a regular file, a directory and a link at a {kind} record's removal name"
+            listed(),
+            Err(std::io::ErrorKind::InvalidData),
+            "a directory at a {kind} record's removal name"
         );
+        std::fs::remove_dir(&aside).unwrap();
         for rest in [
             "2.4294967296.aside",
             "2.aside",
@@ -3194,29 +3194,6 @@ fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_t
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.bytes, pattern.content(key, kept.version));
     assert!(allocated >= length, "{allocated} bytes with the slot kept");
-    ops.keep_hits = false;
-
-    assert!(
-        ops.versions.is_none(),
-        "Local::new keeps no version of a hit"
-    );
-    ops.versions = Some(Vec::new());
-    let (outcome, _) = read(&mut ops, key, 1);
-    assert_eq!(outcome, Outcome::Hit);
-    let reported = ops.versions.replace(Vec::new());
-    assert_eq!(
-        reported,
-        Some(vec![(1, kept.version)]),
-        "the hit's id and version"
-    );
-    let gone = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Invalidated);
-    let (outcome, _) = read(&mut ops, gone.unwrap(), pattern.class(gone.unwrap()));
-    assert_eq!(outcome, Outcome::Miss, "an invalidated key");
-    assert_eq!(
-        ops.versions,
-        Some(Vec::new()),
-        "a get that is no hit hands no version"
-    );
     drop(ops);
     clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap();
 }

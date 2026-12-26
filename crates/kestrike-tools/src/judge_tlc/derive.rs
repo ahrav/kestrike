@@ -18,7 +18,6 @@ use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::Text;
 use crate::tla_check;
-use crate::verify_receipts::pin_lines;
 
 /// The evidence files whose digests a receipt binds where they exist, in the receipt's order.
 const EVIDENCE: [&str; 6] = [
@@ -184,7 +183,7 @@ fn inputs(
                 error.utf8_error().valid_up_to()
             )
         })?;
-        *provenance = pin_lines(&decoded, true, |bound| format!("pins.txt holds {bound}"))?;
+        *provenance = Text::from(decoded).strip().splitlines();
     }
     for below in COMMITTED {
         let bytes = read_evidence(top, Path::new(below))?;
