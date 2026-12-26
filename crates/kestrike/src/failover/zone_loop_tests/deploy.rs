@@ -959,6 +959,84 @@ fn a_report_that_drops_the_owner_s_entry_behind_a_drain_keeps_the_shard_held_unt
     );
 }
 
+/// A held restart's diagnostic entry is no entry of the owner's session, so it ends no transfer's hold. The scene
+/// is the one of the case above: an unreleased transfer whose record names another standby than its target, behind
+/// a report that showed the exit draining. Each row's next report holds one entry of the shard, which stands on the
+/// active volume at the admitted tenure and names no exit: the entry `held_status` builds for a restart held on a
+/// bump whose reply is unknown, for one held on a bump that was not sent, and for one refused in its lineage arm at
+/// a full registrant table. Under each the shard stays held, as it does under a report with no entry of the shard,
+/// and the owner's own entry with no exit then ends the hold. The lineage hold's entry, which the loop's join
+/// keeps, gives the shard's row its device hold.
+#[test]
+fn a_held_restart_s_diagnostic_entry_at_the_admitted_tenure_keeps_the_transfer_s_shard_held() {
+    use super::held::{held, held_lineage, held_unsent};
+    use std::collections::BTreeSet;
+    type Build = fn(&ShardRecord) -> VolumeEntry;
+    type Shape = fn(&VolumeEntry) -> bool;
+    let rows: [(&str, Build, Shape, Option<Blocker>); 3] = [
+        ("an unknown bump", held, VolumeEntry::held_restart, None),
+        (
+            "an unsent bump",
+            held_unsent,
+            VolumeEntry::held_unsent,
+            None,
+        ),
+        (
+            "the lineage arm",
+            held_lineage,
+            VolumeEntry::held_lineage,
+            Some(Blocker::DeviceFailureHold),
+        ),
+    ];
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let mut read = Vec::new();
+    let mut held_shard = None;
+    for (name, build, shape, device) in rows {
+        let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+        held_shard = Some(shard);
+        zone.exit = Some(id);
+        zone.exit_status = ExitStatus::Draining;
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{name}");
+        let own = zone.owner_entry();
+        let entry = build(&zone.record());
+        assert!(shape(&entry), "{name}: the builder's diagnostic entry");
+        assert_eq!(
+            (entry.shard, entry.volume, entry.tenure, entry.exit),
+            (shard, own.volume, own.tenure, None),
+            "{name}: on the active volume at the admitted tenure, with no exit"
+        );
+        let survey = step_reporting(&mut zone, &[entry]);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+        let owner = owner.unwrap();
+        let report = owner.report.as_deref().unwrap();
+        assert_eq!(
+            (owner.verdict, owner.answered, report.entries.len()),
+            (live, true, 1),
+            "{name}: the owner reads live under a fresh report that holds the one entry"
+        );
+        read.push((name, held_on(&zone, &survey)));
+        if device.is_some() {
+            assert_eq!(survey.status().shards[0].blocker, device, "{name}");
+        }
+        zone.exit = None;
+        let survey = zone.step();
+        assert_eq!(
+            held_on(&zone, &survey),
+            BTreeSet::new(),
+            "{name}: the owner's own entry with no exit ends the hold"
+        );
+    }
+    let held = BTreeSet::from_iter(held_shard);
+    let names = ["an unknown bump", "an unsent bump", "the lineage arm"];
+    assert_eq!(
+        read,
+        names.map(|name| (name, held.clone())),
+        "no diagnostic entry shows anything of the exit the owner reported"
+    );
+}
+
 #[test]
 fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
  {

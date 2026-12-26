@@ -47,6 +47,13 @@ pub(super) fn held_unsent(read: &ShardRecord) -> VolumeEntry {
     status.entry.expect("the unsent hold's entry")
 }
 
+/// The lineage hold's entry for a restart that read `read` and refused at a full registrant table, ahead of its bump.
+pub(super) fn held_lineage(read: &ShardRecord) -> VolumeEntry {
+    let run = crate::host::link::tests::run(7);
+    let status = crate::host::agent::tests::lineage_hold_final(read, run);
+    status.entry.expect("the lineage hold's entry")
+}
+
 fn class(tick: &Tick, class: Class) -> u32 {
     let at = CLASSES.iter().position(|listed| *listed == class);
     tick.part.classes[at.unwrap()]
