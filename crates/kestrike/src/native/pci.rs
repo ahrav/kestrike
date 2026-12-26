@@ -109,7 +109,7 @@ impl Function {
         Self::over(command, reset)
     }
 
-    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A capability list that does not read to its end counts as no support, so a reset of such a function is refused.
+    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A function that shows no PCI Express capability counts as no support, so a reset of such a function is refused.
     fn over(command: Command, reset: File) -> io::Result<Self> {
         let flr = flr_capable(&command.config)?.unwrap_or(false);
         Ok(Self {
@@ -211,7 +211,7 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// The I/O error of a read of `config`, or `InvalidData` where the capability list does not read to its end, as [`flr_capable`] judges it: such a list shows neither answer.
+    /// The I/O error of a read of `config`, or `InvalidData` where the function shows no PCI Express capability, as [`flr_capable`] judges it: the bit stands in that capability alone, so such a function shows neither answer.
     #[cfg(test)]
     pub(crate) fn flr(&self) -> io::Result<bool> {
         flr_capable(&self.config)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
@@ -343,10 +343,10 @@ pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
     }
 }
 
-/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit. `Some(false)` where the function lists no capabilities or the list ends, at a next pointer of zero, with no PCI Express capability. `None` where the walk ends anywhere else and so shows neither answer: a pointer or an entry that reads all ones, as a failed read of the configuration space reaches its reader, a pointer into the header, or 48 entries with no end.
+/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit, which stands in that capability alone: `Some` of the bit where the walk reaches the capability. `None` wherever it does not, so the function shows neither answer: where the status word lists no capabilities, where the list ends, at a next pointer of zero, with no PCI Express capability, and where the list does not read to its end, at a pointer or an entry that reads all ones, as a failed read of the configuration space reaches its reader, at a pointer into the header, or behind 48 entries. A list of 48 entries with no PCI Express capability among them answers `None` whether it ends behind the last of them or goes on.
 fn flr_capable(config: &File) -> io::Result<Option<bool>> {
     if read_u16(config, STATUS)? & CAPABILITIES_LISTED == 0 {
-        return Ok(Some(false));
+        return Ok(None);
     }
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
@@ -354,9 +354,7 @@ fn flr_capable(config: &File) -> io::Result<Option<bool>> {
     // The 48 dwords past the header bound a well-formed list.
     for _ in 0..48 {
         let at = next & !3;
-        if at == 0 {
-            return Ok(Some(false));
-        }
+        // A next pointer of zero ends the list, and any other pointer below 0x40 points into the header.
         if next == u8::MAX || at < 0x40 {
             return Ok(None);
         }

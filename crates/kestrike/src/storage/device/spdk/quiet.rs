@@ -5,7 +5,7 @@
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
-//! | 2 | the function's shape: no function-level reset | the bit reads set, a capability list that does not read to its end, a failed read |
+//! | 2 | the function's shape: no function-level reset | the bit reads set, a function that shows no PCI Express capability (it lists none, or its capability list does not read to its end), a failed read |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read, a capabilities' low word with no queue size |
@@ -27,7 +27,7 @@
 //! - That a write the controller sent ahead of the certificate's reads has reached memory when those reads return rests on the bus's ordering of a read's completion behind writes the same function sent earlier. No step reads it, and this tree does not check it.
 //! - Of the controller's status the waits and the certificate read the ready bit alone. The fatal status bit is not read: a controller that reads disabled and not ready is certified whatever that bit reads.
 //! - `Ok` of step 8's closes shows that this process gave up its descriptors of the function. A child process started meanwhile that holds a copy of one keeps the group busy, and the driver's attach then refuses.
-//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape.
+//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel resets the function, is not made on it.
 //! - The proof is built for a function with no IOMMU behind it. The device file's module refuses a group in an IOMMU's domain at step 3.
 
 use std::fmt;
@@ -138,7 +138,7 @@ pub(crate) trait Controller {
 
 /// The function's configuration space, read alone: the proof writes nothing to it. A refusal of steps 2 to 7 drops the handle with no call of `close`.
 pub(crate) trait Config {
-    /// Whether the function advertises function-level reset, with `InvalidData` for a capability list that does not read to its end and so shows neither answer.
+    /// Whether the function advertises function-level reset, with `InvalidData` for a function that shows no PCI Express capability and so shows neither answer: one that lists none, and one whose capability list does not read to its end.
     fn flr(&self) -> io::Result<bool>;
     /// The command register, with `InvalidData` for a register of all zeroes.
     fn command(&self) -> io::Result<u16>;
@@ -177,7 +177,7 @@ pub(crate) fn admitted<C: Controller>(
             return Err(Refusal::at(Step::Shape, why));
         }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let why = "the capability list does not read to its end";
+            let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
             return Err(Refusal::at(Step::Shape, why));
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),

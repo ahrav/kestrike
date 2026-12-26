@@ -5729,6 +5729,7 @@
             "storage::device::spdk::quiet::tests::a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_written",
             "storage::device::spdk::quiet::tests::a_disable_that_reads_pending_behind_no_write_is_refused_at_the_certificate",
             "storage::device::spdk::quiet::tests::a_failed_read_of_the_configuration_space_is_refused_at_its_step",
+            "storage::device::spdk::quiet::tests::a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape",
             "storage::device::spdk::quiet::tests::a_function_whose_config_cannot_be_opened_is_refused_at_its_open",
             "storage::device::spdk::quiet::tests::a_function_with_function_level_reset_is_refused_at_its_shape",
             "storage::device::spdk::quiet::tests::a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write",

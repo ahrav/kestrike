@@ -603,15 +603,22 @@ fn a_function_with_function_level_reset_is_refused_at_its_shape() {
     assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
-/// The check of a capability list that does not read to its end: the proof is refused at the function's shape, with the device file unopened and the function's command register as `relisted` wrote it.
+/// The check of a function that shows no PCI Express capability, one whose capability list does not read to its end among them: the proof is refused at the function's shape, with the device file unopened and the function's command register as `relisted` wrote it.
 fn refuses_at_an_unread_shape(relisted: fn(&mut [u8]), command: u16) {
     let scene = Scene {
         relisted: Some(relisted),
         ..Scene::killed()
     };
-    let why = "the capability list does not read to its end";
+    let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
     let left = refuses_by(proved, scene, (Step::Shape, why), &[], command);
     assert_eq!(left.log, ["config: open", "config: shape"]);
+}
+
+/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities, and a list whose last entry is a second power-management capability ends without one. A walk that took either for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
+#[test]
+fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
+    refuses_at_an_unread_shape(|config| config.fill(0), 0);
+    refuses_at_an_unread_shape(|config| config[0x50] = 0x01, LEFT);
 }
 
 /// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. A walk that took its end for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
