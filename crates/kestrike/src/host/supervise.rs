@@ -79,9 +79,8 @@
 //!   agent's silence clock starts the agent's count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
 //!   as it was. The run-behind bound covers ends whose silence the agent counts. The agent exempts a `Parked`
-//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
-//!   the successor's first status only among the first eight starts since the shard's last `Serving` status
-//!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a
+//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold.
+//!   The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
