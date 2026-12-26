@@ -1924,8 +1924,9 @@ What the read does not see:
     tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
     `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
     other with their dataplane stopped. This step does not run that release, and its fix holds over the remedy line:
-    a release takes the directory alone, reads the record that stands there under its own lock and attempts to
-    restore the devices that record names, and no read a person makes ahead of it holds at that moment. Whether that
+    that release names no volume: it takes the directory alone, reads the record that stands there under its own lock
+    and attempts to restore the devices that record names, and no read a person makes ahead of it holds at that moment.
+    Whether that
     release is made is the escalation's to rule. The one release this step runs behind `AlreadyBound` is the one
     above, of a record of another boot, which the same remedy line names for a binding of an earlier boot and which
     restores no device.

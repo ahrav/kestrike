@@ -955,8 +955,9 @@ record names that volume, the release goes on as one with no `--volume`
 does: it restores a record of this boot and clears a record of an earlier
 boot. Where the record names another volume, or none, as the record of an
 ENI alone does, the release refuses with
-`OtherVolume { expected: .., recorded: .. }`, which prints both in the
-`vol-` form, keeps the record byte for byte, takes no device lock, reads
+`OtherVolume { expected: .., recorded: .. }`, which prints the expected ID
+in the `vol-` form and the recorded volume as the record holds it, or
+`None`, keeps the record byte for byte, takes no device lock, reads
 no record of an `--other-state-dir`, writes no driver file and runs no
 command. A release takes no `--kind` and no `--serial`: under every kind
 a record names its volume by the ID that the bind's `--volume` gave.

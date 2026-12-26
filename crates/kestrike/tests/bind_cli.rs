@@ -132,7 +132,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
         "Behind its checks of the record's instance and boot and ahead of every device lock, the release compares that ID, in its `vol-` form, with the volume the record names.",
-        "Where the record names another volume, or none, as the record of an ENI alone does, the release refuses with `OtherVolume { expected: .., recorded: .. }`, which prints both in the `vol-` form, keeps the record byte for byte, takes no device lock, reads no record of an `--other-state-dir`, writes no driver file and runs no command.",
+        "Where the record names another volume, or none, as the record of an ENI alone does, the release refuses with `OtherVolume { expected: .., recorded: .. }`, which prints the expected ID in the `vol-` form and the recorded volume as the record holds it, or `None`, keeps the record byte for byte, takes no device lock, reads no record of an `--other-state-dir`, writes no driver file and runs no command.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
