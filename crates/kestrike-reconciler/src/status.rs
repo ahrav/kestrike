@@ -22,17 +22,19 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
+use kestrike::failover::records::Host;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
+use kestrike::net::ownership::Shard;
 use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -129,6 +131,8 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     write_fields(&status.state, fault, &mut row);
     let blocker = status.blocker.map(|blocker| format!("{blocker:?}"));
     row.insert("blocker".into(), json!(blocker));
+    let limit = status.limit.map(|limit| format!("{limit:?}"));
+    row.insert("limit".into(), json!(limit));
     let closed = status.closed.map(|closed| format!("{closed:?}"));
     row.insert("closed".into(), json!(closed));
     let target = status.target.map(|target| {
@@ -283,6 +287,9 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
     let cap_below = status
         .cap_below
         .map(|below| json!({ "cap": below.cap, "shards": below.shards }));
+    let holder =
+        |(shard, host): &(Shard, Host)| json!({ "shard": shard.get(), "host": host.get() });
+    let holders = (status.holders.as_ref()).map(|held| held.iter().map(holder).collect::<Vec<_>>());
     json!({
         "format": FORMAT,
         "zone": context.zone,
@@ -299,6 +306,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "cap": status.cap,
         "cap_below": cap_below,
         "inflight": status.inflight,
+        "unit_holders": holders,
         "owed": status.owed,
         "holds": {
             "warm_up": status.holds.warm_up,
@@ -352,10 +360,14 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     let zone = context.zone;
     let mut states: BTreeMap<&str, usize> = BTreeMap::new();
     let mut blockers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut limits: BTreeMap<String, usize> = BTreeMap::new();
     for row in &status.shards {
         *states.entry(name(&row.state)).or_insert(0) += 1;
         if let Some(blocker) = row.blocker {
             *blockers.entry(format!("{blocker:?}")).or_insert(0) += 1;
+        }
+        if let Some(limit) = row.limit {
+            *limits.entry(format!("{limit:?}")).or_insert(0) += 1;
         }
     }
     let holds = status.holds;
@@ -366,7 +378,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         _ => format!("{}({alarm:?})", client(alarm)),
     };
     format!(
-        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
+        "tick={} zone={zone} shards={} states={} blockers={} limits={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
         status.tick,
         status.shards.len(),
         listed(states.iter().map(|(name, count)| format!("{name}:{count}"))),
@@ -375,6 +387,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
                 .iter()
                 .map(|(name, count)| format!("{name}:{count}"))
         ),
+        listed(limits.iter().map(|(name, count)| format!("{name}:{count}"))),
         status
             .census
             .map_or("-".to_owned(), |census| census.to_string()),

@@ -1472,6 +1472,7 @@ mod runs {
             );
             assert!(line.ends_with("client=Admitted"), "{line}");
             assert!(line.contains(" owed=0 "), "{line}");
+            assert!(line.contains(" limits=- "), "{line}");
         }
         let state = scratch.path().join("state");
         let key = StatusKey::derive(&[0x99; 32]);
@@ -1489,7 +1490,15 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(6));
+            assert_eq!(document["format"], json!(7));
+            assert_eq!(
+                document["unit_holders"].as_array().map(Vec::len),
+                document["inflight"].as_u64().map(|_| 0),
+                "neither shard holds a unit or takes a reservation: {document}"
+            );
+            let rows = document["shards"].as_array().unwrap();
+            let unlimited = |row: &Value| row.get("limit") == Some(&Value::Null);
+            assert!(rows.iter().all(unlimited), "{document}");
             assert_eq!(
                 document["owed"],
                 json!(0),

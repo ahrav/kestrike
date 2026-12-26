@@ -25,7 +25,7 @@ use crate::failover::retire::Target;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::Verdict;
 use crate::failover::zone_loop::plan::{ShardPlan, Step, Survey, Unit};
-use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, Limit, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -1105,6 +1105,11 @@ fn a_returned_slot_behind_a_start_under_a_device_hold_waits_and_counts_as_enroll
         );
         assert_eq!(held.blocker, Some(Blocker::DeviceFailureHold), "{held:?}");
         assert_eq!((waiting.unit, held.unit), (Unit::Waiting, Unit::Held));
+        let rows = &survey.status().shards;
+        let limits = (rows[0].limit, rows[1].limit);
+        assert_eq!(limits, (Some(Limit::EnrollInflightMax), None), "{rows:?}");
+        let unit = (shard(2), Host::new(holder).unwrap());
+        assert_eq!(survey.status().holders, Some(vec![unit]));
         past = round.part.enrolling_past;
         assert_eq!(past > 0, at > STUCK_TICKS, "{at}: {:?}", round.part);
     }

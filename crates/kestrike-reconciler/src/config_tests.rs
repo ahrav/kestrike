@@ -754,6 +754,8 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
         config["attach_window_us"] = json!(630);
+        config["enroll_inflight_max"] = json!(3);
+        config["attach_starts_per_window"] = json!(7);
     });
     assert_eq!(
         load(&path).unwrap().times(),
@@ -763,7 +765,8 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
          debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
          standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
          create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
-         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); owner, in the owners' unit: \
+         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         attach_starts_per_window=7; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
     );
     assert_eq!(super::seconds(0), "0 s");

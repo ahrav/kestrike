@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -64,6 +64,17 @@
   hides the host-side blocker of each shard it stops, and the row shows it once the enrollment goes on with no
   blocker of its own. A `Protected` row prints it as well, unless the owner reads lost with the standby short of
   a quorum: that row reads the standby's `SelfSuspect` or `QuorumUnreachable` (`Zone::protected_blocker`).
+- A start waits behind two limits of `{config}` that the census cap leaves alone. The start window admits
+  `attach_starts_per_window` starts that open a new attach inside `attach_window_us` (16 within 600 s by
+  default), and `enroll_inflight_max` enrollments are in flight at once (4 by default). The row of a shard that
+  waits behind one of them prints it as `limit`, `AttachStartsPerWindow` or `EnrollInflightMax`, beside the state
+  and the blocker it has, and `unit_holders` lists the shard and host of each unit the tick's admission counted
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). The line `times in force` that the
+  service prints at its start states both values in force behind `limits:`. With the defaults the window serves
+  16 shards inside `standby_target_us`: to hold the target for a wave of K shards, `attach_starts_per_window`
+  is at least K while `attach_window_us` stays as long as `standby_target_us`. An operator changes either field
+  in `{config}`, and the service takes the file at its next start. The limits are members of `status.json` and
+  of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
 
 ### Step 1: Read the census
 
@@ -387,8 +398,9 @@
   before. And the order holds no place for a start that opens a new attach: in a tick where the attach window is
   spent (`attach_starts_per_window` new starts within `attach_window_us`, 16 within 600 s by default), or where
   `holds.operator` or `holds.zone_host` reads true, the plan passes that start over and counts no place for it,
-  and a later row whose candidate holds a live attach of its active volume takes the place. No status field names
-  that limit. A smaller value can so admit an entry nobody agreed to and leave an intended shard refused, with
+  and a later row whose candidate holds a live attach of its active volume takes the place. The row of a start
+  that the full window passes over prints `limit` as `AttachStartsPerWindow`. A smaller value can so admit an
+  entry nobody agreed to and leave an intended shard refused, with
   `census-refused-full` still firing. A cap the owner keeps below the shard count is step 4's.
   A census holds at most 4096 entries, and the service refuses a `population_cap` above 4096: it exits 2 at its
   start, and the unit starts it again after no exit of 2, so the zone has no reconciler until the previous file is

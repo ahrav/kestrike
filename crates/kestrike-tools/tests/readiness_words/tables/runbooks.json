@@ -4115,7 +4115,7 @@
   {"case": "the_committed_status_document_prints_the_owed_count_as_the_loop_s_memory_and_the_runbook_gives_it_no_act",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading the reconciler status"}],
-   "in": ["`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,",
+   "in": ["`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,",
           "`owed` is the number of abandons the zone loop owes when the tick's survey runs, the loop's own count and no read of the store; the reconciler service of this tree actuates no step and prints 0 on every tick",
           "A document carries `owed` from `\"format\": 6` on.",
           "A document that prints no `part`, on a zone that runs an earlier executable or whose unit stopped before its first publish of format 5 or above as well as in the upgrade gap, leaves the member unread: where no document of format 5 or above arrives inside the step's timeout, record the member as unread, and never as zero or unchanged."]},
