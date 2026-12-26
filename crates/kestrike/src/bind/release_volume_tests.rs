@@ -196,9 +196,11 @@ fn negative_control_a_release_that_compares_no_volume_meets_the_held_device_lock
 
 /// A record of an ENI alone names no volume, so a release that names one
 /// refuses it ahead of the ENI's device lock, which another holder has, and
-/// leaves the ENI on `vfio-pci`, also where the name is no volume ID, which
-/// an implementation that compares two absent IDs as equal would pass; the
-/// same record is one that a release with no volume named restores.
+/// leaves the ENI on `vfio-pci`. The refusal names the expected volume in
+/// its `vol-` form, and a name that is no volume ID as given: an
+/// implementation that compares two absent IDs as equal would pass that
+/// name. The same record is one that a release with no volume named
+/// restores.
 #[test]
 fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
     let fixture = Fixture::new(4096);
@@ -208,11 +210,16 @@ fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
     aged(&record);
     let held = fixture.lock_device(ENI_BDF);
     let before = left(&fixture, &binder, &record, ENI_BDF);
-    for named in [VOLUME, "volume-1"] {
+    let rows = [
+        (VOLUME, VOLUME),
+        (OTHER_BARE, OTHER),
+        ("volume-1", "volume-1"),
+    ];
+    for (named, expected) in rows {
         assert_eq!(
             ended(binder.release_expecting(&[], named).0),
             Ended::OtherVolume {
-                expected: named.to_owned(),
+                expected: expected.to_owned(),
                 recorded: None,
             },
             "{named}: a release that names a volume, over a record of an ENI alone"
