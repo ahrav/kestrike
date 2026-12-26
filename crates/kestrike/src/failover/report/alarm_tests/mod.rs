@@ -1888,7 +1888,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 80);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 81);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -4344,7 +4344,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 21, "{covered:?}");
+    assert_eq!(covered.len(), 22, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4358,7 +4358,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
 
 /// Each completeness guard of a status row with more than one holds a gap tick by its own flag: a gap in which only
 /// that flag reads false, between two positive runs of complete records, leaves one firing, and the same row without
-/// that one guard fires twice. A complete clean tick in the same place ends the run, so the row fires twice. A
+/// that one guard fires twice. The row's `again` count of complete clean ticks in the same place ends the firing, so
+/// the row fires twice. A
 /// positive run whose records all hold that one flag false still fires once. The guards come from a fixed table,
 /// which must list every catalog row with more than one completeness guard, so a guard removed from the catalog or a
 /// row that gains a second guard fails the test. An incomplete volume source reports no unnamed count, so a
@@ -4375,7 +4376,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 3] = [
+    let table: [(&str, &[&str]); 4] = [
         (
             "quorum-unreachable",
             &[
@@ -4395,6 +4396,10 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         (
             "volume-unnamed",
             &["zones.flags.store", "zones.flags.volumes"],
+        ),
+        (
+            "owner-lost-unfenced",
+            &["zones.flags.store", "zones.flags.instances"],
         ),
     ];
     let catalog = catalog();
@@ -4422,10 +4427,12 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         let control = controls::history(&row, row["control"].as_str().unwrap());
         let clean = || controls::history(&row, row["clean"].as_str().unwrap()).remove(0);
         let around = |gap: controls::Step| [control.clone(), vec![gap], control.clone()].concat();
+        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
+        let zeros = vec![clean(); usize::try_from(again).unwrap()];
         assert_eq!(
-            fired(&row, &around(clean())).len(),
+            fired(&row, &[control.clone(), zeros, control.clone()].concat()).len(),
             2,
-            "{id}: a complete zero rearms"
+            "{id}: the row's count of complete zeros rearms"
         );
         for &field in guards {
             let mut gap = clean();
@@ -4438,12 +4445,20 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             }
             let steps = around(gap);
             assert_eq!(fired(&row, &steps).len(), 1, "{id}: {field} holds its gap");
+            let mut at_once = row.clone();
+            at_once.as_object_mut().unwrap().remove(AGAIN);
+            assert_eq!(
+                fired(&at_once, &steps).len(),
+                1,
+                "{id}: {field} holds its gap with no count of clear statuses"
+            );
             let mut unguarded = row.clone();
             let kept: Vec<Value> = (filters(&row["guard"]).iter())
                 .filter(|f| f["field"] != field)
                 .cloned()
                 .collect();
             unguarded["guard"] = Value::Array(kept);
+            unguarded.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(fired(&unguarded, &steps).len(), 2, "{id}: without {field}");
             let mut incomplete = control.clone();
             for step in &mut incomplete {
@@ -4579,18 +4594,23 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
     let lost: Set = |part| part.volumes[health_at(Some(Health::Lost))] = 1;
     let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
     let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
-    let rows: [(&str, u64, Set); 3] = [
-        ("volume-lost", 1, lost),
-        ("shard-blocked", 30, blocked),
-        ("store-unread", 30, unread),
+    let unfenced: Set = |part| part.owners_lost_unfenced = 1;
+    let listed: Set = |part| part.flags.instances = true;
+    let rows: [(&str, u64, Set, Set); 4] = [
+        ("volume-lost", 1, lost, |_| {}),
+        ("shard-blocked", 30, blocked, |_| {}),
+        ("store-unread", 30, unread, |_| {}),
+        ("owner-lost-unfenced", 36, unfenced, listed),
     ];
     let catalog = catalog();
-    for (id, again, set) in rows {
+    for (id, again, set, complete) in rows {
         let row = row(&catalog, id);
         assert_eq!(row["again"]["reports"], again, "{id}");
         let window = row["window"]["reports"].as_u64().unwrap();
         let status = |tick: u64, holds: bool, store: bool| {
             let mut part = part(1, tick);
+            complete(&mut part);
+            assert!(!part.flags.reports, "{id}: no report source answers");
             if holds {
                 set(&mut part);
             }

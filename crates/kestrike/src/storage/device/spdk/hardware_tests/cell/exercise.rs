@@ -358,7 +358,9 @@ behind an unproven driver stop, a registration that failed with its error retain
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
 start history and its removal of its took record. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
+writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
+its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
+and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
 second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
@@ -1239,7 +1241,9 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
+    let patience = R::PATIENCE;
+    let rule = format!("an eighth of the limit holds twice the rig's patience, {patience:?}");
+    Reader::held("LIMIT_S", limit_s, &rule, closes(limit_s, patience))
 }
 
 pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {

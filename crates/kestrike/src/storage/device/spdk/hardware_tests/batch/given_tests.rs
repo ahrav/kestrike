@@ -318,9 +318,12 @@ fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in
 /// Behind the admission the inputs are read again against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
 #[test]
 fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
-    let named = |short: &str| Err(format!("KESTRIKE_CELL_{short}"));
     let inputs = Inputs::new("ebs");
     let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
+    let named = |short: &str| match short {
+        "WORKLOAD" => held_refusal(short, &workload),
+        _ => held_refusal(short, &manifest),
+    };
     std::fs::write(&manifest, "{}").unwrap();
     let inputs = inputs.with("WC_MANIFEST", &manifest);
     assert!(
@@ -363,7 +366,6 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
 #[test]
 fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused() {
     use std::os::unix::fs::{MetadataExt, symlink};
-    let named = |short: &str| Err(format!("KESTRIKE_CELL_{short}"));
     let inputs = Inputs::new("ebs");
     let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
     std::fs::write(&manifest, "{}").unwrap();
@@ -404,7 +406,8 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
         {
             let entry = state.join(name);
             symlink(file, &entry).unwrap();
-            assert_eq!(both(name), (named(short), named(short), name.to_owned()));
+            let refused = (refusal(short), held_refusal(short, file), name.to_owned());
+            assert_eq!(both(name), refused);
             assert_eq!(stood(file), before, "{short} at {name}: the input");
             std::fs::remove_file(&entry).unwrap();
             assert_eq!(both(name), (Ok(()), Ok(()), name.to_owned()), "no entry");
@@ -445,9 +448,15 @@ fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
     (short, inputs.dir().join(name))
 }
 
-/// The refusal of both gates for the input of the variable `short`.
+/// The first gate reports the rejected input as `KESTRIKE_CELL_{short}`.
 fn refusal(short: &str) -> Result<(), String> {
     Err(format!("KESTRIKE_CELL_{short}"))
+}
+
+/// The second gate reports the rejected input as `KESTRIKE_CELL_{short}: {path}: {rule}`.
+fn held_refusal(short: &str, path: &Path) -> Result<(), String> {
+    let rule = "a path that leads to the file the input check opened, by no entry the state directory keeps";
+    Err(format!("KESTRIKE_CELL_{short}: {}: {rule}", path.display()))
 }
 
 /// What the first gate says of `inputs` as they stand.
@@ -484,7 +493,8 @@ fn an_input_moved_to_the_record_s_name_behind_the_first_gate_is_refused_at_the_s
                 std::fs::write(&path, &bytes).unwrap();
             }
             let moved = held_inputs(&read, &held);
-            assert_eq!(moved, refusal(short), "{short}: another file {replaced}");
+            let refused = held_refusal(short, &path);
+            assert_eq!(moved, refused, "{short}: another file {replaced}");
             std::fs::rename(&record, &path).unwrap();
             assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: put back");
         }
@@ -507,7 +517,8 @@ fn an_input_that_is_absent_no_regular_file_or_a_link_at_its_last_name_is_refused
                 "a link" => std::os::unix::fs::symlink(&aside, &path).unwrap(),
                 _ => {}
             }
-            assert_eq!(held_inputs(&read, &held), refusal(short), "{change}");
+            let refused = held_refusal(short, &path);
+            assert_eq!(held_inputs(&read, &held), refused, "{change}");
             assert_eq!(first(&inputs), refusal(short), "{change}: a fresh given");
         }
     }
@@ -540,7 +551,8 @@ fn an_input_moved_into_the_store_with_a_link_at_its_old_name_is_refused_at_both_
                 }
             }
             let again = held_inputs(&read, &held);
-            assert_eq!(again, refusal(short), "{short}: a link above it {above}");
+            let refused = held_refusal(short, &path);
+            assert_eq!(again, refused, "{short}: a link above it {above}");
             let fresh = first(&inputs);
             assert_eq!(fresh, refusal(short), "{short}: a fresh given {above}");
         }
@@ -594,12 +606,15 @@ fn an_entry_replaced_at_a_kept_name_during_the_scan_is_reserved_by_the_identity_
             }
         };
         kept::LISTED.set(Some(Box::new(put)));
-        let refused = match gate {
-            "the first gate" => first(&inputs),
-            _ => held_inputs(&read, &held),
+        let (refused, expected) = match gate {
+            "the first gate" => (first(&inputs), refusal("WORKLOAD")),
+            _ => (
+                held_inputs(&read, &held),
+                held_refusal("WORKLOAD", &workload),
+            ),
         };
         kept::LISTED.set(None);
-        assert_eq!(refused, refusal("WORKLOAD"), "{gate}");
+        assert_eq!(refused, expected, "{gate}");
         let replaced = std::fs::symlink_metadata(&entry).unwrap();
         assert!(replaced.is_symlink(), "{gate}: the link took the name");
         std::fs::remove_file(&entry).unwrap();
@@ -670,12 +685,12 @@ fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
             let linked = inputs.state().join(entry);
             std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
             std::fs::hard_link(&path, &linked).unwrap();
-            let expected = match kept {
-                true => refusal(short),
-                false => Ok(()),
+            let (again, fresh) = match kept {
+                true => (held_refusal(short, &path), refusal(short)),
+                false => (Ok(()), Ok(())),
             };
-            assert_eq!(held_inputs(&read, &held), expected, "{entry} {short}");
-            assert_eq!(first(&inputs), expected, "{entry} {short}: given");
+            assert_eq!(held_inputs(&read, &held), again, "{entry} {short}");
+            assert_eq!(first(&inputs), fresh, "{entry} {short}: given");
         }
     }
 }
@@ -752,11 +767,13 @@ fn a_file_below_a_hard_link_of_the_link_at_a_kept_name_is_refused_at_both_gates(
         assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: a free link");
         let samples = inputs.state().join("cell-samples");
         std::fs::rename(&notes, &samples).unwrap();
-        assert_eq!(held_inputs(&read, &held), refusal(short), "{short}");
+        let refused = held_refusal(short, &route.join("input"));
+        assert_eq!(held_inputs(&read, &held), refused, "{short}");
         assert_eq!(first(&inputs), refusal(short), "{short}: given");
         let spelled = samples.join("input");
         let again = second(&read, &held, short, &spelled);
-        assert_eq!(again, refusal(short), "{short}: spelled out");
+        let refused = held_refusal(short, &spelled);
+        assert_eq!(again, refused, "{short}: spelled out");
         let inputs = inputs.with(short, &spelled);
         assert_eq!(
             first(&inputs),
@@ -808,7 +825,8 @@ fn an_input_spelled_with_a_parent_component_is_judged_by_the_route_it_walks() {
         std::fs::hard_link(&path, state.join("cell-record")).unwrap();
         let kept = state.join("notes").join("..").join("cell-record");
         let again = second(&read, &held, short, &kept);
-        assert_eq!(again, refusal(short), "{short}: back to a kept name");
+        let refused = held_refusal(short, &kept);
+        assert_eq!(again, refused, "{short}: back to a kept name");
         let inputs = inputs.with(short, &kept);
         assert_eq!(first(&inputs), refusal(short), "{short}: given");
     }
@@ -834,7 +852,8 @@ fn a_directory_renamed_onto_the_state_path_with_an_input_in_it_is_refused_at_the
             }
             let (_lock, held) = locked(&inputs);
             let again = held_inputs(&read, &held);
-            assert_eq!(again, refusal(short), "{short}: a link left: {linked}");
+            let refused = held_refusal(short, &path);
+            assert_eq!(again, refused, "{short}: a link left: {linked}");
             assert_eq!(first(&inputs), refusal(short), "{short}: a fresh given");
         }
     }
@@ -1001,16 +1020,16 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
     let mut place = ROW;
     for short in ["WORKLOAD", "WC_MANIFEST"] {
         for (path, kept, _) in &rows {
-            let expected = match kept {
-                true => refusal(short),
-                false => Ok(()),
+            let (expected, again) = match kept {
+                true => (refusal(short), held_refusal(short, path)),
+                false => (Ok(()), Ok(())),
             };
             let fresh = fresh.pop().expect("one for each row of each input");
             let fresh = fresh.with("STATE", &state).with(short, path);
             if first(&fresh) != expected {
                 return place;
             }
-            if second(&read, &held, short, path) != expected {
+            if second(&read, &held, short, path) != again {
                 return place + 1;
             }
             place += 2;
@@ -1096,27 +1115,33 @@ fn a_missing_or_refused_variable_is_named() {
     ];
     for short in all {
         let refused = given_of(Inputs::new("ebs").without(short));
-        assert_eq!(refused.err(), Some(named(short)), "{short} is missing");
+        let unset = format!("{} is not set", named(short));
+        assert_eq!(refused.err(), Some(unset), "{short} is missing");
     }
+    let number = "a whole number of digits alone, at most 18446744073709551615";
     let refused = [
-        ("ROW", "load"),
-        ("ROW", "Hit"),
-        ("ROW", "fills"),
-        ("ROW", "hits"),
-        ("ROW", ""),
-        ("SEED", "-1"),
-        ("SEED", "1.5"),
-        ("SEED", "18446744073709551616"),
-        ("FILLS", "0"),
-        ("FILLS", "9"),
-        ("HITS", "0"),
-        ("HITS", "16777217"),
-        ("WORKLOAD", "workload.json"),
-        ("WORKLOAD", "/nowhere/workload.json"),
+        ("ROW", "load", None),
+        ("ROW", "Hit", None),
+        ("ROW", "fills", None),
+        ("ROW", "hits", None),
+        ("ROW", "", None),
+        ("SEED", "-1", Some(number)),
+        ("SEED", "1.5", Some(number)),
+        ("SEED", "18446744073709551616", Some(number)),
+        ("FILLS", "0", Some("1 to 16777216")),
+        ("FILLS", "9", Some("at most 8, the workload's population")),
+        ("HITS", "0", Some("1 to 16777216")),
+        ("HITS", "16777217", Some("1 to 16777216")),
+        ("WORKLOAD", "workload.json", Some("an absolute path")),
+        ("WORKLOAD", "/nowhere/workload.json", None),
     ];
-    for (short, value) in refused {
+    for (short, value, rule) in refused {
         let refused = given_of(Inputs::new("ebs").with(short, value));
-        assert_eq!(refused.err(), Some(named(short)), "{short}={value}");
+        let worded = match rule {
+            Some(rule) => format!("{}: {value}: {rule}", named(short)),
+            None => named(short),
+        };
+        assert_eq!(refused.err(), Some(worded), "{short}={value}");
     }
     let most = given_of(Inputs::new("ebs").with("HITS", "16777216")).unwrap();
     assert_eq!(most.hits, 1 << 24);
@@ -1133,10 +1158,20 @@ fn a_missing_or_refused_variable_is_named() {
     std::fs::write(&peopled, fixture.replace(narrow, wide)).unwrap();
     let inputs = inputs.with("WORKLOAD", &peopled).with("FILLS", "16777217");
     let refused = given_of(inputs);
-    assert_eq!(refused.err(), Some(named("FILLS")), "the count's own bound");
+    let bound = format!("{}: 16777217: 1 to 16777216", named("FILLS"));
+    assert_eq!(refused.err(), Some(bound), "the count's own bound");
 
     // Each spelling names the state directory of the inputs, which stands, and the cell's own reader takes it: the refusal is this module's check of the spelling and no other's.
-    for tail in ["sub/../state", "state/", "/state", "./state", "state/."] {
+    let upward = "the state directory is a path with no .. component";
+    let plain = "a path with no doubled slash, no last slash and no component .";
+    let spellings = [
+        ("sub/../state", upward),
+        ("state/", plain),
+        ("/state", plain),
+        ("./state", plain),
+        ("state/.", plain),
+    ];
+    for (tail, rule) in spellings {
         let inputs = Inputs::new("ebs");
         for made in [inputs.dir().join("sub"), inputs.state()] {
             std::fs::create_dir(made).unwrap();
@@ -1153,7 +1188,8 @@ fn a_missing_or_refused_variable_is_named() {
             "premise: the cell's reader: {spelled}: {read:?}"
         );
         let refused = given_of(inputs);
-        assert_eq!(refused.err(), Some(named("STATE")), "{spelled}");
+        let worded = format!("{}: {spelled}: {rule}", named("STATE"));
+        assert_eq!(refused.err(), Some(worded), "{spelled}");
     }
 
     let inputs = Inputs::new("ebs");
@@ -1227,7 +1263,9 @@ fn row_hit_refuses_a_volume_whose_shape_has_no_warm_guard() {
     let fill = given_of(fill).unwrap();
     assert_eq!(fill.shape.guard(), Ok(None), "no warm guard");
     let hit = given_of(Inputs::new("ebs").with("BYTES", &unguarded));
-    assert_eq!(hit.err(), Some("KESTRIKE_CELL_BYTES".to_owned()));
+    let rule = "with row hit, a count of bytes whose shape has a warm guard";
+    let refused = format!("KESTRIKE_CELL_BYTES: 3298534883328: {rule}");
+    assert_eq!(hit.err(), Some(refused));
     let guarded = given_of(Inputs::new("ebs")).unwrap();
     assert!(matches!(guarded.shape.guard(), Ok(Some(_))));
 }
@@ -1242,7 +1280,8 @@ fn a_volume_above_the_format_s_unit_ceiling_is_refused_under_the_bytes_variable(
         given_of(inputs.with("BYTES", bytes.to_string()))
     };
     let above = of(ceiling + unit);
-    assert_eq!(above.err(), Some("KESTRIKE_CELL_BYTES".to_owned()));
+    let refused = "KESTRIKE_CELL_BYTES: 562949953425408: at most 137438953472 units of 4096 bytes";
+    assert_eq!(above.err(), Some(refused.to_owned()));
     let at = of(ceiling).unwrap_err();
     assert!(
         at.starts_with("KESTRIKE_CELL_WORKLOAD: storage: "),

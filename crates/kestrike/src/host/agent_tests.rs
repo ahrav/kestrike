@@ -4,12 +4,12 @@ use std::num::NonZeroU64;
 use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
 };
-use crate::failover::arbiter::Partition;
-use crate::failover::detect::Liveness;
+use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::detect::beat::{self, BeatError, Header};
 use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::detect::tests::{SILENT, bounds, clock, header, key, sealed};
+use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recorded};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -5823,8 +5823,17 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
 const ATTEMPT_US: u64 = 1_000;
 
 fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) -> Status {
+    waiting_on(1, target, outcome, sampled_us)
+}
+
+fn waiting_on(
+    shard: u32,
+    target: Target,
+    outcome: RecoveryOutcome,
+    sampled_us: Option<u64>,
+) -> Status {
     let entry = VolumeEntry {
-        shard: Shard::new(1).unwrap(),
+        shard: Shard::new(shard).unwrap(),
         tenure: held_tenure(target),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
@@ -5833,14 +5842,14 @@ fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) ->
             age_us: Some(ATTEMPT_US),
             ..Recovery::UNAVAILABLE
         },
-        ..bare(volume(1).as_str(), RecordedRole::Standby)
+        ..bare(volume(shard).as_str(), RecordedRole::Standby)
     };
     assert!(entry.waiting_takeover());
     Status {
         target: Some(target),
         entry: Some(entry),
         sampled_us,
-        ..status(1, Phase::Standby)
+        ..status(shard, Phase::Standby)
     }
 }
 
@@ -5883,14 +5892,21 @@ fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled
     }
 }
 
+/// The observer's own part of a turn at `now` that takes no nomination away: a trusted clock and a serving process.
+fn sound(now: u64) -> (Clock, Phase) {
+    (clock(now), Phase::Serving)
+}
+
 /// Each report from 60 on: its time, the refusal's age and whether [`Watch::revalidate`] mints a witness then. `reads`
-/// gives probers 21 and 22's readings of owner 11, and `beats` its heartbeats.
+/// gives probers 21 and 22's readings of owner 11, `beats` its heartbeats, and `own` the observer's clock and the
+/// phase of its own process of shard 2, whose hold makes the observer unhealthy.
 fn refused_seals(
     until: u64,
     reads: impl Fn(u64) -> [Reading; 2],
     beats: impl Fn(u64) -> Option<Header>,
+    own: impl Fn(u64) -> (Clock, Phase),
 ) -> Vec<(u64, Option<u64>, bool)> {
-    let records = [record(1, 11, Some(OWN))];
+    let records = [record(1, 11, Some(OWN)), record(2, OWN, Some(11))];
     let target = Target::of(&records[0]);
     let mut agent = synced(&records, &[]);
     let mut seals = Vec::new();
@@ -5905,13 +5921,15 @@ fn refused_seals(
         let beats: Vec<_> = (beats(now).iter())
             .map(|beat| sealed(beat, &[], OWN))
             .collect();
+        let (clock, phase) = own(now);
+        let waits = waiting(target, RecoveryOutcome::Refused, Some(now));
         let out = agent.turn(
             now,
             Inputs {
-                statuses: &[waiting(target, RecoveryOutcome::Refused, Some(now))],
+                statuses: &[waits, status(2, phase)],
                 heartbeats: &slices(&beats),
                 probes: &slices(&votes),
-                clock: clock(now),
+                clock,
                 ..Inputs::NONE
             },
         );
@@ -5919,7 +5937,7 @@ fn refused_seals(
         let mints = (agent.kept.iter()).any(|kept| {
             (agent
                 .watch
-                .revalidate(&kept.nominated, now, clock(now), true))
+                .revalidate(&kept.nominated, now, clock, phase != Phase::Held))
             .is_some()
         });
         let sealed = sealed_age(&out).filter(|_| now >= 60);
@@ -5937,7 +5955,7 @@ fn lapsing(now: u64) -> [Reading; 2] {
 
 #[test]
 fn a_silent_owner_s_refusal_keeps_its_age_at_seals_that_each_meet_a_lapsed_quorum() {
-    let seals = refused_seals(300, lapsing, |_| None);
+    let seals = refused_seals(300, lapsing, |_| None, sound);
     let expected: Vec<_> = (60..=300)
         .step_by(REPORT_US as usize)
         .map(|at| (at, Some(ATTEMPT_US), false))
@@ -5989,9 +6007,128 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
         ),
     ];
     for (row, reads, beats, until, age) in rows {
-        let seals = refused_seals(until, reads, beats);
+        let seals = refused_seals(until, reads, beats, sound);
         let last = seals.last().map(|&(at, age, _)| (at, age));
         assert_eq!(last, Some((until, age)), "{row}: {seals:?}");
+    }
+}
+
+/// From 60 on the quorum has lapsed in every row, so no row mints a witness and the first row's age rests on the
+/// lapsed quorum alone.
+#[test]
+fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
+    type Reads = fn(u64) -> [Reading; 2];
+    type Beats = fn(u64) -> Option<Header>;
+    type Own = fn(u64) -> (Clock, Phase);
+    let lapsed: Reads = |now| match now {
+        ..60 => [SILENT; 2],
+        _ => [Reading::Unknown; 2],
+    };
+    let gray: Reads = |now| match now {
+        ..60 => [SILENT; 2],
+        _ => [Reading::Dead(Failure::Gray), Reading::Unknown],
+    };
+    let one: Reads = |now| match now {
+        ..60 => [SILENT; 2],
+        _ => [SILENT, Reading::Unknown],
+    };
+    let none: Beats = |_| None;
+    let alternate: Beats = |now| {
+        let arrives = [50, 70, 90].contains(&now);
+        arrives.then(|| header(11, 1, now / H))
+    };
+    let untrusted: Own = |now| match now {
+        ..60 => sound(now),
+        _ => (Clock::Untrusted, Phase::Serving),
+    };
+    let ahead: Own = |now| match now {
+        ..60 => sound(now),
+        _ => (clock(now + 1), Phase::Serving),
+    };
+    let unhealthy: Own = |now| match now {
+        ..60 => sound(now),
+        _ => (clock(now), Phase::Held),
+    };
+    let stood = Some(ATTEMPT_US);
+    let rows: [(&str, Reads, Beats, Own, Option<u64>); 9] = [
+        ("no vote counts", lapsed, none, sound, stood),
+        ("one vote counts", one, none, sound, stood),
+        ("no vote, an untrusted clock", lapsed, none, untrusted, None),
+        ("one vote, an untrusted clock", one, none, untrusted, None),
+        (
+            "no vote, a clock ahead of the turn",
+            lapsed,
+            none,
+            ahead,
+            None,
+        ),
+        (
+            "no vote, an unhealthy observer",
+            lapsed,
+            none,
+            unhealthy,
+            None,
+        ),
+        (
+            "one vote, an unhealthy observer",
+            one,
+            none,
+            unhealthy,
+            None,
+        ),
+        ("one gray vote", gray, none, sound, None),
+        (
+            "a heartbeat in every other window",
+            lapsed,
+            alternate,
+            sound,
+            None,
+        ),
+    ];
+    for (row, reads, beats, own, age) in rows {
+        let seals = refused_seals(90, reads, beats, own);
+        assert_eq!(seals.last(), Some(&(90, age, false)), "{row}: {seals:?}");
+    }
+}
+
+#[test]
+fn a_nomination_of_one_shard_keeps_no_age_of_another_shard_s_refusal_at_the_same_tenure() {
+    let records = [record(1, 11, Some(OWN)), record(2, 12, Some(OWN))];
+    let targets = [Target::of(&records[0]), Target::of(&records[1])];
+    assert_eq!(held_tenure(targets[0]), held_tenure(targets[1]));
+    for (silent, heard, ages) in [
+        (11, 12, [Some(ATTEMPT_US), None]),
+        (12, 11, [None, Some(ATTEMPT_US)]),
+    ] {
+        let mut agent = synced(&records, &[]);
+        let mut read = None;
+        for now in (H..=60).step_by(H as usize) {
+            let refused = RecoveryOutcome::Refused;
+            let votes = dead_votes(&agent);
+            let out = agent.turn(
+                now,
+                Inputs {
+                    statuses: &[
+                        waiting_on(1, targets[0], refused, Some(now)),
+                        waiting_on(2, targets[1], refused, Some(now)),
+                    ],
+                    heartbeats: &slices(&[sealed(&header(heard, 1, now / H), &[], OWN)]),
+                    probes: &slices(&votes),
+                    clock: clock(now),
+                    ..Inputs::NONE
+                },
+            );
+            if let Some(report) = &out.report {
+                let report = Reader::default().accept(report, reader_key).unwrap();
+                let age = |shard: u32| {
+                    (report.entries.iter())
+                        .find(|entry| entry.shard == Shard::new(shard).unwrap())
+                        .map(|entry| entry.recovery.age_us)
+                };
+                read = age(1).zip(age(2)).map(|(one, two)| (now, [one, two]));
+            }
+        }
+        assert_eq!(read, Some((60, ages)), "owner {silent} is silent");
     }
 }
 
@@ -6004,25 +6141,37 @@ fn a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_att
         attempts: target.attempts - 1,
         ..target
     };
-    let seals = |agent: &mut Agent, at: u64, target: Target, outcome: RecoveryOutcome| {
+    let sampled = |agent: &mut Agent, at: u64, waits: Status| {
         let out = agent.turn(
             at,
             Inputs {
-                statuses: &[waiting(target, outcome, Some(at))],
+                statuses: &[waits],
                 clock: clock(at),
                 ..Inputs::NONE
             },
         );
         sealed_age(&out).expect("a report")
     };
+    let seals = |agent: &mut Agent, at: u64, target: Target, outcome: RecoveryOutcome| {
+        sampled(agent, at, waiting(target, outcome, Some(at)))
+    };
     let refused = RecoveryOutcome::Refused;
-    for (row, of, age) in [
-        ("the nominated attempt", target, Some(ATTEMPT_US)),
-        ("an earlier attempt", earlier, None),
+    for (row, of, sample, age) in [
+        ("the nominated attempt", target, Some(60), Some(ATTEMPT_US)),
+        (
+            "sampled ahead of the seal",
+            target,
+            Some(55),
+            Some(ATTEMPT_US + 5),
+        ),
+        ("with no sample", target, None, None),
+        ("sampled behind the seal", target, Some(61), None),
+        ("an earlier attempt", earlier, Some(60), None),
     ] {
         let (mut agent, _) = nominated(&records, &[status(1, Phase::Standby)]);
         at(&mut agent, 50, &[]);
-        assert_eq!(seals(&mut agent, 60, of, refused), age, "{row}");
+        let sealed = sampled(&mut agent, 60, waiting(of, refused, sample));
+        assert_eq!(sealed, age, "{row}");
     }
     let mut agent = synced(&records, &[]);
     assert_eq!(seals(&mut agent, REPORT_US, target, refused), None);

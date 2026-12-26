@@ -150,10 +150,11 @@ fn each_variable_is_read_once() {
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
 
-    for (name, first) in [
-        ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
-        ("KESTRIKE_CELL_TARGETS", "relative.json"),
-        ("KESTRIKE_CELL_SHAPE", "relative.json"),
+    let node = "/dev/<name> with a name of letters and digits";
+    for (name, first, rule) in [
+        ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd", node),
+        ("KESTRIKE_CELL_TARGETS", "relative.json", "an absolute path"),
+        ("KESTRIKE_CELL_SHAPE", "relative.json", "an absolute path"),
     ] {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {
@@ -166,7 +167,8 @@ fn each_variable_is_read_once() {
                 _ => whole.get(asked_name).cloned().map(OsString::from),
             }
         };
-        assert_eq!(Inputs::read(&changing), Err(name.to_owned()));
+        let refused = format!("{name}: {first}: {rule}");
+        assert_eq!(Inputs::read(&changing), Err(refused));
     }
 }
 
@@ -182,17 +184,18 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
         })
     };
     let (run, targets) = ("KESTRIKE_CELL_RUN", "KESTRIKE_CELL_TARGETS");
+    let lossy = |name: &str| Err(format!("{name}: /t\u{fffd}: a value in UTF-8"));
     assert_eq!(whole.get("KESTRIKE_CELL_CLASS").unwrap(), "baseline");
     assert_eq!(read(&[]).map(|read| read.targets), Ok(None));
     assert_eq!(
         read(&[targets]),
-        Err(targets.to_owned()),
+        lossy(targets),
         "an optional variable of a class that takes none"
     );
-    assert_eq!(read(&[run]), Err(run.to_owned()), "a required variable");
+    assert_eq!(read(&[run]), lossy(run), "a required variable");
     assert_eq!(
         read(&[targets, run]),
-        Err(run.to_owned()),
+        lossy(run),
         "the first variable in the usage text's order"
     );
     assert_eq!(without_eni(&|_| None), Ok(()));
@@ -204,7 +207,7 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
         "a lossy decoding of the value is an absolute path"
     );
     for name in ["KESTRIKE_CELL_STATE", "KESTRIKE_CELL_TOP"] {
-        assert_eq!(read(&[name]), Err(name.to_owned()), "a path's variable");
+        assert_eq!(read(&[name]), lossy(name), "a path's variable");
     }
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
@@ -214,9 +217,11 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
     });
     assert_eq!(
         asked,
-        Err(targets.to_owned()),
+        lossy(targets),
         "the targets of a class that takes them"
     );
+    let clause = "(a value that is not UTF-8 is refused by its variable's name, the value's lossy decoding and that rule, for this and each other KESTRIKE_CELL variable)";
+    assert_eq!(usage_words().matches(clause).count(), 1);
     let source = include_str!("measure.rs");
     assert!(
         source.contains("command(&|name| std::env::var_os(name), &ebs)")
@@ -254,24 +259,54 @@ fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_ot
         "made`run",
         "made{run",
     ];
+    let rule = "1 to 64 of A-Z a-z 0-9 . _ -";
     for run in inside.into_iter().chain(outside) {
         let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(run));
         let named = super::ledger::named(run);
         assert_eq!(named, inside.contains(&run), "the ledger's form: {run:?}");
         let read = named.then(|| run.to_owned());
-        let refused = "KESTRIKE_CELL_RUN".to_owned();
+        let refused = format!("KESTRIKE_CELL_RUN: {run}: {rule}");
         assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
+    }
+    // A refusal includes up to 200 bytes of the input, ending at a UTF-8 character boundary. If truncated, the refusal reports the included and total byte counts.
+    let (whole, cut) = ("r".repeat(200), "r".repeat(199));
+    let long = [
+        (whole.clone(), whole.clone()),
+        (
+            format!("{whole}r"),
+            format!("{whole} (the first 200 of 201 bytes)"),
+        ),
+        (
+            format!("{cut}\u{e4}r"),
+            format!("{cut} (the first 199 of 202 bytes)"),
+        ),
+    ];
+    for (run, shown) in long {
+        let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
+        let refused = format!("KESTRIKE_CELL_RUN: {shown}: {rule}");
+        assert_eq!(Reader(&var).run(), Err(refused), "{} bytes", run.len());
     }
     let mut admitted = Vec::new();
     for byte in 0..=127_u8 {
         let word = matches!(byte, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.' | b'_' | b'-');
         let character = char::from(byte);
-        for run in [character.to_string(), format!("made{character}run")] {
+        let shown = match byte {
+            b'\t' => "\\t".to_owned(),
+            b'\n' => "\\n".to_owned(),
+            b'\r' => "\\r".to_owned(),
+            0..=31 | 127 => format!("\\u{{{byte:x}}}"),
+            _ => character.to_string(),
+        };
+        let runs = [
+            (character.to_string(), shown.clone()),
+            (format!("made{character}run"), format!("made{shown}run")),
+        ];
+        for (run, shown) in runs {
             let named = super::ledger::named(&run);
             assert_eq!(named, word, "the ledger's form: byte {byte} in {run:?}");
             let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
             let read = named.then(|| run.clone());
-            let refused = "KESTRIKE_CELL_RUN".to_owned();
+            let refused = format!("KESTRIKE_CELL_RUN: {shown}: {rule}");
             assert_eq!(Reader(&var).run(), read.ok_or(refused), "byte {byte}");
         }
         if word {
@@ -1494,7 +1529,9 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
         "vol=0a",
         "vol0123456789abcdef01",
     ] {
-        let named = Err("KESTRIKE_CELL_ADMITTED_SERIAL".to_owned());
+        let shown = serial.replace('\n', "\\n");
+        let rule = "1 to 20 printable ASCII characters with no space and no =";
+        let named = Err(format!("KESTRIKE_CELL_ADMITTED_SERIAL: {shown}: {rule}"));
         assert_eq!(read(serial).map(drop), named, "{serial:?}");
     }
     assert_eq!(
@@ -1505,6 +1542,38 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
     assert_eq!(unset.admitted_serial, None);
     assert!(!scratch.path().join("state").exists());
 }
+
+const NUMBER: Option<&str> = Some("a whole number of digits alone, at most 18446744073709551615");
+const ABSOLUTE: Option<&str> = Some("an absolute path");
+pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
+    ("RUN", Some("1 to 64 of A-Z a-z 0-9 . _ -")),
+    ("CYCLE", NUMBER),
+    (
+        "DEVICE",
+        Some("/dev/<name> with a name of letters and digits"),
+    ),
+    ("BYTES", NUMBER),
+    ("STATE", ABSOLUTE),
+    ("LIMIT_S", NUMBER),
+    ("WC_MANIFEST", ABSOLUTE),
+    ("WORKLOAD", ABSOLUTE),
+    ("SEED", NUMBER),
+    ("COMMIT", Some("40 lowercase hexadecimal digits")),
+    ("TOOLS", ABSOLUTE),
+    ("TOP", ABSOLUTE),
+    (
+        "CLASS",
+        Some("baseline, noise, characterization or candidate"),
+    ),
+    ("TARGETS", None),
+    ("SHAPE", ABSOLUTE),
+    ("STEP", None),
+    ("HUGEPAGES", None),
+    (
+        "ADMITTED_SERIAL",
+        Some("1 to 20 printable ASCII characters with no space and no ="),
+    ),
+];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
@@ -1517,35 +1586,18 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
             Some(&named[..end.unwrap_or(named.len())])
         })
         .collect();
-    let order = [
-        "RUN",
-        "CYCLE",
-        "DEVICE",
-        "BYTES",
-        "STATE",
-        "LIMIT_S",
-        "WC_MANIFEST",
-        "WORKLOAD",
-        "SEED",
-        "COMMIT",
-        "TOOLS",
-        "TOP",
-        "CLASS",
-        "TARGETS",
-        "SHAPE",
-        "STEP",
-        "HUGEPAGES",
-        "ADMITTED_SERIAL",
-    ];
-    assert_eq!(listed, order);
+    assert_eq!(listed, EMPTIED.map(|(name, _)| name));
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    for (at, first) in listed.iter().enumerate() {
+    for (at, (first, rule)) in EMPTIED.into_iter().enumerate() {
         let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
         let changed = given(&whole, &emptied);
         let read = Inputs::read(&|name| changed.get(name).cloned().map(Into::into));
-        let named = format!("KESTRIKE_CELL_{first}");
-        assert_eq!(read.err(), Some(named), "{first}");
+        let refused = match rule {
+            Some(rule) => format!("KESTRIKE_CELL_{first}: : {rule}"),
+            None => format!("KESTRIKE_CELL_{first}"),
+        };
+        assert_eq!(read.err(), Some(refused), "{first}");
     }
     assert!(!scratch.path().join("state").exists());
 }

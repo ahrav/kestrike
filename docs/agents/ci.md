@@ -1709,7 +1709,17 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. Its member
+  provisioned path. The lane removes thirteen files of an earlier attempt
+  from the evidence directory at its start, `envelope.txt` among them. An
+  inputs file or a reference at one of those files, by its name or through
+  a symbolic link on the way to its target, ends the lane ahead of that
+  removal (the word `provisioned-apart` of the tool `lane-read`), and the
+  file stays in place; the script's own start has by then removed
+  `report.json` and `failure.txt`, so a file at either name reads as
+  missing. Where a start of `provisioned-apart` ends with another status
+  than 0 or 1, the lane removes the thirteen files and then fails with a
+  sentence that names the status. A start of `artifact-rows` that ends so
+  fails the lane with such a sentence, in place of a refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
@@ -1740,7 +1750,13 @@ when the step's test selection or the nightly pin changes.
   together and, ahead of every other read, refuses a file whose SHA-256
   differs from that digest or that holds a line off the form of an
   `Archive: ` row. For the ASan lane the writer writes the file's SHA-256; a
-  run without the options writes an envelope without the member. For the
+  run without the options writes an envelope without the member. Ahead of
+  its envelope the ASan lane starts the word `measured-rows` of the tool
+  `lane-read` on the `native-archive-rows.txt` it measured and the SHA-256
+  it took of the rows that `measure` printed, ends before any build where
+  the word refuses the file, and appends the word's line,
+  `- measured archives_sha256 <digest>: the SHA-256 of the install's archive rows`,
+  to its `pins.txt`. For the
   QEMU lane the writer requires the options where the reference holds
   `archives_sha256` and writes the reference's
   member once it equals the file's SHA-256. For a reference without the
@@ -1762,7 +1778,17 @@ when the step's test selection or the nightly pin changes.
   refused as `unqualified`, a QEMU receipt with two such lines among them.
   An envelope without the member is named unprotected in the second and
   third states: the credit's report carries the member `unprotected` and
-  its summary a line of the same words. The provisioned initrd holds the guest's init as
+  its summary a line of the same words. For the ASan lane the verifier
+  reads the lines of `tool.provenance` that start with
+  `- measured archives_sha256 `. An ASan receipt with one such line is
+  credited only where its envelope holds the member and the line is the
+  lane's line of that digest, so a rows file and an envelope's digest that
+  are replaced together behind the lane's line are refused as `unqualified`;
+  a receipt with two such lines is refused as well. An ASan receipt without
+  such a line, as each one written before the lane wrote the line, keeps
+  the reading of the first and third states. The envelope writer and the
+  word `artifact-rows` each read the artifact reference as a regular file
+  of at most 2^30 bytes. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID

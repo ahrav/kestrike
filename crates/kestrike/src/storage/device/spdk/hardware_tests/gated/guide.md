@@ -10,6 +10,15 @@ the first line of the error stream, `cell: ` and the reason, ahead of the usage 
 with one line more, `cell: refused with 2: ` and the reason's first line. A reader of the stream's last line
 meets the reason there.
 
+A reason of the cell's reader of the `KESTRIKE_CELL_*` variables (`Reader` in `cell/inputs.rs`) names its
+variable. For a variable that is unset where a case requires it, the reason reads as `KESTRIKE_CELL_RUN is not
+set`. For a value that the reader's own rule refuses (the run's name, a whole number, an absolute path, the
+device's node, the count of bytes, the limit), it reads the variable's name, the value and the rule the value
+breaks, as `KESTRIKE_CELL_STATE: state: an absolute path`. A value that is not UTF-8 reads the same way, by
+its lossy decoding and the rule `a value in UTF-8`. The reason prints at most 200 bytes of the value, with each
+control character escaped, and a value it cut is followed by the count of the bytes printed and of the
+value's bytes. A refusal that a case words itself keeps the case's words.
+
 ## What the cell must supply
 
 A cell starts the gated cases `wipe`, `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,

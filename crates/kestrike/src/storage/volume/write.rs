@@ -299,7 +299,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
-    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) refuses `TableFull` at zero room and runs its own authority and range checks at any room.
+    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) runs its own authority check at any room, and at zero room refuses a segment sent as its own command `TableFull` ahead of its range check.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);

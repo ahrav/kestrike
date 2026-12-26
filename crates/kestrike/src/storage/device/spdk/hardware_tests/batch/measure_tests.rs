@@ -51,22 +51,26 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     assert_eq!(children_awaited(), Ok(()));
     let refusals = || {
         let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+        let unset = |short: &str| Some(format!("KESTRIKE_CELL_{short} is not set"));
         let refused = [
-            (Inputs::new("ebs").without("ROW"), "ROW"),
-            (Inputs::new("ebs").without("SEED"), "SEED"),
-            (Inputs::new("ebs").without("FILLS"), "FILLS"),
-            (Inputs::new("ebs").without("HITS"), "HITS"),
-            (Inputs::new("ebs").without("WORKLOAD"), "WORKLOAD"),
-            (Inputs::new("ebs").without("STATE"), "STATE"),
-            (Inputs::new("ebs").with("ROW", "load"), "ROW"),
-            (Inputs::new("ebs").with("FILLS", "0"), "FILLS"),
+            (Inputs::new("ebs").without("ROW"), unset("ROW")),
+            (Inputs::new("ebs").without("SEED"), unset("SEED")),
+            (Inputs::new("ebs").without("FILLS"), unset("FILLS")),
+            (Inputs::new("ebs").without("HITS"), unset("HITS")),
+            (Inputs::new("ebs").without("WORKLOAD"), unset("WORKLOAD")),
+            (Inputs::new("ebs").without("STATE"), unset("STATE")),
+            (Inputs::new("ebs").with("ROW", "load"), named("ROW")),
+            (
+                Inputs::new("ebs").with("FILLS", "0"),
+                Some("KESTRIKE_CELL_FILLS: 0: 1 to 16777216".to_owned()),
+            ),
         ];
-        for (inputs, short) in refused {
+        for (inputs, refusal) in refused {
             assert!(given(&inputs.var(), pair()).is_err(), "the inputs' refusal");
             let made = Cell::new(0);
             REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
-            assert_eq!(REFUSAL.take(), named(short), "the refusal returned");
+            assert_eq!(REFUSAL.take(), refusal, "the refusal returned");
             assert_eq!(made.get(), 0, "the binder is not asked");
             assert!(!inputs.state().exists(), "the state directory is not made");
         }

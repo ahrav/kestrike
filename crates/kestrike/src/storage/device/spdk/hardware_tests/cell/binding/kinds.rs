@@ -68,10 +68,10 @@ impl Stated {
             "the cache's name beside {} or, under kind hdd, the volume ID of an st1 volume without it",
             Reader::name(SERIAL)
         );
-        let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
+        let given = (reader.text(VOLUME)).map_err(|refusal| format!("{refusal}: {holds}"))?;
         let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
         let serial_rule = "1 to 20 printable ASCII characters with no space and no =";
-        let stated = (reader.set(SERIAL)).map_err(|name| format!("{name}: {serial_rule}"))?;
+        let stated = (reader.set(SERIAL)).map_err(|refusal| format!("{refusal}: {serial_rule}"))?;
         let word = Self::kind_word(&reader)?;
         let (rule, serial, vol) = match stated {
             Some(serial) if !is_serial(&serial) => {
@@ -113,7 +113,7 @@ impl Stated {
     }
 
     fn kind_word(reader: &Reader<'_>) -> Result<Option<DeviceKind>, String> {
-        let refused = |name: String| format!("{name}: nvme or hdd");
+        let refused = |refusal: String| format!("{refusal}: nvme or hdd");
         match reader.set(KIND).map_err(refused)?.as_deref() {
             None => Ok(None),
             Some(word) => match DeviceKind::parse(word) {

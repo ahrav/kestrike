@@ -5515,7 +5515,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=bind(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
+    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,requested(self.depth),pair,limits,)});";
     assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
     assert!(!started.contains(&"gate_fixture"), "{started:?}");
     for body in [&start, &started] {
@@ -6104,6 +6104,48 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
     drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller",
+        std::time::Duration::from_secs(60),
+        a_refused_bind_step_with_and_without_a_kept_controller,
+    );
+}
+
+fn a_refused_bind_step_with_and_without_a_kept_controller() {
+    let started = |kept: bool| {
+        std::thread::spawn(move || {
+            let (plan, scratch) = (plan(), BuildScratch::new());
+            let lock = OwnerLock::acquire(scratch.path()).unwrap();
+            let arena = plan.shape.arena(TestPlatform::heap(4096));
+            let env = crate::native::Environment::detached();
+            let own = crate::storage::gate_fixture::own();
+            let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+            let refused = rig.start_by(
+                (own, super::device::Medium::Canary),
+                |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+                |_, _, registration, _, _, _| {
+                    if kept {
+                        std::mem::forget(registration.device_attached());
+                    }
+                    Err(crate::storage::SpdkAttachError::Connect)
+                },
+            );
+            let code = refused.err().map(|refused| refused.code);
+            (code, rig.registration.is_none(), rig.unstopped)
+        })
+    };
+    let clean = started(false).join().expect("a clean refusal returns");
+    assert_eq!(clean, (Some("Connect".to_owned()), true, false));
+    let kept = started(true);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        !kept.is_finished(),
+        "the start returned behind a bind step that kept its controller"
+    );
 }
 
 #[test]
