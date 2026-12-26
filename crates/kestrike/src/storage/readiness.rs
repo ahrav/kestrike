@@ -25,7 +25,6 @@ pub enum State {
     Loaded,
     /// Replay began and the caller has not reported the tip; new fills refuse.
     Replaying,
-    /// Replay's prerequisites hold; new fills proceed.
     Live,
     /// Fill admission withdrew for the rest of the attach; lookups and granted read rights keep working, except that a slot carrying the recovered-origin marker grants only while the word reads `Live`.
     Withheld,
@@ -197,10 +196,23 @@ impl Word {
     }
 
     pub(crate) fn replace(&self, replacing: bool) {
-        match replacing {
-            true => self.0.fetch_or(REPLACING, Ordering::SeqCst),
-            false => self.0.fetch_and(!REPLACING, Ordering::SeqCst),
-        };
+        let mut current = self.0.load(Ordering::SeqCst);
+        loop {
+            let moved = match replacing {
+                true => current | REPLACING,
+                false => current & !REPLACING,
+            };
+            if current == moved {
+                return;
+            }
+            match self
+                .0
+                .compare_exchange(current, moved, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return,
+                Err(seen) => current = seen,
+            }
+        }
     }
 
     pub(crate) fn lineage(&self) -> u32 {
@@ -251,17 +263,15 @@ impl Word {
 
     /// The refusal a new fill or builder takes, judged from one load of the word; `None` admits it. The first matching rule decides:
     ///
-    /// 1. `None` at `Live` under `SERVING`.
     /// 2. `Closed` while readiness reads `Withheld` or `Closed`, under any authority.
     /// 3. `Withdrawn` under `WITHDRAWN`.
     /// 4. `Bootstrapping` under `RECOVERING`, or while an attached volume's gate runs.
     /// 5. Under `INACTIVE`, which `set_authority` writes for `PreBoundary` and `Closed`: `Bootstrapping` while the load or replay is unfinished, else `Closed`.
-    /// 6. Under `UNPUBLISHED` or `SERVING`: `Bootstrapping` while the load or replay is unfinished, else `None`.
+    /// 6. Under `UNPUBLISHED` or `SERVING`, `Loading`, `Loaded`, and `Replaying` yield `Bootstrapping`.
     // Forced inline so the serving reader's one compare stays in the caller's registers; the other rules run out of line.
     #[inline(always)]
     pub(crate) fn fill_refusal(&self) -> Option<ReserveError> {
         let word = self.0.load(Ordering::Acquire);
-        // This compare and the rules of `refusal_of` both return `None` for `Live` under `Serving`.
         if word & FIELDS == (SERVING << 8) | State::Live as u64 {
             return None;
         }
@@ -289,7 +299,10 @@ impl Word {
                 ReserveError::Closed
             });
         }
-        decode(word).fill_refusal()
+        match decode(word).fill_refusal() {
+            None if word & REPLACING != 0 => Some(ReserveError::Bootstrapping),
+            refusal => refusal,
+        }
     }
 
     /// Stores `state` as the whole word, bypassing the table and clearing every other field the word packs: a negative
@@ -348,8 +361,7 @@ const SERVING: u64 = 3;
 /// The authority code `set_authority` writes for `Recovering`.
 const RECOVERING: u64 = 4;
 
-/// The mask of the readiness bits 0..3 and the authority bits 8..12.
-const FIELDS: u64 = 0xF07;
+const FIELDS: u64 = 0xF0F;
 
 const REPLACING: u64 = 1 << 3;
 

@@ -105,8 +105,6 @@ pub(super) enum LeaseRefusal {
     /// The object's count read zero, so its anchor and every right were
     /// released, or its word carries a different incarnation or is malformed.
     Retired,
-    /// The slot carries the recovered-origin marker and the readiness word
-    /// differs from `Live`, so READ-READY refuses the grant.
     NotLive,
 }
 
