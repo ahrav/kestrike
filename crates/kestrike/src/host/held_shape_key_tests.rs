@@ -216,6 +216,7 @@ fn checks() -> Vec<(String, Check)> {
     for (name, driver) in [
         ("live-queues", Driver::LiveQueues),
         ("kernel-binding", Driver::KernelBinding),
+        ("geometry-mismatch", Driver::GeometryMismatch),
     ] {
         push(format!("driver/{name}"), Check::Driver(driver));
     }
@@ -373,13 +374,13 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
             .map(|(name, count)| (name.clone(), *count))
             .collect()
     };
-    assert_eq!((held, other, unbuilt), (86, 57, 3));
+    assert_eq!((held, other, unbuilt), (87, 57, 3));
     let shapes = counted(&shapes);
     let expected = [
         ("BumpUnknown", 1),
         ("BumpUnsent", 1),
         ("Lineage", 5),
-        ("Refusal", 76),
+        ("Refusal", 77),
     ];
     assert_eq!(
         shapes,
@@ -387,7 +388,7 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
     );
     let fired = counted(&fired);
     let expected = [
-        ("hold-device", 10),
+        ("hold-device", 11),
         ("hold-recorded-holder", 5),
         ("hold-store", 41),
         ("none Coverage", 5),
