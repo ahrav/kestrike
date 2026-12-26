@@ -225,16 +225,21 @@ fn the_loop_s_part_counts_the_shard_under_volume_named_elsewhere_and_the_catalog
     );
     assert_eq!(blocker(&named, "standby-silent"), 0);
     // Past the bound of a silent standby the row keeps its label: the named standby's wait entry reads no standby
-    // role under the name, and the name still reads first.
+    // role under the name, and the name still reads first. The last tick's survey holds the shard silent, so the
+    // count of `standby-silent` is read on a tick that could give the label.
     let late = {
         let mut cell = designated();
         plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
-        let mut part = super::slot_host::part_tick(&mut cell).part;
+        let mut tick = super::slot_host::part_tick(&mut cell);
         for _ in 0..15 {
             cell.now_us += 10 * S;
-            part = super::slot_host::part_tick(&mut cell).part;
+            tick = super::slot_host::part_tick(&mut cell);
         }
-        part
+        assert!(
+            tick.survey.silent().contains(&shard(1)),
+            "the last tick's survey reads shard 1's named standby silent"
+        );
+        tick.part
     };
     assert_eq!(
         (blocker(&late, ROW), blocker(&late, "standby-silent")),
