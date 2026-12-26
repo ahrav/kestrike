@@ -811,7 +811,7 @@ pub(crate) fn served(
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
     let watch = match watch {
-        Ok(watch) => watch.arming(pattern.0.fills + pattern.0.invalidations),
+        Ok(watch) => watch.arming(pattern.0),
         Err(why) => return usage(&why),
     };
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {

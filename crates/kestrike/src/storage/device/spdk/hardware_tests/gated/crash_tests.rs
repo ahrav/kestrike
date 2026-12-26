@@ -185,7 +185,7 @@ pub(super) fn tenure<T: Send>(
     });
     let of = (ordinal, cycle.exercise.keys);
     let refills = given.refills(&cycle.acts).unwrap();
-    let whole = cycle.acts.steps().count() as u64 + refills;
+    let whole = counted(&cycle.acts).refilling(refills).unwrap();
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park);
     let watch = watch.unwrap().arming(whole);
     let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
@@ -201,7 +201,7 @@ pub(super) fn tenure<T: Send>(
             commands(&kill)
         });
         let run = Run {
-            pattern: counted(&cycle.acts).refilling(refills).unwrap(),
+            pattern: whole,
             keys: cycle.exercise.keys,
             shape: cycle.shape.clone(),
             stop: Some(&stop),

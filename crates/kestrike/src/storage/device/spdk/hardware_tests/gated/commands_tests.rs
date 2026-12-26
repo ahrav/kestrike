@@ -3562,13 +3562,15 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
     let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
                  Ok(pattern) => pattern,\n";
     assert_eq!(served.matches(bound).count(), 1, "{bound}");
+    let armed = "        Ok(watch) => watch.arming(pattern.0),\n";
     assert_eq!(
         (
             served.matches("            (shape, pattern),\n").count(),
+            served.matches(armed).count(),
             served.matches("pattern").count()
         ),
-        (1, 4),
-        "the binding is the tenure's argument and stands nowhere else"
+        (1, 1, 5),
+        "the binding is the tenure's argument and the count that arms its watch, and stands nowhere else"
     );
     let tenure = body("\nfn tenure(");
     let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";

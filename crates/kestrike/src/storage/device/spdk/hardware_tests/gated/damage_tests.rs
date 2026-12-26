@@ -501,6 +501,8 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
         ruled(changed, warm(false), "check:1");
         let intact = check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
         ruled(intact, warm(false), "check:2");
+        let error = check_answering(&exercise, record.keys[0], Replied::Error);
+        assert_eq!(error, none(), "an error answer for a key that is named");
         let mut cut = exercise.clone();
         cut.event = Event::Cut;
         assert_eq!(check(&cut), none(), "a cycle of an event");
@@ -693,8 +695,9 @@ fn certified_at(laid: &Laid, end: u64) {
     client.replace(&read, next).unwrap();
 }
 
-/// A cycle whose first owner was killed at its hold at `prefix-uncertified`, where the store holds the last sampled
-/// end below the persisted prefix as the certified end: each row up to that sample is owed and each behind it is not.
+/// A cycle whose first owner was killed at its hold at `prefix-uncertified`, where the store holds a sampled end below
+/// the persisted prefix as the certified end: each row up to it is owed, and two or more behind it are not, so a
+/// refill behind the end can take the extent that the one ahead of it freed.
 struct Cut {
     laid: Laid,
     given: Given,
@@ -705,7 +708,14 @@ struct Cut {
 }
 
 impl Cut {
+    /// The lane can certify the whole prefix while the owner is parked, which leaves no written block above the end:
+    /// the cycle is then run again.
     fn new() -> Self {
+        let cut = (0..8).find_map(|_| Self::held());
+        cut.expect("a hold whose prefix the lane leaves above the store's end")
+    }
+
+    fn held() -> Option<Self> {
         let mut laid = Laid::small();
         let given = Given {
             instant: Some(Instant::PrefixUncertified),
@@ -726,24 +736,50 @@ impl Cut {
             "one round of refills"
         );
         assert_eq!(ends.len(), rows.len(), "an end for each acknowledgment");
-        let below = ends.iter().filter(|end| **end < hold.journal.persisted);
-        let stated = *below.max().expect("a row below the persisted prefix");
+        let stored = shard_read(&laid.cycle.setup);
+        let stored = stored.value().ancestry.as_slice().last().unwrap().certified;
+        let persisted = hold.journal.persisted;
+        let below = ends[..ends.len() - 2]
+            .iter()
+            .filter(|end| **end < persisted);
+        let stated = stored.max(*below.max()?);
         let split = ends.iter().filter(|end| **end <= stated).count();
-        let above = rows[split..].iter().map(|row| row.key).collect();
-        certified_at(&laid, stated);
-        Self {
+        let above: BTreeSet<u64> = rows[split..].iter().map(|row| row.key).collect();
+        if stated >= persisted || laid.filled().is_subset(&above) {
+            return None;
+        }
+        if stated > stored {
+            certified_at(&laid, stated);
+        }
+        Some(Self {
             laid,
             given,
             hold,
             stated,
             above,
-        }
+        })
     }
 
     fn damage(&mut self, volume: &PathBuf) -> (i32, String) {
         let tail = (Kind::BlocksUncertified, MARKER);
         self.laid.damage(volume, tail, &mut idle())
     }
+}
+
+/// `read_each` reads each key once from the owner that the last start opened, in rising order.
+fn read_each(exercise: &Exercise, acts: &Acts) -> Vec<(u64, Replied)> {
+    let (_, opening) = last_open(exercise, &exercise.snapshot().unwrap()).unwrap();
+    let mut call = commands::remote(exercise, acts, &opening).unwrap();
+    let read = |key| {
+        let request = Request {
+            op: Op::Get,
+            key,
+            version: 0,
+            class: acts.class(key),
+        };
+        (key, call.call(request).unwrap().replied)
+    };
+    (0..acts.keys).map(read).collect()
 }
 
 #[test]
@@ -784,20 +820,9 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_each_owed_ke
         "an owed key"
     );
     let exercise = cut.laid.cycle.exercise.clone();
-    let (second, read) = cut.laid.start((2, &cut.given), |_| {
-        let (_, opening) = last_open(&exercise, &exercise.snapshot().unwrap()).unwrap();
-        let mut call = commands::remote(&exercise, &acts, &opening).unwrap();
-        let read = |key| {
-            let request = Request {
-                op: Op::Get,
-                key,
-                version: 0,
-                class: acts.class(key),
-            };
-            (key, call.call(request).unwrap().replied)
-        };
-        (0..acts.keys).map(read).collect::<Vec<_>>()
-    });
+    let (second, read) = cut
+        .laid
+        .start((2, &cut.given), |_| read_each(&exercise, &acts));
     assert_eq!(second.open, Opened::Warm);
     for (key, replied) in read {
         let owed = filled.contains(&key) && !cut.above.contains(&key);
@@ -809,6 +834,117 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_each_owed_ke
             other => assert!(!owed, "key {key}: {other:?}"),
         }
     }
+}
+
+/// A connection that answers each read of `key` as `replied`, whatever the owner answers.
+struct Answering<C> {
+    call: C,
+    key: u64,
+    replied: Replied,
+}
+
+impl<C: Call> Call for Answering<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        if (request.op, request.key) == (Op::Get, self.key) {
+            reply.replied = self.replied.clone();
+        }
+        Ok(reply)
+    }
+}
+
+/// `check` over a connection that answers the reads of `key` as `replied`.
+fn check_answering(exercise: &Exercise, key: u64, replied: Replied) -> (i32, String) {
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Answering { call, key, replied })
+    };
+    check_over(exercise, (commands::answering, connect))
+}
+
+/// The refills behind the stated end each take the extent that the one ahead of them freed, so the entry that the
+/// recovery restores for a named key can lie over another key's object: the owner's own answers here hold an error for
+/// each such key.
+#[test]
+fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_no_other_error() {
+    let mut cut = Cut::new();
+    let volume = cut.laid.volume(&marker(MARKER));
+    assert_eq!(cut.damage(&volume).0, 0);
+    cut.laid.land(&volume);
+    let record = cut.laid.record(1).expect("the damage record");
+    let (acts, filled) = (cut.laid.cycle.acts.clone(), cut.laid.filled());
+    let owed = *filled.difference(&cut.above).next().unwrap();
+    let named = *filled.intersection(&cut.above).next().unwrap();
+    let gone = (0..acts.keys).find(|key| acts.fate(*key) == Fate::Invalidated);
+    let gone = gone.expect("a key that the pattern leaves invalidated");
+    assert!(!cut.above.contains(&gone), "its rows lie below the end");
+    let exercise = cut.laid.cycle.exercise.clone();
+    let dir = exercise.base.state.clone();
+    let (second, ()) = cut.laid.start((2, &cut.given), |_| {
+        let errors: Vec<u64> = (read_each(&exercise, &acts).into_iter())
+            .filter(|(_, replied)| *replied == Replied::Error)
+            .map(|(key, _)| key)
+            .collect();
+        assert!(errors.iter().all(|key| cut.above.contains(key)));
+        let rows = || {
+            let book = Book::open(&dir, &exercise.header()).unwrap();
+            book.unwrap().0.lines.len()
+        };
+        let listed = |member: &str| {
+            let text = state::read(&dir, &record_name("check", 2))
+                .unwrap()
+                .unwrap();
+            let report: Value = serde_json::from_str(text.trim_end()).unwrap();
+            serde_json::from_value::<Vec<u64>>(report["damage"][member].clone()).unwrap()
+        };
+        let written = rows();
+        ruled(check(&exercise), (true, "warm"), "opened warm");
+        assert_eq!(listed("unreadable"), errors, "in the order read");
+        assert_eq!(rows(), written, "the check refilled nothing");
+        // The verdict, and the lists of the report that hold the key.
+        let judged = |key, replied, ok, code, lists: &[&str]| {
+            let checked = check_answering(&exercise, key, replied);
+            ruled(checked, (ok, "warm"), code);
+            let members = ["named", "unnamed", "unreadable"].into_iter();
+            let held: Vec<_> = members
+                .filter(|member| listed(member).contains(&key))
+                .collect();
+            assert_eq!(held, lists, "key {key}");
+        };
+        let unjudged = |key| {
+            let checked = check_answering(&exercise, key, Replied::Error);
+            assert_eq!(checked, none(), "key {key}");
+        };
+        let intact = || check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
+        let (miss, error) = (Replied::Miss, Replied::Error);
+        let owes = "check:missed-fill";
+        judged(named, miss.clone(), true, "opened warm", &["named"]);
+        judged(named, error, true, "opened warm", &["unreadable"]);
+        judged(owed, miss.clone(), false, owes, &["unnamed"]);
+        unjudged(owed);
+        judged(gone, miss.clone(), true, "opened warm", &[]);
+        unjudged(gone);
+        ruled(intact(), (false, "warm"), "check:2");
+        let recorded_as = |change: &dyn Fn(&mut Damage)| {
+            let mut record = record.clone();
+            change(&mut record);
+            std::fs::write(dir.join(record_name("damage", 1)), line(&record)).unwrap();
+        };
+        // A record that names a key with no row above the end lifts nothing.
+        recorded_as(&|record| record.keys.push(owed));
+        judged(owed, miss.clone(), false, owes, &["unnamed"]);
+        unjudged(owed);
+        recorded_as(&|record| record.keys.retain(|key| *key != named));
+        judged(named, miss, false, UNACCOUNTED, &["unnamed"]);
+        unjudged(named);
+        // Every row lies above an end of 0, so the invalidated key is named and has a row above it.
+        recorded_as(&|record| {
+            record.keys = (0..acts.keys).collect();
+            record.suffix.as_mut().unwrap().certified = 0;
+        });
+        ruled(intact(), (false, "warm"), "check:2");
+    });
+    assert_eq!(second.open, Opened::Warm);
 }
 
 /// Made records of one killed session, with no act on a volume: the rule on a row's end alone.
@@ -848,13 +984,14 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
     let (warm, owed) = ("opened warm", "check:missed-fill");
     // Each case: the rows, whose sampled ends are 1, 2 and 3 beside a stated end of 2; the keys that the damage
     // record names; the keys that missed; the verdict; and the missed keys that the rule takes as named.
-    let cases: [(_, &[u64], &[u64], _, &[u64]); 7] = [
+    let cases: [(_, &[u64], &[u64], _, &[u64]); 8] = [
         (&three, &[2], &[0, 1, 2], owed, &[2]),
         (&three, &[2], &[2], warm, &[2]),
         (&three, &[], &[2], UNACCOUNTED, &[]),
         (&three, &[0, 2], &[0], owed, &[]),
         (&twice, &[0], &[0], warm, &[0]),
         (&twice, &[0], &[0, 1], owed, &[0]),
+        (&twice, &[], &[0], UNACCOUNTED, &[]),
         (&removed, &[1], &[0, 1], warm, &[1]),
     ];
     let opening = Opening {

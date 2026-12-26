@@ -27,6 +27,9 @@
 //!   session, and not the owner's record's: the lane can certify while the owner is parked. A ledger row binds by the
 //!   journal end sampled at its acknowledgment. A key whose every row's end lies at or below the stated end is owed;
 //!   one with a row above it is named, and a miss of it passes. No naming lifts a rule on an invalidated key.
+//! - ERROR-IS-NO-HIT: behind damage above the stated end the recovery can restore a named key's earlier entry, whose
+//!   extent a later fill took, and the owner then ends each read of the key in an error with no byte served. The
+//!   check takes that answer as a miss of a key that [`overwritten`] names and of no other.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -1039,6 +1042,31 @@ pub(super) struct Killed {
     above: BTreeSet<u64>,
 }
 
+/// `overwritten` names the keys whose read can end in the owner's error behind `opening`, the open of start `last`:
+/// those that the cycle's record of `journal-blocks-uncertified` names and that have a ledger row above its stated
+/// end. It names none in a cycle of another kind, and none where [`Behind::killed`] refuses the records: the
+/// judgment behind the reads takes the same records and tells the refusal.
+pub(super) fn overwritten(
+    base: &Base,
+    (last, opening): (u64, &Opening),
+    ledger: &Ledger,
+) -> BTreeSet<u64> {
+    let dir = base.state.as_path();
+    let killed = || {
+        let behind = Behind::read(dir, base, last)?.ok_or("no damage")?;
+        let interrupted = Interrupted::all(dir, base, (last, opening))?;
+        let killed = behind.killed(&interrupted, ledger)?.ok_or("no kill")?;
+        let named = |key: &u64| {
+            behind
+                .damages
+                .iter()
+                .any(|(damage, _)| damage.keys.contains(key))
+        };
+        Ok::<_, String>(killed.above.into_iter().filter(named).collect())
+    };
+    killed().unwrap_or_default()
+}
+
 impl Behind {
     /// `read` returns `None` for a cycle that this module's rule does not judge: no damage record stands below
     /// `last`, and `last` holds no account, so it was given no kind of damage. An open record that does not stand
@@ -1182,7 +1210,8 @@ impl Behind {
             Opened::Cold => (&self.refused, covers(&self.refused)),
         };
         let owes = |killed: &Killed| {
-            misses(ledger, &[(killed.session, killed.owed)], &unnamed, None).0 > 0
+            let below = unnamed.difference(&killed.above).copied().collect();
+            misses(ledger, &[(killed.session, killed.owed)], &below, None).0 > 0
         };
         let rule = match killed.is_some_and(owes) {
             true => "check:missed-fill",

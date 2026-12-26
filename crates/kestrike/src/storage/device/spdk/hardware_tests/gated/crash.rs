@@ -21,7 +21,10 @@
 //!   publish at one time, and the crash's rules judge the ledger that the standing check read, with that
 //!   check's own refills, and open it no second time.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
-//!   unchanged, in the order they were asked.
+//!   unchanged, in the order they were asked, but for one: in a cycle whose damage record is of the kind
+//!   `journal-blocks-uncertified`, [`Tap`] returns a miss in the place of an error answer to the read of a key
+//!   that the record names and that has a ledger row above its stated end ([`overwritten`]). An error answer
+//!   serves no byte. One for any other key, and any in another cycle, ends the standing check with no result.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -124,7 +127,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
-use super::damage::{self, Behind};
+use super::damage::{self, Behind, overwritten};
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -1364,8 +1367,10 @@ pub(crate) fn reusing<C: Call>(
 }
 
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
-/// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one, and
-/// each refill that its owner acknowledged: the key, the version and the reply's session.
+/// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one,
+/// each refill that its owner acknowledged: the key, the version and the reply's session, and, in the order
+/// read, the keys whose read ended in an error answer that [`Tap`] returned as a miss, which are none of the
+/// missed ones.
 #[derive(Default)]
 struct Reads {
     read: BTreeSet<u64>,
@@ -1373,24 +1378,34 @@ struct Reads {
     session: Option<u64>,
     adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
+    unreadable: Vec<u64>,
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, and notes the key of each read whose first answer is a miss and each refill that the
-/// owner acknowledges.
+/// the reply unchanged, but for an error answer to the read of a key of `overwritten`, which it returns as a miss
+/// and notes. It notes the key of each read whose first answer is a miss and each refill that the owner
+/// acknowledges.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
+    overwritten: BTreeSet<u64>,
 }
 
 impl<C: Call> Call for Tap<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let reply = self.call.call(request)?;
+        let mut reply = self.call.call(request)?;
         let mut reads = self.reads.borrow_mut();
         reads.session.get_or_insert(reply.session);
         let first = request.op == Op::Get && reads.read.insert(request.key);
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
+        }
+        let excused = request.op == Op::Get && self.overwritten.contains(&request.key);
+        if excused && reply.replied == Replied::Error {
+            reply.replied = Replied::Miss;
+            if first {
+                reads.unreadable.push(request.key);
+            }
         }
         if request.op == Op::Fill && reply.replied == Replied::Acked {
             let refill = (request.key, request.version, reply.session);
@@ -2553,6 +2568,9 @@ fn judged(
         let withheld = behind.unmade().or(unplaced).or(beyond);
         let withheld = withheld.filter(|_| stood(&result).is_none());
         report["damage"] = behind.ruled(&opening, (ledger, missed), killed.as_ref(), &mut result);
+        if killed.is_some() {
+            report["damage"]["unreadable"] = json!(reads.unreadable);
+        }
         report["no_result"] = withheld.clone().into();
         let verdict = withheld.map_or(Ok(result), Err);
         report["result"] = verdict.clone().unwrap_or_default();
@@ -3140,15 +3158,19 @@ pub(crate) fn checking<C: Call>(
     let unended_fill = Cell::new(false);
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
-        if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session)
-            && let Some(why) = unended(pattern, &scanned(exercise)?, session)
-        {
-            unended_fill.set(true);
-            return Err(format!("{why}\n{USAGE}"));
+        let mut excused = BTreeSet::new();
+        if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session) {
+            let ledger = scanned(exercise)?;
+            if let Some(why) = unended(pattern, &ledger, session) {
+                unended_fill.set(true);
+                return Err(format!("{why}\n{USAGE}"));
+            }
+            excused = overwritten(&exercise.base, (start, opening), &ledger);
         }
         connect(exercise, pattern, opening).map(|call| Tap {
             call,
             reads: &reads,
+            overwritten: excused,
         })
     };
     let mut handed = None;

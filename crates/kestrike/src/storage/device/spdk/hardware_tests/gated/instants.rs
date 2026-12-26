@@ -991,11 +991,11 @@ impl Watch {
         })
     }
 
-    /// `arming` arms a watch of `prefix-uncertified` behind `acts` acknowledged acts, the pattern's and its one
-    /// round's. A watch of every other instant stays as [`Watch::of`] built it.
-    pub(crate) fn arming(mut self, acts: u64) -> Self {
+    /// `arming` arms a watch of `prefix-uncertified` behind the acknowledgment of every act that sizes its tenure:
+    /// the pattern's and its one round's. A watch of every other instant stays as [`Watch::of`] built it.
+    pub(crate) fn arming(mut self, tenure: super::sizing::Pattern) -> Self {
         if self.instant == Some(Instant::PrefixUncertified) {
-            self.arms_at = acts;
+            self.arms_at = tenure.fills + tenure.invalidations;
         }
         self
     }
