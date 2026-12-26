@@ -1,3 +1,4 @@
+use super::super::gate::retry_identity;
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -1158,7 +1159,7 @@ fn a_named_report_that_one_refused_tick_read_keeps_a_restarted_host_s_exemption_
 fn a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host() {
     let current = FormatSet::current();
     let first = vec![(OLD, current), (NEW, current)];
-    let (gate, mut world, [_, other]) =
+    let (gate, mut world, [returned, other]) =
         two_restarts_in_flight_and_a_build_halt(first, Reason::Digest);
     replaced_by_a_process_that_names_no_build(&mut world, 2);
     world.put(shard_record(7, 2, Some(3)));
@@ -1166,11 +1167,25 @@ fn a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host() {
     let mut replayed = gate.clone();
     let added = replayed.rebuild([forgotten], [], None, world.now_us);
     assert_eq!(added, Ok(()));
+    let retry = Action {
+        id: retry_identity(returned.id, 1),
+        retry: 1,
+        ..returned
+    };
+    let mut retried = gate.clone();
+    let replaced = retried.rebuild([retry], [], None, world.now_us);
+    assert_eq!(replaced, Ok(()));
+    let unreleased: Vec<_> = retried.unreleased().map(|row| row.id).collect();
+    assert!(unreleased.contains(&retry.id) && !unreleased.contains(&returned.id));
     let gates = [
-        ("the gate that read the build", gate),
+        ("the gate that read the build", gate.clone()),
         (
             "that gate behind a log that restores a row of host 2 on another shard",
             replayed,
+        ),
+        (
+            "that gate behind a log that holds the retry of the row that read the build, under that row's boot",
+            retried,
         ),
     ];
     for (row, mut gate) in gates {
@@ -1181,6 +1196,24 @@ fn a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host() {
         let delivery = gate.deliverable(other.id, &world.observation());
         assert_eq!(delivery, Err(Reason::Stale), "{row}");
     }
+    let later = [world.hosts[&host(2)].boot; 16];
+    let (boot, sequence) = returned.seen.unwrap();
+    assert_ne!(later, boot);
+    let fresh = Action {
+        seen: Some((later, sequence)),
+        ..retry
+    };
+    let mut exempt = gate.clone();
+    assert_eq!(exempt.rebuild([fresh], [], None, world.now_us), Ok(()));
+    let resumed = run(&mut exempt, &mut world, vec![Command::Resume], 2, |_, _| {});
+    let stale = (resumed.pairs.iter()).any(|&(_, _, reason)| reason == Some(Reason::Stale));
+    assert!(
+        !stale,
+        "a retry under the later boot keeps its host exempt: {:?}",
+        resumed.pairs
+    );
+    let delivery = exempt.deliverable(other.id, &world.observation());
+    assert_ne!(delivery, Err(Reason::Stale));
 }
 
 #[test]

@@ -1938,12 +1938,28 @@ impl Gate {
             }
         }
         let held = self.actions.len();
-        let returned: BTreeSet<Host> = (actions[..held].iter())
-            .filter(|row| row.progress == Progress::Unverified && row.rebooted)
-            .map(|row| row.action.host)
-            .collect();
-        for row in &mut actions[held..] {
-            row.rebooted |= target(&row.action).is_none() && returned.contains(&row.action.host);
+        if actions[held..]
+            .iter()
+            .any(|row| target(&row.action).is_none())
+        {
+            let marked = |rows: &[Admitted]| -> Vec<Action> {
+                let marked = (rows.iter())
+                    .filter(|row| row.progress == Progress::Unverified && row.rebooted);
+                marked.map(|row| row.action).collect()
+            };
+            let returned: BTreeSet<Host> =
+                (marked(&actions[..held]).iter().map(|action| action.host)).collect();
+            let booted: BTreeSet<(Host, [u8; 16])> = (marked(&self.actions).iter())
+                .filter_map(|action| Some((action.host, action.seen?.0)))
+                .collect();
+            for row in &mut actions[held..] {
+                let host = row.action.host;
+                let boot = row
+                    .action
+                    .seen
+                    .is_some_and(|(boot, _)| booted.contains(&(host, boot)));
+                row.rebooted |= target(&row.action).is_none() && (returned.contains(&host) || boot);
+            }
         }
         if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
             return Err(RebuildError::Length);
@@ -4909,7 +4925,7 @@ fn identity(
 
 /// The identity of retry `retry` of the action `parent`, in a hash domain of its own, so retries of distinct actions
 /// differ and no retry equals a wave action's identity.
-fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
+pub(super) fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
     let mut hash = Sha256::new();
     hash.update(b"ebs-deploy-rty01");
     hash.update(parent.bytes());
