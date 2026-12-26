@@ -853,7 +853,7 @@
   {"case": "a_committed_handoff_decision_carries_the_first_fact_behind_busy_and_marks_a_receipt",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn command("}, {"before": "\n    }\n"}],
-   "order": ["if let Some(decision) = self.replayed(&command, observation) {",
+   "order": ["if let Some(decision) = self.acknowledged(&command, observation) {",
              "return (decision, receipt(&command, decision));",
              "if self.receipts() >= MAX_HOSTS {",
              "return (Decision::Refused(Reason::Receipts), None);",

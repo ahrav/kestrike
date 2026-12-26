@@ -2331,7 +2331,7 @@ impl Gate {
                 Command::Removed { shard, directory } => {
                     (self.removed(shard, directory, observation), None)
                 }
-                command => match self.replayed(&command, observation) {
+                command => match self.acknowledged(&command, observation) {
                     Some(decision) => (decision, receipt(&command, decision)),
                     _ => (Decision::Refused(Reason::Inventory), None),
                 },
@@ -2371,6 +2371,23 @@ impl Gate {
     /// The decision of a command that repeats one the gate holds, and changes no state: one rule for every tick,
     /// which [`Gate::command`] asks first and a refused tick asks alone (KEPT). `None` for a command that would
     /// change the gate. Each of the two marks a `Handoff` answered `Admitted` here a receipt ([`receipt`]).
+    fn acknowledged(
+        &mut self,
+        command: &Command,
+        observation: &Observation<'_>,
+    ) -> Option<Decision> {
+        let decision = self.replayed(command, observation)?;
+        if let Command::Rollback {
+            release,
+            authorization,
+        } = command
+        {
+            let color = authorization.wave.color;
+            self.marks.raise(release.id, color, authorization.until_us);
+        }
+        Some(decision)
+    }
+
     fn replayed(&self, command: &Command, observation: &Observation<'_>) -> Option<Decision> {
         let installed = |release: &Release, authorization: &Authorization, rollback: bool| {
             let head = self.start_head(release, authorization, observation, rollback);
@@ -2990,7 +3007,7 @@ impl Gate {
         observation: &Observation<'_>,
         out: &mut Vec<Action>,
     ) -> (Decision, Option<Detail>) {
-        if let Some(decision) = self.replayed(&command, observation) {
+        if let Some(decision) = self.acknowledged(&command, observation) {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);

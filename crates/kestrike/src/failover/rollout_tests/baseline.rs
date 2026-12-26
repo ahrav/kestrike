@@ -1,6 +1,6 @@
 //! The gate keeps the takeover baseline of a shard its view omits until a tick compares the shard's owner with it.
 
-use super::complete::kept_shards;
+use super::complete::{crowd, kept_shards};
 use super::gate::{admitted_pairs, solo, tick};
 use super::rules::{gate_with, handoff, logged, logged_transfer, pairs};
 use super::*;
@@ -1692,6 +1692,88 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
     let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(reopened.halt(), None, "{resumed:?}");
+}
+
+#[test]
+fn a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the_install_of_another_release()
+ {
+    let rollback = |id: u64, color: Color, until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us,
+        },
+        release: release(id, NEW),
+    };
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    for refused in [false, true] {
+        let (mut gate, mut world) = unfinished();
+        world.inputs.operator = true;
+        let extra = crowd(&mut world);
+        world.later(1);
+        let second = tick(&mut gate, &mut world, vec![rollback(1, B, 2_000_000_000)]);
+        assert_eq!(second.decisions, [Decision::Accepted], "refused {refused}");
+        world.later(1);
+        if refused {
+            world.omitted.extend(&extra);
+        }
+        let earlier = rollback(1, A, 3_000_000_000);
+        let started = Command::Start {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: 3_500_000_000,
+            },
+            release: release(1, NEW),
+        };
+        let acknowledged = tick(&mut gate, &mut world, vec![started, earlier.clone()]);
+        assert_eq!(
+            acknowledged.decisions,
+            [Decision::Accepted; 2],
+            "refused {refused}"
+        );
+        let bound = read(&acknowledged) == (State::Held, Some(Reason::Inventory));
+        assert_eq!(
+            bound, refused,
+            "the tick refused at the bound of the kept baselines"
+        );
+        world.omitted.clear();
+        world.later(1);
+        let other = tick(&mut gate, &mut world, vec![rollback(2, A, 4_000_000_000)]);
+        assert_eq!(other.decisions, [Decision::Accepted], "refused {refused}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&alarmed), standing, "refused {refused}");
+        world.inputs.store_alarm = false;
+        let handed = super::handover::successor(&gate, &world);
+        for (name, mut gate) in [("the gate", gate), ("its successor", handed)] {
+            let mut world = world.clone();
+            world.later(1);
+            let replayed = tick(&mut gate, &mut world, vec![earlier.clone()]);
+            let installed = gate.installed().map(|(release, _)| release.id);
+            assert_eq!(
+                (replayed.decisions, gate.halt(), installed),
+                (
+                    vec![Decision::Refused(Reason::Authorization)],
+                    Some(Reason::StoreRegression),
+                    Some(2)
+                ),
+                "{name}, refused {refused}"
+            );
+            world.later(1);
+            let above = tick(&mut gate, &mut world, vec![rollback(1, A, 3_000_000_001)]);
+            let installed = gate.installed().map(|(release, _)| release.id);
+            assert_eq!(
+                (above.decisions, gate.halt(), installed),
+                (vec![Decision::Accepted], None, Some(1)),
+                "{name}, refused {refused}: the earlier color's Start raised no mark"
+            );
+        }
+    }
 }
 
 pub(super) fn rollback_of(release: Release) -> Command {
