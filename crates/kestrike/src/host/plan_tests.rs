@@ -123,8 +123,8 @@ fn loss(trunks: u32, offered: f64) -> f64 {
 /// The reserve is then held to the load offered to it, by Erlang's loss formula evaluated here: a base bucket
 /// offered `a` keys sends `a * E(14, a)` of them to its overflow bucket on the average, and the reserve holds
 /// 7.9 times that for every base bucket at the keys at rest and 1.4 times it at a quarter more keys. A reserve
-/// of a bucket for every 112 slots fails both bounds on the first row, and a load of one half over the slots
-/// fails the base buckets of every row but the second, whose entry cap is seven times a power of two.
+/// of a bucket for every 112 slots fails the first row's buckets and, with the rows' reserves reworked to it,
+/// both of that row's bounds; a load of one half over the slots fails the first row's base buckets.
 #[test]
 fn the_index_is_sized_for_the_keys_at_rest_under_a_limit_of_the_slots() {
     let sized = |keys_max| Config {
