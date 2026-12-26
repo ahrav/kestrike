@@ -4371,10 +4371,9 @@ fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a
 
 /// The stand-in `pkg-config` names the core of one of the checkout's install records, so `record` makes
 /// its scratch directory before it refuses that record's target line.
-#[test]
-fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
-    let tree = Tree::new("record-cleanup-hangup");
-    let root = &tree.0;
+/// The command resets `signals` to their default action and writes its shell's process ID to `shell` in
+/// the returned stub directory.
+fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
     let (stub, prefix) = (root.join("stub"), root.join("prefix"));
     let share = prefix.join("share/spdk-sys");
     for made in [&stub, &prefix.join("include"), &share] {
@@ -4389,15 +4388,24 @@ fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
          --variable=includedir*) echo \"$STUB_PREFIX/include\" ;;\nesac\n"
     );
     executable(&stub, "pkg-config", &flags);
-    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
-    executable(&stub, "rm", hangup);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     std::fs::write(share.join("build.txt"), source).unwrap();
-    let through = r#"exec env --default-signal=HUP bash "$0" record "$1""#;
+    let through = r#"echo $$ > "$2/shell" && exec env "--default-signal=$3" bash "$0" record "$1""#;
     let mut record = bash(&stub);
     record.args(["-c", through]).arg(script()).arg(&prefix);
-    let recorded = record.env("STUB_PREFIX", &prefix).output().unwrap();
+    record.arg(&stub).arg(signals).env("STUB_PREFIX", &prefix);
+    (stub, record)
+}
+
+#[test]
+fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    let tree = Tree::new("record-cleanup-hangup");
+    let root = &tree.0;
+    let (stub, mut record) = recording(root, "HUP");
+    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    executable(&stub, "rm", hangup);
+    let recorded = record.output().unwrap();
     let stderr = String::from_utf8_lossy(&recorded.stderr);
     assert!(
         stderr.contains(", not this install's `Target: "),
@@ -4410,6 +4418,57 @@ fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
     );
     let left = scratch_left(root);
     assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// When `record` invokes `cp` with `--` as its first argument, the stub sends the selected signal to the
+/// shell PID stored in `shell`.
+#[test]
+fn a_signal_of_the_shell_that_runs_record_ends_record_before_the_script_exits() {
+    let tree = Tree::new("record-signal");
+    let kill = "if [ \"${1:-}\" = -- ]; then\n  here=$(dirname \"$0\")\n  \
+                shell=$(cat \"$here/shell\")\n  echo $$ > \"$here/pid\"\n  \
+                kill -s \"$(cat \"$here/signal\")\" \"$shell\"\n  \
+                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n  \
+                echo > \"$here/outlived\"\nfi\nPATH=${PATH#*:} exec cp \"$@\"\n";
+    for (case, signal, code) in [
+        ("term", "TERM", 143),
+        ("hangup", "HUP", 129),
+        ("interrupt", "INT", 130),
+        ("ignoring", "TERM", 143),
+    ] {
+        let dir = tree.0.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let (stub, mut record) = recording(&dir, "HUP,INT,TERM");
+        let ignoring = case == "ignoring";
+        let kill = match ignoring {
+            true => std::format!("trap '' TERM\n{kill}"),
+            false => kill.to_string(),
+        };
+        executable(&stub, "cp", &kill);
+        std::fs::write(stub.join("signal"), signal).unwrap();
+        let began = std::time::Instant::now();
+        let recorded = record.output().unwrap();
+        let took = began.elapsed();
+        let stderr = String::from_utf8_lossy(&recorded.stderr);
+        let line = std::format!("install.sh: the signal {signal} stops record");
+        assert_eq!(recorded.status.code(), Some(code), "{case}: {stderr}");
+        assert!(stderr.contains(&line), "{case}: {stderr}");
+        assert!(
+            !ignoring || took >= std::time::Duration::from_secs(5),
+            "{case}: the script ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+        );
+        let cp = read_if_present(&stub.join("pid")).unwrap_or_default();
+        let cp = cp.trim();
+        let stat = read_if_present(&Path::new("/proc").join(cp).join("stat"));
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
+        assert!(
+            !cp.is_empty() && ended && read_if_present(&stub.join("outlived")).is_none(),
+            "{case}: the stand-in cp `{cp}` runs behind the script's exit: {stderr}"
+        );
+        let left = scratch_left(&dir);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
