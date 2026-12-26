@@ -6,7 +6,7 @@ daemon. This directory holds what makes that executable and what runs and record
 - `patches/0001-one-ordered-writer-keeps-the-segment.patch`, one patch of five hunks in two files against
   `aws/clock-bound` at `75b754b234c7001021300a3ee10876e98cdfbc71` (release 2.0.3);
 - the recipe under "The build" below, the commands that build the patched daemon as a static executable and
-  print its SHA-256;
+  print its SHA-256, and the tool `clock-daemon-build`, which runs them and refuses another executable;
 - `kestrike-clock.service`, the unit that runs the daemon;
 - `kestrike-clock-record.service`, the unit that records the running writer and asks until the record stands.
 
@@ -42,7 +42,18 @@ writes `/var/run/clockbound/shm0` and takes no lock, so no build of the vendor's
 
 ## The build
 
-The recipe is the commands below, typed in this order in one `bash` shell on an AArch64 Linux host with
+Build with the tool, from a checkout of this repository on an AArch64 Linux host with rustup, Rust 1.99.0
+and its target `aarch64-unknown-linux-musl`: `bash scripts/tool.sh clock-daemon-build <dir>`, where `<dir>`
+is a name that is free. The tool makes the directory, runs the commands of the recipe below in it and ends
+at the first that fails. It ends ahead of every fetch where the patch of this directory has another SHA-256
+than the one the tool holds, and ahead of the patch and the build where the fetched commit has another tree.
+It prints two lines: `built`, with the executable's SHA-256 and its path, and `table`, with the SHA-256 of
+the entry of `AUDITED_WRITERS`. It exits 0 where the two are equal. Where they differ it exits 1 behind the
+two lines: that executable is not the audited one, and it is not installed. The tool gives each `git` step
+ten minutes and the build one hour.
+
+The recipe is the reference for what the tool runs, and a case holds the two to one another. It is the
+commands below, typed in this order in one `bash` shell on an AArch64 Linux host with
 rustup, Rust 1.99.0 and its target `aarch64-unknown-linux-musl`. `<patch>` is the path of the patch in this
 directory and `<dir>` is a name that is free. Stop at the first command that fails.
 
@@ -237,8 +248,9 @@ prints `masked` and `systemctl is-active clockbound.service` prints `inactive`, 
 "What second writer is left". Where the host holds no such unit file, both commands say so and there is
 nothing to stop.
 
-1. Build the executable with the commands of "The build" and compare the digest they print with the entry of
-   `AUDITED_WRITERS`. Another digest is another executable: do not install it.
+1. Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`, as "The build" states. The
+   tool exits 0 where the executable's SHA-256 is the entry of `AUDITED_WRITERS`. Where it exits 1, the
+   executable is another one or a step failed: do not install it.
 2. Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names.
 3. Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names.
 4. Make the group `kestrike`, or the group the deployment names in the unit's `Group=`, and put the users

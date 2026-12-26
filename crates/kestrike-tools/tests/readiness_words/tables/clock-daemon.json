@@ -124,10 +124,22 @@
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
    "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The build"}],
+   "in": [
+    "`bash scripts/tool.sh clock-daemon-build <dir>`",
+    "It exits 0 where the two are equal.",
+    "that executable is not the audited one, and it is not installed"
+   ],
+   "order": ["Build with the tool", "The recipe is the reference for what the tool runs"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## Laying the build on a host"}],
    "in": [
     "`systemctl disable --now clockbound.service` and `systemctl mask clockbound.service`",
-    "behind each start of `kestrike-clock.service`, by a rule of its own supervisor"
+    "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
+    "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
    ],
    "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`"]
   },
