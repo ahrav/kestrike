@@ -1,3 +1,5 @@
+//! `clock-daemon-build` builds the clock daemon and checks the executable against the audited digest.
+
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};

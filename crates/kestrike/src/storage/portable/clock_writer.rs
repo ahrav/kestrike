@@ -151,6 +151,7 @@ impl WriterRecord {
     }
 }
 
+/// `fmt` writes the record's fields on one line and escapes each byte of `boot` and `sha256` outside printable ASCII.
 impl fmt::Display for WriterRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
