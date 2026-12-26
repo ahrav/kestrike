@@ -178,6 +178,13 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
         while waits() && begun.elapsed() < SPAN {
             std::thread::sleep(Duration::from_millis(1));
         }
+        let ends = matches!(
+            instant.point(),
+            Some(State::CheckpointWrite | State::CheckpointLanded)
+        );
+        while ends && !returned.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
         kill.store(true, Ordering::Release);
         (fill.join().unwrap(), live)
@@ -297,6 +304,12 @@ fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit() {
         assert_eq!(lines, relayed, "{name}");
         let written = cycle.ledger();
         let acked = filled(&written).len() as u64;
+        let ended = name.starts_with("checkpoint");
+        assert_eq!(first.live, !ended, "{name}: the fill at the kill");
+        if ended {
+            let acts = cycle.acts.steps().count();
+            assert_eq!(written.lines.len(), acts, "{name}: every act");
+        }
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         let (mut doubled, exercise) = (first.doubled, &cycle.exercise);

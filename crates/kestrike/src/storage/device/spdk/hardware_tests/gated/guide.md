@@ -1169,7 +1169,10 @@ A crash exercise names a point of the owner's own writes with `KESTRIKE_CELL_POI
 variable on both starts of the cycle and on `fill`, and leaves `KESTRIKE_CELL_INSTANT` unset. The commands
 read it under either arm. One cycle is `prepare`, `start`, `fill`, `kill`, the host's restart on a host with
 no IOMMU, `start`, `reuse`, `check` and `stop`. `fill` is run until its `INSTANT` line stands on its output,
-and `kill` is started then; `fill` ends with 0 once the kill ends its channel.
+and `kill` is started then. At eight points the hold comes under an act of the pattern, and `fill` ends
+with 0 once the kill ends its channel. At `checkpoint-write` and `checkpoint-landed` the hold comes a
+ceiling or two behind the pattern's last act: `fill` has sent every act, waits for the hold, and ends with
+0 at its `INSTANT` line, ahead of the kill.
 
 | Variable | Value |
 | --- | --- |
