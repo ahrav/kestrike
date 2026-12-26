@@ -4495,11 +4495,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
         use crate::storage::StartRefusal;
-        let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
-        let awaited = match (self.volume).admit_restart(next, record, coverage) {
-            Err(awaited @ StartRefusal::Awaited { .. }) => Err(awaited),
-            admitted => Ok(admitted?),
-        };
         let serving = (self.coverage.as_ref()).map(Fencing::interval_bound);
         if let Some(serving) = serving.filter(|serving| next.intervals.max(1) < *serving) {
             return Err(StartRefusal::Plan(crate::storage::PlanShort {
@@ -4508,12 +4503,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 next: next.intervals.max(1) as u64,
             }));
         }
-        match next.storage.reader_limit {
-            0 => Err(StartRefusal::Register(
-                crate::storage::RegisterError::ReaderLimit,
-            )),
-            _ => awaited,
+        if next.storage.reader_limit == 0 {
+            let limit = crate::storage::RegisterError::ReaderLimit;
+            return Err(StartRefusal::Register(limit));
         }
+        let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
+        (self.volume).admit_restart(next, record, coverage)
     }
 
     pub(crate) fn warm_read(

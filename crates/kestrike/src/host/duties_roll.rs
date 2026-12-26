@@ -112,7 +112,7 @@ enum Admission {
     Refused,
 }
 
-const AWAIT_US: u64 = 10_000;
+const AWAIT_US: u64 = 100_000;
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,7 +305,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.start_refused = admitted.err();
         match admitted {
             Ok(()) => Admission::Admitted,
-            Err(StartRefusal::Awaited { .. }) => Admission::Awaited,
+            Err(StartRefusal::Clock { waits: true, .. }) => Admission::Awaited,
             Err(_) => Admission::Refused,
         }
     }

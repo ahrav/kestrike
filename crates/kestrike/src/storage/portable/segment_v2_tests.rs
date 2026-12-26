@@ -99,6 +99,7 @@ pub(super) struct Fake {
     calls: Vec<Call>,
     /// `failing` lists the one-based `clock_reads` values at which `clock` returns `None`.
     failing: Vec<usize>,
+    renamed: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +214,10 @@ impl Host for Fake {
 
     fn awaits(&self) -> bool {
         !self.unopened
+    }
+
+    fn renamed(&mut self) -> bool {
+        self.renamed.get()
     }
 }
 
@@ -3081,11 +3086,12 @@ fn the_production_start_reader_over_absent_files_reads_missing_and_waits_for_not
     };
     let refused = open(0).err();
     let mut start = open(3).expect("a reader's settings on an admitted target");
-    let scale = start.scale();
+    let provider = start.provider();
     let reads = [start.read(), start.read()];
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(refused, Some(SegmentV2Error::ZeroReadAttempts));
-    assert_eq!(scale, ClockScale::UtcStepped);
+    assert_eq!(provider.scale, ClockScale::UtcStepped);
+    assert_eq!(provider.bytes, size_of::<super::segment_v2::SegmentV2>());
     for read in reads {
         assert_eq!(cause(read.reading), Some(Untrusted::Missing));
         assert!(!read.waits && read.sample.is_some(), "{read:?}");
@@ -3172,4 +3178,202 @@ fn control_a_reader_alone_trusts_the_snapshot_of_a_daemon_that_stopped_behind_it
         (behind.reading.trust, behind.waits),
         (Trust::Trusted, false)
     );
+}
+
+#[test]
+fn a_kept_reader_over_a_snapshot_stamped_900_ms_ago_is_kept_and_one_stamped_a_second_ago_is_replaced()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let stops = move |now: &Rc<Cell<u64>>, open: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            if open == 1 {
+                moving(&mut host, 4, 0);
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, stops);
+        for _ in 0..8 {
+            start.read();
+            now.set(now.get() + 10 * MS);
+        }
+        let stamped = MONO + 30 * MS;
+        assert_eq!(opens.get(), 1, "on {recorded:?}");
+
+        now.set(stamped + 900 * MS);
+        let near = start.read();
+        assert_eq!((near.reading.trust, near.waits), (Trust::Trusted, false));
+        assert_eq!(
+            opens.get(),
+            1,
+            "on {recorded:?}: a snapshot stamped 900 ms ago keeps its reader"
+        );
+        assert!(start.held_mut().is_some());
+
+        now.set(stamped + NANOS_PER_SECOND);
+        start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: a snapshot stamped a second ago ends its reader"
+        );
+    }
+}
+
+#[test]
+fn a_kept_reader_whose_path_names_another_file_is_replaced_by_one_opened_in_the_same_reading() {
+    let now = Rc::new(Cell::new(MONO));
+    let renamed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&renamed);
+    let stood = move |now: &Rc<Cell<u64>>, open: u32| {
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+        };
+        match open {
+            1 => {
+                host.renamed = Rc::clone(&flag);
+                moving(&mut host, 400, 0);
+            }
+            _ => (host.current, host.unopened) = (None, true),
+        }
+        host
+    };
+    let (mut start, opens) = opening(&now, stood);
+    let (_, ready) = read_out(&mut start, &now, 10);
+    assert_eq!((ready.reading.trust, ready.waits), (Trust::Trusted, false));
+    now.set(now.get() + 10 * MS);
+    let again = start.read();
+    assert_eq!((again.reading.trust, again.waits), (Trust::Trusted, false));
+    assert_eq!(opens.get(), 1, "the paths name the files the reader holds");
+
+    renamed.set(true);
+    now.set(now.get() + 10 * MS);
+    let behind = start.read();
+    assert_eq!(
+        opens.get(),
+        2,
+        "the kept reader's daemon still writes the file it holds"
+    );
+    assert_eq!(cause(behind.reading), Some(Untrusted::Missing));
+    assert!(!behind.waits && start.held_mut().is_none(), "{behind:?}");
+}
+
+#[test]
+fn a_linux_host_reads_renamed_once_a_path_names_another_file_or_opens_no_longer() {
+    use std::os::unix::fs::PermissionsExt;
+    let live = Live::new("segment-v2-renamed");
+    live.device();
+    live.made(2);
+    let open = || {
+        let (segment, marker) = (&live.segment, &live.marker);
+        super::segment_v2::SegmentV2::open(segment, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader's settings on an admitted target")
+    };
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut reader = open();
+    assert!(
+        !reader.host_mut().renamed(),
+        "the paths name the held files"
+    );
+    assert!(
+        !live.reader(false).host_mut().renamed(),
+        "a host with no paths"
+    );
+
+    live.made(4);
+    assert!(
+        reader.host_mut().renamed(),
+        "another file at the segment's path"
+    );
+    let mut reader = open();
+    assert!(!reader.host_mut().renamed(), "a reader opened behind it");
+
+    mode(&live.segment, 0o000);
+    if live.euid != 0 {
+        assert!(
+            reader.host_mut().renamed(),
+            "a segment this user cannot open"
+        );
+    }
+    mode(&live.segment, 0o644);
+    assert!(
+        !reader.host_mut().renamed(),
+        "the same file, readable again"
+    );
+
+    std::fs::remove_file(&live.marker).unwrap();
+    assert!(reader.host_mut().renamed(), "no file at the marker's path");
+    live.device();
+    assert!(
+        reader.host_mut().renamed(),
+        "another file at the marker's path"
+    );
+    let mut reader = open();
+    assert!(!reader.host_mut().renamed());
+
+    std::fs::remove_file(&live.segment).unwrap();
+    assert!(reader.host_mut().renamed(), "no file at the segment's path");
+    let mut absent = open();
+    assert!(
+        !absent.host_mut().renamed(),
+        "a reader that holds no segment"
+    );
+}
+
+#[test]
+fn a_held_reader_that_read_untrusted_more_than_a_second_ago_is_replaced_by_one_that_waits_anew() {
+    const RETRIED: u64 = MONO + 32 * NANOS_PER_SECOND;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let turns = move |now: &Rc<Cell<u64>>, open: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            if open == 1 {
+                moving(&mut host, 1_200, 1_200);
+                return host;
+            }
+            for step in 0..400_u16 {
+                let fields = Fields {
+                    status: i32::from(step >= 100),
+                    ..update(6 + 2 * step, RETRIED + u64::from(step) * 10 * MS)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, turns);
+        assert!(start.read().waits, "on {recorded:?}");
+        now.set(now.get() + 900 * MS);
+        assert!(start.read().waits, "on {recorded:?}");
+        assert_eq!(
+            opens.get(),
+            1,
+            "on {recorded:?}: a waiting reader read 900 ms ago is kept"
+        );
+        let (waited, last) = read_out(&mut start, &now, 1_000);
+        assert_eq!((waited, last.waits), (1_000, true), "on {recorded:?}");
+        assert_eq!(opens.get(), 1);
+
+        now.set(RETRIED);
+        let retried = start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: the reader last read 21 s ago, ahead of its wait's end"
+        );
+        assert!(retried.waits, "the new reader's own wait: {retried:?}");
+        now.set(now.get() + 10 * MS);
+        let (waited, last) = read_out(&mut start, &now, 400);
+        assert_eq!(waited, 99, "on {recorded:?}: the status turns a second on");
+        assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 2);
+    }
 }

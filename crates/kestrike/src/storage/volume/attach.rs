@@ -21,7 +21,7 @@ use super::super::ledger::EngineBudget;
 use super::super::lookup::LookupError;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
-use super::super::portable::{ClockReport, PhysicalClock};
+use super::super::portable::{ClockReport, PhysicalClock, ProviderShape};
 use super::super::prepare::PreparedLookup;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, ValidRecordConfig,
@@ -494,7 +494,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 &Composed::of(storage),
                 &Pooled::of(arena),
                 &Driven::of(&disk),
-                &*clock,
+                ProviderShape::of(&*clock),
                 &Lent::of(held),
                 depth,
                 tick,
@@ -706,7 +706,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             &Composed::of(storage),
             &Pooled::of(arena),
             &Driven::of(disk),
-            clock,
+            ProviderShape::of(clock),
             &Lent::of(authority),
             depth,
             tick,
@@ -727,7 +727,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         composed: &Composed<'_>,
         pooled: &Pooled,
         driven: &Driven<'_>,
-        clock: &dyn PhysicalClock,
+        clock: ProviderShape,
         lent: &Lent<'_>,
         depth: u16,
         tick: TickConfig,
@@ -781,9 +781,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .transpose()?;
         let warm_buffers = warm.map(|_| pooled.pool(PoolKind::Maintenance).free);
         let cells = cells(composed.metadata_commands, warm_buffers);
-        if clock.scale() != composed.clock.scale {
+        if clock.scale != composed.clock.scale {
             return Err(AttachError::ClockScale {
-                provider: clock.scale(),
+                provider: clock.scale,
                 contract: composed.clock.scale,
             });
         }
@@ -862,7 +862,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
-            size_of_val(clock),
+            clock.bytes,
             lent.clock_bytes,
             driven.reservation.map_or(0, |limits| {
                 limits.registrants() as usize

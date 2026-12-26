@@ -1498,7 +1498,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "crates/kestrike/src/storage/volume/attach.rs",
    "region": [],
-   "in": ["if clock.scale() != composed.clock.scale {\n            return Err(AttachError::ClockScale {"]},
+   "in": ["if clock.scale != composed.clock.scale {\n            return Err(AttachError::ClockScale {"]},
   {"case": "a_committed_activation_says_that_the_device_hold_rows_read_no_stalled_owner_on_this_tree",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "5", "field": "Action"}],

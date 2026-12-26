@@ -183,6 +183,7 @@ pub const UNWINDOWED: &str =
 /// The fault of an incarnation whose store lane came from its start with a job outstanding: the duties are
 /// built over an idle lane alone.
 pub const OUTSTANDING: &str = "incarnation: the store lane started with a job outstanding";
+pub const UNCOMPOSED: &str = "next start: a request intake with no composition";
 
 /// The run an incarnation publishes as, and the link it publishes to.
 pub struct Announce<'l> {
@@ -1037,6 +1038,9 @@ fn unserved(
     if let Err(refused) = serving.bounds.admitted() {
         return Some(Exit::Fault(format!("suffix {refused:?}")));
     }
+    if serving.next_start.is_none() && serving.requests.is_some() {
+        return Some(Exit::Fault(UNCOMPOSED.to_owned()));
+    }
     let (config, headroom) = serving.capture?;
     match CapturePolicy::new(config, 0, &mut engine) {
         Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
@@ -1057,11 +1061,6 @@ fn uncaptured(refused: impl fmt::Debug) -> Exit {
 /// unwinds, like one that refuses, leaves the lane started in one of the two places: in `started` until the
 /// duties took it, and from then on inside the duties in `built`, as far as they stand. The caller ends that lane
 /// behind its stop, so the lane's client returns.
-///
-/// # Errors
-///
-/// `dutied` returns [`Exit::Fault`] when the policy refuses the capture configuration, when the duties refuse the
-/// policy, and when `serving` gives a request intake while `Serving::next_start` is `None`.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1085,10 +1084,6 @@ where
         status_us,
         next_start,
     } = serving;
-    if next_start.is_none() && requests.is_some() {
-        let cause = "next start: a request intake with no composition";
-        return Err(Exit::Fault(cause.to_owned()));
-    }
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));

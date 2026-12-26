@@ -37,7 +37,7 @@ use super::super::init::{InitError, StorageCharges};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
-use super::super::portable::{ClockContract, ClockReason, ClockScale, PhysicalClock, StartReading};
+use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
 use super::super::recovery::{LoadLimits, MetadataOutcome};
 use super::super::register::RegisterError;
 use super::ServingClock;
@@ -57,7 +57,7 @@ pub struct NextStart<'c> {
     pub buffers: BufferConfig<'c>,
     pub depth: u16,
     pub tick: TickConfig,
-    pub clock: &'c dyn PhysicalClock,
+    pub clock: ProviderShape,
     pub serving_clock: &'c dyn ServingClock,
     pub arena_budget: EngineBudget,
     pub budget: EngineBudget,
@@ -272,19 +272,11 @@ pub enum StartRefusal {
         serving: ClockScale,
         next: ClockScale,
     },
-    /// `Clock` reports that `warm::clock_verdict` refused `NextStart::reading` under the start's clock contract
-    /// while `reading.waits` was false. `reason` is the load's reason, `width_ns` the reading's width and
-    /// `bound_ns` the contract's `max_uncertainty_ns`.
     Clock {
         reason: Option<ClockReason>,
         width_ns: u64,
         bound_ns: u64,
-    },
-    /// `Awaited` carries the members of `Clock` for a refused reading whose `waits` was true.
-    Awaited {
-        reason: Option<ClockReason>,
-        width_ns: u64,
-        bound_ns: u64,
+        waits: bool,
     },
     Record(RecordShort),
     /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
@@ -314,7 +306,7 @@ impl StartRefusal {
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) => "record",
             Self::Named | Self::PageCap => "shard-record",
-            Self::Load(_) | Self::Clock { .. } | Self::Awaited { .. } => "load",
+            Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
@@ -470,21 +462,10 @@ fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRe
     let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
         return Ok(());
     };
-    let (reason, width_ns, bound_ns) = (
-        ClockReason::of(withheld, &reading),
-        reading.latest.saturating_sub(reading.earliest),
-        next.max_uncertainty_ns,
-    );
-    Err(match read.waits {
-        true => StartRefusal::Awaited {
-            reason,
-            width_ns,
-            bound_ns,
-        },
-        false => StartRefusal::Clock {
-            reason,
-            width_ns,
-            bound_ns,
-        },
+    Err(StartRefusal::Clock {
+        reason: ClockReason::of(withheld, &reading),
+        width_ns: reading.latest.saturating_sub(reading.earliest),
+        bound_ns: next.max_uncertainty_ns,
+        waits: read.waits,
     })
 }

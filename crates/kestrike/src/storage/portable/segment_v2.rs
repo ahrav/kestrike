@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::os::order_loads;
-use super::clock::{ClockScale, PhysicalClock, Reading, StartReading, Trust, Untrusted};
-use super::clock_writer::{ClockWriter, LinuxFacts, Writer, open_input};
+use super::clock::{
+    ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
+};
+use super::clock_writer::{ClockWriter, LinuxFacts, Writer, file_id, open_input};
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -73,6 +75,8 @@ pub(crate) trait Host {
     fn admits_none(&self) -> bool;
     fn opened(&self) -> bool;
     fn awaits(&self) -> bool;
+    /// `renamed` returns `true` if either configured path yields a different `Option<FileId>` than its held handle. A failed open, missing handle, or failed ID lookup yields `None`. A host without configured paths returns `false`.
+    fn renamed(&mut self) -> bool;
 }
 
 /// The segment's body fields, times in nanoseconds.
@@ -612,6 +616,8 @@ pub(crate) struct Awaited<H> {
     reader: Reader<H>,
     wait: Wait,
     readied: bool,
+    read_at: Option<u64>,
+    met: bool,
 }
 
 impl<H: Host> Awaited<H> {
@@ -619,20 +625,35 @@ impl<H: Host> Awaited<H> {
         let wait = Wait::begin(&mut reader, bound, width_ns);
         Self {
             reader,
+            read_at: wait.began,
             wait,
             readied: false,
+            met: false,
         }
     }
 
     pub(crate) fn read(&mut self) -> StartReading {
         let sample = self.reader.host.clock(ClockId::Monotonic);
         let (reading, waits) = self.wait.round(&mut self.reader);
-        self.readied |= self.wait.meets(&reading);
+        (self.read_at, self.met) = (sample, self.wait.meets(&reading));
+        self.readied |= self.met;
         StartReading {
             sample,
             reading,
             waits,
         }
+    }
+
+    fn stands(&mut self) -> bool {
+        if self.reader.host.renamed() {
+            return false;
+        }
+        let now = match self.met {
+            true => return true,
+            false => self.reader.host.clock(ClockId::Monotonic),
+        };
+        let idle = (self.read_at.zip(now)).and_then(|(read_at, now)| now.checked_sub(read_at));
+        idle.is_some_and(|idle| idle <= START_IDLE_NS)
     }
 
     fn keeps(&self, read: &StartReading) -> bool {
@@ -661,6 +682,9 @@ impl<H: Host, O: FnMut() -> Option<Awaited<H>>> Reopened<H, O> {
     }
 
     pub(crate) fn read(&mut self) -> StartReading {
+        if self.held.as_mut().is_some_and(|held| !held.stands()) {
+            self.held = None;
+        }
         if let Some(held) = self.held.as_mut() {
             let read = held.read();
             if held.keeps(&read) {
@@ -779,6 +803,17 @@ impl Host for LinuxHost {
     fn awaits(&self) -> bool {
         let reopens = self.recorded.is_some() && self.paths.is_some();
         self.segment.is_some() && (self.marker.is_some() || reopens)
+    }
+
+    fn renamed(&mut self) -> bool {
+        let Some((segment, marker)) = &self.paths else {
+            return false;
+        };
+        let differs = |held: &Option<File>, named: Option<File>| {
+            held.as_ref().and_then(file_id) != named.as_ref().and_then(file_id)
+        };
+        differs(&self.segment, open_segment(segment))
+            || differs(&self.marker, open_input(marker, 0, true).ok())
     }
 }
 
@@ -942,8 +977,11 @@ impl StartClock {
         })
     }
 
-    pub fn scale(&self) -> ClockScale {
-        self.scale
+    pub fn provider(&self) -> ProviderShape {
+        ProviderShape {
+            scale: self.scale,
+            bytes: size_of::<SegmentV2>(),
+        }
     }
 
     pub fn read(&mut self) -> StartReading {
