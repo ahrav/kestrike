@@ -4218,6 +4218,84 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
     });
 }
 
+#[test]
+fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estimate() {
+    use super::super::super::recovery::checkpoint::encode;
+    use super::super::super::recovery::checkpoint_tests::{Fed, SESSION, checkpoint};
+    let (store, entries, _) = written_in(many, 1);
+    relaunch_in(many, &store, &[], whole(&entries), |storage, volume, _| {
+        let (data_units, lanes) = (256, 4);
+        let count = data_units * crate::failover::records::UNIT_ENTRIES as usize;
+        let full: Vec<CaptureEntry> = (0..count as u64)
+            .map(|n| {
+                let mut entry = entries[0].clone();
+                entry.key[..8].copy_from_slice(&n.to_le_bytes());
+                (entry.allocation, entry.session) = (n << 32 | 1, SESSION);
+                entry.extents = vec![super::ExtentLocator::new(n, 1).unwrap().bits()];
+                entry
+            })
+            .collect();
+        let limits = LoadLimits {
+            payload_end: count as u64,
+            slot_count: count,
+            n_max: count,
+            ..limits(storage)
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &full, u32::MAX).unwrap();
+        assert_eq!(units.len(), data_units + 1, "every data unit is full");
+        let mut fed = Fed::under(units.len(), limits, DESTINATIONS);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, &load.damage), (Ok(()), &None));
+        let chunks: usize = load.shards.iter().map(Vec::len).sum();
+        assert_eq!(
+            chunks,
+            DESTINATIONS * data_units,
+            "one chunk for each unit at each destination"
+        );
+        let groups = super::groups_of(&storage.index().unwrap().geometry).1;
+        let estimate = |chunks: usize| {
+            let load = (count, chunks, DESTINATIONS);
+            super::warm_estimate(load, count as u64, (lanes, groups, 0)).unwrap()
+        };
+        let term = estimate(chunks) - estimate(0);
+        let decoded: usize = load.shards.iter().map(Vec::capacity).sum();
+        let pieces = super::pieces(load.shards, lanes);
+        let held: usize = pieces.iter().map(|(_, chunks)| chunks.capacity()).sum();
+        let split = held - decoded;
+        let coverage = std::sync::Arc::new(fenced(&[]));
+        let mut consumed = 0;
+        for (destination, chunks) in pieces {
+            let converted = super::convert(super::Convert {
+                destination,
+                chunks,
+                split: super::Split {
+                    lane: count.div_ceil(lanes),
+                    band: count.div_ceil(64).div_ceil(lanes),
+                    lanes,
+                    payload_units: count as u64,
+                    slots: count,
+                },
+                coverage: std::sync::Arc::clone(&coverage),
+                contracts: (storage.clock.encode(), storage.clock),
+                sample: volume.recovery_sample(),
+                record: storage.record,
+                max_units: u64::from(volume.max_units),
+                writer: SESSION,
+            });
+            assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
+            consumed += converted.chunks.capacity();
+        }
+        let lists = (split + consumed) * size_of::<Chunk>();
+        assert!(
+            split > 0 && consumed == chunks && lists <= term,
+            "the pieces' {split} split-off handles and the conversions' {consumed} consumed handles hold {lists} bytes beside the {term} the estimate adds for the load's chunks"
+        );
+    });
+}
+
 /// A capture pass started before the attach, while readiness reads `Detached`, takes a `t0` below every restored
 /// slot's insertion step; the warm install abandons it, so it can publish no cut that omits the restored entries, and
 /// the first pass after the commit names every entry.

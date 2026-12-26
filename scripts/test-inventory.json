@@ -6656,6 +6656,7 @@
             "storage::recovery::checkpoint_tests::a_unit_with_a_row_count_above_its_rows_adds_no_row",
             "storage::recovery::checkpoint_tests::a_unit_with_a_zero_row_count_adds_no_row",
             "storage::recovery::checkpoint_tests::a_window_after_the_last_seal_offers_no_job",
+            "storage::recovery::checkpoint_tests::an_empty_slot_decode_holds_within_the_charge_of_its_one_window",
             "storage::recovery::checkpoint_tests::an_entry_of_three_hundred_extents_round_trips",
             "storage::recovery::checkpoint_tests::an_entry_opening_before_the_cut_entry_could_end_loads_cold",
             "storage::recovery::checkpoint_tests::an_entry_shortfall_beyond_the_lost_rows_loads_cold",

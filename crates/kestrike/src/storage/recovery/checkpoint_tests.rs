@@ -1037,6 +1037,96 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
     assert_eq!(load, super::GuardedLoad::Cold { entries, refusal });
 }
 
+/// The entries fill `data_units` data units. A two-extent entry spans each boundary between two data units, and
+/// every other entry has one extent.
+fn crossed_at_every_unit(data_units: usize) -> Vec<CaptureEntry> {
+    let rows = crate::failover::records::UNIT_ENTRIES as usize;
+    let total = rows * data_units;
+    let (mut entries, mut row) = (Vec::new(), 0);
+    while row < total {
+        let count = if row % rows == rows - 1 && row + 1 < total {
+            2
+        } else {
+            1
+        };
+        let mut entry = entry(entries.len(), 2, row as u64);
+        entry.extents = (row..row + count)
+            .map(|at| ExtentLocator::new(at as u64, 1).unwrap().bits())
+            .collect();
+        entries.push(entry);
+        row += count;
+    }
+    entries
+}
+
+/// For a full slot with one destination, [`SlotDecode::bytes`] bounds peak heap use when the decoder reads one unit
+/// per read and a two-extent entry spans each boundary between reads. Each spanning entry reaches the destination
+/// as a separate chunk beside the window's chunk.
+#[test]
+fn a_full_slot_with_an_entry_across_every_read_boundary_peaks_within_its_estimate() {
+    let unit_rows = crate::failover::records::UNIT_ENTRIES as usize;
+    for (data_units, withheld) in [1025, 4097, 16385]
+        .into_iter()
+        .flat_map(|data_units| [(data_units, false), (data_units, true)])
+    {
+        let case = format!("{data_units} data units, withheld {withheld}");
+        let mut entries = crossed_at_every_unit(data_units);
+        if withheld {
+            let mut row = 0;
+            for entry in &mut entries {
+                if entry.extents.len() == 2 || row % unit_rows == 1 {
+                    entry.session = 2;
+                }
+                row += entry.extents.len();
+            }
+        }
+        let rows = unit_rows * data_units;
+        let limits = super::LoadLimits {
+            payload_end: rows as u64 + 1,
+            slot_count: entries.len() + 1,
+            n_max: entries.len() + 1,
+            ..limits()
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+        assert_eq!(
+            units.len(),
+            data_units + 1,
+            "{case}: every data unit is full"
+        );
+        let named = units.len() as u32;
+        let estimate = SlotDecode::bytes((named, named), &limits, 1, (1, UNIT_LEN)).unwrap();
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut fed = Fed::under(units.len(), limits, 1);
+        let replay = withheld.then(|| fed.decode.work().unwrap());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        if let Some(replay) = replay {
+            assert!(matches!(replay, Work::Replay(_)), "{case}");
+            fed.decode.landed(run(replay));
+            settle(&mut fed.decode, None);
+        }
+        let slot = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        assert_eq!(
+            slot.shards[0].len(),
+            2 * data_units - 1,
+            "{case}: each boundary's entry stands in a chunk of its own"
+        );
+        entries.retain(|entry| entry.session == SESSION);
+        assert_eq!(
+            whole(slot),
+            super::GuardedLoad::Warm(canonical(entries)),
+            "{case}"
+        );
+        assert!(
+            peak <= estimate,
+            "{case}: {peak} heap bytes at the peak beside {estimate} charged"
+        );
+    }
+}
+
 /// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
 /// destinations within: per destination its slot and unit bitmaps and the four key words of a vector's least
 /// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch.

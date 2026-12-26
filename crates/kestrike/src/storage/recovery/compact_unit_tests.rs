@@ -1371,6 +1371,41 @@ fn a_compact_slot_at_its_charge_loads_warm_and_one_row_past_it_loads_cold() {
 }
 
 #[test]
+fn a_compact_slot_whose_decoded_rows_pass_its_charge_keeps_no_entry_of_a_window_joined_past_it() {
+    use super::checkpoint::split_reads;
+    use super::checkpoint_tests::loaded;
+    for write in BOTH {
+        let one = one_tenure(CHARGED + 1, sized);
+        let slot = Slot::whole(write, &one, &[(SHAPE, one.len())]);
+        assert_eq!(slot.units.len(), 2, "{write:?}");
+        let (_, load) = damaged(slot.load());
+        assert!(cold(&load), "{write:?}: {load:?}");
+        assert_eq!(
+            loaded(load),
+            [],
+            "{write:?}: the one data unit's 42 rows pass the 41 charged"
+        );
+        let least = capacity(write, 0);
+        let two = one_tenure(2 * CHARGED + 1, sized);
+        let plan = [(SHAPE, least), (SHAPE, two.len() - least)];
+        let slot = Slot::whole(write, &two, &plan);
+        assert_eq!(slot.units.len(), 3, "{write:?}");
+        assert_eq!(
+            split_reads(3, units_of_rows(&two), 2),
+            1,
+            "{write:?}: the count of three named units leaves the slot within its charge"
+        );
+        let (_, load) = damaged(slot.load());
+        assert!(cold(&load), "{write:?}: {load:?}");
+        assert_eq!(
+            loaded(load),
+            slot.outside(2),
+            "{write:?}: the first data unit's windows keep their entries, and the second takes the rows to 83, past the 82 charged"
+        );
+    }
+}
+
+#[test]
 fn an_empty_compact_slot_loads_warm_with_no_entry() {
     for write in BOTH {
         let slot = Slot::whole(write, &[], &[]);
@@ -1758,7 +1793,9 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
     let slot_units = 1000;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
     assert_eq!(chunk, 384, "one window's chunk state at one destination");
-    for (destinations, window) in [(1, 384), (4, 1536)] {
+    // Each window adds one `Arc` block of two counts and two vectors for the chunk the owner stitches.
+    let stitched = (2 * size_of::<usize>() + 2 * size_of::<Vec<u64>>()) as i128;
+    for (destinations, window) in [(1, 384 + stitched), (4, 1536 + stitched)] {
         let at = |units: u32| {
             let held = (1, UNIT_LEN);
             SlotDecode::bytes((units, slot_units), &limits, destinations, held).unwrap() as i128
@@ -2073,6 +2110,138 @@ fn a_compact_slot_that_ends_cold_whose_every_read_splits_peaks_within_its_charge
             peak <= charged,
             "{case}: {peak} heap bytes at the peak beside {charged} charged"
         );
+    }
+}
+
+/// `parts` records the one-based stitch position of each split read's first window.
+#[derive(Default)]
+struct Listed {
+    landed: std::collections::BTreeSet<usize>,
+    next: usize,
+    stitched: usize,
+    queued: usize,
+    applied: usize,
+    parts: Vec<usize>,
+    rest: Option<usize>,
+    failed: bool,
+}
+
+impl Listed {
+    /// `splits[unit]` is true when the read of `unit` holds more rows than one window.
+    fn stitch(&mut self, splits: &[bool]) {
+        loop {
+            match self.rest {
+                Some(after) if self.applied >= after && !self.failed => self.rest = None,
+                Some(_) => return,
+                None if !self.landed.remove(&self.next) => return,
+                None => {
+                    self.next += 1;
+                    if splits[self.next - 1] {
+                        self.parts.push(self.stitched + 1);
+                        self.rest = Some(self.stitched + 1);
+                    }
+                }
+            }
+            self.stitched += 1;
+            self.queued += 1;
+        }
+    }
+
+    fn released(&self) -> usize {
+        self.applied - self.parts.partition_point(|&part| part <= self.applied)
+    }
+
+    /// `land` compares the decoder's released-read count with the model's immediately after `unit` lands and after
+    /// each job completes.
+    fn land(&mut self, fed: &mut Fed, (slot, splits): (&Slot, &[bool]), unit: usize, case: &str) {
+        fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        // The load reads a window again where its first read failed a unit's check.
+        if fed.decode.take_reread(|_, _| true).is_some() {
+            fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        }
+        self.landed.insert(unit);
+        self.stitch(splits);
+        assert_eq!(
+            fed.decode.released(),
+            self.released(),
+            "{case}: unit {unit} landed"
+        );
+        while let Some(job) = fed.decode.work() {
+            let taken = std::mem::take(&mut self.queued);
+            fed.decode.landed(run(job));
+            self.applied += taken;
+            self.stitch(splits);
+            assert_eq!(
+                fed.decode.released(),
+                self.released(),
+                "{case}: a job applied {taken} windows behind unit {unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn released_reads_agree_with_a_list_of_the_split_windows_at_every_step() {
+    let write = BlockWrite::Atomic;
+    let least = capacity(write, 0);
+    let started = |units: usize| {
+        let slot = (limits(), units as u32);
+        let mut fed = Fed::reading_under(write, units, slot, 1, (READER, CAPTURE));
+        let replay = fed.decode.work().unwrap();
+        assert!(matches!(replay, Work::Replay(_)));
+        fed.decode.landed(run(replay));
+        fed
+    };
+    let plans: [&[usize]; 3] = [&[CHARGED, CHARGED, 5], &[least, 5], &[least; 6]];
+    for plan in plans {
+        let entries = one_tenure(plan.iter().sum(), sized);
+        let masked: Vec<(u8, usize)> = plan.iter().map(|&held| (SHAPE, held)).collect();
+        let slot = Slot::whole(write, &entries, &masked);
+        let units = slot.units.len();
+        let splits: Vec<bool> = std::iter::once(false)
+            .chain(plan.iter().map(|&held| held > CHARGED))
+            .collect();
+        let count = splits.iter().filter(|&&split| split).count();
+        let odds_first = (1..units).step_by(2).chain((0..units).step_by(2));
+        let orders: [Vec<usize>; 3] = [
+            (0..units).collect(),
+            (0..units).rev().collect(),
+            odds_first.collect(),
+        ];
+        for order in orders {
+            let case = format!("{count} split reads, units landed in the order {order:?}");
+            let (mut fed, mut listed) = (started(units), Listed::default());
+            for &unit in &order {
+                listed.land(&mut fed, (&slot, &splits), unit, &case);
+            }
+            assert_eq!(
+                (listed.parts.len(), fed.decode.released()),
+                (count, units),
+                "{case}"
+            );
+        }
+        if count != 1 {
+            continue;
+        }
+        let case = "a helper fails while a job holds the window that split";
+        let (mut fed, mut listed) = (started(units), Listed::default());
+        listed.land(&mut fed, (&slot, &splits), 0, case);
+        fed.land_unapplied(1, &slot.units[1..2]);
+        listed.landed.insert(1);
+        listed.stitch(&splits);
+        let job = fed.decode.work().unwrap();
+        let taken = std::mem::take(&mut listed.queued);
+        fed.decode.fail();
+        listed.failed = true;
+        fed.decode.landed(run(job));
+        listed.applied += taken;
+        listed.stitch(&splits);
+        assert_eq!(
+            (listed.rest, listed.applied, listed.released()),
+            (Some(2), 2, 1),
+            "{case}: the second window stays undecoded behind both applied windows"
+        );
+        assert_eq!(fed.decode.released(), 1, "{case}");
     }
 }
 
