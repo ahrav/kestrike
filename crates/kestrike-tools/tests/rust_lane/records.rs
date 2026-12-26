@@ -162,7 +162,7 @@ fn a_readonly_function_named_printf_leaves_the_head_s_refusal_at_status_2() {
     );
 }
 
-const QEMU_RECORDS: [&str; 14] = [
+const QEMU_RECORDS: [&str; 18] = [
     "exit.txt",
     "failure.txt",
     "pins.txt",
@@ -177,6 +177,10 @@ const QEMU_RECORDS: [&str; 14] = [
     "native-archive-rows.txt",
     "receipt.json",
     "credit.json",
+    "build.txt",
+    "envelope.txt",
+    "guest.txt",
+    "guest-initrd.img",
 ];
 
 const EARLIER: &str = "an earlier attempt\n";

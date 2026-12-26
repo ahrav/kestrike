@@ -109,7 +109,10 @@ if [ "${1:-}" = tlc ]; then
     exit 2
   fi
   rm -f -- "${old_tlc[@]}"
-  rm -rf --one-file-system -- "$EVIDENCE/tlc"
+  rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/tlc" || {
+    printf 'tlc: the old TLC output holds an entry the lane could not remove: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  }
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 SUMMARY_RECORD=(
@@ -1811,7 +1814,8 @@ guest_inputs() {
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference refused
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json} \
-    "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json})
+    "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json} \
+    "$EVIDENCE"/{build.txt,envelope.txt,guest.txt,guest-initrd.img})
   [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
