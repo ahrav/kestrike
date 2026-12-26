@@ -1414,7 +1414,7 @@ What the read does not see:
   a second;
 - what a scan's program left unread where a signal ended it: the script reads no program's exit status, and a
   killed program prints no error;
-- anything, on a host without the GNU tools: the patterns rest on the GNU forms of `find`, `stat`, `grep`,
+- anything, on a host without the GNU tools: the patterns rest on the GNU forms of `find`, `stat`, `grep`, `sed`,
   `xargs` and `paste`;
 - an error that the filter drops: it drops every error line under a `/proc/PID` that ends in one of its two
   texts, whatever raised it;
