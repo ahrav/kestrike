@@ -415,6 +415,24 @@ fn saturating_for(seconds: u64) -> String {
     format!("{ahead}\"saturation_s\": {seconds},{behind}")
 }
 
+/// The cases' fixture cuts a workload's steady requests at that workload's own rate. A run at 40
+/// requests a second, where the cases' workload has 30, holds one GET row for each of the 80
+/// requests of its two seconds, in the tape's order and 25,000 microseconds apart.
+#[test]
+fn a_case_of_another_rate_holds_one_get_row_for_each_request_of_its_steady_phase() {
+    let found = WORKLOAD.split_once("\"requests_per_second\": 30,");
+    let (ahead, behind) = found.expect("the workload sends 30 requests a second");
+    let case = Case::of(&format!("{ahead}\"requests_per_second\": 40,{behind}"));
+    let file = case.closes(&mut Rig::default());
+    let (begin_us, gets) = (file.span("steady").begin_us, file.steady_gets());
+    let rows: Vec<(u64, u64)> = gets.iter().map(|row| (row.key, row.intended_us)).collect();
+    let asked = case.steady.iter().zip(0..);
+    let asked: Vec<(u64, u64)> = asked
+        .map(|(asked, at)| (asked.key, begin_us + at * 25_000))
+        .collect();
+    assert_eq!((rows.len(), rows), (80, asked));
+}
+
 #[test]
 fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_held_past_it() {
     for seconds in [1, 2] {

@@ -131,7 +131,9 @@ impl Case {
         Case::of(WORKLOAD)
     }
 
-    /// The case of the workload `text`, with its plan and its tape for [`SEED`].
+    /// The case of the workload `text`, with its plan and its tape for [`SEED`]. The steady
+    /// requests are the open section's first rows, as many as the workload's rate gives its
+    /// steady span.
     pub(super) fn of(text: &str) -> Case {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
         let tape_text = tape_of(&workload);
@@ -162,7 +164,7 @@ impl Case {
             }
         }
         let [load, mut steady, saturation] = <[Vec<Asked>; 3]>::try_from(sections).expect("three");
-        let taken = (RATE * workload.steady_s()) as usize;
+        let taken = (workload.requests_per_second() * workload.steady_s()) as usize;
         assert!(
             steady.len() > taken,
             "the open section holds rows behind the steady phase's"
