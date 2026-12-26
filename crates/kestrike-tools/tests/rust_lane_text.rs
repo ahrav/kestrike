@@ -743,7 +743,10 @@ fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one
             "check --locked -p kestrike",
         ),
         ("\n  step measure ", "\n  step measured "),
-        ("bash --posix -c ", "bash -c "),
+        (
+            "step measure deadline 2m bash --posix -c ",
+            "step measure deadline 2m bash -c ",
+        ),
         ("'\\unset -f cargo &&\n    \"$@\" check", "'\"$@\" check"),
     ] {
         assert_eq!(
@@ -1490,6 +1493,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-tools-library",
             "build",
             "census",
+            "campaign-perf",
             "contract",
             "lab-clippy",
             "lab-test",
@@ -1501,6 +1505,31 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "lab-refused-empty",
         ]
     );
+    let perf = concat!(
+        "\n  peak_bound\n",
+        "  step campaign-perf deadline Nm env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\\unset -f cargo &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \\\n",
+        "    \"${STABLE_CARGO[@]}\"\n",
+    );
+    assert!(
+        compiled(r"deadline \d+m")
+            .replace_all(lane, "deadline Nm")
+            .contains(perf),
+        "the step campaign-perf changed: {lane}"
+    );
+    for exported in find_all(r"(?m)^  export ([^\n]*)$", lane) {
+        for name in find_all(r"\b(CARGO_PROFILE_[A-Z_]+)=", exported) {
+            let profile =
+                ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"].contains(&name);
+            assert!(
+                profile || perf.contains(&format!(" -u {name} ")),
+                "the lane exports {name}, which the check's build refuses, and the step campaign-perf leaves it set"
+            );
+        }
+    }
     let recorded = |name| {
         format!(
             r#"  step {name} deadline \d+m env PEAK_RSS_RECORD="\$EVIDENCE/{name}-peak\.txt" "\$\{{built\[@\]\}}" "#

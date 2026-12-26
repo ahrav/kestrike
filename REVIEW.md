@@ -95,7 +95,8 @@ not authorize fixes, commits, pushes, or tracker changes.
 - Lane results count as evidence only as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. A test that failed once in CI follows the flaky-test policy there.
-  Each ignored test has a `scripts/test-registry.json` row whose class matches
+  Each ignored test of an inventory target has a `scripts/test-registry.json`
+  row whose class matches
   its cause. Report each `select-tests: policy gap:` line that the tool
   `select-tests` prints as a `policy gap`, without blocking the PR.
   A nightly pass or a "not reproduced" result is not evidence of a fix.

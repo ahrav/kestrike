@@ -7,7 +7,7 @@ pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart",
 
 const SATURATION: usize = 2;
 
-const GETS: [&str; 4] = ["hit", "miss", "refused", "error"];
+const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
 const FILLS: [&str; 3] = ["acked", "refused", "error"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

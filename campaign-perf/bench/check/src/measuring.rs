@@ -260,6 +260,12 @@ pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Sat
 
 pub(crate) fn hold(run: &str, counted: &Saturation) {
     assert!(
+        counted.mismatched == 0,
+        "the measure run {run}: {} get rows read mismatched, the first at line {} of its samples file",
+        counted.mismatched,
+        counted.first_mismatched.unwrap_or_default()
+    );
+    assert!(
         counted.errors == 0,
         "the measure run {run}: {} of the saturation's {} get rows read error, the first at line {} of its \
          samples file",
