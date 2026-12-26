@@ -896,8 +896,6 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
 /// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
-/// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
-/// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
 /// writes, in a table of the source's slot count, through the atomic writer's form for a caller that replaces the
 /// file it read: the writer exchanges its new file with the entry at the path in one call, looks at the entry the
