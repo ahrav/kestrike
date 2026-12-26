@@ -699,6 +699,74 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     });
 }
 
+/// One base bucket and one tag for every key, each key under a fingerprint
+/// of its own, its first byte above the bits a route cuts its bucket and
+/// its tag from.
+fn one_tag(key: &crate::index::Key) -> u64 {
+    u64::from(key[0]) << 32
+}
+
+/// A join that ends on a lookup work start admits is counted, once for each
+/// GET. The shard's fill table holds 256 records at an index depth of one,
+/// and the owner starts at the least work start admits over it, 300, which
+/// the test never lowers. Every key shares one bucket and one tag, so the
+/// object the scene's owner starts over is a candidate of the looked-up
+/// key's search under another fingerprint, and the proved miss costs 43
+/// steps, two comparisons above the least. The 257 steps left fall short of
+/// the join's 259 over the table, so each of two GETs of the key under
+/// upload ends `Missing`, no follower cap counts either, and the count goes
+/// from 0 to 1 to 2.
+#[test]
+fn each_join_that_ends_on_an_admitted_lookup_work_is_counted() {
+    use crate::storage::{LookupError, WorkBudget};
+    const LEAST: usize = TABLE + 14 + 15 * 2;
+    let mut storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    storage.install_hasher(crate::index::KeyHasher::with_seam(one_tag));
+    let config = OwnerConfig {
+        lookup_work: LEAST,
+        ..OWNER
+    };
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let [held, sought] = [1, NAME].map(|name| scene.storage.route(&key(name)).unwrap());
+        assert_eq!(
+            (held.bucket(), held.tag()),
+            (sought.bucket(), sought.tag()),
+            "premise: the held object is a candidate of the looked-up key"
+        );
+        assert_ne!(held.fingerprint(), sought.fingerprint());
+        let miss = {
+            let mut reader = scene.storage.register().unwrap();
+            let mut budget = WorkBudget::new(LEAST);
+            let refused = reader
+                .lookup(&key(NAME), OWNER.lookup_retries, &mut budget)
+                .map(|lease| lease.id());
+            assert!(matches!(refused, Err(LookupError::Missing)), "{refused:?}");
+            LEAST - budget.remaining()
+        };
+        assert_eq!(miss, 43, "premise: the miss pays one candidate");
+        let (_put, _object) = open_upload(&mut scene);
+        let before = scene.owner.report().parked;
+        assert_eq!(before.work_exhausted, 0);
+        for counted in 1..=2 {
+            let id = get(&mut scene, 1, 30_000_000);
+            let (outcome, _) = collect(&mut scene, 1, id);
+            assert_eq!(outcome, Some(Outcome::Missing), "GET {counted}");
+            let report = scene.owner.report().parked;
+            assert_eq!(report.joined, 0);
+            assert_eq!(
+                [
+                    report.total_saturated - before.total_saturated,
+                    report.peer_saturated - before.peer_saturated,
+                    report.fill_saturated - before.fill_saturated,
+                ],
+                [0; 3],
+                "the join of GET {counted} met no follower cap"
+            );
+            assert_eq!(report.work_exhausted, counted, "each join that ran out");
+        }
+    });
+}
+
 #[test]
 fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
     scene(&PRINCIPALS, |mut scene| {

@@ -4018,7 +4018,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off. That refusal stands behind the follower caps' and the `ParkedAnswers` refusal and ahead of the reply ring's floor; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off; 260 with no PUT is refused as well. That refusal stands behind the follower caps' and the `ParkedAnswers` refusal and ahead of the reply ring's floor; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4282,6 +4282,13 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         ),
         (260, joins(1, 1), ONE_REPLY_RING.serve, refused),
     ];
+    let start_over_table = |config: OwnerConfig| {
+        let storage = crate::storage::owner_fixture::storage_filling(4, table);
+        let receive_write = super::put_tests::attach_floor(&storage);
+        let buffers = crate::storage::volume_fixture::arena_with(8, receive_write);
+        let started = charged_over(&storage, &buffers, config, 1 << 26);
+        started.err().map(|(error, _)| error)
+    };
     for (lookup_work, follow, serve, refusal) in rows {
         let config = OwnerConfig {
             lookup_work,
@@ -4289,17 +4296,28 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             serve,
             ..OWNER
         };
-        let storage = crate::storage::owner_fixture::storage_filling(4, table);
-        let receive_write = super::put_tests::attach_floor(&storage);
-        let buffers = crate::storage::volume_fixture::arena_with(8, receive_write);
-        let started = charged_over(&storage, &buffers, config, 1 << 26);
         assert_eq!(
-            started.err().map(|(error, _)| error),
+            start_over_table(config),
             refusal,
             "a lookup work of {lookup_work} over {table} fill records under {follow:?} and a ring of {}",
             serve.replies
         );
     }
+    // A PUT cap of zero leaves the refusal as it is: a local fill can use a table that holds records, so start holds the lookup work to the table with no PUT as well.
+    let putless = OwnerConfig {
+        lookup_work: 260,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    assert_eq!(
+        start_over_table(putless),
+        refused,
+        "a lookup work of 260 over {table} fill records with no PUT"
+    );
 }
 
 /// An owner whose fill table holds no record joins nothing, so its start holds the lookup work to no join. Over an index of depth one whose one shard keeps no fill record, an owner with joins on and no PUT starts at the least proved miss, 11 + 15 * 2 = 41 steps, and under that work answers a GET of an absent key `Missing` with no join counted as out of work.
@@ -7403,19 +7421,26 @@ fn start_charges_the_receive_window_from_its_capacity() {
     }
 }
 
+/// The parked table is the whole difference between an owner's charge with joins on and with joins off, at a receive limit equal to the batch of eight and at a limit of two, where the window holds two of the batch's eight key and tag pairs: a charge by the batch under joins on would pass the first and fail the second.
 #[test]
 fn start_charges_the_parked_table_only_with_joins_on() {
     let off = OwnerConfig {
         follow: FollowConfig::OFF,
         ..OWNER
     };
-    let (on, _) = charged(OWNER, 8, 1 << 26).unwrap();
-    let (off_charge, _) = charged(off, 8, 1 << 26).unwrap();
     let peers = u16::try_from(PRINCIPALS.len()).unwrap();
     let table =
         super::parked::Parked::<TestPlatform>::bytes(OWNER.follow, OWNER.request_slots, peers);
     assert!(table > 0);
-    assert_eq!(on - off_charge, table, "joins off charge no parked table");
+    for batch_max in [8, 2] {
+        let (on, _) = charged(OWNER, batch_max, 1 << 26).unwrap();
+        let (off_charge, _) = charged(off, batch_max, 1 << 26).unwrap();
+        assert_eq!(
+            on - off_charge,
+            table,
+            "joins off charge no parked table at a receive limit of {batch_max}"
+        );
+    }
     assert_eq!(
         super::parked::Parked::<TestPlatform>::bytes(FollowConfig::OFF, OWNER.request_slots, peers),
         0
