@@ -49,6 +49,8 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
+#[cfg(test)]
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
@@ -56,6 +58,9 @@ use std::time::Duration;
 use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
+/// Memory-space enable: the function decodes its memory registers only while this bit of the command register is set.
+#[cfg(test)]
+pub(crate) const MEMORY: u16 = 1 << 1;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
 const STATUS: u64 = 0x06;
 const CAPABILITIES_LISTED: u16 = 1 << 4;
@@ -144,9 +149,9 @@ impl Function {
         Self::over(command, reset)
     }
 
-    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset.
+    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A function that shows no PCI Express capability counts as no support, so a reset of such a function is refused.
     fn over(command: Command, reset: File) -> io::Result<Self> {
-        let flr = flr_capable(&command.config)?;
+        let flr = flr_capable(&command.config)?.unwrap_or(false);
         Ok(Self {
             command,
             reset,
@@ -248,6 +253,26 @@ impl Command {
             #[cfg(test)]
             pauses: Pauses::default(),
         }
+    }
+
+    /// Whether the function advertises function-level reset in its PCI Express capability, read through `config` alone.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a read of `config`, or `InvalidData` where the function shows no PCI Express capability, as [`flr_capable`] judges it: the bit stands in that capability alone, so such a function shows neither answer.
+    #[cfg(test)]
+    pub(crate) fn flr(&self) -> io::Result<bool> {
+        flr_capable(&self.config)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Closes `config` and returns the close's own result, as [`closed`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`closed`].
+    #[cfg(test)]
+    pub(crate) fn close(self) -> io::Result<()> {
+        closed(self.config)
     }
 
     /// Reads the command register, whose [`BUS_MASTER`] bit a stop
@@ -365,6 +390,21 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     Ok(u16::from_le_bytes(bytes))
 }
 
+/// Closes `file` and returns the close's own result, which a drop of the descriptor discards: a proof that ends with every descriptor of a function closed reads each close.
+///
+/// # Errors
+///
+/// The error `close` reports. The descriptor is released either way: Linux frees the number before it reports a failed close.
+#[cfg(test)]
+pub(super) fn closed(file: File) -> io::Result<()> {
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `descriptor` is the number `file` owned alone and gave up, so nothing else closes it.
+    match unsafe { libc::close(descriptor) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// How [`attribute`] opens a path: the whole of what its caller chooses of the open.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Access {
@@ -407,14 +447,14 @@ pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
     }
 }
 
-/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit.
-fn flr_capable(config: &File) -> io::Result<bool> {
+/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit, which stands in that capability alone: `Some` of the bit where the walk reaches the capability. `None` wherever it does not, so the function shows neither answer: where the status word lists no capabilities, where the list ends, at a next pointer of zero, with no PCI Express capability, and where the list does not read to its end, at a pointer or an entry that reads all ones, as a failed read of the configuration space reaches its reader, at a pointer into the header, or behind 48 entries. A list of 48 entries with no PCI Express capability among them answers `None` whether it ends behind the last of them or goes on.
+fn flr_capable(config: &File) -> io::Result<Option<bool>> {
     let Some(express) = pci_express(config)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut caps = [0; 4];
     config.read_exact_at(&mut caps, express + DEVICE_CAPABILITIES)?;
-    Ok(u32::from_le_bytes(caps) & FLR != 0)
+    Ok(Some(u32::from_le_bytes(caps) & FLR != 0))
 }
 
 /// Walks the capability list to the PCI Express capability and gives its offset in `config`: `None` where the function lists no capabilities, the list holds no such capability, or the list does not end within the entries a well-formed one can hold.
@@ -424,18 +464,23 @@ fn pci_express(config: &File) -> io::Result<Option<u64>> {
     }
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
-    let mut at = byte[0] & !3;
+    let mut next = byte[0];
     // The 48 dwords past the header bound a well-formed list.
     for _ in 0..48 {
-        if at < 0x40 {
+        let at = next & !3;
+        // A next pointer of zero ends the list, and any other pointer below 0x40 points into the header.
+        if next == u8::MAX || at < 0x40 {
             return Ok(None);
         }
         let mut entry = [0; 2];
         config.read_exact_at(&mut entry, u64::from(at))?;
+        if entry[0] == u8::MAX {
+            return Ok(None);
+        }
         if entry[0] == PCI_EXPRESS {
             return Ok(Some(u64::from(at)));
         }
-        at = entry[1] & !3;
+        next = entry[1];
     }
     Ok(None)
 }
