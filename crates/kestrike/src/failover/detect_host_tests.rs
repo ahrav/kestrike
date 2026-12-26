@@ -2441,16 +2441,16 @@ fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
         "the heartbeat at 31 arrived ahead of the tick at 33"
     );
     assert!(!valid(&w, &nominated, 35), "no heartbeat since the tick");
-    w.heartbeat(&beat(12, 7, 4, &[]), key, 34).unwrap();
+    w.heartbeat(&held(12, 4), key, 34).unwrap();
     assert!(
         !valid(&w, &nominated, 35),
-        "the second owner's heartbeat at 34"
+        "the second owner's unhealthy heartbeat at 34"
     );
     w.heartbeat(&held(11, 5), key, 36).unwrap();
     assert!(valid(&w, &nominated, 36), "an unhealthy heartbeat at 36");
     w.heartbeat(&beat(12, 7, 5, &[]), key, 38).unwrap();
     tick(&mut w, 40);
-    w.heartbeat(&beat(12, 7, 6, &[]), key, 40).unwrap();
+    w.heartbeat(&held(12, 6), key, 40).unwrap();
     assert!(
         !valid(&w, &nominated, 40),
         "the heartbeat at 36 arrived ahead of the close at 40"

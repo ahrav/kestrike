@@ -525,6 +525,7 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
     );
     declaring(&mut w, 80, 10);
     assert!(!valid(&w, &first, 90), "one window behind 80");
+    assert!(!valid(&w, &first, 99), "one tick short of two windows");
     declaring(&mut w, 90, 11);
     assert!(valid(&w, &first, 100), "two windows behind 80");
 
@@ -538,6 +539,60 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
     assert!(
         !valid(&w, &anew[0], 82),
     );
+}
+
+#[test]
+fn a_tick_budget_of_one_starts_the_wait_at_the_owner_s_first_publication() {
+    let mut one_a_tick = bounds();
+    one_a_tick.per_tick = 1;
+    let mut w = declared(&[at(2), record(4, 11, 2)], one_a_tick);
+    let mut nominated = Vec::new();
+    for (from, sequence, shards) in [(30, 4, 1), (40, 5, 2), (50, 6, 2)] {
+        nominated.extend(declaring(&mut w, from, sequence));
+        let published: Vec<_> = nominated.iter().map(|n| n.shard.get()).collect();
+        assert_eq!(published, [1, 4][..shards], "the tick at {}", from + H);
+        for n in &nominated {
+            assert_eq!(
+                valid(&w, n, from + H),
+                from == 50,
+                "shard {} at {}: two windows behind the tick at 40",
+                n.shard.get(),
+                from + H
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reboot_ends_a_declared_nomination_s_wait() {
+    let mut w = declared(&[at(2)], bounds());
+    assert_eq!(declaring(&mut w, 30, 4).len(), 1, "the tick at 40 publishes");
+    let rebooted = |sequence: u64| {
+        let header = Header {
+            healthy: false,
+            io: 0,
+            completions: 0,
+            pending: 0,
+            ..header(11, 8, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut again = None;
+    let beats = [(1, 45), (2, 60), (3, 70), (4, 80), (5, 90), (6, 100)];
+    for (close, (sequence, received)) in (55..).step_by(10).zip(beats) {
+        w.heartbeat(&rebooted(sequence), key, received).unwrap();
+        answer_one_class(&mut w, close - H, &|_| DECLARED);
+        tick(&mut w, close);
+        again = again.or(w.published().first().copied());
+        assert_eq!(again.is_some(), close >= 85, "{close}");
+        if let Some(again) = again {
+            assert_eq!(
+                valid(&w, &again, close),
+                close == 105,
+                "{close}: two windows behind the new boot's tick at 85"
+            );
+        }
+    }
 }
 
 #[test]
