@@ -359,8 +359,21 @@ pub(super) fn announced(run: Duration) -> Serving {
     serving
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `COMPLAINED` is `Some`, `complain` records its formatted argument in the calling thread's list before
+    /// attempting the stderr write.
+    pub(super) static COMPLAINED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn complain(line: impl std::fmt::Display) {
     use std::os::fd::AsFd;
+    #[cfg(test)]
+    COMPLAINED.with_borrow_mut(|lines| {
+        lines
+            .iter_mut()
+            .for_each(|lines| lines.push(line.to_string()))
+    });
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 

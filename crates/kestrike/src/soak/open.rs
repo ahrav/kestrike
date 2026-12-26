@@ -246,6 +246,12 @@ pub(super) fn unwritten(error: &std::io::Error) -> SoakFailure {
     SoakFailure::Label
 }
 
+pub(super) fn unmarked(error: &std::io::Error) {
+    super::bound::complain(format_args!(
+        "kestrike-soak: soak store: the label record could not be marked behind this refusal: {error}. A store that stays unmarked can take the volume at a further run: start no run under this state directory while its soak-store/label reads otherwise than `none`, and escalate with this line and the failure's lines"
+    ));
+}
+
 pub(super) fn format_kept<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
     label: &mut VolumeLabel,

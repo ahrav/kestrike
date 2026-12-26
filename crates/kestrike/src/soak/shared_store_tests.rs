@@ -319,29 +319,40 @@ const WRITE_STEPS: [RecordStep; 5] = [
     RecordStep::DirectorySync,
 ];
 
-/// The `pending` label write starts at the last `RecordStep::Create` that observes `none`.
+/// [`cut_at`] uses the third return value as `back` to select the record write that starts at the last
+/// `RecordStep::Create` at which `before` holds for the label's text.
+fn watched(
+    (lock, device, table): (&mut OwnerLock, &Media, &Control),
+    outcomes: &[(RecordStep, Scripted)],
+    before: impl Fn(Option<&str>) -> bool + 'static,
+) -> (Run, Vec<(RecordStep, Option<Scripted>)>, usize) {
+    let (seen, label) = (Rc::new(Cell::new((0, 0))), label_path(lock.state_dir()));
+    let starts = Rc::clone(&seen);
+    let observe = move |step| {
+        if step == RecordStep::Create {
+            let text = std::fs::read_to_string(&label).ok();
+            let (all, last) = starts.get();
+            starts.set((all + 1, if before(text.as_deref()) { all } else { last }));
+        }
+    };
+    let (ran, reached) = scripted_run(outcomes, observe, || run(lock, device, table));
+    let (all, last) = seen.get();
+    (ran, reached, all - 1 - last)
+}
+
 #[test]
 fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_the_next_run_formats()
  {
     let first_run = |name: &str, outcomes: &[(RecordStep, Scripted)]| {
         let (device, table) = (media(MEDIA), registry());
         let (state, mut lock) = scratch(name);
-        let (seen, label) = (Rc::new(Cell::new((0, 0))), label_path(&state));
-        let starts = Rc::clone(&seen);
-        let observe = move |step| {
-            if step == RecordStep::Create {
-                let none = std::fs::read_to_string(&label).is_ok_and(|text| text.contains("none"));
-                let (all, last) = starts.get();
-                starts.set((all + 1, if none { all } else { last }));
-            }
-        };
-        let (cut, reached) = scripted_run(outcomes, observe, || run(&mut lock, &device, &table));
-        (cut, (reached, seen.get()), (device, table, state, lock))
+        let none = |text: Option<&str>| text.is_some_and(|text| text.contains("none"));
+        let (cut, reached, back) = watched((&mut lock, &device, &table), outcomes, none);
+        (cut, (reached, back), (device, table, state, lock))
     };
-    let (whole, (reached, (all, pending)), (_, _, state, lock)) = first_run("shared-pending", &[]);
+    let (whole, (reached, back), (_, _, state, lock)) = first_run("shared-pending", &[]);
     assert!(whole.code("opened fresh"), "{whole:?}");
     assert_eq!(whole.label, label_text("committed", whole.format));
-    let back = all - 1 - pending;
     assert!(
         back > 0,
         "premise: the committed write follows the pending one"
@@ -448,4 +459,54 @@ fn an_earlier_form_store_refused_once_is_refused_at_every_later_run() {
     drop((first, second));
     remove(&first_state);
     remove(&second_state);
+}
+
+#[test]
+fn a_marker_whose_write_fails_is_told_as_a_store_that_a_further_run_can_take_the_volume_under() {
+    use super::bound::COMPLAINED;
+    let (device, table, first_state, first, _) = formatted("shared-unmarked-first", 2);
+    let earlier = |name: &str| {
+        let (state, mut lock) = scratch(name);
+        refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);
+        std::fs::remove_file(label_path(&state)).unwrap();
+        (state, lock)
+    };
+    let (twin_state, mut twin) = earlier("shared-unmarked-twin");
+    let (state, mut lock) = earlier("shared-unmarked-second");
+    let stale = refused(MetadataOutcome::StaleSession);
+    let absent = |text: Option<&str>| text.is_none();
+    let (whole, reached, back) = watched((&mut twin, &device, &table), &[], absent);
+    assert_eq!(whole.failure, stale, "{whole:?}");
+    assert_eq!(whole.label, label_text("none", None));
+    let before = device.borrow().clone();
+    let outcomes = cut_at(&reached, back, RecordStep::Create);
+    let (marker, label, starts) = (outcomes.len() - 1, label_path(&state), Cell::new(0));
+    let observe = move |step| {
+        if step == RecordStep::Create {
+            if starts.get() == marker {
+                std::fs::create_dir(&label).unwrap();
+            }
+            starts.set(starts.get() + 1);
+        }
+    };
+    COMPLAINED.set(Some(Vec::new()));
+    let (cut, _) = scripted_run(&outcomes, observe, || run(&mut lock, &device, &table));
+    let lines = COMPLAINED.take().unwrap_or_default();
+    std::fs::remove_dir(label_path(&state)).unwrap();
+    assert_eq!(cut.failure, stale, "{cut:?}");
+    assert_eq!((cut.writes, cut.label.as_str()), (0, ""), "{cut:?}");
+    assert!(*device.borrow() == before, "a byte changed");
+    let act = "A store that stays unmarked can take the volume at a further run: start no run under this state directory while its soak-store/label reads otherwise than `none`";
+    let told = lines.iter().filter(|line| line.contains(act));
+    assert!(told.count() > 0, "{lines:?}");
+    let taken = run(&mut lock, &device, &table);
+    assert_eq!(taken.failure, None, "{taken:?}");
+    assert!(
+        taken.line.contains("adopted_from_earlier_form"),
+        "{taken:?}"
+    );
+    drop((first, twin, lock));
+    remove(&first_state);
+    remove(&twin_state);
+    remove(&state);
 }

@@ -1225,13 +1225,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         };
         let disowned = match (outcome, label.kept()) {
-            (_, StoreLabel::Nothing | StoreLabel::Unstated) => false,
+            (_, StoreLabel::Nothing) => false,
             (MetadataOutcome::StaleSession, _) => true,
             (MetadataOutcome::OtherDevice, kept) => kept == StoreLabel::Unrecorded,
             _ => false,
         };
         if disowned && let Err(error) = label.write(StoreLabel::Nothing) {
-            let _ = open::unwritten(&error);
+            open::unmarked(&error);
         }
     }
 
