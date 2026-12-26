@@ -1,9 +1,10 @@
-/// The overlap of a former single-reach owner F and the next execution N on its host, as the code stands: one
-/// shard record, F at `E = n` on a record-basis serving machine, N's same-host restart that connects to the device
-/// ahead of its bump, and one tick counter that both share. Each step is one act of F, of N, of the store or of the
-/// clock. The model defines four targets H1 to H4 and three configurations of the device lock; its cases search H1
-/// in every configuration and H2 to H4 in `D` and `U`. `noH1` in each configuration and `noH2` in `D` and `U` are
-/// its property, checked for the model alone. The contract restated is the window rule of the record
+/// The overlap of a former single-reach owner F and the next owner N: one shard record, F at `E = n` on a
+/// record-basis serving machine, N's start that connects to its device ahead of its bump, and one tick counter that
+/// both share. In `L`, `D` and `U`, N is the same-host restart of the next execution. In `W`, N is the first tenure of
+/// a new generation on another device. Each step is one act of F, of N, of the store or of the clock. The model
+/// defines four targets H1 to H4 and four configurations; its cases search H1 in `L`, `D` and `U`, H2 in `D` and `U`,
+/// and H3 and H4 in `D`, `U` and `W`. `noH1` in `L`, `D` and `U`, `noH2` in `D` and `U`, and `noH3` and `noH4` in `W`
+/// are its property, checked for the model alone. The contract restated is the window rule of the record
 /// `single-reach-window-renews-on-the-record-read`, whose Rust tests check the implementation. H3 and H4 are reached
 /// in `D` and `U` and stand as named witnesses. The cases pin a model at the revision the guide read
 /// (`quint/README.md`, "Former-owner overlap model", which names the revision and the source files); a passing lane
@@ -15,6 +16,7 @@
 ///   hit once its driver is detached.
 /// - `D`: `L` with the second premise dropped: F's machine keeps the window it had after the detach.
 /// - `U`: the lock left unchecked: N connects whatever F holds.
+/// - `W`: `U` with the hold: N's crossing records its last close `HOLD` ticks past the clock.
 ///
 /// A field that no later step reads takes one value: a withdrawn or ended machine holds no bound, a read leaves F's
 /// outstanding set once its reply stepped F, landed after F's end or went with F's process, and N's machine holds
@@ -30,8 +32,10 @@ module overlap {
   /// `witnessPastNaming` record, so its cases watch `H1`.
   const WATCH: str
   /// The window's length, the clock's horizon, the read counts, F's seeded naming read of tick 0 among its reads,
-  /// and F's stall limit over a history.
+  /// and F's stall limit over a history. In `W`, `DELTA` stands for the longest true time that F's window can stand
+  /// and `HOLD` for the shortest true time that N's wait can take.
   pure val DELTA = 3
+  pure val HOLD = DELTA
   pure val HORIZON = 7
   pure val F_READS = 3
   pure val N_READS = 2
@@ -61,6 +65,7 @@ module overlap {
   pure def rec(name: str): bool = WATCH == name
   pure def watched(names: Set[str]): bool = names.contains(WATCH)
   pure val EVERY = WATCH == "every"
+  pure val LOCKED = CONFIG == "L" or CONFIG == "D"
   pure def inWindow(start: int, end: int, now: int): bool = start != NONE and end != NONE and start <= now and now < end
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def sooner(a: int, b: int): int = if (a < b) a else b
@@ -92,8 +97,8 @@ module overlap {
   pure def canAdmit(st: S): bool =
     alive(st) and st.m.state == "Serving" and inWindow(st.m.start, st.m.end, st.clock) and
       not(CONFIG == "L" and st.driver == "detached")
-  /// N connects only once F's lock is free, except in `U`.
-  pure def lockBars(st: S): bool = CONFIG != "U" and st.lock == "held"
+  /// N connects only once F's lock is free, except in `U` and `W`.
+  pure def lockBars(st: S): bool = LOCKED and st.lock == "held"
   /// A reply to a read sent while the record named F, at a step after N's commit: the store's answer, or the
   /// reply reaching F.
   pure def crossed(st: S, r: Read): bool = r.pre and st.recE == NE
@@ -182,11 +187,10 @@ module overlap {
     moved({...s, stalled: true, stalls: s.stalls + 1})}
   action fResume = all {alive(s), s.stalled, moved({...s, stalled: false})}
   /// `SpdkDisk::detach` of F's stopped driver, then the release of the device lock that a successful detach makes.
-  /// In `U` no step reads the driver or the lock but the stall control, which a held lock serves, so `U` takes
-  /// neither.
-  action fDetach = all {CONFIG != "U", alive(s), not(s.stalled), s.driver == "attached",
+  /// `L` and `D` take these two steps. In `U` and `W` only the stall control reads the lock, which stays held.
+  action fDetach = all {LOCKED, alive(s), not(s.stalled), s.driver == "attached",
     moved({...s, driver: "detached"})}
-  action fRelease = all {CONFIG != "U", alive(s), not(s.stalled), s.driver == "detached", s.lock == "held",
+  action fRelease = all {LOCKED, alive(s), not(s.stalled), s.driver == "detached", s.lock == "held",
     moved({...s, lock: "released"})}
   /// F's process ends, stalled or not, and the kernel frees a lock it still held; its machine and the replies it held
   /// end with it, and its pending reads stay at the store.
@@ -202,12 +206,14 @@ module overlap {
       moved({...s, g: {...s.g, barred: true}})}
     else moved({...s, recE: NE, nPhase: "committed", g: {...s.g,
       commitAt: if (watched(Set("H2", "witnessPastCommit"))) s.clock else NONE}})}
-  /// N's acknowledged bump: the mint and the crossing into `Recovering` with no window (`Machine::cross_boundary`).
+  /// N's acknowledged bump: the mint and the crossing into `Recovering` with no window (`Machine::cross_boundary`). In
+  /// `W` the same step records the last close (GENERATION-WAIT in `storage/volume/fence.rs`).
   /// Its crossing, its reads, its readiness and its acknowledgment step nothing F reads, so a case that watches no
   /// acknowledgment leaves them out.
   action nCross = all {s.nPhase == "committed",
-    EVERY or watched(Set("H3", "H4", "witnessAck", "witnessAckAfterRelease")),
-    moved({...s, nPhase: "crossed", nm: {...GONE, state: "Recovering"}})}
+    EVERY or watched(Set("H3", "H4", "witnessAck", "witnessAckAfterRelease", "witnessAckBesideF")),
+    moved({...s, nPhase: "crossed",
+      nm: {...GONE, state: "Recovering", closed: if (CONFIG == "W") s.clock + HOLD else NONE}})}
   /// One read of N in its bring-up (`host::renewal`), sent and answered at its tick: it names N's tenure or fails.
   action nRead(ok: bool): bool = all {s.nPhase == "crossed", s.nReads < N_READS,
     moved({...s, nReads: s.nReads + 1, nm: if (ok) refresh(s.nm, s.clock) else readFailed(s.nm, s.clock)})}
@@ -231,7 +237,7 @@ module overlap {
       nRead(ok) },
   }
 
-  /// The four targets, each searched alone: H1 in every configuration, H2 to H4 in `D` and `U`.
+  /// The four targets, each searched alone: H1 in `L`, `D` and `U`, H2 in `D` and `U`, H3 and H4 in `D`, `U` and `W`.
   /// H1: F admits a hit at or after its last genuine naming send plus `DELTA`.
   val noH1 = not(s.g.h1)
   /// H2: F admits a hit at or after N's commit plus `DELTA`.
@@ -251,6 +257,7 @@ module overlap {
   val witnessClosedByFailedRead = s.g.closedByFailed
   val witnessAckAfterRelease = s.nPhase == "acked" and s.lock == "released"
   val witnessAck = s.nPhase == "acked"
+  val witnessAckBesideF = s.nPhase == "acked" and alive(s) and s.m.state == "Serving"
   val witnessAnswerAfterCommit = s.g.afterCommit
   val witnessNamingAfterCommit = s.g.renewedAfterCommit
   val witnessLockBarsN = s.g.barred

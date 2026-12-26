@@ -1508,7 +1508,7 @@ struct Overlap {
     live: Cell<u64>,
 }
 
-fn slow_old_owner(kind: Kind) -> Result<Overlap, String> {
+fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
     let _facts = facts_of(kind.1);
     let (mut choices, mut draws, mut fills) = (Choices::of(3), Choices::of(4), 0);
     let base = enrolled(kind, &mut choices, &mut fills)?;
@@ -1529,7 +1529,10 @@ fn slow_old_owner(kind: Kind) -> Result<Overlap, String> {
             |store, device, arena, _| {
                 let sources = (&successor_inputs(), |_| local.clone());
                 let clocked = (arena, rated(1_226_000));
-                let (recovery, control) = recovered_under(store, (device, true), clocked, sources);
+                let (recovery, control) = match waits {
+                    true => recovered_under(store, (device, true), clocked, sources),
+                    false => recovered_past_the_wait(store, (device, true), clocked, sources),
+                };
                 (crate::host::recover_reach_tests::tenure(recovery), control)
             },
             |staged| {
@@ -1616,28 +1619,37 @@ fn slow_old_owner(kind: Kind) -> Result<Overlap, String> {
     }
 }
 
+fn last_get_ahead_of_live(kind: Kind, waits: bool) -> (u64, u64) {
+    let overlap = crate::host::serve::tests::inline(|| slow_old_owner(kind, waits))
+        .unwrap_or_else(|failure| panic!("{kind:?}: {failure}"));
+    let written = overlap.superseded.get().expect("the successor write");
+    let last_get = overlap.last_get.get() - written;
+    let live = overlap.live.get() - written;
+    assert!(
+        (10_000_000..13_500_000).contains(&last_get),
+        "{kind:?}: the slow clock stretches the old owner's 10 s window past 10 s: {last_get}"
+    );
+    assert!(
+        last_get < live,
+        "{kind:?}: the old owner answers its last GET at {last_get}, behind its successor's Live at {live}"
+    );
+    (last_get, live)
+}
+
 #[test]
 fn an_old_owner_on_the_slowest_clock_answers_its_last_get_ahead_of_the_successor_s_first_acknowledgment()
  {
     for kind in [INSTANCE, ATTACHED] {
-        let overlap = crate::host::serve::tests::inline(|| slow_old_owner(kind))
-            .unwrap_or_else(|failure| panic!("{kind:?}: {failure}"));
-        let written = overlap.superseded.get().expect("the successor write");
-        let (last_get, live) = (
-            overlap.last_get.get() - written,
-            overlap.live.get() - written,
-        );
-        assert!(
-            (10_000_000..13_500_000).contains(&last_get),
-            "{kind:?}: the slow clock stretches the old owner's 10 s window past 10 s: {last_get}"
-        );
+        let (_, live) = last_get_ahead_of_live(kind, true);
         assert!(
             live >= 16_313_000,
             "{kind:?}: the fast clock's 20 s take 16.313 s: {live}"
         );
-        assert!(
-            last_get < live,
-            "{kind:?}: the last GET at {last_get}, ahead of Live at {live} and of every acknowledgment behind it"
-        );
     }
+}
+
+#[test]
+#[should_panic(expected = "behind its successor's Live")]
+fn negative_control_a_successor_whose_clock_jumps_the_wait_is_live_while_the_old_owner_answers() {
+    last_get_ahead_of_live(INSTANCE, false);
 }

@@ -252,7 +252,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,815 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,834 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -10323,9 +10323,12 @@ other schedule.
 ## Former-owner overlap model
 
 [overlap.qnt](overlap.qnt) models a former single-reach owner and the next
-execution on its host; its family in [the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `overlap`. Its
+owner of its shard: the next execution on its host in the configurations `L`,
+`D` and `U`, and the first tenure of a new generation on another device in `W`.
+Its family in [the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `overlap`. Its
 searches check an admission deadline for the model's machine of a former
-owner, and claim nothing stronger. The contract restated is the decision of
+owner, and in `W` the order of its last admission and the next owner's first
+acknowledgment. They claim nothing stronger. The contract restated is the decision of
 2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
 `c-record-window-bounds-admission` in the obligation record
 `single-reach-window-renews-on-the-record-read`. The Rust tests of that record
@@ -10333,10 +10336,11 @@ check the implementation, and the overlap family's record does not check
 correspondence.
 The obligation record `overlap-former-owner-window-bounds-admission-model`
 states the model's property and names its cases. The model describes the code as
-it stands at revision `9b0ef14ed2`, with no intended guard written in: one
+it stands at revision `9b0ef14ed2`, and in `W` with the attach gate's wait
+(GENERATION-WAIT in `storage/volume/fence.rs`) beside it: one
 shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
-or `hdd`), with a record-basis serving machine; and N, the next execution on
-the same host, whose restart connects to the device ahead of its bump
+or `hdd`), with a record-basis serving machine; and N, the next owner,
+whose start connects to its device ahead of its bump
 (`failover::single_reach`). No checkpoint, hold, label or coverage fence. Each
 step is one act of F, of N, of the store or of the shared tick counter:
 
@@ -10367,7 +10371,8 @@ step is one act of F, of N, of the store or of the shared tick counter:
 - `nConnect`: N's connect and, in the same step, the store's commit of N's
   bump; a held lock refuses the connect in `L` and `D`.
 - `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
-  commit, crossing into `Recovering`; two bring-up reads (`host::renewal`),
+  commit, crossing into `Recovering`, in `W` with its last close recorded `HOLD`
+  ticks past the clock in the same step; two bring-up reads (`host::renewal`),
   each sent and answered at its tick; readiness to `Serving` once a naming read
   opened N's window, since the bring-up issues no medium command before it
   (record `single-reach-window-renews-on-the-record-read`); and N's
@@ -10404,9 +10409,10 @@ withdraws as another record does).
 The oracle takes its deadlines from ghost fields, the send of F's last read
 whose reply named F's tenure and the tick of N's commit, which no renewal under
 test writes; a guard reads a ghost field only to skip a step that would change
-nothing else. The oracle searches four targets. The negations of H1 in every
-configuration and of H2 in `D` and `U` are the family's property; the reaches
-of H3 and H4 in `D` and `U` delimit it and lie outside it:
+nothing else. The oracle searches four targets. The negations of H1 in `L`,
+`D` and `U`, of H2 in `D` and `U`, and of H3 and H4 in `W` are the family's
+property; the reaches of H3 and H4 in `D` and `U`, which hold no wait, are its
+controls:
 
 | Target | The oracle reaches it when |
 |---|---|
@@ -10423,16 +10429,27 @@ statement.
 ### Premises, configurations and bounds
 
 The premises stand apart from every verdict: one tick counter shared by F and
-N, the same-instance premise, which says nothing of two hosts' clocks and
-never steps back; a read returns the record as it stood at one point between
-its send and its reply (`storage::store::contract`); and in `L` the two
-premises below. The configurations are the constant `CONFIG`:
+N, which never steps back and in `L`, `D` and `U` is the same-instance premise,
+which says nothing of two hosts' clocks; a read returns the record as it stood at one point between
+its send and its reply (`storage::store::contract`); in `L` the two
+premises below; and in `W` the reading of `DELTA` and `HOLD` below. The configurations are the constant `CONFIG`:
 
 - `L`: F's lock is free only after a successful detach of its driver or the
   end of its process, and F admits no hit once its driver is detached.
 - `D`: `L` with the second premise dropped: F's machine keeps the window it
   had after the detach.
 - `U`: the lock left unchecked; N connects whatever F holds.
+- `W`: `U` with the hold: N's crossing records its last close `HOLD` ticks past
+  the clock.
+
+In `W`, F and N run on two hosts, and the one counter stands for true time.
+`DELTA` stands for the longest true time that F's window can stand and `HOLD`
+for the shortest true time that N's wait can take. The kernel's clock
+discipline admits 226,000 ppm each way with no `ntp_tick_adj=` at boot, so the
+longest window, 10 s, stands at most 12.92 s of true time, and the wait of 20 s
+takes at least 16.31 s. `HOLD` equals `DELTA` in the model, which is less than
+that margin. The premise beside it is that F's boot clock counts a pause of its
+guest: an uncounted pause of up to 3.3 s fits between the two at the worst rates.
 
 In configuration D, which drops the premise that a former owner admits no hit
 once its driver is detached, the bounded search reaches H4. The premise is
@@ -10441,7 +10458,7 @@ explicit detach and device-lock release paths in the tree (`connect::stop` and
 the configure-rollback detach). It does not cover device removal inside
 SPDK/DPDK, or controller-loss events that keep the lock held.
 
-`DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
+`DELTA` and `HOLD` are 3 ticks and the period 1, on a horizon of 7 ticks
 (`P + 2 * DELTA`); F makes three reads, the seeded naming read of tick 0 and
 two sends after it, and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
 A naming send at tick 1 ends its window at tick 4, so tick 5 is the first past
@@ -10451,13 +10468,13 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 61 cases, and the family's
-obligation record names each of them: the nine cases of the renewal's mutants
-and `overlap-U-lock` as controls, and every other case as a test, the reach
-cases among them. Among its
-tests, `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4` are
-expected reaches that delimit the claim and no passing safety result, and the
-four `lapsed` and `unrenewed` cases test the H3 oracle of those witnesses:
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 80 cases, 19 of them in `W`, and the family's
+obligation record names each of them. Its controls are the thirteen mutant
+cases that must violate an invariant, `overlap-U-lock`, `overlap-W-lock`, and
+the reaches `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4`,
+which break `noH3` and `noH4` where no hold stands. Every other case is a test,
+the reach cases among them. The
+four `lapsed` and `unrenewed` cases test the H3 oracle of those reaches:
 they say nothing of the unmutated model's H3 or H4 and do not check the H4
 oracle. Each target and
 reach case sets `WATCH` to the one target or witness it searches; each
@@ -10474,20 +10491,23 @@ F's end, a reply a stall held handed late to a serving F, and a live F past
 its last naming send after tick 0, or past N's commit, plus `DELTA` (reached;
 no admission is claimed); in `L`
 and `D` N's acknowledgment after F's release and the held lock refusing N
-while a live F stalls with a read in flight; in `D` and `U` a naming reply
+while a live F stalls with a read in flight; in `D`, `U` and `W` a naming reply
 sent before N's commit that, after it, raises a serving F's window end past
 both its old end and the clock, the history the H2
-searches turn on; in `U` N's acknowledgment and the live stall.
+searches turn on; in `U` N's acknowledgment and the live stall; and in `W` the
+live stall and N's acknowledgment while F still serves with a lapsed window
+(`witnessAckBesideF`), without which `noH3` and `noH4` would hold for want of
+an acknowledgment.
 
 Each configuration's `lock` case checks that N commits only while F holds no
-lock (`lockExcludes`), which holds in `L` and `D` and `U` breaks. Its `end`
+lock (`lockExcludes`), which holds in `L` and `D` and which `U` and `W` break. Its `end`
 case checks that a serving F's window that ends past the clock ends at or
 below its last genuine naming
 send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
 send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
 guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
-of `endBounded` run in `L` and `D`; the `end` case of `U` checks the same
-definition and rests on those two.
+of `endBounded` run in `L` and `D`; the `end` cases of `U` and `W` check the same
+definition and rest on those two.
 
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
 record, `answerTime` from the tick at which F adopts the reply, which for a
@@ -10508,6 +10528,13 @@ states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
 reach that a reach case or a mutant case expects is no defect.
 
+Three mutants weaken the hold of `W`, and each reaches H3 there. `noHold`
+crosses with no close, and it reaches H4 as well. `shortHold` holds for
+`DELTA - 2` ticks, the longest hold that is too short: N's read then opens its
+window at the last tick of F's. `failedReadReplaces` lets a failed read move the
+last close back to its own send, so the next naming read opens the window inside
+the wait.
+
 Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 `WATCH` `every`, which allows the one hit and the one refusal a case takes at
 most wherever their guards hold, and N's crossing, so every unmutated history of
@@ -10516,10 +10543,10 @@ renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` th
 refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
 caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
 exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
-in `U`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
-`U`, and the initial state. The model leaves out of a case what no step
+in `U` and `W`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
+`U` and `W`, and the initial state. The model leaves out of a case what no step
 of it reads: unwatched ghost fields, hits and refusals that record nothing,
-N's steps after its commit where no acknowledgment is watched, and in `U` the
+N's steps after its commit where no acknowledgment is watched, and in `U` and `W` the
 detach and the release; a field no later step reads takes one value.
 
 ### Verdicts
@@ -10529,8 +10556,9 @@ family, names the files read there with their blob ids. The search behind
 each "not reached" of `L` and `D` covers F's held lock,
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
-F's end; that of `U` covers the same states but the detach and the release.
-`L` registers a target case for H1 alone.
+F's end; those of `U` and `W` cover the same states but the detach and the release.
+`L` registers a target case for H1 alone, and `W` for H3 and H4 alone, since F
+takes the same steps in `W` as in `U`.
 The search behind a "reached" stops at its first violation, so that cell rests
 on its trace alone. Each cell of `D` for H3 and H4 names its case, the witness
 of the reach, and the length of its shortest trace. Both targets need a live F
@@ -10552,6 +10580,8 @@ another revision.
 | H3 | U | reached (`overlap-U-H3`, 6 states) |
 | H4 | D | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) |
 | H4 | U | reached (`overlap-U-H4`, 7 states) |
+| H3 | W | not reached, 183,595 states |
+| H4 | W | not reached, 183,595 states |
 
 The traces of `U`, from a one-worker search, all at tick 0 with F's lock held:
 `overlap-U-H3` is `nConnect`, `nCross`, `nRead` naming N (N's window
@@ -10567,22 +10597,25 @@ a reach of the model under a dropped premise and names no defect of the code;
 each reached cell of `D` is kept with its witness, the reach case itself. No
 replay of the trace against the code has run.
 
-The five completed searches of the targets are the property of the obligation
+The seven completed searches of the targets are the property of the obligation
 record `overlap-former-owner-window-bounds-admission-model`: `noH1` in `L`,
-`D` and `U` and `noH2` in `D` and `U`, for the model at the constants above,
-under the shared tick counter and the same-instance premise. The record
+`D` and `U`, `noH2` in `D` and `U`, and `noH3` and `noH4` in `W`, for the model at the constants above,
+under the shared tick counter and the premises of each configuration. The record
 names, as the contract restated, the decision of 2026-12-01 on the
 single-reach window in `docs/DECISIONS.md` and
 `c-record-window-bounds-admission` in the obligation record
 `single-reach-window-renews-on-the-record-read`: the model checks the
 admission deadline implied by that decision, which runs from the naming read's
-send and not from its delivery, and the five checks are no proof of the whole
+send and not from its delivery, and the seven checks are no proof of the whole
 decision or record. They are model admission checks, not bounds on when an
 already admitted hit returns. The record's cases test the
 model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
-check the implementation. The reaches of H3 and H4 in `D` and `U` delimit the
-claim and lie outside it. The family claims no wait, no liveness
-property and no conformance of the model to the code. The cases pin a model
+check the implementation. The Rust tests of
+`a-new-generation-waits-out-the-displaced-owner` check the wait that `W` models.
+The wait is a precaution beside the evidence that the former owner ended, and no
+claim of the product's safety rests on `W`. The family claims no liveness
+property, so not that a wait ends,
+and no conformance of the model to the code. The cases pin a model
 at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
 of the code behind it; a maintainer reads the mapping again when a source this
 section names changes.

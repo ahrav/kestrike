@@ -1217,6 +1217,31 @@
       "reference": "each case's expected values, stated in the case for the zeroed medium and compared with the seeded one: the read starts, the write starts, the decoded roots, the gate's outcome, the holes by LSN and class, the warm report's tail, damage and installed counts, the two lookups, and for the fleet the whole report of the run over a zeroed replacement; the control is Plant::MagicAlone of storage::recovery::block, armed by storage::recovery::unwritten_tests::armed for one more run of the case's body, under which block::open returns the header fields of a block whose magic matches and delta::decode reads the parts of a unit whose record header holds the record magic; under it case 1 fails at its Unformatted assertion over the seeded medium (the root slot's open) and, on a formatted seeded medium, at its Open assertion (the delta block's decode), ahead of which the case compares the warm load's refusal by value, Unloadable(StaleWrite) with the cause Saved, case 2 at its BlankDevice assertion over the slots behind the magic (the root slot's open), case 3 at its comparison with the replay over zeros (the delta block's decode), and case 4 at its comparison with the run over a zeroed replacement (the root slot's open), after a run over a zeroed replacement under the same plant returned the unplanted report; LIMITS: the Atomic area alone, over the simulated device in cases 1 and 4 and over blocks in memory in cases 2 and 3; the root slots and the delta blocks alone: no case asserts what the reader of the activation record, of a checkpoint unit or of an object record makes of a never-written block; no case reaches root::elsewhere, the scan of the other layouts' root positions that a bootstrap on the Atomic area makes under a label other than Labeled::Shared; Plant::MagicAlone drops every check behind the magic at once, in block::open and in delta::decode, so no case shows what one check alone refuses: a seeded root slot behind the root magic fails its crc, with a seeded role and self-index behind it, and a seeded unit behind the record magic fails at the record header's version, ahead of its header crc, its identity and its chunk crc; one switch changes both readers, so the reader named beside each control is read from the case's fixture, and no run arms one reader alone; a block whose bytes pass every check of its reader is admitted as a written block, and a slot that opens with the root magic and holds another version or another recorded layout reads Unsupported or ForeignLayout and refuses a cold attach, neither of which a case here places; one seed a case"
     },
     {
+      "id": "a-new-generation-waits-out-the-displaced-owner",
+      "property": "k11-k12-generation-wait",
+      "transition": "the attach gate's crossing of a tenure on a driver that states single reach, by the arm that takes a pending record-basis fence and by the arm that mints one, at generation 1 and 2, under no label, a pending, a committed and a shared one, over a serving clock that each case moves by hand; the naming reads, a failed read, a clock fault and a suspend behind it; the record step of the single-reach restart and fresh sequences under a serving window of 10,000,000 and of 10,000,001 microseconds, called directly and through host::recover::recover; two owners of generation 2 in turn, the first stopped inside its wait; and one history of an old owner whose clock runs at 0.774 of true time with its view outstanding beside a successor whose clock runs at 1.226 of it; in the kestrike crate's test build over the simulated disk and the store double; the reach values Instance and Attached stand for the device kinds nvme and hdd, and a record of shared reach (kind ebs) crosses with no wait",
+      "invariant": "a tenure of generation 2 whose record held no label at its open crosses with its last close 20,000,000 microseconds past the gate's own clock reading: a naming read sent at that mark opens nothing, one sent a microsecond later opens the window, and until then the bootstrap submits no device command and the record takes no label; a failed read and a clock fault keep the mark, and a suspend that outlasts it moves it to the resumed reading; an unreadable clock leaves the pending fence where it is; generation 1 and a labeled record cross with no wait; an owner that stops inside its wait leaves no label, and the next one waits the whole length from its own crossing; a window above 10,000,000 microseconds parks a restart and a fresh start as SingleReachCheck::Window, label window, with no store write, no host-local record and no connect, and the same start passes at 10,000,000; the old owner's last answered GET comes ahead of the instant its successor reads Live, and so ahead of every acknowledgment of that generation",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::generation_wait_tests::a_new_generation_s_window_opens_on_a_naming_read_sent_behind_the_wait_and_on_none_sent_at_its_mark",
+        "storage::volume::generation_wait_tests::a_tenure_of_generation_1_and_one_whose_record_holds_a_label_cross_with_no_wait",
+        "storage::volume::generation_wait_tests::a_failed_read_and_a_clock_fault_inside_the_wait_keep_its_mark",
+        "storage::volume::generation_wait_tests::a_suspend_that_outlasts_the_wait_moves_its_mark_to_the_resumed_reading",
+        "storage::volume::generation_wait_tests::an_unreadable_clock_at_the_crossing_leaves_the_pending_fence_until_a_reading_starts_the_wait",
+        "host::serve::record_tests::label_tests::generation_tests::a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_length",
+        "host::duties::step_tests::power_cut_tests::replacement_tests::an_old_owner_on_the_slowest_clock_answers_its_last_get_ahead_of_the_successor_s_first_acknowledgment",
+        "failover::single_reach::tests::a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected",
+        "host::recover_reach_tests::a_window_above_the_ceiling_parks_each_single_reach_role_under_its_own_word"
+      ],
+      "controls": [
+        {
+          "test": "host::duties::step_tests::power_cut_tests::replacement_tests::negative_control_a_successor_whose_clock_jumps_the_wait_is_live_while_the_old_owner_answers",
+          "violation": "behind its successor's Live"
+        }
+      ],
+      "reference": "GENERATION-WAIT in storage/volume/fence.rs, WindowCeiling and GenerationWait in failover/single_reach.rs, whose compile-time assertion holds the wait on the fastest clock above the longest window on the slowest at 226,000 ppm each way; the configuration W of `quint/overlap.qnt`, under overlap-former-owner-window-bounds-admission-model, holds the order of the last admission and the first acknowledgment for the model; LIMITS: the wait is a precaution beside the evidence of loss, and no claim of I2 or I3 rests on it; the clocks are test doubles, so no kernel's rate is measured, and the bound on the rates holds with no ntp_tick_adj= at boot; the two owners of the history run one behind the other from one store state and are ordered by the true time that both clocks read, which is sound because the old owner sends no store request behind the successor write; no shipped build constructs the host gate or a record of single reach, so no deployment runs the wait"
+    },
+    {
       "id": "a-next-generation-load-restores-nothing-of-a-superseded-record",
       "property": "p1-p2-p3-i5-saved-state-belongs-to-one-generation",
       "transition": "the long-run case: the wl6 warm-load histories of the mixed world on the family's three pinned roots, 1, 2 and 4302617955180736441, one owner over the simulated EBS volume (device kind ebs); the first tenure, that of wl2-fill-before-pass, publishes keys 1 and 2 and a capture pass as a checkpoint, opens its suffix and closes; wl6-next-generation-load-refused seeds a second record store at generation g + 1 with no named checkpoint, as a flip writes it, and with the first tenure's attempts in place of a flip's zero, so the reader's epoch reaches the checkpoint's, reads, bumps and activates that record, and loads the first tenure's committed record under that session through Mixed::probe_warm over a copy of the closed incarnation's media; its judgment writes the publications and captures, a whole-volume damage row, an activation of that session with the cut its bump's record names, which is none, and a restore row for each key resident in the probe's storage; the owner then relaunches warm under the ordinary bump of generation g, and its look-ups and judgment follow; wl6-same-generation-probe-restored probes under a bump of the family's own store at generation g; wl6-next-generation-judged-restored hands the case's judgment a restore row of key 2; one process, serial, under the world's own clock; a warm load that ends Open runs its busy shares on scoped workers joined in input order, and the refused load starts none",
@@ -16666,8 +16691,8 @@
     {
       "id": "overlap-former-owner-window-bounds-admission-model",
       "property": "c-record-window-bounds-admission",
-      "transition": "the actions a step of the overlap model may take for the former single-reach owner F, the next execution N on its host, the store and the clock, each available where its guard holds and none of them a sequence every case takes: the shared tick (advance), F's send of a read of the shard record (fSend), the store's answer with the record as it stood at one point between the send and the answer or with no value (answer), the delivery of a reply a stall held (deliver), F's admission of a hit (fHit), F's stall and resume (fStall, fResume), the detach of its driver (fDetach), the release of the device lock (fRelease), the end of its process (fEnd), N's connect with the commit of its bump (nConnect), N's crossing behind its acknowledged bump (nCross), up to two bring-up reads (nRead), its readiness (nReady) and its acknowledgment of an invalidation (nAck); in three configurations of the device lock: in L admission requires an attached driver; in D a detached F retains its machine and may admit; in both N needs a free lock; in U N need not wait for the lock and detach/release are omitted",
-      "invariant": "In each named unmutated search of the finite overlap model, F and N run on the same instance with one shared nondecreasing tick counter. A successful read observes one shard record at a point between send and store answer; a read may also fail. DELTA is 3 ticks, the horizon is 7 ticks, F has at most three reads including the naming read seeded at tick 0, N has at most two, F has at most one stall, and the target cases are bounded at 32 steps. In L, D and U, F admits no hit at or after the greatest send tick of a genuine naming reply F has taken, plus DELTA (`noH1`). In D and U, once N's bump commits, F admits no hit at or after its commit tick plus DELTA (`noH2`). As a supporting check in L, D and U, if F is serving and its window ends after the current tick, the end is at or below its last genuine naming send plus DELTA (`endBounded`). These are model admission checks, not bounds on when an already admitted hit returns. The five target searches complete within their respective instances, and the separate bound checks at 33 steps find no history beyond 32. A reachable hit at or past the seed deadline uses a renewed window; it is no exception to `noH1`. The reach and mutant cases exercise these oracles, schedules and configuration boundaries; a mutant's expected violation shows the check's sensitivity and no defect of the unmutated model. The H3 and H4 reaches in D and U delimit this claim and lie outside it. The property is stated for the model alone. There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, a wait, liveness, two hosts' clocks, the Report basis, exclusive ownership in the implementation, or I3.",
+      "transition": "the actions a step of the overlap model may take for the former single-reach owner F, the next owner N, the store and the clock, each available where its guard holds and none of them a sequence every case takes: the shared tick (advance), F's send of a read of the shard record (fSend), the store's answer with the record as it stood at one point between the send and the answer or with no value (answer), the delivery of a reply a stall held (deliver), F's admission of a hit (fHit), F's stall and resume (fStall, fResume), the detach of its driver (fDetach), the release of the device lock (fRelease), the end of its process (fEnd), N's connect with the commit of its bump (nConnect), N's crossing behind its acknowledged bump (nCross), up to two bring-up reads (nRead), its readiness (nReady) and its acknowledgment of an invalidation (nAck); in four configurations: in L admission requires an attached driver; in D a detached F retains its machine and may admit; in both N needs a free lock; in U N need not wait for the lock and detach/release are omitted; W is U with the hold, in which N's crossing records its last close HOLD ticks past the clock",
+      "invariant": "In each named unmutated search of the finite overlap model, F and N share one nondecreasing tick counter: in L, D and U they run on the same instance, and in W the counter is true time, DELTA the longest true time that F's window can stand and HOLD the shortest that N's wait can take. A successful read observes one shard record at a point between send and store answer; a read may also fail. DELTA and HOLD are 3 ticks, the horizon is 7 ticks, F has at most three reads including the naming read seeded at tick 0, N has at most two, F has at most one stall, and the target cases are bounded at 32 steps. In L, D and U, F admits no hit at or after the greatest send tick of a genuine naming reply F has taken, plus DELTA (`noH1`). In D and U, once N's bump commits, F admits no hit at or after its commit tick plus DELTA (`noH2`). In W, N acknowledges no invalidation while F can still admit (`noH3`), and F admits no hit after N's acknowledgment (`noH4`). As a supporting check in L, D, U and W, if F is serving and its window ends after the current tick, the end is at or below its last genuine naming send plus DELTA (`endBounded`). These are model admission checks, not bounds on when an already admitted hit returns. The seven target searches complete within their respective instances, and the separate bound checks at 33 steps find no history beyond 32. A reachable hit at or past the seed deadline uses a renewed window; it is no exception to `noH1`. The reach and mutant cases exercise these oracles, schedules and configuration boundaries; a mutant's expected violation shows the check's sensitivity and no defect of the unmutated model. The H3 and H4 reaches in D and U, which hold no wait, show that those two statements rest on the hold. The property is stated for the model alone. There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, that a wait ends, liveness, the rates of two hosts' clocks, which the reading of DELTA and HOLD in W takes as a premise, the Report basis, exclusive ownership in the implementation, or I3.",
       "job": "quint",
       "tests": [
         "overlap-typecheck",
@@ -16713,14 +16738,24 @@
         "overlap-U-reach-witnessAck",
         "overlap-U-reach-witnessLiveStall",
         "overlap-U-reach-witnessNamingAfterCommit",
-        "overlap-D-H3",
-        "overlap-D-H4",
-        "overlap-U-H3",
-        "overlap-U-H4",
         "overlap-D-mutant-lapsed-H3",
         "overlap-U-mutant-lapsed-H3",
         "overlap-D-mutant-unrenewed-H3",
-        "overlap-U-mutant-unrenewed-H3"
+        "overlap-U-mutant-unrenewed-H3",
+        "overlap-W-H3",
+        "overlap-W-H4",
+        "overlap-W-end",
+        "overlap-W-reach-witnessHitInWindow",
+        "overlap-W-reach-witnessClosedByFailedRead",
+        "overlap-W-reach-witnessAnswerAfterCommit",
+        "overlap-W-reach-witnessLandedAfterEnd",
+        "overlap-W-reach-witnessLateDelivery",
+        "overlap-W-reach-witnessPastNaming",
+        "overlap-W-reach-witnessPastCommit",
+        "overlap-W-reach-witnessAckBesideF",
+        "overlap-W-reach-witnessLiveStall",
+        "overlap-W-reach-witnessNamingAfterCommit",
+        "overlap-W-bound"
       ],
       "controls": [
         {
@@ -16762,9 +16797,45 @@
         {
           "test": "overlap-U-lock",
           "violation": "violation lockExcludes"
+        },
+        {
+          "test": "overlap-D-H3",
+          "violation": "violation noH3"
+        },
+        {
+          "test": "overlap-D-H4",
+          "violation": "violation noH4"
+        },
+        {
+          "test": "overlap-U-H3",
+          "violation": "violation noH3"
+        },
+        {
+          "test": "overlap-U-H4",
+          "violation": "violation noH4"
+        },
+        {
+          "test": "overlap-W-lock",
+          "violation": "violation lockExcludes"
+        },
+        {
+          "test": "overlap-W-mutant-noHold-H3",
+          "violation": "violation noH3"
+        },
+        {
+          "test": "overlap-W-mutant-noHold-H4",
+          "violation": "violation noH4"
+        },
+        {
+          "test": "overlap-W-mutant-shortHold-H3",
+          "violation": "violation noH3"
+        },
+        {
+          "test": "overlap-W-mutant-failedReadReplaces-H3",
+          "violation": "violation noH3"
         }
       ],
-      "reference": "`quint/overlap.qnt` with the case settings of `crates/kestrike-tools/src/quint_check/overlap.rs` (the model sets `DELTA`, the horizon, the read caps and the stall cap; the case module sets `BOUND`, `CONFIG` and `WATCH`); `docs/DECISIONS.md` (2026-12-01, the single-reach window) and `c-record-window-bounds-admission` in the record `single-reach-window-renews-on-the-record-read` (job `workspace`), the contract restated: this model checks the admission deadline implied by that decision, which runs from the naming read's send and not from its delivery; the five checks are no proof of the whole decision or record. The guide `quint/README.md` compares the model to source read at `9b0ef14ed2`; the Rust record's tests check the implementation; this record does not check correspondence. LIMITS: the clock is the shared tick; the lock and the linearizable store are abstractions. The premise is read, not checked, at revision 9b0ef14ed2 for the explicit detach and device-lock release paths in the tree (connect::stop and the configure-rollback detach). It does not cover device removal inside SPDK/DPDK, or controller-loss events that keep the lock held. No trace was replayed on the code."
+      "reference": "`quint/overlap.qnt` with the case settings of `crates/kestrike-tools/src/quint_check/overlap.rs` (the model sets `DELTA`, the horizon, the read caps and the stall cap; the case module sets `BOUND`, `CONFIG` and `WATCH`); `docs/DECISIONS.md` (2026-12-01, the single-reach window) and `c-record-window-bounds-admission` in the record `single-reach-window-renews-on-the-record-read` (job `workspace`), the contract restated: this model checks the admission deadline implied by that decision, which runs from the naming read's send and not from its delivery; the seven checks are no proof of the whole decision or record. The guide `quint/README.md` compares the model to source read at `9b0ef14ed2`; the Rust record's tests check the implementation, and those of `a-new-generation-waits-out-the-displaced-owner` the wait that W models; this record does not check correspondence. LIMITS: the clock is the shared tick; the lock and the linearizable store are abstractions. The premise is read, not checked, at revision 9b0ef14ed2 for the explicit detach and device-lock release paths in the tree (connect::stop and the configure-rollback detach). It does not cover device removal inside SPDK/DPDK, or controller-loss events that keep the lock held. No trace was replayed on the code."
     },
     {
       "id": "own-register-beside-a-full-table-reads-as-the-table-at-the-bound",

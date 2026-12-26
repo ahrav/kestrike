@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 17] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -603,6 +603,31 @@ const CITED: [(&str, &str, &str); 12] = [
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-lock",
+        "violation lockExcludes",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H4",
+        "violation noH4",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-shortHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-failedReadReplaces-H3",
+        "violation noH3",
     ),
     (
         "tenure-ended-attach-slot-reuse-model",

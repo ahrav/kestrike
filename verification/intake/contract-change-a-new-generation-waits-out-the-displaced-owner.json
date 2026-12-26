@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-new-generation-waits-out-the-displaced-owner",
+  "kind": "contract-change",
+  "changed": "The first tenure of a new generation on a single-reach device records its last close 20,000,000 microseconds past the attach gate's own clock reading, in the call that crosses the fencing boundary, so its window opens only on a naming read sent behind that mark. The single-reach restart and fresh sequences refuse a serving window above 10,000,000 microseconds in their record step, under the check SingleReachCheck::Window and the report label window. verification/obligations.json gains the record a-new-generation-waits-out-the-displaced-owner. Generation 1, a labeled record and a record of shared reach cross as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-new-generation-waits-out-the-displaced-owner",
+    "reason": "The record states when the wait stands, what ends it and what the ceiling refuses. The wait is a precaution beside the evidence that the earlier owner ended, and no claim of I2 or I3 rests on it."
+  }
+}

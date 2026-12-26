@@ -61,18 +61,21 @@ const BOTH: &[(&str, Expected)] = &[("H1", PASS), ("H2", PASS), ("H3", HIT), ("H
 
 #[rustfmt::skip]
 pub(super) const TABLES: Tables<'static> = Tables {
-    configs: &["L", "D", "U"],
-    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH)],
+    configs: &["L", "D", "U", "W"],
+    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH), ("W", &[("H3", PASS), ("H4", PASS)])],
     shortest: &[("D-H3", 8), ("D-H4", 9), ("U-H3", 6), ("U-H4", 7)],
     controls: &["witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
                 "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit"],
     owed: &[("L", &["witnessAckAfterRelease", "witnessLockBarsN"]),
             ("D", &["witnessAckAfterRelease", "witnessLockBarsN", "witnessNamingAfterCommit"]),
-            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"])],
+            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"]),
+            ("W", &["witnessAckBesideF", "witnessLiveStall", "witnessNamingAfterCommit"])],
 };
 
 const RENEWAL: &str = r#"val stepped = if (r.result == "naming") refresh(m, r.sentAt)"#;
 const CLOSED: (&str, &str) = ("start: 0, end: DELTA,", "start: 0, end: 0,");
+const HELD: &str = r#"closed: if (CONFIG == "W") s.clock + HOLD else NONE"#;
+const LAST_CLOSE: &str = "closed: if (m.closed == NONE) now else later(m.closed, now),";
 #[rustfmt::skip]
 const MUTANTS: &[(&str, &[(&str, &str)])] = &[
     ("anyRecord", &[(RENEWAL, r#"val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)"#)]),
@@ -80,6 +83,9 @@ const MUTANTS: &[(&str, &[(&str, &str)])] = &[
     ("lateEnd", &[("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}")]),
     ("lapsed", &[("sent: 1, lastSend: 0,", "sent: F_READS, lastSend: 0,"), CLOSED]),
     ("unrenewed", &[(r#"if (res == "naming") r.pre else true"#, r#"res != "naming""#), CLOSED]),
+    ("noHold", &[(HELD, "closed: NONE")]),
+    ("shortHold", &[("pure val HOLD = DELTA\n", "pure val HOLD = DELTA - 2\n")]),
+    ("failedReadReplaces", &[(LAST_CLOSE, "closed: now,")]),
 ];
 #[rustfmt::skip]
 const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
@@ -87,10 +93,11 @@ const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
     ("D", "anyRecord", "H2", HIT), ("D", "anyRecord", "end", HIT), ("U", "answerTime", "H1", HIT),
     ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT), ("D", "lateEnd", "H2", HIT),
     ("D", "lapsed", "H3", PASS), ("U", "lapsed", "H3", PASS), ("D", "unrenewed", "H3", PASS),
-    ("U", "unrenewed", "H3", PASS),
+    ("U", "unrenewed", "H3", PASS), ("W", "noHold", "H3", HIT), ("W", "noHold", "H4", HIT),
+    ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT),
 ];
-const LOCK_OUTCOME: &[(&str, Expected)] = &[("L", PASS), ("D", PASS), ("U", HIT)];
-const LONGEST: &[(&str, u64)] = &[("L", 26), ("D", 26), ("U", 23)];
+const LOCK_OUTCOME: &[(&str, Expected)] = &[("L", PASS), ("D", PASS), ("U", HIT), ("W", HIT)];
+const LONGEST: &[(&str, u64)] = &[("L", 26), ("D", 26), ("U", 23), ("W", 23)];
 const END_WATCH: &str = "H1";
 const KEYWORDS: &[&str] = &[
     "val", "def", "action", "temporal", "run", "nondet", "var", "const",

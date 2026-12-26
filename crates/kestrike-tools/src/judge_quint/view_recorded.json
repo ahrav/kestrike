@@ -661,9 +661,11 @@
         "lockExcludes",
         "noH1",
         "noH2",
+        "noH3",
+        "noH4",
         "withinBound"
       ],
-      "sha256": "ad2a8f7a5660ef4bccf60b04ad9bfe72a9ea3b9279cd54e98ca8a5d0aa73ce62"
+      "sha256": "f5db450399a0632934a7e9b689bd1a60adc3b1f34061950ba67c32eadb9cdc99"
     },
     "parked.qnt": {
       "properties": [
@@ -928,7 +930,7 @@
     ],
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well. The model of the overlap family changed once since as well: quint/overlap.qnt stands at blob 7d70b72fe4a8fe8f8123192adf9205991c230524. Its row holds the SHA-256 of that file and its properties as this commit recorded them, with noH3 and noH4 beside them, which the cases of the configuration W check; the same reader gives those seven for the new model.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

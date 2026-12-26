@@ -40,6 +40,25 @@
 {"family": "watchdog", "name": "watchdog-run-latch-at-deadline-reached", "after": "watchdog-run-latch-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline", "outcome": "violation runWitness", "shard": 0},
-{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1}
+{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1},
+{"family": "overlap", "name": "overlap-W-H3", "after": "overlap-U-bound", "outcome": "ok noH3", "shard": 1},
+{"family": "overlap", "name": "overlap-W-H4", "after": "overlap-W-H3", "outcome": "ok noH4", "shard": 0},
+{"family": "overlap", "name": "overlap-W-end", "after": "overlap-W-H4", "outcome": "ok endBounded", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessHitInWindow", "after": "overlap-W-end", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessClosedByFailedRead", "after": "overlap-W-reach-witnessHitInWindow", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessAnswerAfterCommit", "after": "overlap-W-reach-witnessClosedByFailedRead", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessLandedAfterEnd", "after": "overlap-W-reach-witnessAnswerAfterCommit", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessLateDelivery", "after": "overlap-W-reach-witnessLandedAfterEnd", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessPastNaming", "after": "overlap-W-reach-witnessLateDelivery", "outcome": "violation unreached", "shard": 1},
+{"family": "overlap", "name": "overlap-W-reach-witnessPastCommit", "after": "overlap-W-reach-witnessPastNaming", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessAckBesideF", "after": "overlap-W-reach-witnessPastCommit", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-reach-witnessLiveStall", "after": "overlap-W-reach-witnessAckBesideF", "outcome": "violation unreached", "shard": 1},
+{"family": "overlap", "name": "overlap-W-reach-witnessNamingAfterCommit", "after": "overlap-W-reach-witnessLiveStall", "outcome": "violation unreached", "shard": 0},
+{"family": "overlap", "name": "overlap-W-lock", "after": "overlap-W-reach-witnessNamingAfterCommit", "outcome": "violation lockExcludes", "shard": 1},
+{"family": "overlap", "name": "overlap-W-bound", "after": "overlap-W-lock", "outcome": "ok withinBound", "shard": 1},
+{"family": "overlap", "name": "overlap-W-mutant-noHold-H3", "after": "overlap-U-mutant-unrenewed-H3", "outcome": "violation noH3", "shard": 1},
+{"family": "overlap", "name": "overlap-W-mutant-noHold-H4", "after": "overlap-W-mutant-noHold-H3", "outcome": "violation noH4", "shard": 0},
+{"family": "overlap", "name": "overlap-W-mutant-shortHold-H3", "after": "overlap-W-mutant-noHold-H4", "outcome": "violation noH3", "shard": 0},
+{"family": "overlap", "name": "overlap-W-mutant-failedReadReplaces-H3", "after": "overlap-W-mutant-shortHold-H3", "outcome": "violation noH3", "shard": 0}
 ]
 }

@@ -34,7 +34,7 @@ fn overlap_replays_its_frozen_cli_outcomes_and_refusals() {
             module_path: "quint/overlap_check.py",
             module_blob: "3f77bbdb0cedd5e56f2c53c3235f81802650a501",
             model_path: "quint/overlap.qnt",
-            model_blob: "420f920d3da2ec2be91f23e9045126830aea90ee",
+            model_blob: "7d70b72fe4a8fe8f8123192adf9205991c230524",
         },
         REFUSALS,
         include_str!("quint_overlap_cli_recorded.json"),
