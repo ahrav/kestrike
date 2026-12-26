@@ -13,7 +13,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use kestrike::failover::records::{Host, Layout};
+use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
@@ -21,7 +21,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
-use crate::directory::{self, DirectoryError, LayoutFile, Object, Restated};
+use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
 use crate::state::{LockedState, StateError};
 
@@ -209,7 +209,6 @@ pub enum ConfigError {
         config: Zone,
         directory: Zone,
     },
-    DirectoryLayout(PathBuf, Restated),
     Zone(ConfigRefusal),
     StatusKey(PathBuf, FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
@@ -276,7 +275,6 @@ impl fmt::Display for ConfigError {
                 directory.0,
                 config.0
             ),
-            Self::DirectoryLayout(path, restated) => named(f, "directory file", path, restated),
             Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
             Self::StatusKey(path, error) => named(f, "status key file", path, error),
             Self::StatusKeyDigits(path) => write!(
@@ -450,7 +448,6 @@ fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
 #[derive(Debug)]
 pub struct Target {
     pub zone: Zone,
-    pub layout: Layout,
     pub directory: PathBuf,
     pub state: PathBuf,
     pub capped: bool,
@@ -469,7 +466,6 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
     printable("directory", &parsed.directory)?;
     Ok(Target {
         zone: Zone(parsed.zone),
-        layout: parsed.replacement.0.layout(),
         directory: parsed.directory,
         state: parsed.state,
         capped: parsed.population_cap.is_some(),
@@ -545,7 +541,6 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
             directory: directory.zone(),
         });
     }
-    let replacement = parsed.replacement.0.layout();
     let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,
@@ -555,6 +550,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         report_period: o.report_period,
         clock_error: o.clock_error,
     };
+    let replacement = parsed.replacement.0.layout();
     let mut config = ZoneConfig::defaults(
         zone,
         parsed.name.clone(),
@@ -571,12 +567,6 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
-    if let Some(shard) = directory.restated(replacement) {
-        return Err(ConfigError::DirectoryLayout(
-            parsed.directory,
-            Restated(shard),
-        ));
-    }
     let (status_key, key_passed) = status_key(&parsed.status_key, read)?;
     let input = |field, path: &Path, unread: fn(&Path, FileError) -> ConfigError, loaded| Input {
         field,

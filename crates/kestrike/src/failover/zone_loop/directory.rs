@@ -553,12 +553,6 @@ impl<P> Directory<P> {
         &self.shards
     }
 
-    /// `restated` returns the lowest shard whose layout differs from `layout`.
-    pub fn restated(&self, layout: Layout) -> Option<Shard> {
-        let other = |entry: &&ShardEntry| entry.layout != layout;
-        self.shards.iter().find(other).map(|entry| entry.shard)
-    }
-
     pub fn keys(&self) -> &P {
         &self.keys
     }

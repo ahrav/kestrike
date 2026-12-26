@@ -224,7 +224,6 @@ impl DirectoryRead {
     pub fn failed(unread: &check::Unread) -> Self {
         let error = match unread {
             check::Unread::Zone { .. } => return Self::Check("Zone".to_owned()),
-            check::Unread::Layout(_) => return Self::Check("Layout".to_owned()),
             check::Unread::File(error) => error,
         };
         match error {

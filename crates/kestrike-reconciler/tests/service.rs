@@ -1822,12 +1822,13 @@ mod install {
         let edited = text(&|directory| {
             raised(directory);
             directory["report_keys"][0]["key"] = json!("7e".repeat(32));
+            directory["shards"][1]["layout"]["units"] = json!(128);
         });
         let next = site.scratch.write(NEW, &edited);
         let digest = sha256sum(&next);
         let phrases = "version 1 -> 2; zone_hold false -> true; host 11 report key replaced, SHA-256 of its 32 \
-                       bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; 2 of at most 4096 \
-                       hosts listed";
+                       bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
+                       changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
             "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),

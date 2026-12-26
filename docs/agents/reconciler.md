@@ -1204,7 +1204,7 @@ so is a `null` in place of any field's value.
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. Every shard of the directory file states this layout: a start, a tick, `check` and `install` refuse a directory file whose shard states another, and a replacement volume takes the layout its shard states. |
+| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. A replacement volume takes the layout that the directory file states for its shard, and the load checks this value alone. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -1314,8 +1314,7 @@ permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 lowercase hexadecimal digits): the report key and the planned-request key of
 every listed host, and no other kind of key. A file of format 1, which holds
 report keys alone, is refused by its format. Its
-`zone` must be the configuration's, and the `layout` of each shard must be
-the configuration's `replacement`. The directory checks of
+`zone` must be the configuration's. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
@@ -2273,8 +2272,7 @@ The files:
   `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
   error at which the open of the file, the read of its metadata or the
   read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
-  reads `Zone` for a file of another zone; `Layout` for a file whose shard
-  states another layout than the configuration's `replacement`; `Relative`, `NotRegular`,
+  reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
   `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
   file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
   of its shape; the listing refusal in the journal's form, as

@@ -8457,21 +8457,21 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
 }
 
 #[test]
-fn a_directory_whose_shards_state_another_layout_than_the_zone_s_replaces_no_lost_volume() {
-    use crate::failover::zone_loop::observe::Source;
+fn a_lost_volume_s_replacement_takes_the_layout_its_shard_states_in_a_directory_of_two_layouts() {
     let (mut cell, lost) = lost_zone();
     let stated = record_of(&cell, lost.active).layout;
     let mut config = cell.bounds.config().clone();
-    config.replacement.units = 2 * stated.units;
+    config.replacement.units = 3 * stated.units;
     let zone = config.validate().expect("the zone admits the layout");
     (cell.bounds, cell.zone.bounds) = (zone.clone(), zone);
-    for tick in 0..FLIP_TICKS {
-        let (survey, _) = cell.tick();
-        let refused = Some(Source::Directory);
-        assert_eq!(survey.observation().unobserved(), refused, "tick {tick}");
-    }
-    assert!(!flipped(&cell, &lost));
-    assert_eq!(receipt(&cell, 1), None);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[1].layout.units = 2 * stated.units;
+    assert_eq!(listing.shards[0].layout, stated);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    let replaced = record_of(&cell, cell.shard(1).active).layout;
+    assert_eq!(replaced, stated);
 }
 
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {

@@ -40,7 +40,6 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::failover::reconcile::Reconciler;
-use kestrike::failover::records::Layout;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -131,8 +130,8 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-fn read_directory(path: &Path, stated: (Zone, Layout)) -> Result<Keyed, check::Unread> {
-    check::read(path, stated)
+fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+    check::read(path, zone)
 }
 
 fn name_admitted(
@@ -289,7 +288,7 @@ where
         Err(error) => return Exit::State(StateError::log(error)),
     };
     let config = service.bounds.config();
-    let (zone, tick_us, layout) = (config.zone, config.tick_us, config.replacement);
+    let (zone, tick_us) = (config.zone, config.tick_us);
     let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);
     let period = NonZeroU64::new(tick_us).expect("ZoneConfig::validate refuses a zero tick_us");
     let mut writer = match StatusWriter::new(service.writer, service.status_key, period) {
@@ -330,7 +329,7 @@ where
             ));
         }
         let wall_us = wall();
-        let (read, keys, rejected) = match read_directory(&directory_path, (zone, layout)) {
+        let (read, keys, rejected) = match read_directory(&directory_path, zone) {
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };

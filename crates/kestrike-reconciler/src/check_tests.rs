@@ -186,11 +186,6 @@ fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
             "refused: MissingKey(Host(11)): host 11 lacks a report key or a request key",
         ),
         ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
-        (
-            "/shards/0/layout/units",
-            json!(128),
-            "shard 1 states a layout other than the configuration's `replacement`",
-        ),
         ("/format", json!(1), "format 1, expected 2"),
     ];
     let failed = |path: &Path, expected: &str| {
@@ -300,6 +295,8 @@ fn planted() -> Vec<(&'static str, Value)> {
         ("/report_keys/0/key", json!(NEW_KEY)),
         ("/request_keys/0/key", json!(NEW_KEY)),
         ("/shards/0/shard", json!(3)),
+        ("/shards/0/layout/units", json!(128)),
+        ("/shards/0/layout/slots", json!(4)),
     ]
 }
 

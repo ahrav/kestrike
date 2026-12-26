@@ -6,14 +6,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::{fmt, io};
 
-use kestrike::failover::records::{Host, Layout};
+use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::{Follows, SuccessionRefusal};
 use kestrike_aws::sha256_hex;
 
 use crate::change::{self, Keyed};
 use crate::config::{self, ConfigError, Target};
-use crate::directory::{self, DirectoryError, Restated, SUCCESSION};
+use crate::directory::{self, DirectoryError, SUCCESSION};
 use crate::file::{self, Access, FileError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +89,6 @@ fn uncompared(compared: &Path, fails: &dyn fmt::Display) -> String {
 pub enum Unread {
     File(DirectoryError),
     Zone { config: Zone, file: Zone },
-    Layout(Restated),
 }
 
 impl fmt::Display for Unread {
@@ -103,7 +102,6 @@ impl fmt::Display for Unread {
                     file.0, config.0
                 )
             }
-            Self::Layout(restated) => write!(f, "{restated}"),
         }
     }
 }
@@ -202,14 +200,11 @@ impl fmt::Display for Refused {
     }
 }
 
-fn keyed(bytes: &[u8], (zone, layout): (Zone, Layout)) -> Result<Keyed, Unread> {
+fn keyed(bytes: &[u8], zone: Zone) -> Result<Keyed, Unread> {
     let keyed = directory::checked(bytes).map_err(Unread::File)?;
     let file = keyed.0.zone();
     if file != zone {
         return Err(Unread::Zone { config: zone, file });
-    }
-    if let Some(shard) = keyed.0.restated(layout) {
-        return Err(Unread::Layout(Restated(shard)));
     }
     Ok(keyed)
 }
@@ -218,9 +213,9 @@ pub(crate) fn unread(error: FileError) -> Unread {
     Unread::File(DirectoryError::File(error))
 }
 
-pub fn read(path: &Path, stated: (Zone, Layout)) -> Result<Keyed, Unread> {
+pub fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
     let bytes = file::read(path, directory::LIMIT, Access::Private).map_err(unread)?;
-    keyed(&bytes, stated)
+    keyed(&bytes, zone)
 }
 
 pub(crate) enum Held {
@@ -356,7 +351,7 @@ pub(crate) fn judge(
     if words.uncompared && (prior.is_some() || words.prior.is_some()) {
         return Err(Refused::Pair);
     }
-    let zone = (target.zone, target.layout);
+    let zone = target.zone;
     let next = keyed(candidate, zone).map_err(Refused::Candidate)?;
     let configured = target.directory.clone();
     let standing = match standing {
