@@ -29,7 +29,8 @@ use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -41,7 +42,7 @@ use super::eni::{
     NetState, Sighting, held_as, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
@@ -463,7 +464,10 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
-        canonical_where(state_dir, |component| self.private(component))
+        canonical_where(state_dir, |component, opened| {
+            self.private(component, opened)
+        })
+        .map(|(path, _)| path)
     }
 
     /// [`canonical`](Self::canonical), refusing each path the walk reads at
@@ -474,33 +478,39 @@ impl Trusted {
         state_dir: &Path,
         proc_mounts: &[PathBuf],
     ) -> Result<PathBuf, Untrusted> {
-        canonical_where(state_dir, |component| {
+        self.judged_outside_proc(state_dir, proc_mounts)
+            .map(|(path, _)| path)
+    }
+
+    pub(crate) fn judged_outside_proc(
+        self,
+        state_dir: &Path,
+        proc_mounts: &[PathBuf],
+    ) -> Result<(PathBuf, File), Untrusted> {
+        canonical_where(state_dir, |component, opened| {
             if component.starts_with("/proc")
                 || proc_mounts.iter().any(|mount| component.starts_with(mount))
             {
                 return Err(Untrusted::at(component, PathFault::Proc));
             }
-            self.private(component)
+            self.private(component, opened)
         })
     }
 
-    /// The descriptor pins the final component, including a symlink, so the
-    /// file system and metadata checks examine the same object even if the
+    /// `opened` holds the file system type and the metadata the walk read from one descriptor of the entry it
+    /// names `component`, a symlink included, so both checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
+    fn private(self, component: &Path, opened: Option<&Entry>) -> Result<(), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(component)
-            .map_err(|_| refused(PathFault::Unread))?;
-        match file_system_type(held.as_fd()) {
-            Ok(kind) if local_fs::local(kind) => {}
-            Ok(kind) => return Err(refused(PathFault::FileSystem(kind))),
+        let Some(Entry { meta, kind, .. }) = opened else {
+            return Err(refused(PathFault::Unread));
+        };
+        match kind {
+            Ok(kind) if local_fs::local(*kind) => {}
+            Ok(kind) => return Err(refused(PathFault::FileSystem(*kind))),
             Err(_) => return Err(refused(PathFault::Unread)),
         }
-        let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
         let uid = meta.uid();
         if !self.admits(uid) {
             return Err(refused(match uid == self.overflow {
@@ -511,7 +521,7 @@ impl Trusted {
         if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
             return Err(refused(PathFault::Writable(meta.mode() & 0o7777)));
         }
-        Ok(meta)
+        Ok(())
     }
 
     pub(crate) fn admits(self, uid: u32) -> bool {
@@ -642,6 +652,15 @@ thread_local! {
 #[cfg(test)]
 pub(crate) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
+#[cfg(test)]
+type Opened = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OPENED: std::cell::RefCell<Option<Opened>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `file_system_type` reads the type of the file system that holds `held`'s object with `fstatfs`; on a test
 /// thread with [`STAND_IN_TYPE`] set, the stand-in answers in its place.
 pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
@@ -652,70 +671,186 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
+/// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
+/// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
+/// that same descriptor.
+struct Entry {
+    path: PathBuf,
+    meta: fs::Metadata,
+    kind: io::Result<local_fs::Magic>,
+    target: Option<io::Result<PathBuf>>,
+}
+
+/// `opened` holds every entry one walk opened, in order. `chain` indexes the resolved entries from the root to
+/// the current one, and `current` is the descriptor of the chain's last entry.
+#[derive(Default)]
+struct Resolution {
+    opened: Vec<Entry>,
+    chain: Vec<usize>,
+    current: Option<File>,
+    links: u32,
+}
+
+impl Resolution {
+    /// `take` returns an index into `opened`. A root component resets `chain` to the root. `take` opens each
+    /// named child through the descriptor of `chain`'s last entry.
+    fn take(&mut self, name: &OsStr) -> io::Result<usize> {
+        let not_a_directory = || io::Error::from_raw_os_error(libc::ENOTDIR);
+        let pin = libc::O_PATH | libc::O_NOFOLLOW;
+        match Path::new(name).components().next() {
+            Some(Component::RootDir) => {
+                let path = PathBuf::from("/");
+                self.current = None;
+                self.chain.clear();
+                let held = opened_path(&path, pin | libc::O_DIRECTORY, 0)?;
+                return self.enter(path, held);
+            }
+            Some(Component::Normal(name)) => {
+                let above = self.current.as_ref().ok_or_else(not_a_directory)?;
+                // `O_DIRECTORY` makes the kernel trigger an automount at the entry, as it does for a name
+                // with more of the path behind it. On `ENOTDIR` or `ELOOP`, `take` retries with `pin` so it
+                // can open a non-directory child, including a symlink.
+                let held = match entry_of(above, name, pin | libc::O_DIRECTORY) {
+                    Err(error)
+                        if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
+                    {
+                        entry_of(above, name, pin)?
+                    }
+                    opened => opened?,
+                };
+                let above = self.chain.last().ok_or_else(not_a_directory)?;
+                return self.enter(self.opened[*above].path.join(name), held);
+            }
+            Some(parent) => {
+                let at = self.chain.last().ok_or_else(not_a_directory)?;
+                if !self.opened[*at].meta.is_dir() {
+                    return Err(not_a_directory());
+                }
+                if let (Component::ParentDir, [.., above, _]) = (parent, &self.chain[..]) {
+                    let above = &self.opened[*above];
+                    let below = self.current.as_ref().ok_or_else(not_a_directory)?;
+                    let held = parent_of(below)?;
+                    let reached = held.metadata()?;
+                    // `..` must reach the inode the walk descended through, whose ancestors `chain` holds.
+                    if (reached.dev(), reached.ino()) != (above.meta.dev(), above.meta.ino()) {
+                        return Err(io::Error::from_raw_os_error(libc::ESTALE));
+                    }
+                    let path = above.path.clone();
+                    self.chain.truncate(self.chain.len() - 2);
+                    return self.enter(path, held);
+                }
+            }
+            None => {}
+        }
+        self.chain.last().copied().ok_or_else(not_a_directory)
+    }
+
+    fn enter(&mut self, path: PathBuf, held: File) -> io::Result<usize> {
+        let meta = held.metadata()?;
+        #[cfg(test)]
+        OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
+        let kind = file_system_type(held.as_fd());
+        let mut target = None;
+        if meta.file_type().is_symlink() {
+            self.links += 1;
+            target = Some(match self.links > LINKS_FOLLOWED {
+                true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
+                false => link_target(&held),
+            });
+        } else {
+            self.chain.push(self.opened.len());
+            self.current = Some(held);
+        }
+        self.opened.push(Entry {
+            path,
+            meta,
+            kind,
+            target,
+        });
+        Ok(self.opened.len() - 1)
+    }
+}
+
+/// `canonical_where` returns the canonical form of `state_dir` and the descriptor its resolution ends at, when
+/// `check` admits every entry the walk reads.
+///
+/// The walk opens each named child through its resolved parent's descriptor and reads each link's target through
+/// the link's descriptor. `check` judges each entry by what the walk read from the descriptor it opened for that
+/// entry, so the returned descriptor ends the chain `check` admitted.
 fn canonical_where(
     state_dir: &Path,
-    check: impl Fn(&Path) -> Result<fs::Metadata, Untrusted>,
-) -> Result<PathBuf, Untrusted> {
-    let unresolved = |path: &Path| Untrusted::at(path, PathFault::Unresolved);
-    // In such a path every entry it names is one of its ancestors, each
-    // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
-    // descriptor that `Trusted::private` opens holds the entry itself,
-    // whether link, directory or file.
-    let plain = state_dir.is_absolute()
-        && !state_dir.components().any(|c| c == Component::ParentDir)
-        && state_dir.components().collect::<PathBuf>().as_os_str() == state_dir.as_os_str();
-    let mut linked = !plain;
-    // A relative path's ancestors end with the empty path, the current
-    // directory, whose chain the canonical form covers.
-    for component in state_dir
-        .ancestors()
-        .filter(|component| !component.as_os_str().is_empty())
-    {
-        linked |= check(component)?.file_type().is_symlink();
+    check: impl Fn(&Path, Option<&Entry>) -> Result<(), Untrusted>,
+) -> Result<(PathBuf, File), Untrusted> {
+    fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
+        let components = path.components().rev();
+        components.map(|component| (component.as_os_str().to_owned(), false))
     }
-    if !linked {
-        return Ok(state_dir.to_owned());
-    }
-    let canonical = fs::canonicalize(state_dir).map_err(|_| unresolved(state_dir))?;
-    for component in canonical.ancestors() {
-        check(component)?;
-    }
-    // A link's target can pass through further links, which neither chain
-    // names; the resolution reads each of them and the directories above it.
-    // The components still to resolve, the next one last.
-    fn follow(pending: &mut Vec<OsString>, path: &Path) {
-        pending.extend(path.components().rev().map(|c| c.as_os_str().to_owned()));
-    }
-    let mut pending = Vec::new();
-    follow(&mut pending, state_dir);
+    let unresolved = || Untrusted::at(state_dir, PathFault::Unresolved);
+    let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
+    let last = spelled.last().ok_or_else(unresolved)?;
+    let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
+    let mut pending: Vec<(OsString, bool)> = Vec::new();
+    pending.extend(trailing.then(|| (OsString::from("."), true)));
+    pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| unresolved(state_dir))?;
-        follow(&mut pending, &start);
+        let start = std::env::current_dir().map_err(|_| unresolved())?;
+        pending.extend(unfollowed(&start));
     }
-    let mut resolved = PathBuf::from("/");
-    let mut links = 0;
-    while let Some(name) = pending.pop() {
-        match Path::new(&name).components().next() {
-            Some(Component::RootDir) => resolved = PathBuf::from("/"),
-            Some(Component::ParentDir) => drop(resolved.pop()),
-            Some(Component::Normal(name)) => {
-                let entry = resolved.join(name);
-                if !check(&entry)?.file_type().is_symlink() {
-                    resolved = entry;
-                    continue;
-                }
-                links += 1;
-                // The kernel follows at most this many links in one resolution.
-                if links > LINKS_FOLLOWED {
-                    return Err(unresolved(&entry));
-                }
-                let target = fs::read_link(&entry).map_err(|_| unresolved(&entry))?;
-                follow(&mut pending, &target);
+    let mut walk = Resolution::default();
+    let mut named = Vec::with_capacity(pending.len());
+    let mut followed = true;
+    while let Some((name, marked)) = pending.pop() {
+        let Ok(at) = walk.take(&name) else {
+            followed = false;
+            break;
+        };
+        named.extend(marked.then_some(at));
+        match walk.opened[at].target.take() {
+            Some(Ok(target)) => pending.extend(unfollowed(&target)),
+            Some(Err(_)) => {
+                followed = false;
+                break;
             }
-            _ => {}
+            None => {}
         }
     }
-    Ok(canonical)
+    let count = spelled.len() + usize::from(trailing);
+    let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
+        let unread = Untrusted::at(state_dir, PathFault::Unread);
+        return Err(check(state_dir, None).err().unwrap_or(unread));
+    };
+    let mut judged = vec![false; walk.opened.len()];
+    let mut judge = |path: Option<&Path>, at: usize| {
+        let entry = &walk.opened[at];
+        let path = path.unwrap_or(&entry.path);
+        if path == entry.path && std::mem::replace(&mut judged[at], true) {
+            return Ok(());
+        }
+        check(path, Some(entry))
+    };
+    judge(Some(state_dir), own)?;
+    let above = state_dir.ancestors().skip(1);
+    for ancestor in above.filter(|ancestor| !ancestor.as_os_str().is_empty()) {
+        judge(Some(ancestor), named[ancestor.components().count() - 1])?;
+    }
+    if !followed {
+        return Err(unresolved());
+    }
+    for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
+        judge(None, at)?;
+    }
+    let (Some(end), Some(held)) = (walk.chain.last(), walk.current) else {
+        return Err(unresolved());
+    };
+    Ok((walk.opened.swap_remove(*end).path, held))
+}
+
+pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
+    let opened = |entry: &Path, opened: Option<&Entry>| match opened {
+        Some(_) => Ok(()),
+        None => Err(Untrusted::at(entry, PathFault::Unread)),
+    };
+    canonical_where(path, opened).ok()
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
@@ -940,11 +1075,18 @@ impl<K: Kernel> Binder<K> {
         let ip = Cell::new(ip);
         let (found, net, seen) = self
             .host
-            .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
-                let (state, kept) = (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
-                read.set(kept);
-                state
-            })
+            .resolve_eni_while(
+                &self.kernel,
+                request.metadata,
+                request.id,
+                seen,
+                |(netdev, mac)| {
+                    let (state, kept) =
+                        (self.host).net_state_listed(&self.kernel, ip.take(), netdev, Some(mac));
+                    read.set(kept);
+                    state
+                },
+            )
             .map_err(BindError::Eni)?;
         self.vfio_ready(&found.bdf, posture)?;
         Ok((found, net.map_err(BindError::Eni)?, seen))
