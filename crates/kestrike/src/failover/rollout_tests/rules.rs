@@ -5246,6 +5246,32 @@ fn a_rebuilt_row_under_a_retry_identity_replaces_nothing_with_another_count_or_k
     }
 }
 
+#[test]
+fn a_handoff_under_the_identity_that_a_held_restart_s_retry_follows_is_refused_unknown() {
+    let (_, action, retry) = retried();
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    super::complete::apart(&mut world, 4);
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
+    let mut gate = Gate::new(wide);
+    assert_eq!(gate.rebuild([retry], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let record = world.records[&shard(4)];
+    assert_ne!(record.active, retry.volume);
+    let command = Command::Handoff {
+        id: action.id,
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    let decided = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(decided.decisions, [Decision::Refused(Reason::Unknown)]);
+    assert_eq!(decided.admitted, []);
+    let mut successor = Gate::new(wide);
+    let taken = successor.rebuild([], [], gate.handover(), world.now_us);
+    assert_eq!(taken, Ok(()));
+}
+
 /// A logged row under an action's retry identity is that action's retry only on the action's host. Beside the
 /// action, in either log order, the rebuild refuses a row on another host: the two rows give the shard different
 /// predecessors. Restored alone and then abandoned, that row leaves a later log of the action unreleased, where the

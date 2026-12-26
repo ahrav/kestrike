@@ -2348,8 +2348,7 @@ impl Gate {
                 generation,
                 attempts,
             } => {
-                let moves = |row: &Action| target(row).is_some();
-                let held = self.actions[self.row(*id, moves)?].action;
+                let held = self.actions[self.row(*id, |_| true)?].action;
                 let same =
                     target(&held).is_some() && held.shard == (*shard, *generation, *attempts);
                 Some(match same {
