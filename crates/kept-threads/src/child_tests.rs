@@ -6854,3 +6854,35 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
 mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;
+
+#[test]
+fn a_marked_process_selects_one_case_by_its_own_arguments() {
+    let held = |args: &[&str]| super::selects_one(args.iter().map(std::ffi::OsString::from));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--include-ignored",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    let refused: [&[&str]; 9] = [
+        &[],
+        &["a::case"],
+        &["--exact", "a::case"],
+        &["a::case", "--test-threads=1"],
+        &["--exact", "--test-threads=1"],
+        &["--exact", "a::case", "b::case", "--test-threads=1"],
+        &["--exact", "a::case", "--test-threads=2"],
+        &["--exact", "a::case", "--test-threads=1", "--skip", "b"],
+        &["--exact", "a::case", "--test-threads=1", "--ignored"],
+    ];
+    for args in refused {
+        assert!(!held(args), "{args:?}");
+    }
+}

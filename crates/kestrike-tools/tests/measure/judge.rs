@@ -495,7 +495,19 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
 
 #[test]
 fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
-    let sealed = package().join("../../verification/measurement/targets/workload-ebs.json");
+    sealed_job_is_the_ebs_golden("ebs");
+}
+
+#[test]
+fn fio_job_prints_the_ebs_workload_s_golden_job_file_for_the_nvme_workload() {
+    sealed_job_is_the_ebs_golden("nvme");
+}
+
+fn sealed_job_is_the_ebs_golden(kind: &str) {
+    let name = format!("../../verification/measurement/targets/workload-{kind}.json");
+    let sealed = package().join(name);
+    let read_kind = Workload::read(&read(&sealed)).expect("the sealed workload reads");
+    assert_eq!(read_kind.kind(), kind);
     let workload = sealed.to_str().expect("UTF-8");
     let run = tool(&["fio-job", "--workload", workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -7271,10 +7283,19 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
         unlink: unlinked_ahead,
         staged_sync: staged_ahead,
     };
-    for (name, length, offset) in [("prefilled", FOREIGN.len(), 0), ("advanced", 0, 5)] {
+    const HELD: &[u8] = b"a file that stands at the receipt's name ahead of the run\n";
+    for (name, length, offset, present) in [
+        ("prefilled", FOREIGN.len(), 0, false),
+        ("advanced", 0, 5, false),
+        ("prefilled-present", FOREIGN.len(), 0, true),
+        ("advanced-present", 0, 5, true),
+    ] {
         let dir = scratch.path().join(name);
         fs::create_dir(&dir).expect("the directory is made");
         let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
+        if present {
+            super::planted(&path, HELD);
+        }
         let mut made = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -7304,7 +7325,13 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
             &FOREIGN[..length],
             "{name}: the stage keeps its bytes and its length"
         );
-        assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        if present {
+            let kept = "the receipt's name keeps the file it held";
+            assert_eq!(read(&path), HELD, "{name}: {kept}");
+            fs::remove_file(&path).expect("the held file is removed");
+        } else {
+            assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        }
         fs::remove_file(&part).expect("the staging file is removed");
         fs::remove_dir(&dir).expect("the directory is removed");
     }
