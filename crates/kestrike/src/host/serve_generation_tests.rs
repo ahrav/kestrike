@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::Tenure;
-use super::{enrolled, held_short, live_from, live_then};
+use super::{enrolled, held_short, live_from, live_moving, live_then};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
@@ -591,5 +591,33 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
             "a made value that repeats the superseded tenure's refusal retains the successor"
         );
         assert_eq!(shard_now(&lost.store), now);
+    }
+}
+
+#[test]
+fn a_write_back_ahead_of_each_label_write_ends_that_start_and_the_next_one_serves_at_the_same_generation()
+ {
+    for committing in [false, true] {
+        let arena = arena_with(16, 9);
+        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let store = fresh_store(record);
+        let device = media(MEDIA);
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        let started = tenure(recovery);
+        if !committing {
+            crate::failover::takeover::tests::rewrite(&store, |held| held);
+        }
+        let (run, ()) = live_moving(started, &control, &store, committing, |_| ());
+        assert!(held_short(&run), "committing {committing}: {run:?}");
+        let state = shard_now(&store).label.map(|label| label.state);
+        assert_eq!(state, committing.then_some(LabelState::Pending));
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        enrolled(&live_from(tenure(recovery), &control, &store));
+        let now = shard_now(&store);
+        assert_eq!(
+            (now.generation, now.active),
+            (record.generation, record.active),
+            "committing {committing}"
+        );
     }
 }

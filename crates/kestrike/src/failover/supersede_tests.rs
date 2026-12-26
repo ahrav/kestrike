@@ -807,3 +807,39 @@ fn the_attach_takes_only_the_receipt_s_volume_under_the_shard_s_name_and_the_rec
         assert_eq!(volume_now(&store, disk.volume), left, "{case}");
     }
 }
+
+#[test]
+fn a_write_back_ahead_of_an_owner_s_bump_ends_that_start_and_the_next_one_serves_at_the_same_generation()
+ {
+    use crate::failover::restart::tests as restart_fixture;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{
+        Script, instance, restart_for, restart_store, single,
+    };
+    use crate::failover::takeover::tests::rewrite;
+    let held = ShardRecord {
+        label: Some(super::loss::tests::single_reach::committed()),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(held);
+    let writer = store.clone();
+    let start = |mut script: Script| {
+        restart_for(restart_fixture::restart().holder, instance())
+            .run(&mut client(&store), &restart_fixture::sample(), &mut script)
+            .map(drop)
+    };
+    let ended = start(
+        Script::new(restart_fixture::own()).on("ready", move || rewrite(&writer, |record| record)),
+    );
+    assert_eq!(
+        ended.unwrap_err().check,
+        SingleReachCheck::Bump(StoreError::Refused(Refusal::Condition))
+    );
+    assert_eq!(stored(&store).1, held, "the write-back changed no field");
+    assert!(start(Script::new(restart_fixture::own())).is_ok());
+    let now = stored(&store).1;
+    assert_eq!(
+        (now.generation, now.active, now.attempts),
+        (held.generation, held.active, held.attempts + 1)
+    );
+}
