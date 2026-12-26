@@ -140,8 +140,8 @@ the cache's own owner.
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
   and 2 at the least, and one more.
 - An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
-  steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A run
-  with no such file was not armed, which is no zero, and no comparison of times joins an armed run with an
+  steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
+  missing file is no zero, and no comparison of times joins an armed run with an
   unarmed one. The file is one start's, and an armed start leaves none where its tenure ended no fill and no
   invalidation, was cut ahead of its first line or could not create the file: read whether a start was armed
   from the words its order gave that start, and never from a missing file. "The endings record" below states
