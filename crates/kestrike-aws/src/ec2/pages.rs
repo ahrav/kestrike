@@ -60,8 +60,9 @@ pub enum Refusal {
     Pages { action: &'static str, pages: u16 },
     /// The caller refused an item of the action's replies. `item` is its
     /// place in reply order, counted from 1. A caller refuses a row outside
-    /// the values it reads and a row that differs from an earlier row of the
-    /// same volume or instance.
+    /// the values it reads, a volume row or a volume status row whose zone
+    /// field is present and is not the listing's name (`check_row`), and a
+    /// row that differs from an earlier row of the same volume or instance.
     Row { action: &'static str, item: usize },
 }
 
@@ -192,10 +193,11 @@ impl ZoneListing {
     /// The caller must give the loop and its adapters `ZoneBounds` from one
     /// validated configuration, whose name is the exact EC2 zone name of
     /// the zone where the directory's hosts and volumes run, in the account
-    /// the clients sign as. An adapter compares only the zone number with
-    /// the zone a read names and filters by this name, so a listing under
-    /// another zone's name reads as a complete listing of that zone, empty
-    /// for a name the account lacks.
+    /// the clients sign as. An adapter compares the zone number with the
+    /// zone a read names and filters by this name, and the volume listing
+    /// holds the zone field of each row to this name (`check_row`). A
+    /// listing under another zone's name reads as a complete listing of
+    /// that zone, empty for a name the account lacks.
     pub fn new(bounds: &ZoneBounds, pages: NonZeroU16) -> Self {
         Self {
             zone: bounds.config().zone,
@@ -218,6 +220,17 @@ impl ZoneListing {
     /// request.
     pub(crate) fn check(&self, zone: Zone) -> Result<(), Refusal> {
         (zone == self.zone).then_some(()).ok_or(Refusal::Zone)
+    }
+
+    /// `Unlisted` for a row that names another availability zone: one that
+    /// holds an `availabilityZone` field whose text is not exactly this
+    /// listing's name. A row without the field passes: `read` filters each
+    /// request by the name, and an omitted field shows nothing against the
+    /// filter. `read` holds a row this check refuses as [`Refusal::Row`].
+    pub(crate) fn check_row(&self, row: &Element) -> Result<(), Unlisted> {
+        let mut zones = (row.children.iter()).filter(|field| field.name == "availabilityZone");
+        let named = zones.all(|zone| zone.leaf_text() == Some(self.name.as_str()));
+        named.then_some(()).ok_or(Unlisted)
     }
 
     /// Sends the pages of `describe` and hands each item of each page's set

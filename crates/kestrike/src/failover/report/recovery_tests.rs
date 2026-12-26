@@ -677,6 +677,7 @@ fn restart_checks(
         (restart::Check::Deposed, None),
         (restart::Check::RecordedHolder, None),
         (restart::Check::Unheld, None),
+        (restart::Check::Unfenced, None),
         (restart::Check::Fresh, None),
         (restart::Check::Volume(Trigger::Activation), None),
         (
@@ -1167,9 +1168,29 @@ fn a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none() 
         let mut status = RecoveryStatus::NO_ATTEMPT;
         status.fell_back(recorded.refusal, cause, target);
         assert_eq!(status.fallen_back(), Some(recorded), "{cause:?}");
+        let behind = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        status.acknowledge(&sealed(behind, recorded));
         let kept = status;
-        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+        let later = Target {
+            attempts: target.attempts + 2,
+            ..target
+        };
+        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, later);
         assert_eq!(status, kept, "{cause:?}: a clock recording changes nothing");
+        assert_eq!(
+            status.fallen_back_behind(behind),
+            Some(recorded),
+            "{cause:?}: the drop target stands"
+        );
+        status.start(RecoveryKind::Restart, 40);
+        assert_eq!(
+            status.fallen_back(),
+            None,
+            "{cause:?}: the acknowledgment stands"
+        );
         let open = cold_entry(target, Some(recorded));
         assert_eq!(open.fell_back(), Some(recorded), "{cause:?}");
     }

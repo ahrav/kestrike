@@ -29,7 +29,10 @@ pub struct Site {
     site: Text,
     symbol: Text,
     order: Order,
+    least: usize,
 }
+
+const MOST: usize = 64;
 
 impl Site {
     /// `object` returns all members in declaration order.
@@ -47,6 +50,10 @@ impl Site {
 
     pub fn order(&self) -> Order {
         self.order
+    }
+
+    pub fn least(&self) -> usize {
+        self.least
     }
 }
 
@@ -84,7 +91,7 @@ fn unreadable(path: &Path, statement: &dyn std::fmt::Display) -> End {
     )))
 }
 
-/// Like [`load_declaration`], `loaded` opens the file once and reads it to EOF through that
+/// `loaded` opens the file once and reads at most `READ_LIMIT + 1` bytes through that
 /// descriptor. `loaded` calls `close` even if the read fails. If the close fails, `loaded` returns
 /// [`End::Refused`] with the close error.
 pub(super) fn loaded(
@@ -208,11 +215,22 @@ pub fn declared(sites: &Value) -> Result<Vec<Site>, End> {
         let Some(order) = order else {
             return Err(refused());
         };
+        let least = match object.get("least") {
+            None => Some(1),
+            Some(Value::Integer(asked)) => {
+                (1..=MOST).find(|count| json::Integer::from(*count) == *asked)
+            }
+            Some(_) => None,
+        };
+        let Some(least) = least else {
+            return Err(refused());
+        };
         found.push(Site {
             object: object.clone(),
             site: site.clone(),
             symbol: symbol.clone(),
             order,
+            least,
         });
     }
     let symbols: HashSet<&Text> = found.iter().map(|site| &site.symbol).collect();

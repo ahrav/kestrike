@@ -63,7 +63,7 @@ fn stand(at: Option<State>, rollback: bool) -> (Gate, World) {
     let Some(state) = at else {
         return (gate, world);
     };
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     let installs = Vec::from_iter((state != Idle).then(|| command(First, rollback)));
     let mut read = tick(&mut gate, &mut world, installs);
     let mut admitted = read.admitted.clone();

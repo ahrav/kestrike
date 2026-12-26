@@ -92,7 +92,9 @@
 //!    provider there passes. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under
-//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute. What a build with neither
+//!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute, and `bind/mod.rs` declares the
+//!    supervisor's shell once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute, so a build
+//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process. What a build with neither
 //!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
@@ -142,9 +144,11 @@
 //! function's body it counts directly behind `[`, whatever follows it, and behind `,` directly ahead of `]`,
 //! where an element of a bracketed list stands, and directly behind `:` and ahead of `,` or `}`, where a
 //! field's value stands, outside the parameter list of a closure: the tokens between a `|` that stands
-//! directly behind `(`, `[`, `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return` and the
-//! next `|`
-//! of the same group; a `|` directly behind `,` opens none where a `|` that none of those tokens leads
+//! directly behind `(`, `[`, `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return`, with no
+//! `=` directly behind it, and the next `|`
+//! of the same group; a `|` directly ahead of `=` is the bar of a compound assignment, as in
+//! `*return |= 1`, and is read behind each of those tokens as a `|` that none of them leads; a `|` directly
+//! behind `,` opens none where a `|` that none of those tokens leads
 //! stands ahead of it in the group, since it can close the list that one opened. And it counts directly
 //! ahead of `as`. `Self` inside an
 //! `impl` of the subject counts there in those places of a function's body as the name does, and beside them
@@ -244,7 +248,7 @@ use std::fs;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::clients_closed_tests::{
     Files, binary_sources, edited, members, string_fields, workspace,
@@ -481,6 +485,10 @@ const FIXTURE_DECLARED: &str =
     "#[cfg(any(test, feature = \"measure\", kestrike_lab))]\npub(crate) mod scripted;";
 const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
 const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
+
+/// The declaration of the supervisor's shell in [`BIND_MOD`]: the module compiles for tests and under the lab
+/// cfg alone.
+const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -727,6 +735,85 @@ fn read() -> Files {
     files
 }
 
+/// One reader's results from the tree's texts ([`tree`]), keyed by `(row, path)`. [`holders`] keys a result
+/// over the whole tree by `(name, "")`.
+struct Kept<T>(Mutex<BTreeMap<(String, String), T>>);
+
+impl<T: Clone> Kept<T> {
+    const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    /// Concurrent misses for the same `(row, path)` each run `reader`; the last insertion determines the
+    /// cached value.
+    fn read(&self, row: &str, path: &str, reader: impl FnOnce() -> T) -> T {
+        let key = (row.to_owned(), path.to_owned());
+        let held = self.0.lock().unwrap().get(&key).cloned();
+        held.unwrap_or_else(|| {
+            let read = reader();
+            self.0.lock().unwrap().insert(key, read.clone());
+            read
+        })
+    }
+}
+
+/// The paths of the tree's files whose text holds `name`, in path order.
+fn holders(name: &str) -> Vec<&'static str> {
+    static HOLDERS: Kept<Vec<&'static str>> = Kept::new();
+    let holds = |(_, text): &(&String, &String)| text.contains(name);
+    let paths = || tree().iter().filter(holds).map(|(path, _)| path.as_str());
+    HOLDERS.read(name, "", || paths().collect())
+}
+
+/// A map of files for one pass of the rule's readers. `changed` lists the paths in `files`, in path order,
+/// whose entries are new or differ from [`tree`]. A reader's result over one file is a function of the file's
+/// path and text, so `Reading::kept` can reuse tree results for unchanged entries.
+struct Reading<'f> {
+    files: &'f Files,
+    changed: Vec<&'f str>,
+}
+
+impl<'f> Reading<'f> {
+    fn of(files: &'f Files) -> Self {
+        let tree = tree();
+        let changed = |(path, text): (&'f String, &'f String)| {
+            (tree.get(path) != Some(text)).then_some(path.as_str())
+        };
+        let changed = files.iter().filter_map(changed).collect();
+        Self { files, changed }
+    }
+
+    /// Returns `kept`'s result for `(row, path)` where `text` is the map's own entry for `path` and equals
+    /// the tree's text. `reader` reads every other text.
+    fn kept<T: Clone>(
+        &self,
+        kept: &Kept<T>,
+        row: &str,
+        path: &str,
+        text: &str,
+        reader: impl FnOnce() -> T,
+    ) -> T {
+        let own = |held: &String| std::ptr::eq(held.as_str(), text);
+        let changed = self.changed.binary_search(&path).is_ok();
+        if changed || !self.files.get(path).is_some_and(own) {
+            return reader();
+        }
+        kept.read(row, path, reader)
+    }
+
+    /// The entries of the map whose text holds `name`, in path order.
+    fn holding(&self, name: &str) -> Vec<(&'f String, &'f String)> {
+        let files = self.files;
+        let unchanged = |path: &&str| self.changed.binary_search(path).is_err();
+        let kept = holders(name).into_iter().filter(unchanged);
+        let mut found: Vec<_> = kept.filter_map(|path| files.get_key_value(path)).collect();
+        let changed = (self.changed.iter()).filter_map(|path| files.get_key_value(*path));
+        found.extend(changed.filter(|(_, text)| text.contains(name)));
+        found.sort_unstable_by_key(|(path, _)| *path);
+        found
+    }
+}
+
 /// The checkout that holds the package directory `package`: that directory's grandparent by its written
 /// components. A root written through `..` is one the system resolves behind a linked package directory or
 /// a linked `crates`, in the link's target, where the walk would inspect another tree and never meet the
@@ -800,7 +887,7 @@ fn beside(root: &Path, files: &mut Files) {
 /// the predicate of each `cfg` attribute on it in source order, a
 /// `cfg_attr` standing as `cfg_attr(...)`, the tokens of its generic parameter list and the tokens of its
 /// parameter list, each joined by single spaces.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Holder {
     name: String,
     cfgs: Vec<String>,
@@ -809,7 +896,7 @@ struct Holder {
 }
 
 /// One construction of `subject`, with the innermost function that holds it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Site {
     subject: &'static str,
     holder: Option<Holder>,
@@ -991,12 +1078,14 @@ fn in_length(tokens: &[&str], at: usize) -> bool {
 
 /// Whether the token at `at` stands in the parameter list of a closure, where a `:` opens a parameter's type
 /// and no field's value: among the tokens of the innermost group around it, a `|` directly behind `(`, `[`,
-/// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return` opens such a list, where no operand
-/// ends
-/// ahead of it, and the next `|` of that group closes it. A `|` behind any other token opens none, so a `|`
-/// between two operands hides no field behind it. Such a `|` can also open a list that the scan does not
-/// read, and that list's closing `|` can stand directly behind a comma: a `|` directly behind `,` with such
-/// a one ahead of it in the group closes that list and opens none.
+/// `{`, `,`, `;`, `=`, `:`, `=>`, `&`, `mut`, `move`, `async` or `return`, with no `=` directly behind it,
+/// opens such a list, where no operand ends ahead of it, and the next `|` of that group closes it. A `|`
+/// directly ahead of `=` is the bar of a compound assignment, which the readers' tokens split into `|` and
+/// `=`, and an operand can end in `return`, as in `*return |= 1`: behind each of those tokens it is read as
+/// a `|` behind any other token. A `|` behind any other token opens none, so a `|` between two operands
+/// hides no field behind it. Such a `|` can also open a list that the scan does not read, and that list's
+/// closing `|` can stand directly behind a comma: a `|` directly behind `,` with such a one ahead of it in
+/// the group closes that list and opens none.
 fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
     let mut listed = false;
     let mut unread = false;
@@ -1021,7 +1110,8 @@ fn in_closure_parameters(tokens: &[&str], at: usize) -> bool {
                         | "async"
                         | "return"
                 );
-                let led = opens || (ahead(1) == ">" && ahead(2) == "=");
+                let led =
+                    tokens[place + 1] != "=" && (opens || (ahead(1) == ">" && ahead(2) == "="));
                 let closes = led && unread && ahead(1) == ",";
                 listed = led && !closes;
                 unread = !led || (unread && !closes);
@@ -1517,22 +1607,26 @@ fn clause(subject: &str) -> u8 {
 }
 
 /// The Rust sources of `files` that hold `name`, in path order.
-fn holding<'f>(files: &'f Files, name: &'f str) -> impl Iterator<Item = (&'f String, &'f String)> {
-    files
-        .iter()
-        .filter(move |(path, text)| path.ends_with(".rs") && text.contains(name))
+fn holding<'f>(
+    files: &Reading<'f>,
+    name: &str,
+) -> impl Iterator<Item = (&'f String, &'f String)> + use<'f> {
+    let sources = files.holding(name).into_iter();
+    sources.filter(|(path, _)| path.ends_with(".rs"))
 }
 
 /// The findings of clauses 1 and 2 over the constructions in `files`: a site outside the functions [`ADMITTED`]
 /// lists, a listed function under other `cfg` attributes, with a generic parameter list or with other
 /// parameters, and a listed function that holds another count of sites than one.
-fn site_findings(files: &Files) -> Vec<String> {
+fn site_findings(files: &Reading) -> Vec<String> {
+    static SITES: Kept<Vec<Site>> = Kept::new();
     let mut found = Vec::new();
     let mut counts = [0usize; ADMITTED.len()];
     let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
     let sources: BTreeMap<_, _> = sources.collect();
     for (path, source) in sources {
-        for Site { subject, holder } in constructions(path, source) {
+        let sites = files.kept(&SITES, "", path, source, || constructions(path, source));
+        for Site { subject, holder } in sites {
             let clause = clause(subject);
             let Some(holder) = holder else {
                 found.push(format!(
@@ -1594,62 +1688,72 @@ fn site_findings(files: &Files) -> Vec<String> {
 /// and a function of an `impl` block of the qualification or of the verified assignment that [`METHODS`] does
 /// not list or whose signature holds `mut`, other than a function that holds a construction, which the sites'
 /// findings name.
-fn declaration_findings(files: &Files) -> Vec<String> {
+fn declaration_findings(files: &Reading) -> Vec<String> {
+    static DECLARED: Kept<(usize, Vec<String>)> = Kept::new();
+    static MODULES: Kept<Vec<String>> = Kept::new();
+    static UNLISTED: Kept<Vec<String>> = Kept::new();
     let mut found = Vec::new();
     for subject in SUBJECTS {
         let clause = clause(subject);
         let mut declared = 0;
         for (path, source) in holding(files, subject) {
-            let tokens = tokens(source);
-            let keyword = |at: &usize| {
-                matches!(tokens[*at], "struct" | "enum" | "union" | "type" | "trait")
-                    && tokens.get(at + 1) == Some(&subject)
-            };
-            for at in (0..tokens.len()).filter(keyword) {
-                declared += 1;
-                if path != home(subject) {
-                    found.push(format!(
-                        "clause {clause}: {path} declares {subject} outside its own file"
-                    ));
-                    continue;
-                }
-                let attributes = attributes(&tokens, at);
-                if attributes
-                    .iter()
-                    .any(|attribute| attribute.contains(&"Default"))
-                {
-                    found.push(format!(
-                        "clause {clause}: {path} derives Default for {subject}"
-                    ));
-                }
-                let fields = &tokens[at + 2..closing(&tokens, at + 2).min(tokens.len())];
-                let listed = FIELDS.iter().find(|(gate, _)| *gate == subject);
-                let listed = listed.map(|(_, text)| crate::oracle::guard_tests::tokens(text));
-                let ends = tokens[at + 2..].iter().position(|token| *token == ";");
-                let stands = ends.map(|ends| &tokens[at + 2..=at + 2 + ends]);
-                if clause == 1 && listed.as_deref() != stands {
-                    found.push(format!(
+            let declarations = || {
+                let (mut declared, mut found) = (0, Vec::new());
+                let tokens = tokens(source);
+                let keyword = |at: &usize| {
+                    matches!(tokens[*at], "struct" | "enum" | "union" | "type" | "trait")
+                        && tokens.get(at + 1) == Some(&subject)
+                };
+                for at in (0..tokens.len()).filter(keyword) {
+                    declared += 1;
+                    if path != home(subject) {
+                        found.push(format!(
+                            "clause {clause}: {path} declares {subject} outside its own file"
+                        ));
+                        continue;
+                    }
+                    let attributes = attributes(&tokens, at);
+                    if attributes
+                        .iter()
+                        .any(|attribute| attribute.contains(&"Default"))
+                    {
+                        found.push(format!(
+                            "clause {clause}: {path} derives Default for {subject}"
+                        ));
+                    }
+                    let fields = &tokens[at + 2..closing(&tokens, at + 2).min(tokens.len())];
+                    let listed = FIELDS.iter().find(|(gate, _)| *gate == subject);
+                    let listed = listed.map(|(_, text)| crate::oracle::guard_tests::tokens(text));
+                    let ends = tokens[at + 2..].iter().position(|token| *token == ";");
+                    let stands = ends.map(|ends| &tokens[at + 2..=at + 2 + ends]);
+                    if clause == 1 && listed.as_deref() != stands {
+                        found.push(format!(
                         "clause 1: {path} declares {subject} with another field list than the rule lists"
                     ));
-                }
-                if clause == 2
-                    && (tokens[at] != "struct"
-                        || !matches!(fields.first(), Some(&"(") | Some(&"{"))
-                        || fields.len() < 2
-                        || fields.contains(&"pub"))
-                {
-                    found.push(format!(
+                    }
+                    if clause == 2
+                        && (tokens[at] != "struct"
+                            || !matches!(fields.first(), Some(&"(") | Some(&"{"))
+                            || fields.len() < 2
+                            || fields.contains(&"pub"))
+                    {
+                        found.push(format!(
                         "clause 2: {path} declares {subject} with a public field or with no field list"
                     ));
-                }
-                let cfgs = predicates(&attributes);
-                if subject == QUALIFICATION && cfgs != [LAB] {
-                    found.push(format!(
+                    }
+                    let cfgs = predicates(&attributes);
+                    if subject == QUALIFICATION && cfgs != [LAB] {
+                        found.push(format!(
                         "clause 2: {path} declares {subject} under {}, where the rule lists cfg({LAB})",
                         stated(&cfgs)
                     ));
+                    }
                 }
-            }
+                (declared, found)
+            };
+            let (count, refused) = files.kept(&DECLARED, subject, path, source, declarations);
+            declared += count;
+            found.extend(refused);
         }
         if declared != 1 {
             found.push(format!(
@@ -1658,41 +1762,58 @@ fn declaration_findings(files: &Files) -> Vec<String> {
         }
     }
     for (path, clause) in [(GATE, 1), (RECONCILE, 1), (ASSIGNMENT, 2)] {
-        let tokens = files
+        let source = files
+            .files
             .get(path)
-            .map(|source| tokens(source))
+            .map(String::as_str)
             .unwrap_or_default();
-        for (at, pair) in tokens.windows(2).enumerate() {
-            let module = pair[0] == "mod" && is_identifier(pair[1]);
-            if module && predicates(&attributes(&tokens, at)) != ["test"] {
-                found.push(format!(
-                    "clause {clause}: {path} declares the module {} outside #[cfg(test)]",
-                    pair[1]
-                ));
+        let modules = || {
+            let tokens = tokens(source);
+            let mut found = Vec::new();
+            for (at, pair) in tokens.windows(2).enumerate() {
+                let module = pair[0] == "mod" && is_identifier(pair[1]);
+                if module && predicates(&attributes(&tokens, at)) != ["test"] {
+                    found.push(format!(
+                        "clause {clause}: {path} declares the module {} outside #[cfg(test)]",
+                        pair[1]
+                    ));
+                }
             }
-        }
+            found
+        };
+        found.extend(files.kept(&MODULES, "", path, source, modules));
     }
     for (path, subject, listed) in METHODS {
-        let source = files.get(path).map(String::as_str).unwrap_or_default();
-        let tokens = tokens(source);
-        let sites = constructions(path, source);
-        let constructs = |name: &str| {
-            let holds = |site: &Site| site.holder.as_ref().is_some_and(|held| held.name == name);
-            sites.iter().any(holds)
-        };
-        for function in functions(source, &tokens) {
-            let name = function.qualified();
-            if !name.starts_with(&format!("{subject}::")) || constructs(&name) {
-                continue;
-            }
-            let open = body_of(&tokens, function.start).unwrap_or(tokens.len());
-            let changes = tokens[function.start..open].contains(&"mut");
-            if changes || !listed.contains(&name.as_str()) {
-                found.push(format!(
+        let source = files
+            .files
+            .get(path)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let methods = || {
+            let mut found = Vec::new();
+            let tokens = tokens(source);
+            let sites = constructions(path, source);
+            let constructs = |name: &str| {
+                let holds =
+                    |site: &Site| site.holder.as_ref().is_some_and(|held| held.name == name);
+                sites.iter().any(holds)
+            };
+            for function in functions(source, &tokens) {
+                let name = function.qualified();
+                if !name.starts_with(&format!("{subject}::")) || constructs(&name) {
+                    continue;
+                }
+                let open = body_of(&tokens, function.start).unwrap_or(tokens.len());
+                let changes = tokens[function.start..open].contains(&"mut");
+                if changes || !listed.contains(&name.as_str()) {
+                    found.push(format!(
                     "clause 2: {path}: {name} is a method of {subject} the rule does not list, or one that takes `mut`"
                 ));
+                }
             }
-        }
+            found
+        };
+        found.extend(files.kept(&UNLISTED, subject, path, source, methods));
     }
     found
 }
@@ -1841,19 +1962,20 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
 /// the owner binary; and a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the
 /// files the rule reads. A file
 /// [`sets_cfgs`] names is clause 4's.
-fn naming_findings(files: &Files) -> Vec<String> {
-    let reached = match members(files) {
-        Ok(members) => binary_sources(files, &members).0,
+fn naming_findings(files: &Reading) -> Vec<String> {
+    let map = files.files;
+    let reached = match members(map) {
+        Ok(members) => binary_sources(map, &members).0,
         Err(finding) => return vec![format!("clause 3: {finding}")],
     };
     let mut found = Vec::new();
     for package in PACKAGES {
         let manifest = format!("{package}/Cargo.toml");
-        let paths = |table: &&str| string_fields(&files[&manifest], table, "path");
+        let paths = |table: &&str| string_fields(&map[&manifest], table, "path");
         let paths: Vec<&str> = TARGETS.iter().flat_map(paths).collect();
         for path in paths {
             let path = format!("{package}/{}", path.trim_start_matches("./"));
-            if !files.contains_key(&path) || !path.ends_with(".rs") {
+            if !map.contains_key(&path) || !path.ends_with(".rs") {
                 found.push(format!(
                     "clause 3: {manifest}: target source {path}, which the rule does not read"
                 ));
@@ -1868,7 +1990,7 @@ fn naming_findings(files: &Files) -> Vec<String> {
         }
     }
     for path in LAB_SOURCES {
-        if !files.get(path).is_some_and(|text| text.contains(LAB)) {
+        if !map.get(path).is_some_and(|text| text.contains(LAB)) {
             found.push(format!(
                 "clause 3: LAB_SOURCES lists {path}, which does not name {LAB}"
             ));
@@ -1947,18 +2069,22 @@ fn line_of(text: &str, token: &str) -> usize {
 /// crate's, which the rule and the closed-clients guard's readers read by lines, the build scripts of
 /// [`PACKAGES`], which a manifest inside its form names, and the files of a `.cargo` directory. The walk's
 /// form is held where the files are read ([`texts`], [`directory`], [`entered`]).
-fn form_findings(files: &Files) -> Vec<String> {
+fn form_findings(files: &Reading) -> Vec<String> {
+    static FORMS: Kept<Option<String>> = Kept::new();
+    static SCRIPTS: Kept<Option<String>> = Kept::new();
+    let map = files.files;
     let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
     let sources: BTreeMap<_, _> = sources.collect();
-    let mut found: Vec<String> = (sources.iter())
-        .filter_map(|(path, source)| source_form(path, source))
-        .collect();
+    let form = |(path, source): (&&String, &&String)| {
+        files.kept(&FORMS, "", path, source, || source_form(path, source))
+    };
+    let mut found: Vec<String> = sources.iter().filter_map(form).collect();
     let member = |path: &str| {
         let below = path.strip_prefix("crates/");
         let name = below.and_then(|below| below.strip_suffix("/Cargo.toml"));
         path == "Cargo.toml" || name.is_some_and(|name| !name.contains('/'))
     };
-    let refused: BTreeMap<&str, String> = (files.iter())
+    let refused: BTreeMap<&str, String> = (map.iter())
         .filter(|(path, _)| member(path))
         .filter_map(|(path, text)| Some((path.as_str(), manifest_form(path, text)?)))
         .collect();
@@ -1966,16 +2092,16 @@ fn form_findings(files: &Files) -> Vec<String> {
         if refused.contains_key(format!("{package}/Cargo.toml").as_str()) {
             continue;
         }
-        let text = |script: &String| files.get(script).map(String::as_str).unwrap_or_default();
-        let scripts = build_scripts(files, package);
-        found.extend(
-            scripts
-                .iter()
-                .filter_map(|script| script_form(script, text(script))),
-        );
+        let text = |script: &String| map.get(script).map(String::as_str).unwrap_or_default();
+        let scripts = build_scripts(map, package);
+        let form = |script: &String| {
+            let text = text(script);
+            files.kept(&SCRIPTS, "", script, text, || script_form(script, text))
+        };
+        found.extend(scripts.iter().filter_map(form));
     }
     found.extend(refused.into_values());
-    let configured = files.iter().filter(|(path, _)| path.contains(".cargo/"));
+    let configured = map.iter().filter(|(path, _)| path.contains(".cargo/"));
     found.extend(configured.filter_map(|(path, text)| config_form(path, text)));
     found
 }
@@ -1987,10 +2113,12 @@ fn form_findings(files: &Files) -> Vec<String> {
 /// text does not spell ([`EMITS`], row S4 of the module's table); and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads. The manifests, the build
 /// scripts and the Cargo configuration files stand inside their closed forms ([`form_findings`]).
-fn setting_findings(files: &Files) -> Vec<String> {
+fn setting_findings(files: &Reading) -> Vec<String> {
+    static COUNTS: Kept<usize> = Kept::new();
+    let map = files.files;
     let mut found = Vec::new();
-    for (path, text) in files.iter().filter(|(path, _)| sets_cfgs(path)) {
-        let held = text.matches(LAB).count();
+    for (path, text) in map.iter().filter(|(path, _)| sets_cfgs(path)) {
+        let held = files.kept(&COUNTS, "", path, text, || text.matches(LAB).count());
         if DECLARING.contains(&path.as_str()) {
             if held != 1 || !declares(text) {
                 found.push(format!(
@@ -2011,8 +2139,8 @@ fn setting_findings(files: &Files) -> Vec<String> {
     }
     for package in PACKAGES {
         let manifest = format!("{package}/Cargo.toml");
-        for script in named_scripts(files, package) {
-            match files.get(&script) {
+        for script in named_scripts(map, package) {
+            match map.get(&script) {
                 None => found.push(format!(
                     "clause 4: {manifest}: build script {script}, which the rule does not read"
                 )),
@@ -2022,8 +2150,8 @@ fn setting_findings(files: &Files) -> Vec<String> {
                 Some(_) => {}
             }
         }
-        for script in build_scripts(files, package) {
-            let text = files.get(&script).map(String::as_str).unwrap_or_default();
+        for script in build_scripts(map, package) {
+            let text = map.get(&script).map(String::as_str).unwrap_or_default();
             for _ in 0..unspelled(text, EMITS, &['"', '=']) {
                 found.push(format!(
                     "clause 4: {script} emits a cfg whose name its text does not spell"
@@ -2102,9 +2230,11 @@ fn stands_alone(file: &str, item: &str) -> bool {
 /// [`GUARD`] holds; and a guard whose one text does not stand alone in the file ([`stands_alone`]): under a
 /// further attribute, inside another item, or as text of a comment or a string, whatever item of the same tokens
 /// stands beside it.
-fn marker_findings(files: &Files) -> Vec<String> {
+fn marker_findings(files: &Reading) -> Vec<String> {
+    static ALONE: Kept<bool> = Kept::new();
+    let map = files.files;
     let mut found = Vec::new();
-    for (path, _) in files.iter().filter(|(_, text)| text.contains(MARKER)) {
+    for (path, _) in files.holding(MARKER) {
         if path == LANE || MARKER_SOURCES.contains(&path.as_str()) {
             continue;
         }
@@ -2114,10 +2244,10 @@ fn marker_findings(files: &Files) -> Vec<String> {
             format!("clause 6: {path} names {MARKER}, and MARKER_SOURCES does not list the file")
         });
     }
-    let text = |path: &str| files.get(path).map(String::as_str).unwrap_or_default();
+    let text = |path: &str| map.get(path).map(String::as_str).unwrap_or_default();
     for script in PACKAGES
         .iter()
-        .flat_map(|package| build_scripts(files, package))
+        .flat_map(|package| build_scripts(map, package))
     {
         for _ in 0..unspelled(text(&script), SETS, &['=']) {
             found.push(format!(
@@ -2135,7 +2265,9 @@ fn marker_findings(files: &Files) -> Vec<String> {
         found.push(format!(
             "clause 6: {GATE} holds the lab guard {guards} times with the text the rule lists, where the rule lists one"
         ));
-    } else if !stands_alone(text(GATE), GUARD) {
+    } else if !files.kept(&ALONE, "", GATE, text(GATE), || {
+        stands_alone(text(GATE), GUARD)
+    }) {
         found.push(format!(
             "clause 6: {GATE} holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg({LAB}) alone"
         ));
@@ -2148,23 +2280,28 @@ fn marker_findings(files: &Files) -> Vec<String> {
 /// whose type its block does not spell, so the clause also finds an `unsafe` keyword in a file that declares a
 /// subject and in a binary source that names one, and elsewhere a function whose signature names a subject and
 /// whose body holds `unsafe`.
-fn unsafe_findings(files: &Files) -> Vec<String> {
+fn unsafe_findings(files: &Reading) -> Vec<String> {
+    static NAMED: Kept<bool> = Kept::new();
+    static INSIDE: Kept<(Vec<&'static str>, bool)> = Kept::new();
+    static SIGNATURES: Kept<Vec<String>> = Kept::new();
+    let map = files.files;
     let mut found = Vec::new();
-    let reached = members(files)
-        .map(|members| binary_sources(files, &members).0)
+    let reached = members(map)
+        .map(|members| binary_sources(map, &members).0)
         .unwrap_or_default();
     for (path, source) in holding(files, "unsafe") {
-        if !SUBJECTS.iter().any(|subject| source.contains(subject)) {
+        let names = || SUBJECTS.iter().any(|subject| source.contains(subject));
+        if !files.kept(&NAMED, "", path, source, names) {
             continue;
         }
-        let inside = unsafe_subjects(source);
+        let scopes = || (unsafe_subjects(source), tokens(source).contains(&"unsafe"));
+        let (inside, keyword) = files.kept(&INSIDE, "", path, source, scopes);
         for subject in &inside {
             found.push(format!(
                 "clause 5: {path} names {subject} inside an unsafe block"
             ));
         }
-        let tokens = tokens(source);
-        if !inside.is_empty() || !tokens.contains(&"unsafe") {
+        if !inside.is_empty() || !keyword {
             continue;
         }
         if DECLARING_FILES.contains(&path.as_str()) {
@@ -2176,7 +2313,8 @@ fn unsafe_findings(files: &Files) -> Vec<String> {
                 "clause 5: {path} holds `unsafe`, in a binary source that names a subject"
             ));
         } else {
-            found.extend(unsafe_signatures(path, source, &tokens));
+            let signatures = || unsafe_signatures(path, source, &tokens(source));
+            found.extend(files.kept(&SIGNATURES, "", path, source, signatures));
         }
     }
     found
@@ -2419,11 +2557,23 @@ fn in_macro(tokens: &[&str], at: usize) -> bool {
 /// calls it does without a function of its own; and the assignment's signer in what a build with neither
 /// `test` nor the lab cfg compiles of its file, or declared otherwise than `pub(crate) fn sign` anywhere in
 /// it.
-fn item_findings(files: &Files) -> Vec<String> {
+fn item_findings(files: &Reading) -> Vec<String> {
+    static COMPILED: Kept<bool> = Kept::new();
+    static NAMES: Kept<bool> = Kept::new();
+    static DEFINES: Kept<bool> = Kept::new();
+    static DECLARATIONS: Kept<Vec<String>> = Kept::new();
+    static DOOR_ITEMS: Kept<bool> = Kept::new();
+    static ONCE: Kept<bool> = Kept::new();
+    static FIXTURES: Kept<Vec<String>> = Kept::new();
+    static SIGNERS: Kept<Vec<String>> = Kept::new();
+    let map = files.files;
     let mut found = Vec::new();
     let mut compiled = Vec::new();
     for (name, declaring) in LAB_ITEMS {
-        if !compiled.contains(&declaring) && default_build(&files[declaring]).contains(&name) {
+        let text = &map[declaring];
+        let compiles = || default_build(text).contains(&name);
+        if !compiled.contains(&declaring) && files.kept(&COMPILED, name, declaring, text, compiles)
+        {
             compiled.push(declaring);
             found.push(format!(
                 "clause 7: {declaring}: a build without {LAB} compiles {name}"
@@ -2433,7 +2583,7 @@ fn item_findings(files: &Files) -> Vec<String> {
         for (path, text) in holding(files, name) {
             if !admitted.contains(&path.as_str())
                 && !path.starts_with(OWNER)
-                && tokens(text).contains(&name)
+                && files.kept(&NAMES, name, path, text, || tokens(text).contains(&name))
             {
                 found.push(format!(
                     "clause 7: {path} names the lab item {name}, outside its file, the lab door and the owner binary"
@@ -2445,7 +2595,8 @@ fn item_findings(files: &Files) -> Vec<String> {
     declaring.dedup();
     for path in declaring {
         let defines = |pair: &[&str]| pair == ["macro_rules", "!"];
-        if tokens(&files[path]).windows(2).any(defines) {
+        let defined = || tokens(&map[path]).windows(2).any(defines);
+        if files.kept(&DEFINES, "", path, &map[path], defined) {
             found.push(format!(
                 "clause 7: {path} holds `macro_rules!`, whose expansion the rule does not read"
             ));
@@ -2455,73 +2606,84 @@ fn item_findings(files: &Files) -> Vec<String> {
         if compiled.contains(&path) {
             continue;
         }
-        let text = tokens(&files[path]);
-        let declares = |at: &usize| match keyword {
-            "impl" => {
-                let item = *at == 0 || matches!(text[*at - 1], "}" | ";" | "]" | "{" | "unsafe");
-                text[*at] == "impl" && item && implemented(&text, *at).0 == name
+        let declaration = || {
+            let mut found = Vec::new();
+            let text = tokens(&map[path]);
+            let declares = |at: &usize| match keyword {
+                "impl" => {
+                    let item =
+                        *at == 0 || matches!(text[*at - 1], "}" | ";" | "]" | "{" | "unsafe");
+                    text[*at] == "impl" && item && implemented(&text, *at).0 == name
+                }
+                _ => text[*at] == keyword && text.get(*at + 1) == Some(&name),
+            };
+            let places: Vec<usize> = (0..text.len()).filter(declares).collect();
+            if places.is_empty() {
+                found.push(format!("clause 7: {path} declares no {keyword} {name}"));
             }
-            _ => text[*at] == keyword && text.get(*at + 1) == Some(&name),
-        };
-        let places: Vec<usize> = (0..text.len()).filter(declares).collect();
-        if places.is_empty() {
-            found.push(format!("clause 7: {path} declares no {keyword} {name}"));
-        }
-        for at in places {
-            if in_macro(&text, at) {
-                found.push(format!(
+            for at in places {
+                if in_macro(&text, at) {
+                    found.push(format!(
                     "clause 7: {path}: {keyword} {name} stands inside a macro's input, where no attribute is read as applied"
                 ));
-                continue;
-            }
-            let cfgs = predicates(&attributes(&text, at));
-            let body = body_of(&text, at + 1).map(|open| &text[open..closing(&text, open)]);
-            let outer =
-                |held: &[&str]| held[..2] == ["#", "["] && matches!(held[2], "cfg" | "cfg_attr");
-            let inner = |held: &[&str]| {
-                held[..3] == ["#", "!", "["] && matches!(held[3], "cfg" | "cfg_attr")
-            };
-            let inside = body.is_some_and(|body| body.windows(4).any(inner));
-            if cfgs != [LAB] {
-                found.push(format!(
+                    continue;
+                }
+                let cfgs = predicates(&attributes(&text, at));
+                let body = body_of(&text, at + 1).map(|open| &text[open..closing(&text, open)]);
+                let outer = |held: &[&str]| {
+                    held[..2] == ["#", "["] && matches!(held[2], "cfg" | "cfg_attr")
+                };
+                let inner = |held: &[&str]| {
+                    held[..3] == ["#", "!", "["] && matches!(held[3], "cfg" | "cfg_attr")
+                };
+                let inside = body.is_some_and(|body| body.windows(4).any(inner));
+                if cfgs != [LAB] {
+                    found.push(format!(
                     "clause 7: {path}: {keyword} {name} stands under {}, where the rule lists cfg({LAB}) alone",
                     stated(&cfgs)
                 ));
-            } else if keyword == "impl"
-                && (inside || body.is_some_and(|body| body.windows(3).any(outer)))
-            {
-                found.push(format!(
+                } else if keyword == "impl"
+                    && (inside || body.is_some_and(|body| body.windows(3).any(outer)))
+                {
+                    found.push(format!(
                     "clause 7: {path}: impl {name} holds a cfg attribute, where its methods stand under the block's alone"
                 ));
-            } else if inside {
-                found.push(format!(
+                } else if inside {
+                    found.push(format!(
                     "clause 7: {path}: {keyword} {name} holds an inner cfg attribute, where the rule lists cfg({LAB}) alone"
                 ));
+                }
             }
-        }
+            found
+        };
+        let row = format!("{keyword} {name}");
+        found.extend(files.kept(&DECLARATIONS, &row, path, &map[path], declaration));
     }
-    let door = tokens(&files[DOOR]);
-    let items: Vec<&[&str]> = door
-        .split(|token| *token == ";")
-        .filter(|item| !item.is_empty())
-        .collect();
-    let mut exported: Vec<&str> = items
-        .iter()
-        .filter_map(|item| item.last().copied())
-        .collect();
-    exported.sort_unstable();
-    let mut listed: Vec<&str> = (LAB_ITEMS.iter().map(|(name, _)| *name))
-        .filter(|name| !UNEXPORTED.contains(name))
-        .collect();
-    listed.sort_unstable();
-    let reexports = |item: &&[&str]| item.starts_with(&["pub", "use"]) && !item.contains(&"as");
-    if exported != listed || !items.iter().all(reexports) {
+    let door = || {
+        let door = tokens(&map[DOOR]);
+        let items: Vec<&[&str]> = door
+            .split(|token| *token == ";")
+            .filter(|item| !item.is_empty())
+            .collect();
+        let mut exported: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item.last().copied())
+            .collect();
+        exported.sort_unstable();
+        let mut listed: Vec<&str> = (LAB_ITEMS.iter().map(|(name, _)| *name))
+            .filter(|name| !UNEXPORTED.contains(name))
+            .collect();
+        listed.sort_unstable();
+        let reexports = |item: &&[&str]| item.starts_with(&["pub", "use"]) && !item.contains(&"as");
+        exported != listed || !items.iter().all(reexports)
+    };
+    if files.kept(&DOOR_ITEMS, "", DOOR, &map[DOOR], door) {
         found.push(format!(
             "clause 7: {DOOR} holds another item than the re-exports the rule lists"
         ));
     }
     let once = |path: &str, declared: &str, name: &str| {
-        let (text, declared) = (tokens(&files[path]), tokens(declared));
+        let (text, declared) = (tokens(&map[path]), tokens(declared));
         let named: Vec<usize> = (0..text.len())
             .filter(|at| text[*at] == "mod" && text.get(at + 1) == Some(&name))
             .collect();
@@ -2529,6 +2691,10 @@ fn item_findings(files: &Files) -> Vec<String> {
             .filter(|at| *at == declared)
             .count();
         matches!(named[..], [at] if stands == 1 && attributes(&text, at).len() == 1)
+    };
+    let once = |path: &str, declared: &str, name: &str| {
+        let stands = || once(path, declared, name);
+        files.kept(&ONCE, name, path, &map[path], stands)
     };
     if !once(HOST_MOD, DOOR_DECLARED, "lab") {
         found.push(format!(
@@ -2540,63 +2706,78 @@ fn item_findings(files: &Files) -> Vec<String> {
             "clause 7: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = \"measure\", {LAB})) as its one attribute"
         ));
     }
-    let untested = without(&files[SCRIPTED], excludes_non_test);
-    if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
+    if !once(BIND_MOD, SHELL_DECLARED, "supervise") {
         found.push(format!(
+            "clause 7: {BIND_MOD} declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+        ));
+    }
+    let fixture = || {
+        let mut found = Vec::new();
+        let untested = without(&map[SCRIPTED], excludes_non_test);
+        if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
+            found.push(format!(
             "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles the fixture's {name}"
         ));
-    }
-    let included = |at: usize| {
-        untested[at] == "include"
-            && (matches!(untested.get(at + 1), Some(&"!" | &"as")) || in_macro(&untested, at))
-    };
-    if untested.contains(&"mod") || (0..untested.len()).any(included) {
-        found.push(format!(
+        }
+        let included = |at: usize| {
+            untested[at] == "include"
+                && (matches!(untested.get(at + 1), Some(&"!" | &"as")) || in_macro(&untested, at))
+        };
+        if untested.contains(&"mod") || (0..untested.len()).any(included) {
+            found.push(format!(
             "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles a module or an include of the fixture's file"
         ));
-    }
-    let provided = |window: &&[&str]| window[..2] == ["PhysicalClock", "for"];
-    let providers: Vec<&str> = (untested.windows(3).filter(provided))
-        .map(|window| window[2])
-        .collect();
-    if providers != [PROVIDER] {
-        found.push(format!(
+        }
+        let provided = |window: &&[&str]| window[..2] == ["PhysicalClock", "for"];
+        let providers: Vec<&str> = (untested.windows(3).filter(provided))
+            .map(|window| window[2])
+            .collect();
+        if providers != [PROVIDER] {
+            found.push(format!(
             "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another provider than the lab clock's"
         ));
-    }
-    let behind = |keyword: &str| {
-        let named = untested.windows(2).filter(move |pair| pair[0] == keyword);
-        named.map(|pair| pair[1]).collect::<Vec<&str>>()
-    };
-    let mut held = behind("fn");
-    held.sort_unstable();
-    let public = behind("pub").iter().filter(|next| **next != "(").count();
-    let count = |name: &str| untested.iter().filter(|token| **token == name).count();
-    let spelled = count(PROVIDER) != 4 || count("Self") != 0 || count("lab_clock") != 1;
-    if held != PROVIDED || public != 1 || spelled {
-        found.push(format!(
+        }
+        let behind = |keyword: &str| {
+            let named = untested.windows(2).filter(move |pair| pair[0] == keyword);
+            named.map(|pair| pair[1]).collect::<Vec<&str>>()
+        };
+        let mut held = behind("fn");
+        held.sort_unstable();
+        let public = behind("pub").iter().filter(|next| **next != "(").count();
+        let count = |name: &str| untested.iter().filter(|token| **token == name).count();
+        let spelled = count(PROVIDER) != 4 || count("Self") != 0 || count("lab_clock") != 1;
+        if held != PROVIDED || public != 1 || spelled {
+            found.push(format!(
             "clause 7: {SCRIPTED}: a build with neither test nor the feature measure compiles another constructor of the lab clock than lab_clock"
         ));
-    }
-    let neither = |_: &str, predicate: &[&str]| {
-        predicate == ["test"]
-            || lab_only(predicate)
-            || predicate == ["any", "(", "test", ",", LAB, ")"]
+        }
+        found
     };
-    let unsigned = without(&files[ASSIGNMENT], neither);
-    if unsigned.windows(2).any(|window| window == ["fn", "sign"]) {
-        found.push(format!(
+    found.extend(files.kept(&FIXTURES, "", SCRIPTED, &map[SCRIPTED], fixture));
+    let signer = || {
+        let mut found = Vec::new();
+        let neither = |_: &str, predicate: &[&str]| {
+            predicate == ["test"]
+                || lab_only(predicate)
+                || predicate == ["any", "(", "test", ",", LAB, ")"]
+        };
+        let unsigned = without(&map[ASSIGNMENT], neither);
+        if unsigned.windows(2).any(|window| window == ["fn", "sign"]) {
+            found.push(format!(
             "clause 7: {ASSIGNMENT}: a build with neither test nor {LAB} compiles the assignment's signer"
         ));
-    }
-    let signer = tokens(&files[ASSIGNMENT]);
-    let crate_s_own = |at: usize| at >= 4 && signer[at - 4..at] == ["pub", "(", "crate", ")"];
-    let mut signs = (0..signer.len()).filter(|at| signer[*at..].starts_with(&["fn", "sign"]));
-    if !signs.all(crate_s_own) {
-        found.push(format!(
+        }
+        let signer = tokens(&map[ASSIGNMENT]);
+        let crate_s_own = |at: usize| at >= 4 && signer[at - 4..at] == ["pub", "(", "crate", ")"];
+        let mut signs = (0..signer.len()).filter(|at| signer[*at..].starts_with(&["fn", "sign"]));
+        if !signs.all(crate_s_own) {
+            found.push(format!(
             "clause 7: {ASSIGNMENT}: the assignment's signer is declared otherwise than pub(crate) fn sign"
         ));
-    }
+        }
+        found
+    };
+    found.extend(files.kept(&SIGNERS, "", ASSIGNMENT, &map[ASSIGNMENT], signer));
     found
 }
 
@@ -2605,6 +2786,7 @@ fn item_findings(files: &Files) -> Vec<String> {
 /// ([`form_findings`]): the readers behind the forms read no such text as the compiler or Cargo does.
 /// Otherwise they are the readers' findings, each opening with the clause it fails.
 fn findings(files: &Files) -> Vec<String> {
+    let files = &Reading::of(files);
     let refused = form_findings(files);
     if !refused.is_empty() {
         return refused;
@@ -2796,6 +2978,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DOOR_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
     const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
+    const SHELL_FINDING: &str = "clause 7: crates/kestrike/src/bind/mod.rs declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
@@ -2814,7 +2997,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 163] = [
+    let plants: [(&str, &str, &str, &str); 166] = [
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -2990,6 +3173,24 @@ fn each_planted_opening_fails_its_own_clause() {
             FIXTURE_FINDING,
         ),
         (HOST_MOD, DOOR_DECLARED, "pub mod lab;", DOOR_FINDING),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "pub mod supervise;",
+            SHELL_FINDING,
+        ),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "#[cfg(any(test, kestrike_lab, fuzzing))]\npub mod supervise;",
+            SHELL_FINDING,
+        ),
+        (
+            BIND_MOD,
+            SHELL_DECLARED,
+            "#[cfg(any(test, kestrike_lab))]\npub mod supervise;\n#[cfg(not(any(test, kestrike_lab)))]\nmod supervise {}",
+            SHELL_FINDING,
+        ),
         (
             HOST_MOD,
             DOOR_DECLARED,
@@ -3902,7 +4103,9 @@ fn each_planted_opening_fails_its_own_clause() {
     // a field's value: each is a construction in a function that is no listed constructor. The four rows
     // behind the first three hold the name behind `&` as a field's value, as a list's last element with no
     // comma behind it, `Self` as a field's value and the name behind `&` as a list's one element; the
-    // function of each holds no other place the reader counts.
+    // function of each holds no other place the reader counts. The last row holds the name as a field's
+    // value behind a field that no build compiles, whose value assigns to `*return` with `|=`: the `|` of
+    // that operator stands directly behind `return` and opens no closure's parameter list.
     const CALLED: &str = "(\n            #[cfg(not(test))]\n            (),\n            #[cfg(test)]\n            Held::Serving,\n        )\n    }\n";
     const MADE: &str = "struct Made<F> {\n    make: F,\n}\n\n";
     let borrowed = format!(
@@ -3926,7 +4129,10 @@ fn each_planted_opening_fails_its_own_clause() {
     let lone = format!(
         "{HOST}    pub fn opened() -> Self {{\n        let made = [&HostGate];\n        made[0]{CALLED}"
     );
-    let outside: [(&str, &str, &str, &str); 44] = [
+    let assigned = format!(
+        "{MADE}{HOST}    pub fn opened() -> Self {{\n        let held = Made {{\n            #[cfg(any())]\n            first: *return |= 1,\n            make: HostGate,\n        }};\n        (held.make){CALLED}"
+    );
+    let outside: [(&str, &str, &str, &str); 45] = [
         (
             GATE,
             "",
@@ -4144,6 +4350,7 @@ fn each_planted_opening_fails_its_own_clause() {
         (GATE, HOST, &ended, OPENED),
         (GATE, HOST, &owned, OPENED),
         (GATE, HOST, &lone, OPENED),
+        (GATE, HOST, &assigned, OPENED),
         (
             RECONCILE,
             "pub struct StandbyGate(());",
@@ -4187,6 +4394,99 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
             "clause 1: the sources hold 2 declarations of HostGate, where the rule reads one",
         ]
     );
+}
+
+/// The edit holds the `RECONCILE` path and byte length constant so content alone distinguishes the two inputs.
+/// The edited input must leave subsequent `findings(tree())` results unchanged.
+#[test]
+fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
+    const DECLARED: &str = "pub struct StandbyGate(());";
+    const PLANTED: &str = "pub struct StandbyGate(u8);";
+    assert_eq!(findings(tree()), [""; 0]);
+    let planted = |text: &str| text.replacen(DECLARED, PLANTED, 1);
+    let files = edited(tree().clone(), RECONCILE, planted);
+    assert_eq!(files[RECONCILE].len(), tree()[RECONCILE].len());
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/src/failover/reconcile.rs declares StandbyGate with another field list than the rule lists"
+        ]
+    );
+    let kept = Kept::new();
+    let changed = Reading::of(&files).kept(&kept, "", RECONCILE, &files[RECONCILE], || "changed");
+    let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
+    assert_eq!((changed, standing), ("changed", "tree"));
+    assert_eq!(findings(tree()), [""; 0]);
+}
+
+/// `findings` treats the caller's file map as its source tree.
+#[test]
+fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it() {
+    assert_eq!(findings(tree()), [""; 0]);
+    let mut files = tree().clone();
+    let taken = files.remove(RECONCILE);
+    assert_eq!(taken.as_ref(), tree().get(RECONCILE));
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of StandbyGate in StandbyGate::qualified, where the rule lists one",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of StandbyGate in StandbyGate::lab, where the rule lists one",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of OperatorRelease in OperatorRelease::diagnosed, where the rule lists one",
+            "clause 1: the sources hold 0 declarations of StandbyGate, where the rule reads one",
+            "clause 1: the sources hold 0 declarations of OperatorRelease, where the rule reads one",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/failover/reconcile.rs, which does not name kestrike_lab",
+        ]
+    );
+    let kept = Kept::new();
+    let absent = Reading::of(&files).kept(&kept, "", RECONCILE, "", || "absent");
+    let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
+    assert_eq!((absent, standing), ("absent", "tree"));
+    assert_eq!(findings(tree()), [""; 0]);
+}
+
+/// The edited map's entry for `GATE` is a copy of the tree's text at another address.
+#[test]
+fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
+    let files = edited(tree().clone(), RECONCILE, |text| format!("{text}\n"));
+    let kept = Kept::new();
+    let standing = Reading::of(tree()).kept(&kept, "", GATE, &tree()[GATE], || "tree");
+    let reused = Reading::of(&files).kept(&kept, "", GATE, &files[GATE], || "again");
+    assert_eq!((standing, reused), ("tree", "tree"));
+}
+
+/// `findings` reads each file of the caller's map under that file's own path.
+#[test]
+fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it() {
+    const LAUNCHER: &str = "scripts/tool.sh";
+    assert_eq!(findings(tree()), [""; 0]);
+    let files = edited(tree().clone(), LAUNCHER, |_| tree()[LANE].clone());
+    assert_eq!(files[LAUNCHER], tree()[LANE]);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: scripts/tool.sh holds kestrike_lab, and the file can set a cfg",
+            "clause 6: scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ]
+    );
+    const ADDED: &str = "scripts/added.sh";
+    assert!(!tree().contains_key(ADDED));
+    let mut files = edited(files, LAUNCHER, |_| tree()[LAUNCHER].clone());
+    files.insert(ADDED.to_owned(), tree()[LANE].clone());
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: scripts/added.sh holds kestrike_lab, and the file can set a cfg",
+            "clause 6: scripts/added.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ]
+    );
+    files.insert(ADDED.to_owned(), format!("export {MARKER}=added\n"));
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 6: scripts/added.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
+        ]
+    );
+    assert_eq!(findings(tree()), [""; 0]);
 }
 
 /// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
@@ -5000,9 +5300,11 @@ fn the_walk_refuses_a_name_that_is_no_text_a_key_met_twice_and_an_unchecked_root
 /// none. A field's value counts behind an earlier field that holds a closure or a `|` between two
 /// operands, for the name and for `Self`, and behind a closure whose list ends in a comma: one that `async`
 /// leads, one that the `..` of a range leads, for the name behind `&` as well, and one that an operator
-/// leads. A
+/// leads. It counts behind an earlier field whose value assigns to `*return` with `|=`, whose `|` opens no
+/// list. A
 /// closure's typed parameter is none: of `Self`, behind `async` as well, of a
-/// reference to the name, and of the name behind `move`; it is one where the closure stands behind a comma
+/// reference to the name, directly behind `return` as well, and of the name behind `move`; it is one where
+/// the closure stands behind a comma
 /// and a `|` between two operands ahead of it. A name behind `&` in a function's signature, in a
 /// bound of a parameter or of a generic parameter and
 /// in a declaration with no body, is none; in the length expression of an array type there it is one, and
@@ -5182,6 +5484,7 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "fn opened() -> HostGate { (Two { first: ..|q: u8,| q, make: HostGate }.make)(()) }",
         "fn opened() -> HostGate { (Two { first: ..|q: u8,| q, make: &HostGate }.make)(()) }",
         "fn opened() -> HostGate { (Two { first: low + |q: u8,| q, make: HostGate }.make)(()) }",
+        "fn opened() -> HostGate { (Two { #[cfg(any())] first: *return |= 1, make: HostGate }.make)(()) }",
     ];
     for valued in positions {
         let site = held("HostGate", "opened", &[], "");
@@ -5203,6 +5506,7 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         "fn reads() { let read = |gate: &HostGate, more: u8| more; }",
         "fn reads() { call(move |gate: HostGate, more: u8| more); }",
         "impl HostGate { fn held(self) { let _ = async |_: Self, _: u8| (); } }",
+        "fn reads() -> impl Fn(&HostGate, u8) -> u8 { return |gate: &HostGate, more: u8| more; }",
     ];
     for typed in types {
         assert_eq!(constructions(GATE, typed), [], "{typed}");

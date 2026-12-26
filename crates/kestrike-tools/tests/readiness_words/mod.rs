@@ -42,8 +42,8 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
-pub(crate) use cuts::{Cut, Region, Step};
-pub(crate) use held::{document, held, reading, written};
+pub(crate) use cuts::{Cut, Reading, Region, Step};
+pub(crate) use held::{document, flat, held, reading, written};
 pub(crate) use read::{Row, Table, hand, hand_rows, table};
 pub(crate) use texts::{links, passages, sentences, table_lines};
 

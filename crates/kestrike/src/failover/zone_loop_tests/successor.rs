@@ -443,6 +443,7 @@ fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_r
  {
     use crate::failover::report::Phase;
     let mut cell = designated(6);
+    cell.fixture.owners_serve = false;
     let silent = cell.shard(1).standby.unwrap();
     let mut held = cell.fixture.waits(silent.get()).remove(0);
     held.phase = Some(Phase::Held);

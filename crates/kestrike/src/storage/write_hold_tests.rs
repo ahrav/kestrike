@@ -527,13 +527,13 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
 }
 
 #[test]
-fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
+fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     use super::failed_writes::FAILED_WRITE_LIMIT;
     let body = 2 * BUFFER as usize + 1000;
     let fills = FAILED_WRITE_LIMIT / 3 + 2;
     assert!(
         3 * (fills - 1) >= FAILED_WRITE_LIMIT,
-        "premise: the fills ahead of the last fail as many commands as the ranges hold"
+        "premise: the fills ahead of the last fail as many commands as the table holds ranges"
     );
     let units = 4096;
     let mut config = wide_config(8, units);
@@ -576,12 +576,14 @@ fn a_failed_one_extent_fill_is_held_behind_a_full_table_of_waiting_ranges() {
         fill.abort();
         extents.push((start, u64::from(len)));
     }
-    let probe = super::extent::ExtentLocator::new(units as u64 - 1, 1).expect("a locator");
     let pool = storage.live_pool().expect("a live storage");
-    assert!(
-        !pool.failed_writes.record(probe),
-        "premise: every waiting range is taken ahead of the returns"
-    );
+    for &(start, len) in &extents {
+        let extent = super::extent::ExtentLocator::new(start, len as u32).expect("a locator");
+        assert!(
+            !pool.failed_writes.take(extent),
+            "a failed command of a fill of one extent records no range: {extent:?}"
+        );
+    }
     for _ in 0..fills {
         let _ = storage.service(&mut WorkBudget::new(1 << 12));
         super::attempt_tests::service(&storage);

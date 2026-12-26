@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-fifth",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach states that a fence made fresh holds its settle origin pending, as one made again over a moved version does: it takes no first listing until its loop's next survey raises the origin to that survey's time plus a tick. Its LIMITS name loss-fence-late as the one case that holds an origin pending, and its bounds. The list of rules whose removal violates the property adds a fresh fence with nothing pending where a step can outlast its tick ahead of its witness. The record's tests add loss-fence-late, and its controls add fresh-fence-not-pending.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "A step can read its witness later than its survey, behind a detach another loop sent in between, and a fresh fence whose origin is its survey's time plus a tick then takes a first listing inside that detach's settle. loss-fence-late lets a step outlast its tick ahead of its witness's read with each new origin pending and passes with FlipBehindDetaches among Safety's invariants (2760538 distinct states, to tick 4); fresh-fence-not-pending leaves the pending origin out of a fresh fence and violates FlipBehindDetaches at Land there (22 states). The other cases leave the pending origin out, and each earlier control of the record keeps its kill."
+  }
+}

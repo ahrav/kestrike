@@ -1,9 +1,10 @@
 //! Client memory built more than once over one receive view.
 //!
 //! [`ValidEndpointConfig::request_table`] charges and allocates a request table on every call, so a caller
-//! builds a client's memory again over the receive view one `initialize` gave. The scene and its control hold
-//! the first obligation: a client runs on each of two builds over one receive view, and the pool refuses a
-//! second build that takes a receive view of its own. The last case holds the second: each table is charged
+//! builds a client's memory again over the receive view one `initialize` gave. The scene and its two controls
+//! hold the first obligation: a client takes the object's exact bytes on each of two builds over one receive
+//! view, which the control of the bytes answers, and the pool refuses a second build that takes a receive view
+//! of its own, which the control of the view answers. The last case holds the second: each table is charged
 //! its bytes, or refused with nothing changed.
 
 use crate::storage::owner_fixture::{TestPlatform, arena, storage};
@@ -31,18 +32,22 @@ const SHAPE: EndpointConfig = EndpointConfig {
 
 /// The scene of the first obligation. `initialize` gives the receive view and the first table, and `second`
 /// gives the second table from the validated configuration, the client's arena and the budget of both builds;
-/// a `second` that takes a receive view of its own returns the pool's refusal, and the scene fails on it. On
-/// each build a client over the one receive view, release board, shard routes and link opens its session,
-/// completes a GET of key 1 with the object's exact bytes, and is closed and dropped.
+/// a `second` that takes a receive view of its own returns the pool's refusal, and the scene fails on it. The
+/// owner publishes the object under key 1 and an object of other bytes under key 2, and `asks` names the key
+/// each build's client asks for, the first build's and then the second's. On each build a client over the one
+/// receive view, release board, shard routes and link opens its session, completes a GET of its key, whose
+/// bytes the scene compares with the object's, and is closed and dropped.
 fn a_client_completes_a_get_on_each_build(
     second: impl FnOnce(
         &ValidEndpointConfig<ClientRequest>,
         &BufferArena<TestPlatform>,
         &mut EngineBudget,
     ) -> Result<RequestTable<ClientRequest>, PacketPoolError>,
+    asks: [u8; 2],
 ) {
     let (storage, buffers, owner_receive) = (storage(8), arena(8), pool());
-    let object = payload(30_000, 1);
+    let (object, other) = (payload(30_000, 1), payload(30_000, 2));
+    assert_ne!(object, other, "premise: the two objects differ");
     let client_arena = test_arena(32, 16384);
     let valid = SHAPE.validate(client_arena.config()).unwrap();
     let mut budget = EngineBudget::new(1 << 24);
@@ -54,7 +59,10 @@ fn a_client_completes_a_get_on_each_build(
     let releases = Releases::new(SHAPE.request_slots, &mut budget).expect("a release board");
     let routes = super::client_tests::routes();
     let (end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
-    let published = [(key(1), 0, object.as_slice())];
+    let published = [
+        (key(1), 0, object.as_slice()),
+        (key(2), 0, other.as_slice()),
+    ];
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -63,8 +71,9 @@ fn a_client_completes_a_get_on_each_build(
         vec![owner_end],
     );
     let (nets, mut turn) = ([net], 0);
-    // One client's life over a build's table and the link end; returns the end its close hands back.
-    let mut get = |requests, end| {
+    // One client's life over a build's table and the link end, asking for the object under `asked`; returns
+    // the end its close hands back.
+    let mut get = |requests, end, build: &str, asked| {
         let memory = ClientMemory {
             receive: &receive,
             releases: &releases,
@@ -77,7 +86,7 @@ fn a_client_completes_a_get_on_each_build(
             .expect("a client over the build's memory");
         turn = open(&mut client, &mut owner, &control, &nets, turn);
         let id = client
-            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .get(key(asked), 0, 1 << 20, turn * 100, 30_000_000)
             .expect("the client admits the GET");
         let mut bytes = Vec::new();
         let clients = &mut [&mut client];
@@ -94,9 +103,13 @@ fn a_client_completes_a_get_on_each_build(
             },
         );
         assert_eq!(
-            (client.outcome(id), bytes.as_slice()),
-            (Some(Outcome::Complete), object.as_slice()),
-            "the GET completes with the object's exact bytes"
+            client.outcome(id),
+            Some(Outcome::Complete),
+            "the {build} build's GET completes"
+        );
+        assert!(
+            bytes == object,
+            "the {build} build's GET returns the object's exact bytes"
         );
         assert!(client.retire(id), "a decided request retires");
         let (report, end) = client.close(turn * 100);
@@ -104,31 +117,47 @@ fn a_client_completes_a_get_on_each_build(
         end
     };
 
-    let end = get(requests, end);
+    let end = get(requests, end, "first", asks[0]);
     let rebuilt = second(&valid, &client_arena, &mut budget)
         .unwrap_or_else(|refused| panic!("a second build takes the one-shot path: {refused:?}"));
-    get(rebuilt, end);
+    get(rebuilt, end, "second", asks[1]);
 }
 
 /// A client completes a GET on the memory `initialize` built, is closed and dropped, and a second client
 /// completes the same GET on a table from `request_table`, over the same receive view and release board.
 #[test]
 fn a_client_completes_a_get_on_each_of_two_builds_over_one_receive_view() {
-    a_client_completes_a_get_on_each_build(|valid, _, budget| {
-        Ok(valid.request_table(budget).expect("the second table fits"))
-    });
+    a_client_completes_a_get_on_each_build(
+        |valid, _, budget| Ok(valid.request_table(budget).expect("the second table fits")),
+        [1, 1],
+    );
 }
 
-/// The control: the second build takes what the one-shot path takes beside its table, a receive view of the
-/// pool. The first build's view lives, so the pool refuses the second `InUse` and the scene's check of its
-/// second build fails with that refusal.
+/// The control of the bytes: the second build is the positive case's, and its client asks for the owner's
+/// other object. The build and the GET complete, and the scene's comparison of the second build's bytes with
+/// the object's fails.
+#[test]
+#[should_panic(expected = "the second build's GET returns the object's exact bytes")]
+fn negative_control_a_second_build_whose_get_returns_other_bytes_fails_the_comparison() {
+    a_client_completes_a_get_on_each_build(
+        |valid, _, budget| Ok(valid.request_table(budget).expect("the second table fits")),
+        [1, 2],
+    );
+}
+
+/// The control of the view: the second build takes what the one-shot path takes beside its table, a receive
+/// view of the pool. The first build's view lives, so the pool refuses the second `InUse` and the scene's
+/// check of its second build fails with that refusal.
 #[test]
 #[should_panic(expected = "a second build takes the one-shot path: InUse")]
 fn negative_control_a_second_build_that_takes_a_receive_view_of_its_own_is_refused() {
-    a_client_completes_a_get_on_each_build(|valid, arena, budget| {
-        PacketPool::new(arena, PoolKind::PacketReceive, SHAPE.receive_reserve)?;
-        Ok(valid.request_table(budget).expect("the second table fits"))
-    });
+    a_client_completes_a_get_on_each_build(
+        |valid, arena, budget| {
+            PacketPool::new(arena, PoolKind::PacketReceive, SHAPE.receive_reserve)?;
+            Ok(valid.request_table(budget).expect("the second table fits"))
+        },
+        [1, 1],
+    );
 }
 
 /// The validated charge is the table's `metadata_bytes`; each call raises the budget by exactly that and gives

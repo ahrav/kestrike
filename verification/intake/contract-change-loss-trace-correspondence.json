@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-trace-correspondence names one more stated exception: a hold that replacement's latch step or create's hold step writes over a receipt that records a created volume is followed by its shard read and its shard write-back (HOLD-BARRIER), which fall on the hold's write as retire's settling write falls on its retired-state write. The record had no request of the code behind a hold's receipt write.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-trace-correspondence",
+    "reason": "Every hold writer of a created receipt now writes the shard record back behind the hold, so a flip whose last receipt read precedes the hold loses its shard condition. The replay serves the hold's shard read and write-back on the hold's write and counts the write-back as a settled write of the shard record, as it counts retire's settling write, and failover::reconcile_tests::loss_replay::committed_loss_traces_replay_and_reach_every_step_choice replays every committed trace: it fails at the hold's write with the replay's exception taken out (\"the operation continues, modeled held\") and with the write-back served as a model write (the stored shard version one above the modeled)."
+  }
+}

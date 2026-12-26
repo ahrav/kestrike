@@ -114,7 +114,7 @@ mod mount_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
-mod publish_tests;
+pub(crate) mod publish_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
@@ -125,8 +125,8 @@ use std::ffi::CStr;
 use std::path::PathBuf;
 
 pub use self::dir::Dir;
-pub(crate) use self::error::Plain;
 pub use self::error::{Error, Refusal, Unreadable};
+pub(crate) use self::error::{Plain, not_a_directory};
 pub(crate) use self::evidence::retained_entries;
 pub(crate) use self::file::Pinned;
 pub use self::file::{Identity, Opened};
