@@ -5428,6 +5428,11 @@ mod tests {
                 };
                 reported(Err(error), [""; 0], vec![], &eni_request(), None, &classes)
             }
+            Ok("a bind with --earlier-boot over a record of this boot") => {
+                let error = BindError::EarlierRecord(EarlierRecord::ThisBoot);
+                let (word, unread) = (bind_request(&["--earlier-boot"]), EniClasses::default());
+                reported(Err(error), [""; 0], vec![], &word, None, &unread)
+            }
             other => panic!("premise: a scenario of this case: {other:?}"),
         };
         std::process::exit(i32::from(status))
@@ -5465,6 +5470,24 @@ mod tests {
         );
         assert!(
             lines[4].starts_with("kestrike-bind: remedy: ") && printed.ends_with("in place\n"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_refused_bind_with_earlier_boot_exits_1_with_no_line_on_standard_output() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            refused_in_the_child();
+        }
+        let id = "tests::a_refused_bind_with_earlier_boot_exits_1_with_no_line_on_standard_output";
+        let scenario = "a bind with --earlier-boot over a record of this boot";
+        let (status, stdout, printed) = refused(id, scenario);
+        assert_eq!(status, Some(1), "{printed}");
+        for line in ["cleared the record", "bound "] {
+            assert!(!stdout.contains(line), "{stdout}");
+        }
+        assert!(
+            printed.starts_with("kestrike-bind: EarlierRecord(ThisBoot)\n"),
             "{printed}"
         );
     }

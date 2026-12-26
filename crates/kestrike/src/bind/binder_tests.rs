@@ -7761,8 +7761,15 @@ fn stale(binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
     bind_beside(binder, devices, &[]).expect("premise: the bind of the earlier boot");
     let record = fs::read(mappings_path(&binder.state_dir)).unwrap();
     binder.release(&[]).expect("premise: the devices back");
-    fs::write(mappings_path(&binder.state_dir), &record).unwrap();
+    put_back(binder, &record);
     record
+}
+
+pub(super) fn put_back(binder: &Binder<FakeKernel>, record: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = mappings_path(&binder.state_dir);
+    fs::write(&path, record).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 pub(super) fn rebooted(
