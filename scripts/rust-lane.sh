@@ -1256,11 +1256,11 @@ workspace() {
   # A second line there states the third command's flags, with both encoded forms unset, and the kernel crate's
   # package.
   # From an empty lab directory at two Cargo jobs on an aarch64 host (Neoverse V2, 16 CPUs) with no CPU quota and
-  # no memory maximum, `lab-clippy` took 27 s, `lab-test` 95 s and, behind those two, `lab-doc` 90 s: the
-  # documentation cases take the kernel crate's development dependencies, so the third command compiles those
-  # and the kernel library again ahead of its few cases. The minute of `lab-clippy` and the three minutes of
-  # `lab-doc` each hold twice the command's run, and the three minutes of `lab-test` hold 1.89 times its run.
-  # None of the three is measured in a runner's cgroup.
+  # no memory maximum, in the longest of three runs each, `lab-clippy` took 30 s, `lab-test` 97 s and, behind
+  # those two, `lab-doc` 90 s: the documentation cases take the kernel crate's development dependencies, so the
+  # third command compiles those and the kernel library again ahead of its few cases. The minute of `lab-clippy`
+  # and the three minutes of `lab-doc` each hold twice the command's run, and the three minutes of `lab-test`
+  # hold 1.85 times its run. None of the three is measured in a runner's cgroup.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1322,13 +1322,13 @@ workspace() {
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
   # From an empty lab directory, behind `lab-doc`, at two Cargo jobs on an aarch64 host (Neoverse V2, 16 CPUs)
-  # with no CPU quota and no memory maximum, `lab-owner` took 72 s, and behind it `lab-line` took 1 s,
-  # `lab-refused-flags` 2 s, `lab-refused-encoded` 3 s and `lab-refused-empty` 3 s, each with the tool
-  # `lane-probe` and the launcher's check of the built tools inside its figure. The deadline of `lab-owner` holds
-  # twice its build and at most three times it. Each of the four probes has 15 seconds, five times its recorded
-  # run or more, and a case of the tools crate holds each to that multiple, so a probe that slows fails the case
-  # ahead of its deadline. A whole minute for each probe would take from the lane's sum the three minutes that
-  # `lab-doc` and `lab-owner` need from an empty directory.
+  # with no CPU quota and no memory maximum, in the longest of three runs each, `lab-owner` took 75 s, and behind
+  # it `lab-line` took 1 s, `lab-refused-flags` 3 s, `lab-refused-encoded` 3 s and `lab-refused-empty` 3 s, each
+  # with the tool `lane-probe` and the launcher's check of the built tools inside its figure. The deadline of
+  # `lab-owner` holds twice its build and at most three times it. Each of the four probes has 15 seconds, five
+  # times its recorded run or more, and a case of the tools crate holds each to that multiple, so a probe that
+  # slows fails the case ahead of its deadline. A whole minute for each probe would take from the lane's sum the
+  # three minutes that `lab-doc` and `lab-owner` need from an empty directory.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
   # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
