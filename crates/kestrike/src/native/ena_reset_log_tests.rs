@@ -50,8 +50,9 @@ const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
                    ENA_DRIVER: ena_device_init(): the case's third line\n";
 
 /// Points DPDK's log stream at `/dev/null` for the child's life. A detached port's ID names no port, so the
-/// ethdev library logs each call a recovery's service makes with it; those lines are the library's own and
-/// no part of the reset log.
+/// ethdev library logs each call a recovery's service makes with it. Those lines are no part of the reset
+/// log: the service writes them outside the capture of a driver's re-initialization, and a scripted driver
+/// runs no capture.
 pub(super) fn dpdk_lines_leave_standard_error() {
     // SAFETY: both arguments are C strings, and the stream is never closed, so DPDK may write to it for
     // the child's life.
