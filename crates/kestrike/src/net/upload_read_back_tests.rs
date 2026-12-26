@@ -2,7 +2,8 @@
 //! returns its exact bytes, a `Failed` or `NotStarted` upload reads `Missing`, an outcome that is not
 //! settled is an error of the test, and a datagram altered after its send on either link fails the run.
 //!
-//! One scene, client 0 uploading three distinct keys over a link that loses, duplicates and delays
+//! One four-slot scene, whose session holds the scene's setup GET and the three uploads' handles to the end,
+//! client 0 uploading three distinct keys over a link that loses, duplicates and delays
 //! datagrams in both directions:
 //!
 //! - key `KEPT` is supplied whole and left to publish;
@@ -10,8 +11,6 @@
 //! - key `CROSSED` is supplied whole while every write the owner submits for it is held at the simulated
 //!   disk. Once the client holds the owner's receipt of every fragment, and the key is still unreadable,
 //!   the client cancels it. The held writes are released `HELD_TURNS` turns later.
-//!
-//! The scenario saves the `KEPT` and `UNSENT` outcomes for the oracle before retirement clears them.
 //!
 //! `upload_tests::Oracle` compares the client-reported outcome for each key with what client 1 reads back and
 //! uses the links' counts of datagrams altered after send. The oracle accepts either outcome of the cancelled
@@ -25,11 +24,11 @@
 
 use super::adapters::{FRAGMENT, drive, drive_then, upload};
 use super::link::Faults;
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, scene};
+use super::owner_tests::{key, payload};
+use super::put_tests::Scene;
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
-use super::upload_tests::Oracle;
+use super::upload_tests::{Oracle, four_slot_scene};
 use crate::storage::CacheVersion;
 use crate::storage::owner_fixture::write_tokens;
 
@@ -96,12 +95,6 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
         .put(key(UNSENT), CacheVersion(0), scene.turn * 100, WAIT_US)
         .map_err(|refused| format!("premise: the unsent PUT was refused, {refused:?}"))?;
     scene.clients[0].cancel(unsent);
-    let unsent_outcome = scene.clients[0].put_outcome(unsent);
-    if !scene.clients[0].retire(unsent) {
-        return Err(format!(
-            "premise: the unsent PUT did not retire, {unsent_outcome:?}"
-        ));
-    }
 
     let kept_object = payload(3 * FRAGMENT - 100, 90);
     let kept = upload(scene, KEPT, &kept_object, WAIT_US);
@@ -118,18 +111,6 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
         return Err(format!(
             "premise: the upload left alone did not publish, {kept_outcome:?}"
         ));
-    }
-    // `kept` can report `Published` before `retire(kept)` succeeds.
-    let mut retired = false;
-    for _ in 0..SETTLE_TURNS {
-        retired = scene.clients[0].retire(kept);
-        if retired {
-            break;
-        }
-        drive(scene, 1);
-    }
-    if !retired {
-        return Err("premise: the published upload did not retire".into());
     }
 
     let crossed_object = payload(2 * FRAGMENT, 92);
@@ -197,8 +178,8 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
         ));
     }
     let mut oracle = Oracle::default();
-    oracle.record(KEPT, &kept_object, kept_outcome);
-    oracle.record(UNSENT, &unsent_object, unsent_outcome);
+    oracle.record(KEPT, &kept_object, scene.clients[0].put_outcome(kept));
+    oracle.record(UNSENT, &unsent_object, scene.clients[0].put_outcome(unsent));
     oracle.record(CROSSED, &crossed_object, crossed_outcome);
     oracle
         .check(scene)
@@ -208,7 +189,7 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
 /// The scenario's judgment, taken out of the scene before the test asserts on it.
 fn judged(cancel_crossed: bool) -> Result<(), String> {
     let mut verdict = Err("the scene never ran its body".to_owned());
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         verdict = scenario(&mut scene, cancel_crossed);
     });
     verdict
