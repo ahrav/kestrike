@@ -122,7 +122,7 @@ use crate::failover::rollout::{
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::records;
+use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
@@ -132,9 +132,7 @@ use crate::failover::zone_loop::plan::{
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
-#[cfg(test)]
-use crate::failover::zone_loop::sources::Delivery;
-use crate::failover::zone_loop::sources::RequestSink;
+use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
@@ -165,6 +163,8 @@ pub enum OpenRefusal {
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
     /// after its admission.
     RetryWindow,
+    /// The loop requires `bounds.authorization_us()` to exceed `config.tick_us`.
+    Life,
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
@@ -196,15 +196,10 @@ impl Deploy {
         deadline_us: NonZeroU32,
         view: &ZoneView,
         sink: &mut impl RequestSink,
-        now_us: u64,
-    ) {
+    ) -> Option<Delivery> {
         let (shard, generation, attempts) = action.shard;
-        let Some(key) = view.directory.keys().request(action.host) else {
-            return;
-        };
-        let Some(next) = self.counter.checked_add(1) else {
-            return;
-        };
+        let key = view.directory.keys().request(action.host)?;
+        let next = self.counter.checked_add(1)?;
         self.counter = next;
         let request = PlannedRequest {
             kind: match action.kind {
@@ -221,15 +216,13 @@ impl Deploy {
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
         self.gate.sent(action.id);
-        #[cfg(not(test))]
-        let _ = delivery;
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
         {
             self.commands.push(Command::Abandon { id: action.id });
         }
-        self.sent.insert(action.id.bytes(), now_us);
+        Some(delivery)
     }
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
@@ -301,7 +294,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
+    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Life`] when `bounds.authorization_us()`
+    /// is at most the loop's tick. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
     /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
@@ -327,6 +321,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .and_then(|first_us| first_us.checked_add(config.tick_us));
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
+        }
+        if bounds.authorization_us() <= config.tick_us {
+            return Err(OpenRefusal::Life);
         }
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
@@ -452,7 +449,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         designating(survey, loss_run(self.bounds.config().loss_ticks))
     }
 
-    pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
+    pub(super) fn deploy(
+        &mut self,
+        survey: &Survey,
+        now_us: u64,
+        budget: &mut Budget<'_>,
+        sink: &mut impl RequestSink,
+    ) {
         let Ok(view) = &survey.observation().zone else {
             return;
         };
@@ -473,7 +476,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .copied()
             .collect();
         for action in &waiting {
-            deploy.send(action, deploy.deadline_us, view, sink, now_us);
+            let Ok(ahead_us) = budget.in_tick() else {
+                break;
+            };
+            if (deploy.send(action, deploy.deadline_us, view, sink)).is_some() {
+                let sent_us = budget.behind(ahead_us);
+                deploy.sent.insert(action.id.bytes(), sent_us);
+            }
         }
         let mut heads: BTreeMap<(Host, Shard, u64, u32), Action> = BTreeMap::new();
         for request in (deploy.gate.abandoned()).map(cancel) {
@@ -489,7 +498,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|request| deploy.resend(request, view, now_us))
             .collect();
         for request in &cancels {
-            deploy.send(request, NonZeroU32::MIN, view, sink, now_us);
+            let Ok(ahead_us) = budget.in_tick() else {
+                break;
+            };
+            if deploy.send(request, NonZeroU32::MIN, view, sink).is_some() {
+                let sent_us = budget.behind(ahead_us);
+                deploy.sent.insert(request.id.bytes(), sent_us);
+            }
         }
         let cancelling = (deploy.gate.abandoned()).map(|action| cancel_identity(action.id));
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased().map(|action| action.id))
@@ -633,6 +648,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
                 hosts: survey.status().holds.zone_host || suspecting,
+                operator: view.directory.zone_hold(),
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status().holds.warm_up || unreported,
                 designating,

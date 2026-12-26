@@ -41,7 +41,7 @@ pub enum Grade {
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds).0
+    graded(action, observation, bounds, false).0
 }
 
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
@@ -53,8 +53,10 @@ pub(crate) fn graded(
     action: &Action,
     observation: &Observation<'_>,
     bounds: &Bounds,
+    open: bool,
 ) -> (Grade, bool) {
-    let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
+    let windowed =
+        open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
     let serving = match action.kind {
         ActionKind::Restart { .. } => action.host,

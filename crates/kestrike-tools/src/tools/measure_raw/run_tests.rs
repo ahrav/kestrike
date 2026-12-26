@@ -289,8 +289,14 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let (leaves, left) = std::sync::mpsc::channel();
     let held = move |_: &Admitted, _: &Inputs, watch: &Watch| {
+        let refused = || {
+            let ahead = || watch.cutoff().saturating_duration_since(Instant::now());
+            Ok(watch.open().is_err().then(ahead))
+        };
+        let pause = Duration::from_millis(1);
+        let early = crate::process::polled(HANG / 2, pause, &|| false, refused);
         let opened = released(&gate).map_err(|error| error.kind());
-        let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
+        let _ = leaves.send((watch.cutoff(), early.ok().flatten(), opened));
         Collected::default()
     };
     let code = run.refused_by(Left::Unread, held);
@@ -318,7 +324,7 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         "the read stays at its gate while the published record is read"
     );
     release.send(()).expect("the read holds its gate");
-    let (seen, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
+    let (seen, early, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
     assert_eq!(
         opened,
         Ok(()),
@@ -328,7 +334,11 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         seen, cutoff,
         "the read's watch holds the bound of the reads"
     );
-    assert!(shut, "the watch of a read the command left is shut");
+    assert_eq!(
+        early,
+        Some(Duration::ZERO),
+        "the watch of a read held at its gate first refuses at or behind the bound of the reads"
+    );
 }
 
 #[test]
