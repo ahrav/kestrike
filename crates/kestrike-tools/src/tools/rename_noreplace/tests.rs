@@ -135,7 +135,7 @@ fn a_candidate_on_another_device_that_admits_no_directory_is_passed_over_with_it
     let scratch = Scratch::new("rename-noreplace-refusing");
     let (shared, private) = (scratch.0.join("shared"), scratch.0.join("private"));
     for made in [&shared, &private] {
-        std::fs::create_dir(made).unwrap();
+        crate::paths::tests::private_dir(made).unwrap();
     }
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
     let own = std::fs::metadata(&scratch.0).unwrap().dev();
