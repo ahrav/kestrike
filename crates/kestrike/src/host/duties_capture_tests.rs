@@ -5196,45 +5196,58 @@ fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
 
 #[test]
 fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_unit() {
-    staged_over_a_lost_unit(|mut stage| {
-        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
-        let armed = Rc::clone(&store.armed);
-        let mut duties = capturing_on(&stage, store, MemLog::default());
-        let (mut first, mut sent, mut adopted) = (None, false, None);
-        let ended = Cell::new(false);
-        let (served, _) = stage.serve_until(
-            |_, _, stop| {
-                if ended.get() {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |owner, now| {
-                first.get_or_insert(owner.replacing());
-                let exit = duties.turn(owner, now);
-                let capture = duties.capture.as_ref().unwrap();
-                if matches!(capture.pass, Pass::Proving { .. }) && !sent {
-                    sent = true;
-                    armed.set(true);
-                }
-                if capture.published == 1 && adopted.is_none() {
-                    adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
-                }
-                ended.set(adopted.is_some());
-                exit
-            },
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(
-            first,
-            Some(true),
-            "premise: the load lost a data unit and the volume waits for its slot's replacement"
-        );
-        assert_eq!(
-            adopted,
-            Some((1, None, false)),
-            "the one Publish ended unknown and landed, a Confirm read its checkpoint named, and the hold ended"
-        );
-    });
+    for (commit, settles) in [(true, (1, false)), (false, (0, true))] {
+        staged_over_a_lost_unit(|mut stage| {
+            let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
+            let armed = Rc::clone(&store.armed);
+            let mut duties = capturing_on(&stage, store, MemLog::default());
+            let (mut first, mut sent, mut adopted, mut settled) = (None, false, None, None);
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    first.get_or_insert(owner.replacing());
+                    let settling = duties.settling.is_some();
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref().unwrap();
+                    if matches!(capture.pass, Pass::Proving { .. }) && !sent {
+                        sent = true;
+                        armed.set(true);
+                    }
+                    if settling && duties.settling.is_none() && settled.is_none() {
+                        settled = Some((capture.published, owner.replacing()));
+                    }
+                    if capture.published == 1 && adopted.is_none() {
+                        adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
+                    }
+                    ended.set(settled.is_some());
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert_eq!(
+                first,
+                Some(true),
+                "premise: the load lost a data unit and the volume waits for its slot's replacement"
+            );
+            assert_eq!(
+                settled,
+                Some(settles),
+                "commit {commit}: the Publish ended unknown, and the hold ended on the turn of its settling Confirm only where that Confirm read its checkpoint named"
+            );
+            if commit {
+                assert_eq!(
+                    adopted,
+                    Some((1, None, false)),
+                    "the one Publish ended unknown and landed, a Confirm read its checkpoint named, and the hold ended"
+                );
+            }
+        });
+    }
 }
 
 #[test]
@@ -5274,6 +5287,54 @@ fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_th
             ends,
             Some((true, true, None)),
             "the volume waits for its slot's replacement, the stopped open refuses every later start, and the roll keeps the tenure's end"
+        );
+    });
+}
+
+#[test]
+fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_restart()
+ {
+    use crate::failover::planned::Kind;
+    staged_over_a_lost_unit(|mut stage| {
+        let key = super::transfer_tests::key();
+        let mut duties = capture_duties(&stage).requesting(key, super::roll_tests::deadline());
+        let mut ends = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if ends.is_some() {
+                    return None;
+                }
+                let record = match &duties.read {
+                    Some(read) if duties.open == Open::Opened => *read.value(),
+                    _ => {
+                        duties.capture.as_mut().unwrap().start_at = now + VIEW_US;
+                        return duties.turn(owner, now);
+                    }
+                };
+                duties.deliver(&super::transfer_tests::sealed(&record, Kind::Restart, 1));
+                duties.intake(owner, now);
+                let accepted = duties.restart_accepted() && !duties.roll_active();
+                duties.open = Open::Stopped;
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.publish_due, capture.start_at) = (true, 0);
+                let exit = duties.capture(owner, now);
+                let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
+                ends = Some((accepted, owner.replacing(), refused_later, exit));
+                ended.set(true);
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            ends,
+            Some((true, true, true, None)),
+            "a restart is accepted and its machine has not started, the volume waits for its slot's replacement, the stopped open refuses every later start, and the restart keeps the tenure's end"
         );
     });
 }
