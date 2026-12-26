@@ -3655,7 +3655,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Decision::Retain => return Ok(None),
         };
         single(tenure)?;
-        let judged = JudgedTenure::of(tenure);
+        let judged = evidence.mark();
         let read = self.receipt(shard)?;
         let next = match &read {
             Some(read) if read.value().request == request => {

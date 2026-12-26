@@ -233,19 +233,14 @@ fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a
         assert_eq!(next.active.as_str(), reached.b.1, "{reach:?}");
         assert_eq!((next.owner, next.reach, next.label), (held.owner, reach, None));
         let written = volume(&setup, reached.b.1).unwrap();
-        let smallest = Layout {
-            units: 16,
-            slots: 3,
-            slot_units: 2,
-            entries: 1,
-        };
-        assert_eq!((written.state, written.layout), (VolumeState::Fresh, smallest));
+        let displaced = volume(&setup, held.active.as_str()).unwrap().layout;
+        assert_eq!((written.state, written.layout), (VolumeState::Fresh, displaced));
         let events: Vec<_> = (written.events.iter())
             .map(|event| (event.kind, event.host, event.era))
             .collect();
         assert_eq!(events, [(EventKind::Attach, held.owner, 2)], "{reach:?}");
-        let former = volume(&setup, reached.a.1);
-        assert!(matches!(former, Err(StoreError::Absent)), "{former:?}");
+        let former = volume(&setup, reached.a.1).unwrap();
+        assert_eq!((former.state, former.shard), (VolumeState::Provisioning, Some(held.shard)));
         let change = changed(&setup.state, 2, &base).unwrap().unwrap();
         let side = |serial: &str, generation, attempts| Side {
             serial: serial.to_owned(),

@@ -161,7 +161,7 @@ const _: () = {
     }
 };
 
-/// The versions one build reads and writes for one family, each an inclusive range.
+/// The versions one build declares it reads and writes for one family, each an inclusive range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Versions {
     pub reads: (u32, u32),
@@ -303,7 +303,7 @@ impl FormatSet {
     }
 }
 
-/// Whether the builds of `present` and `target` each read every version the other writes.
+/// Whether the builds of `present` and `target` each read every version in the other's declared write range.
 ///
 /// # Errors
 ///

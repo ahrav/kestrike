@@ -882,9 +882,9 @@ read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A damaged slot has
-no state: under a committed label a blank slot of the model stands for a slot of
-zeros, and the code ends an open `SlotUnreadable` at a slot of other bytes that
-holds no root, beside no valid root of the label's ID. A process that
+no state: under a committed label and beside no valid root of its ID, a blank slot
+of the model stands for a slot of zeros, and the code ends an open
+`SlotUnreadable` at a slot of other bytes that holds no root. A process that
 resumes with no open is left out: every tenure starts at `Attach`. The
 write-back of the shard record ahead of a retirement (`retire_single` in
 `failover/reconcile.rs`) has no step: it raises the store's version and

@@ -6347,6 +6347,10 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         beside(bytes, super::super::super::recovery::FormatId([0x5a; 16]));
     };
     let own_beside = |bytes: &mut Vec<u8>| beside(bytes, own);
+    let own_behind = |bytes: &mut Vec<u8>| {
+        elsewhere(bytes);
+        beside(bytes, own);
+    };
     let previous_a =
         |bytes: &mut Vec<u8>| bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
     let version = u16::from_le_bytes([clean[8] ^ 0x01, clean[9]]);
@@ -6370,7 +6374,13 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "a root at another layout's position",
             &elsewhere,
             MetadataOutcome::OtherDevice,
-            blocks(4),
+            blocks(8),
+        ),
+        (
+            "the label's own root behind another device's, each at another position",
+            &own_behind,
+            MetadataOutcome::FormatMismatch,
+            blocks(8),
         ),
         (
             "the label's own root at another layout's position",
@@ -6419,6 +6429,18 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "{case}"
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
+        if case == "the label's own root behind another device's, each at another position" {
+            for (at, read) in [(12_288, 4), (16_384, 5), (20_480, 6)] {
+                assert_eq!(
+                    labeled_attach(&store, label, (named, layout), Some((at, 0))),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        blocks(read)
+                    ),
+                    "a failed read at byte {at} is no other device"
+                );
+            }
+        }
         if case == "blank" {
             for (at, read) in [(12_288, 4), (20_480, 6)] {
                 assert_eq!(
@@ -6566,13 +6588,26 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod grids {
+    use super::super::super::super::device::BlockWrite;
     use super::super::super::super::recovery::label_tests::grids::{
-        Grid, Held, WARM_COMMITTED, WARM_REFUSED, cell, outcome, pairs, slot,
+        Grid, Held, WARM_COMMITTED, WARM_REFUSED, cell, held_over, outcome, pairs, root, slot,
     };
-    use super::super::super::super::recovery::{FormatId, Labeled, Slot};
+    use super::super::super::super::recovery::{FormatId, Labeled, Root, Slot};
+    use super::super::super::super::volume_fixture::OneBlock;
+    use super::super::super::sealed_sim_tests::{sectored, wide_root};
     use super::*;
 
-    fn hold<const N: usize>(cases: impl FnOnce(FormatId) -> [(Labeled, &'static Grid); N]) {
+    fn hold<const N: usize>(cases: impl Fn(FormatId) -> [(Labeled, &'static Grid); N]) {
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            hold_on(write, &cases);
+        }
+    }
+
+    fn hold_on<const N: usize>(
+        write: BlockWrite,
+        cases: impl Fn(FormatId) -> [(Labeled, &'static Grid); N],
+    ) {
         let (store, _, named, layout, _, _) = checkpointed(3);
         let own = relaunch_sourced(
             &store,
@@ -6584,6 +6619,14 @@ mod grids {
             },
         );
         let formats = (own, FormatId([0x5a; 16]));
+        let (clock, feed) = (crate::storage::TEST_CLOCK, crate::storage::TEST_FEED);
+        let reset = Root::reset(3, clock.encode(), feed.encode());
+        let fars: Vec<(u64, Vec<u8>)> = match write {
+            BlockWrite::Atomic => [8192, 12_288, 16_384]
+                .map(|unit| (unit as u64, root(own, 3, layout.units, Slot::B, unit)))
+                .into(),
+            BlockWrite::Sealed => vec![(8192, wide_root(8192, false, Slot::B))],
+        };
         let clean = store.borrow().clone();
         for (label, grid) in cases(own) {
             for (held_a, held_b) in pairs().filter(|&pair| pair != (Held::Unread, Held::Unread)) {
@@ -6591,7 +6634,14 @@ mod grids {
                 let mut unread = None;
                 for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
                     let start = at.block() as usize * IO_UNIT;
-                    match slot(held, formats, 3, layout.units, at, IO_UNIT) {
+                    let bytes_held = match write {
+                        BlockWrite::Atomic => slot(held, formats, 3, layout.units, at, IO_UNIT),
+                        BlockWrite::Sealed => {
+                            let of = |format| sectored(layout.units, format, &reset, at);
+                            held_over(held, of(formats.0), of(formats.1))
+                        }
+                    };
+                    match bytes_held {
                         Some(root) => bytes[start..start + IO_UNIT].copy_from_slice(&root),
                         None => unread = Some((at, start as u64)),
                     }
@@ -6599,19 +6649,40 @@ mod grids {
                 *store.borrow_mut() = bytes;
                 let before = store.borrow().clone();
                 let ended = match (cell(grid, held_a, held_b), unread) {
-                    ("load", Some((slot, _))) => MetadataOutcome::SlotUnreadable { slot },
+                    ("load", Some((slot, _))) if write == BlockWrite::Atomic => {
+                        MetadataOutcome::SlotUnreadable { slot }
+                    }
                     (word, _) => outcome(word),
                 };
                 let fault = unread.map(|(_, start)| (start, 0));
                 assert_eq!(
                     labeled_attach(&store, label, (named, layout), fault).0,
                     ended,
-                    "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+                    "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
                 );
                 assert!(
                     *store.borrow() == before,
-                    "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
+                    "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
                 );
+                if (label, ended) != (Labeled::Committed(own), MetadataOutcome::OtherDevice) {
+                    continue;
+                }
+                let paired = store.borrow().clone();
+                for (at_far, far) in &fars {
+                    assert_eq!(
+                        labeled_attach(&store, label, (named, layout), Some((*at_far, 0))).0,
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        "{write:?}: {held_a:?} in slot A, {held_b:?} in slot B, byte {at_far} unread"
+                    );
+                    let start = *at_far as usize;
+                    store.borrow_mut()[start..start + far.len()].copy_from_slice(far);
+                    assert_eq!(
+                        labeled_attach(&store, label, (named, layout), None).0,
+                        MetadataOutcome::FormatMismatch,
+                        "{write:?}: {held_a:?} in slot A, {held_b:?} in slot B, a whole root at byte {at_far}"
+                    );
+                    store.borrow_mut().copy_from_slice(&paired);
+                }
             }
         }
     }

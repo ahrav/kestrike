@@ -119,6 +119,10 @@ pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize)
     if record.reach != Reach::Shared || evidence != (record.active, Health::Lost) {
         return Decision::Retain;
     }
+    replaced(record, others)
+}
+
+fn replaced(record: &ShardRecord, others: usize) -> Decision {
     match next(record) {
         Some(request) if others == 0 => Decision::Provision(request),
         request => Decision::Hold(request),
@@ -178,7 +182,7 @@ pub(crate) struct Rows<'a> {
     pub(crate) known_us: u64,
     pub(crate) dwell_us: u64,
     pub(crate) terminated: &'a [InstanceId],
-    pub(crate) error_views: u32,
+    pub(crate) error_views: Option<u32>,
     pub(crate) loss_ticks: u32,
 }
 
@@ -188,7 +192,7 @@ impl Rows<'_> {
         self.records.record.reach == Reach::Attached
             && judged.complete
             && judged.streak >= run
-            && self.error_views >= run
+            && self.error_views.is_some_and(|views| views >= run)
     }
 
     fn evidence(&self) -> Evidence {
@@ -210,12 +214,11 @@ impl Rows<'_> {
 impl Evidence {
     pub(crate) fn opened(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;
-        let tenure = held_tenure(Target::of(record));
+        let tenure = Some(held_tenure(Target::of(record))?);
         let parked = rows.records.entries.iter().any(|(host, entry)| {
             *host == record.owner
                 && (entry.shard, entry.volume) == (record.shard, record.active)
                 && entry.role == Some(RecordedRole::Owner)
-                && tenure.is_some()
                 && entry.tenure == tenure
                 && (entry.phase, entry.ended) == (Some(OwnerPhase::Parked), Some(Ended::Refused))
                 && matches!(
@@ -225,18 +228,24 @@ impl Evidence {
         });
         let settled = !JudgedTenure::of(record).committed || rows.known_us >= rows.dwell_us;
         let live = rows.owner == Some(HostEvidence::Live);
-        (record.reach != Reach::Shared && parked && live && settled).then(|| rows.evidence())
+        let admitted = match record.reach {
+            Reach::Shared => false,
+            Reach::Instance => true,
+            Reach::Attached => rows.error_views == Some(0) || rows.failed(),
+        };
+        (admitted && parked && live && settled).then(|| rows.evidence())
     }
 
     pub(crate) fn instance(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;
-        let first = || {
-            let volume = &rows.records.active;
-            (record.attempts == 0 && volume.attached_once(record.owner))
-                .then(|| volume.events.first()?.instance)
-                .flatten()
+        let volume = &rows.records.active;
+        let named = match record.binding {
+            Some(binding) => binding.instance,
+            None if record.attempts == 0 && volume.attached_once(record.owner) => {
+                volume.events.first()?.instance?
+            }
+            None => return None,
         };
-        let named = (record.binding.map(|binding| binding.instance)).or_else(first)?;
         let admitted = match record.reach {
             Reach::Shared => false,
             Reach::Instance => true,
@@ -259,10 +268,9 @@ pub fn single_reach(record: &ShardRecord, evidence: &Evidence) -> Decision {
     let lost = record.reach != Reach::Shared
         && (record.shard, record.generation, record.active) == judged
         && JudgedTenure::of(record) == evidence.mark;
-    match (lost, next(record)) {
-        (false, _) => Decision::Retain,
-        (true, Some(request)) if evidence.others == 0 => Decision::Provision(request),
-        (true, request) => Decision::Hold(request),
+    match lost {
+        true => replaced(record, evidence.others),
+        false => Decision::Retain,
     }
 }
 
@@ -347,11 +355,23 @@ pub struct ListedLayout {
 pub(crate) const RECEIPT_VERSION: u16 = 1;
 /// The format of a receipt that carries a [`FenceMark`].
 pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
-/// Outside tests, fence-mark writes require `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`.
+/// Outside tests, a write may introduce a [`FenceMark`] only where `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`
+/// ([`marks_written`]).
 pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
+/// The format of a receipt that carries a [`JudgedTenure`].
 pub(crate) const RECEIPT_JUDGED_VERSION: u16 = 3;
-/// Outside tests, judged-tenure writes require `RECEIPT_JUDGED_WRITE_MAX >= RECEIPT_JUDGED_VERSION`.
+/// Outside tests, a write may introduce a [`JudgedTenure`] only where
+/// `RECEIPT_JUDGED_WRITE_MAX >= RECEIPT_JUDGED_VERSION` ([`judged_written`]).
 pub(crate) const RECEIPT_JUDGED_WRITE_MAX: u16 = RECEIPT_VERSION;
+
+const _: () = assert!(
+    matches!(RECEIPT_WRITE_MAX, RECEIPT_VERSION | RECEIPT_FENCE_VERSION)
+        && matches!(
+            RECEIPT_JUDGED_WRITE_MAX,
+            RECEIPT_VERSION | RECEIPT_JUDGED_VERSION
+        ),
+    "a receipt ceiling is format 1 or its own mark's format"
+);
 
 #[cfg(test)]
 thread_local! {
@@ -373,7 +393,7 @@ impl WriterHeld {
     }
 
     fn hold(writer: &'static std::thread::LocalKey<core::cell::Cell<bool>>) -> Self {
-        writer.set(false);
+        assert!(writer.replace(false), "one guard holds a mark's writer");
         Self(writer)
     }
 }
@@ -477,7 +497,7 @@ pub struct FenceMark {
     pub origin_us: u64,
 }
 
-/// Identifies the tenure whose device the loss judgement concerns.
+/// The tenure of the lost volume, whose generation is one below [`Request::generation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JudgedTenure {
     pub owner: Host,

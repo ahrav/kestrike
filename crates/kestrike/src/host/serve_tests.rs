@@ -1430,7 +1430,7 @@ fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_
     use crate::host::Refusal;
     use crate::host::link::tests::run;
     use crate::host::recover::device_status;
-    use crate::storage::{AuthorityReport, Basis, LoadRefusal, Slot};
+    use crate::storage::{AuthorityReport, Basis, GateRefusal, LoadRefusal, Slot};
     let fixed = crate::host::recover_tests::inputs();
     let key = (fixed.holder(), fixed.shard(), run(2));
     let tenure = Target::of(&fresh_tests::shard_record(3));
@@ -1447,11 +1447,30 @@ fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_
         (MetadataOutcome::FormatMismatch, None),
         (MetadataOutcome::TiedRoots, None),
         (MetadataOutcome::StaleSession, None),
+        (MetadataOutcome::Unfenced(GateRefusal::NotHolder), None),
         (MetadataOutcome::EntropyUnavailable, None),
         (MetadataOutcome::MetadataFailed, None),
         (MetadataOutcome::Collided, None),
         (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), None),
     ];
+    let _every: fn(MetadataOutcome) = |outcome| match outcome {
+        MetadataOutcome::OtherDevice
+        | MetadataOutcome::BlankDevice
+        | MetadataOutcome::Bootstrapping
+        | MetadataOutcome::Unformatted
+        | MetadataOutcome::Open
+        | MetadataOutcome::SlotUnreadable { .. }
+        | MetadataOutcome::Unsupported { .. }
+        | MetadataOutcome::ForeignFormat { .. }
+        | MetadataOutcome::FormatMismatch
+        | MetadataOutcome::TiedRoots
+        | MetadataOutcome::StaleSession
+        | MetadataOutcome::Unfenced(_)
+        | MetadataOutcome::EntropyUnavailable
+        | MetadataOutcome::MetadataFailed
+        | MetadataOutcome::Collided
+        | MetadataOutcome::Unloadable(_) => {}
+    };
     let flip = Target {
         attempts: 4,
         ..tenure
@@ -1472,7 +1491,12 @@ fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_
             let exit = short_of_live(&report(state, None), outcome, tenure);
             let row = format!("{outcome:?} under {state:?}");
             let Some(metadata) = read.filter(|_| stands) else {
-                assert!(!matches!(exit, Exit::Refused(_)), "{row}: {exit:?}");
+                let foreign = matches!(outcome, MetadataOutcome::ForeignFormat { .. });
+                let ends = match stands && foreign {
+                    true => Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned()),
+                    false => Exit::Held { recovery: tenure },
+                };
+                assert_eq!(exit, ends, "{row}");
                 assert_eq!(device_status(key, &exit), None, "{row}");
                 continue;
             };

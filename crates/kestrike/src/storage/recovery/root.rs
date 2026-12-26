@@ -280,7 +280,7 @@ impl Wide {
     }
 }
 
-/// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. Under `Labeled::Committed` both bootstraps also read them behind a nominal pair that is refused `OtherDevice`. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
 /// On atomic areas, slot B candidates include every area block numbered 2 or higher whose starting byte offset is less than [`ROOT_AREA`].
 pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
     let unit = u64::from(area.layout().unit);
@@ -309,13 +309,15 @@ pub(crate) enum Elsewhere {
 /// returns `Err(Undecodable::Invalid)`. After header verification succeeds, `Err(Undecodable::Invalid)` from `fields`
 /// also excludes the slot. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
 /// The result is [`Elsewhere::Found`] for the first verified slot, else
-/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
+/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`]. With `committed` set to
+/// `Some(id)`, a later verified slot takes precedence over a slot whose root has a format ID other than `id`.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
+    committed: Option<FormatId>,
 ) -> Elsewhere {
     let unit = super::layout::UNIT_BYTES as usize;
     let whole =
@@ -323,6 +325,7 @@ pub(crate) fn elsewhere(
     let own = (area.layout().unit as usize, area.block_write());
     let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
     let mut unread = false;
+    let mut other = None;
     let found = std::iter::once((unit, BlockWrite::Sealed))
         .chain(atomic)
         .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
@@ -351,10 +354,15 @@ pub(crate) fn elsewhere(
             };
             match found.and_then(|opened| fields(block, opened)) {
                 Err(Undecodable::Invalid) => None,
+                Ok((format, _)) if committed.is_some_and(|id| id != format) => {
+                    other.get_or_insert((slot, Ok(format)));
+                    None
+                }
+                Err(_) if nominal && other.is_some() => None,
                 found => Some((slot, found.map(|(format, _)| format))),
             }
         });
-    match found {
+    match found.or(other) {
         Some((slot, found)) => Elsewhere::Found(slot, found),
         None if unread => Elsewhere::Unread,
         None => Elsewhere::Clear,
@@ -551,11 +559,8 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let mut formats = [a, b]
-        .into_iter()
-        .filter_map(|probed| valid(probed).map(|(format, _)| *format))
-        .peekable();
-    if formats.peek().is_some() && formats.all(|format| format == id) {
+    let own = [a, b].map(|probed| valid(probed).map(|(format, _)| *format == id));
+    if own.contains(&Some(true)) && !own.contains(&Some(false)) {
         return None;
     }
     Some(match validate(a, b) {

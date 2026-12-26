@@ -75,7 +75,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{
     BOOTS, BootAdmission, Health as HostHealth, HostReport, Phase, RecordedRole, VolumeEntry,
 };
@@ -940,20 +940,20 @@ impl InstanceMemory {
 }
 
 pub(crate) fn terminated(rows: &[Instance]) -> Vec<InstanceId> {
-    let over = |row: &&Instance| {
+    let over = |row: &Instance| {
+        let ended = row.state == InstanceState::Terminated;
         #[cfg(test)]
-        if crate::failover::loss::tests::planted(
-            crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
-        ) && row.state == InstanceState::Stopped
-        {
-            return true;
-        }
-        row.state == InstanceState::Terminated
+        let ended = ended
+            || (crate::failover::loss::tests::planted(
+                crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
+            ) && row.state == InstanceState::Stopped);
+        ended
     };
-    let (ended, standing): (Vec<&Instance>, Vec<&Instance>) = rows.iter().partition(over);
-    let standing: BTreeSet<InstanceId> = standing.iter().map(|row| row.instance).collect();
-    let ended: BTreeSet<InstanceId> = ended.iter().map(|row| row.instance).collect();
-    ended.difference(&standing).copied().collect()
+    let ids = |ended: bool| -> BTreeSet<InstanceId> {
+        let rows = rows.iter().filter(|row| over(row) == ended);
+        rows.map(|row| row.instance).collect()
+    };
+    ids(true).difference(&ids(false)).copied().collect()
 }
 
 fn tracked_rows<P>(
@@ -1182,9 +1182,10 @@ impl VolumeMemory {
         entry.is_some_and(|&(_, errors)| errors > 0)
     }
 
-    pub(crate) fn failed(&self, volume: VolumeId, tick: u64) -> u32 {
-        let run = self.current(tick).and_then(|_| self.failed.get(&volume));
-        run.copied().unwrap_or(0)
+    pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
+        self.current(tick)?;
+        let views = |run: &u32| (*run).max(1);
+        Some(self.failed.get(&volume).map_or(0, views))
     }
 
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
@@ -1212,12 +1213,12 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own)], named, tick)[0]
+        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
@@ -1234,14 +1235,22 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
+        let failed: BTreeSet<VolumeId> = (health.iter())
+            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
+            .map(|(&other, _)| other)
+            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
+        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
+            let beside = match reach {
+                Reach::Attached => failed.difference(own).count(),
+                Reach::Shared | Reach::Instance => 0,
+            };
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired,
-                complete: current && missing_total == own_missing,
+                others: impaired_total - own_impaired + beside,
+                complete: current && missing_total == own_missing + beside,
                 streak: 0,
                 confirmed: false,
             }

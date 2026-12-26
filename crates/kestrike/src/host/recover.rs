@@ -1518,27 +1518,14 @@ pub(super) fn unheld_status(
     })
 }
 
-pub(super) fn device_status(
-    (holder, shard, run): (&Holder, Shard, Run),
-    exit: &Exit,
-) -> Option<Status> {
+pub(super) fn device_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
     let Exit::Refused(Refusal::Device { outcome, tenure }) = exit else {
         return None;
     };
-    let entry = VolumeEntry {
-        role: Some(RecordedRole::Owner),
-        tenure: Some(held_tenure(*tenure)?),
-        metadata: Some(Metadata::from(outcome)),
-        phase: Some(Phase::Parked),
-        ended: Some(Exited::Refused),
-        ..VolumeEntry::unobserved(holder.volume, shard)
-    };
-    let starting = Status {
-        target: Some(*tenure),
-        entry: Some(entry),
-        ..Status::idle(shard, holder.volume, run, Phase::Starting)
-    };
-    Some(starting.parked(exit))
+    let read = (Some(Metadata::from(outcome)), RecoveryPart::UNAVAILABLE);
+    let mut status = early_end(key, (Phase::Parked, exit), Some(*tenure), read);
+    status.entry.as_mut()?.tenure = Some(held_tenure(*tenure)?);
+    Some(status)
 }
 
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):

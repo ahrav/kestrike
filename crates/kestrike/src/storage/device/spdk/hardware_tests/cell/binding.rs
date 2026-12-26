@@ -1954,9 +1954,10 @@ fn shard_stepped(
             use crate::failover::loss::tests::single_reach::opened;
             use crate::failover::loss::{CreateError, Provider};
             use crate::failover::reconcile::{Reconciler, StandbyGate};
-            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
+            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId, VolumeRecord};
+            use crate::failover::sim::layout;
             use crate::storage::MetadataOutcome;
-            use crate::storage::store::Key;
+            use crate::storage::store::{Key, StoreError};
             struct Bound(VolumeId);
             impl Provider for Bound {
                 fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
@@ -2005,6 +2006,10 @@ fn shard_stepped(
                 let failed = format!("the store's step: {error:?}; its writes may stand");
                 Unsuperseded::Failed(failed)
             };
+            let displaced = Key::Volume(record.active);
+            if let Err(StoreError::Absent) = step.read::<VolumeRecord>(displaced) {
+                (step.provision_for(shard, record.active, layout())).map_err(failed)?;
+            }
             let Some(receipt) = step.claim(&gate, shard, &evidence).map_err(failed)? else {
                 return Err(refused(retained.to_owned()));
             };
