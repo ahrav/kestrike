@@ -261,10 +261,10 @@ const TABLE: [Row; 37] = [
         "is unread: the Action item of step 9: it names no role slot",
     ], ..STRICT },
     Row { name: "names the page does not show, signed by both", runbook: &[("`{approver}` rechecks", "<span title=\"`relay-agent` `build-agent`\"></span>`{approver}` rechecks")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
-        "is unread: it holds a `<` that opens raw HTML",
+        "is unread: line 78: the mark `<`",
     ], ..STRICT },
     Row { name: "names in a link reference definition behind a quote's mark, signed by both", runbook: &[("- **Evidence:** the signed record.", "  > [x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
-        "is unread: it holds `]:`, which closes the label of a link reference definition",
+        "is unread: line 80: the mark `>`",
     ], ..STRICT },
     Row { runbook: &[SECOND_MARK, ("IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "IRREVERSIBLE\n"), ("(step 9, the", "(step 8, the"), ("read the clock's contract", "`{approver}` reads the clock's contract")],
         ..refusal("the mark moved to another step", &[], &[
@@ -490,9 +490,9 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let bare = scratch.repo.git(&["rev-parse", "HEAD"]);
     let bytes = scratch.repo.commit(&[(PATH, &b"\xff"[..])]);
     let large = scratch.repo.commit(&[(PATH, " ".repeat((1 << 22) + 1))]);
-    // A runbook of exactly the most bytes the tool takes: the fixture, its last line padded
-    // with blanks.
-    let brim = format!("{RUNBOOK}{}", " ".repeat((1 << 22) - RUNBOOK.len()));
+    // A runbook of exactly the most bytes the tool takes: the fixture with empty lines behind
+    // its last line.
+    let brim = format!("{RUNBOOK}{}", "\n".repeat((1 << 22) - RUNBOOK.len()));
     let brim = scratch.repo.commit(&[(PATH, brim)]);
     // A symbolic link at the runbook's path whose target text is the runbook's own: the entry
     // is no regular file, though Git would hand its bytes over as a blob.
@@ -504,12 +504,6 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let link = scratch.repo.git(&["rev-parse", "HEAD"]);
     // Bare carriage returns end the runbook's lines as line feeds do.
     let returns = scratch.repo.commit(&[(PATH, RUNBOOK.replace('\n', "\r"))]);
-    // A revision with a path behind a colon names a tree and no commit. Git reads
-    // `X:Y^{commit}` as the path `Y^{commit}` in the tree of X, and here that path is a
-    // submodule's entry, whose commit holds the runbook.
-    scratch.repo.stage("160000", &returns, b"Y^{commit}");
-    let nested = scratch.repo.commit(&[("Y/file", "\n")]);
-    let tree = format!("{nested}:Y");
     // An entry of a file's mode whose object is a tag of the runbook's blob: Git lists the
     // tag's size and would hand over the blob's bytes.
     let label = ["tag", "-a", "-m", "a tag of a blob", "peeled", &blob];
@@ -568,7 +562,7 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--record", &record, "--commit", &bare], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &bytes], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", link.trim_end()], "holds no text file docs/runbooks/failover/RB-activation.md"),
-        (vec!["--record", &record, "--commit", &tree], "names no single commit"),
+        (vec!["--record", &record, "--commit", "HEAD^{tree}"], "names no single commit"),
         (vec!["--record", &record, "--commit", &tagged], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &large], "holds more than 4194304 bytes"),
         (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git -c core.useReplaceRefs=false rev-parse"),

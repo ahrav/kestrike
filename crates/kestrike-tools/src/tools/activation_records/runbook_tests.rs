@@ -32,28 +32,8 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         assert_eq!((other.marked, &other.slots), (9, &runbook.slots));
         assert_eq!(other.steps[8].title, "Decide");
     }
-    // A title ends ahead of its white space, U+001C to U+001F among it by the crate's rule.
-    let spaced = changed("### Step 9: Decide\n", "### Step 9: Decide \u{1f}\n");
-    let spaced = read(&spaced).expect("the spaced title reads");
-    assert_eq!(spaced.steps[8].title, "Decide");
-    // A line that opens with `#` ends its step, so the reader takes no name behind it.
-    let cut = changed(
-        "; `{approver}` rechecks",
-        ";\n# aside\n`{approver}` rechecks",
-    );
-    let cut = read(&cut).expect("the cut step reads");
-    assert_eq!(cut.slots, ["escalation_owner"]);
-    // A row of a table in the body is no header row: the first table alone holds those.
-    let body = changed(
-        "### Step 1: The supervisor retries\n",
-        "### Step 1: The supervisor retries\n\n| Revision | 5 |\n",
-    );
-    assert_eq!(
-        read(&body).expect("the body row is no header row").revision,
-        4
-    );
-    // A table of a step's body is no header: with the first table behind step 1's heading the
-    // runbook has none.
+    // A table behind a step's heading is no header table: with the first table behind step
+    // 1's heading the runbook has none, and the heading stands ahead of the header table.
     let (table, step) = (FIXTURE.find("| Row "), FIXTURE.find("### Step 1: "));
     let (table, step) = (table.expect("a header table"), step.expect("a first step"));
     let (heading, rest) = FIXTURE[step..].split_once('\n').expect("a heading's line");
@@ -65,10 +45,9 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         rest,
     ]
     .concat();
-    assert_eq!(
-        read(&headless),
-        Err("the header row `Revision`: no line opens with it".to_owned())
-    );
+    let early = "line 3: a line ahead of the header table that is neither empty nor its head \
+                 `| Row | Content |`";
+    assert_eq!(read(&headless), Err(early.to_owned()));
 
     let moved = changed(EFFECT_9, "- **Effect:** IRREVERSIBLE\n")
         .replace(
@@ -108,8 +87,13 @@ fn a_step_and_an_item_are_cut_at_the_one_line_that_opens_with_their_name() {
     assert_eq!(Opened(2).to_string(), "2 lines open with it");
 }
 
+/// A runbook in the strict form gives no reading where its numbers disagree: these refusals are
+/// the reader's own, behind the form's check, and name no line.
 #[test]
 fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_reading() {
+    let action = "- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` \
+                  rechecks the\n  evidence of steps 1 to 8 and signs the record only where it holds.\n";
+    let split = "| Status | DRAFT |\n\n| Name | Content |\n| --- | --- |\n| Revision | 4 |\n";
     #[rustfmt::skip]
     let refused = [
         (EFFECT_9, "- **Effect:** IRREVERSIBLE\n", "TWO-PERSON-REQUIRED are []"),
@@ -119,57 +103,26 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         (", TWO-PERSON-REQUIRED (step 9, the", " (step 9, the", "does not read"),
         ("(step 9, the", "(step 9b, the", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
         ("IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "IRREVERSIBLE, NOT-TWO-PERSON-REQUIRED (step 9", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
-        ("| IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "| READ-ONLY | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "the header row `Highest effect and overlays` is no `| Highest effect and overlays | Content |`"),
         ("to open the gate) |", "to open the gate), TWO-PERSON-REQUIRED (step 8) |", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED-LATER\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
         (EFFECT_9, "- **Effect:** TWO-PERSON-REQUIRED, NOT-TWO-PERSON-REQUIRED\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
-        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:**\n  TWO-PERSON-REQUIRED\n", "the Effect item of step 8: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4a |\n", "reads `4a`, no number"),
-        ("| Revision | 4 |\n", "", "the header row `Revision`: no line opens with it"),
-        ("| Revision | 4 |\n", "| Revision | 4\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n", "| Revision |4 |\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n", "| Revision | 4 |\n| Revision |5 |\n", "the header row `Revision`: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4 |\n|Revision|5|\n", "the header row `Revision`: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4 | 5 |\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n| Status | DRAFT |\n", "| Status | DRAFT |\n\n| Revision | 4 |\n", "the header row `Revision`: no line opens with it"),
-        (EFFECT_8, "trusted clock\n\n<!-- - **Effect:** TWO-PERSON-REQUIRED -->\n- **Effect:** READ-ONLY\n", "it holds `<!--`"),
-        ("### Step 3: Every", "```\n### Step 3: Every", "it holds three backticks or tildes in a row"),
-        ("### Step 3: Every", "> ~~~\n### Step 3: Every", "it holds three backticks or tildes in a row"),
-        ("### Step 3: Every", "[//]: # \"`relay-agent`\"\n\n### Step 3: Every", "it holds `]:`, which closes the label of a link reference definition"),
-        ("- **Evidence:** the signed record.", "  > [x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.", "it holds `]:`, which closes the label of a link reference definition"),
-        ("- **Evidence:** the signed record.", "\n  [\n  x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.", "it holds `]:`, which closes the label of a link reference definition"),
-        ("`{approver}` rechecks", "<span title=\"`relay-agent`\"></span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "<?page `relay-agent`?>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "<!ELEMENT `relay-agent`>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "</span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "![`relay-agent`](seal.png) `{approver}` rechecks", "it holds an image"),
-        ("`{approver}` rechecks", "\\`relay-agent` and `{approver}` rechecks", "it holds a backslash ahead of a backtick"),
-        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides](#step-9-decide \"`relay-agent` and `build-agent`\")", "step 9: it holds \"](\", which writes a link"),
-        ("`{approver}` rechecks", "`ada``grace` rechecks", "step 9: it holds \"``\", which writes"),
-        ("`{approver}` rechecks", "{`approver`} rechecks", "step 9: it holds \"{`\", which writes"),
-        ("`{approver}` rechecks", "`approver`} rechecks", "step 9: it holds \"`}\", which writes"),
-        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides][ship]", "step 9: it holds \"][\", which writes a link"),
-        ("; `{approver}` rechecks", ";\n#later `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
-        ("; `{approver}` rechecks", ";\n####### `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
-        (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED\r", "it holds a carriage return with no line feed behind it"),
-        ("- **Evidence:** the signed record.", "- an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", "step 9: a line behind its first opens at the margin"),
-        ("### Step 3: Every", "### Step 4: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every", "### Step G3: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every", "### Step 03: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every host has its storage", "### Step 3: ", "is no `### Step N: Title`"),
-        ("### Step 3: Every host has its storage", "### Step 3: \u{1c}", "is no `### Step N: Title`"),
-        (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
-        ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
+        ("| Revision | 4 |\n", "| Revision | 4a |\n", "the header row `Revision` reads `4a`, no number"),
+        ("| Revision | 4 |\n", "", "the header table holds no row `Revision`"),
+        ("| Revision | 4 |\n| Status | DRAFT |\n", split, "the header table holds no row `Revision`"),
+        ("| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9, the decision to open the gate) |\n", "", "the header table holds no row `Highest effect and overlays`"),
+        (EFFECT_8, "trusted clock\n\n", "step 8 holds no Effect item"),
+        (action, "", "step 9 holds no Action item"),
         ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
-        ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`{the approver}` rechecks", "step 9: the name `the approver` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
+        ("`{approver}` rechecks", "`{approver` rechecks", "holds a brace that is no role slot's pair"),
         ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot"),
     ];
     // Every row is read, so one run names each row that reads otherwise.
     let mut wrong = Vec::new();
     for (from, to, reason) in refused {
         match read(&changed(from, to)) {
-            Err(found) if found.contains(reason) => {}
+            Err(found) if found.contains(reason) && !found.starts_with("line ") => {}
             other => wrong.push(format!("{to:?} reads {other:?}, with no {reason:?}")),
         }
     }
@@ -179,18 +132,22 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
 #[test]
 fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     let action = "`ada` decides; `{approver}`, here `grace`, signs, and `ada` records it";
-    assert_eq!(slots(action), Ok(vec!["approver"]));
-    let padded = "` {approver} ` decides and ` ada ` signs";
-    assert_eq!(slots(padded), Ok(vec!["approver"]));
+    assert_eq!(slots(&[action]), Ok(vec!["approver"]));
+    // The slots of an item's lines stand in the order of their first appearance.
+    let lines = [
+        "`{approver}` decides",
+        "and `{oncall}` or `{approver}` signs",
+    ];
+    assert_eq!(slots(&lines), Ok(vec!["approver", "oncall"]));
     assert_eq!(
-        slots("two persons decide"),
+        slots(&["two persons decide"]),
         Err("it names no role slot".to_owned())
     );
     let both = Ok(vec!["escalation_owner", "approver"]);
     for words in [
         "by `Resume` or `Hold`,",
         "by a command that reads `TBD - BLOCKS EXECUTION`,",
-        "as `\u{430}da`, `grace\u{1f}`, `ada`, `ADA` or `ada\n  lovelace` would,",
+        "as `ada`, `ADA` or `ada lovelace` would,",
     ] {
         let text = changed(
             "`{approver}` rechecks",
@@ -198,7 +155,7 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
         );
         assert_eq!(read(&text).map(|runbook| runbook.slots), both, "{words}");
     }
-    let spellings = slots("`{approver}` decides and `{Approver}` signs");
+    let spellings = slots(&["`{approver}` decides and `{Approver}` signs"]);
     let one = "the role slots `approver` and `Approver` are one handle in two spellings";
     assert_eq!(spellings, Err(one.to_owned()));
     let crowd = |count: usize| {
@@ -206,9 +163,9 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
             .map(|index| format!("`{{p{index}}}` "))
             .collect::<String>()
     };
-    assert_eq!(slots(&crowd(256)).map(|slots| slots.len()), Ok(256));
+    assert_eq!(slots(&[&crowd(256)]).map(|slots| slots.len()), Ok(256));
     assert_eq!(
-        slots(&crowd(257)),
+        slots(&[&crowd(257)]),
         Err("it holds more than 256 backticked names".to_owned())
     );
     // The 256th step is taken: each step behind the fixture's nine holds its Effect item.
@@ -222,7 +179,6 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(taken, Ok((256, 9)));
     let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
-    assert!(slots("`` decides").is_err());
     let unbound = changed("`{escalation_owner}` decides", "`ada` decides")
         .replace("`{approver}` rechecks", "`grace` rechecks");
     assert_eq!(
@@ -617,6 +573,9 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         (lead, &second("| a read | Step 7 | 61 | 62 |\n"), 18, &cells(4, 3)),
         (lead, &second("| a read | Step 7 |\n"), 18, &cells(2, 3)),
         (lead, &unspaced, 15, "a table with no empty line ahead of it"),
+        (lead, &format!("{lead}\n| Row | Content |\n| --- | --- |\n| Revision | 5 |\n"), 16, "a later table under the head `| Row | Content |`"),
+        ("| Status | DRAFT |", "| **Revision** | 5 |", 7, "markup in a header row's name"),
+        ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
     ]);
 }
 
