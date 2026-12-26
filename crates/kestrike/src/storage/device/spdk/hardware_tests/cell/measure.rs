@@ -48,7 +48,7 @@ pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
-const BOOT_BYTES: usize = 256;
+pub(crate) const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
@@ -281,14 +281,15 @@ fn well_formed(boot: &[u8]) -> bool {
     boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
+/// The standing refusal of a stop mark that holds the running boot's id.
+const UNPROVEN: &str =
+    "a driver's stop was unproven in this boot: reboot the host before the next bind";
+
 fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
     match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
         None => Ok(false),
-        Some(held) if held == boot.as_bytes() => Err(
-            "a driver's stop was unproven in this boot: reboot the host before the next bind"
-                .to_owned(),
-        ),
+        Some(held) if held == boot.as_bytes() => Err(UNPROVEN.to_owned()),
         Some(held) if !well_formed(&held) => Err(format!(
             "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
         )),
@@ -302,6 +303,60 @@ fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
 /// `marked` preserves the stop mark. When a mark exists, `marked` returns an error if the stored ID matches `boot` or either ID is malformed.
 pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
+}
+
+/// `carried` is a start's read of the stop mark ahead of its owner, made by one read of the entry. A well-formed mark of the running boot is carried, untouched, to the owner's own read, which lifts it behind the proof alone ([`binding::quiet`]): the answer is `Ok` with [`marked`]'s standing line, for whatever may not run under such a mark. Every other reading is [`marked`]'s: `Ok(None)` for no mark and for a stale one, and its refusal for a malformed mark, an unread one and a mark that equals a malformed boot id. The read writes nothing.
+pub(crate) fn carried(state: &Path, boot: &str) -> Result<Option<String>, String> {
+    match marked(state, boot) {
+        Err(standing) if standing == UNPROVEN && well_formed(boot.as_bytes()) => Ok(Some(standing)),
+        read => read.map(|()| None),
+    }
+}
+
+/// Whether the stop mark holds the well-formed `boot`: the mark that a killed owner of this boot leaves, and that an unproven stop of this boot writes. [`marked`] refuses it, and the read of the mark ahead of an environment, [`binding::quiet`], lifts it behind its proof alone. A mark that cannot be read is no mark of this boot here, and `marked` answers for it.
+pub(crate) fn marked_now(state: &Path, boot: &str) -> bool {
+    let held = state::read_bounded(state, UNSTOPPED, BOOT_BYTES);
+    well_formed(boot.as_bytes()) && held.is_ok_and(|held| held.as_deref() == Some(boot.as_bytes()))
+}
+
+/// The host's overcommit setting for hugepages, under its proc.
+const OVERCOMMIT: &str = "sys/vm/nr_overcommit_hugepages";
+/// The directory of the host's hugepage sizes, under its sys, and the two counts of a size that stand outside its reserved pool.
+const HUGEPAGE_SIZES: &str = "kernel/mm/hugepages";
+const OUTSIDE_POOL: [&str; 2] = ["nr_overcommit_hugepages", "surplus_hugepages"];
+
+/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name.
+pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
+    let (sys, proc) = (host.sys(), host.proc());
+    let refused = |name: &dyn std::fmt::Display, read: Option<u64>| match read {
+        Some(0) => Ok(()),
+        Some(count) => Err(format!("hugepages: {name} reads {count}, above 0")),
+        None => Err(format!("hugepages: {name} cannot be read as a count")),
+    };
+    let counted = |root: &Path, own: libc::c_long, path: &Path| -> Option<u64> {
+        let bytes = shown(root, own, path, ATTRIBUTE_BYTES)?;
+        std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
+    };
+    let setting = counted(proc, libc::PROC_SUPER_MAGIC, &proc.join(OVERCOMMIT));
+    refused(&OVERCOMMIT, setting)?;
+    let sizes = sys.join(HUGEPAGE_SIZES);
+    let listed = shown_directory(sys, &sizes).and_then(|()| fs::read_dir(&sizes));
+    let mut names: Vec<_> = match listed.and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+        Ok(entries) => entries.iter().map(fs::DirEntry::file_name).collect(),
+        Err(_) => return Err(format!("hugepages: {HUGEPAGE_SIZES} cannot be listed")),
+    };
+    names.sort();
+    if names.is_empty() {
+        return Err(format!("hugepages: {HUGEPAGE_SIZES} lists no size"));
+    }
+    for size in names {
+        for count in OUTSIDE_POOL {
+            let read = counted(sys, libc::SYSFS_MAGIC, &sizes.join(&size).join(count));
+            let named = format!("{}/{count}", size.to_string_lossy());
+            refused(&named, read)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) trait Reads {
@@ -718,7 +773,43 @@ impl Steps for Binder {
     }
 }
 
+/// `device` is the probe of a command that refuses a stop mark of the running boot: [`device_by`] with [`marked`] as its read of the mark.
 pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+    device_by(inputs, kind, lock, marked)
+}
+
+/// `device_started` is a start's probe. It carries a well-formed mark of the running boot to the owner's read ([`carried`]), and under such a mark it answers the reuse of the standing binding alone: any other step, and a probe that fails, is refused by the mark's standing line, so no bind runs under the mark.
+pub(crate) fn device_started(
+    inputs: &Base,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let mut under = None;
+    let read = |state: &Path, boot: &str| {
+        under = carried(state, boot)?;
+        Ok(())
+    };
+    match device_by(inputs, kind, lock, read) {
+        Ok(device) => reused_under(under, device),
+        Err(why) => Err(under.unwrap_or(why)),
+    }
+}
+
+/// `reused_under` holds a start's admitted `device` to the rule of a mark of the running boot, which `standing` carries as its refusal's line: under such a mark the start goes on with the reuse of the standing binding alone, so no bind runs under it.
+pub(crate) fn reused_under(standing: Option<String>, device: Device) -> Result<Device, String> {
+    match standing {
+        Some(standing) if device.step != Binding::Reuse => Err(standing),
+        _ => Ok(device),
+    }
+}
+
+/// `device_by` probes the run's device under the owner lock, with `read` as its read of the stop mark, made in the directory the command holds ahead of the device's discovery.
+fn device_by(
+    inputs: &Base,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+    read: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<Device, String> {
     let host = kind.host();
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
@@ -730,7 +821,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
         Some(_) => inputs.state.clone(),
         None => binding::held_state(lock),
     };
-    marked(&state, &boot)?;
+    read(&state, &boot)?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
@@ -1200,16 +1291,31 @@ pub(crate) fn approved(
     manifest.as_ref().map_err(unread)
 }
 
+/// `bind` is the bind step of a command that refuses a stop mark of the running boot: [`bind_by`] with [`device`] as its second probe.
 pub(crate) fn bind(
+    device: &Device,
+    manifest: &Manifest,
+    binder: &dyn Steps,
+    lock: OwnerLock,
+    clock: (&mut dyn FnMut() -> Option<u64>, u64),
+    inputs: &Base,
+) -> Result<Recorded, (String, Standing)> {
+    let probe = |lock: &OwnerLock| self::device(inputs, binder, lock);
+    bind_by(device, manifest, binder, lock, clock, inputs, probe)
+}
+
+/// `bind_by` probes the device again with `probe`, the probe of the command's admission, holds the answer to the admitted `device`, and then makes the admitted step: the reuse of the standing binding, or a bind.
+pub(crate) fn bind_by(
     device: &Device,
     manifest: &Manifest,
     binder: &dyn Steps,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Base,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
-    let again = self::device(inputs, binder, &lock);
+    let again = probe(&lock);
     let again = again.map_err(|why| (why, standing.clone()))?;
     if again != *device {
         let why = "the device changed behind its admission".to_owned();

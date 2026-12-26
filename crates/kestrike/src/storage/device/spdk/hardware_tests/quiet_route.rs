@@ -1,19 +1,102 @@
-//! The proof's route to a controller against the running kernel, on a host of the kind with no IOMMU: what the kernel's acts at the open of the function's device file leave of the function and of its controller, and that the group opens again behind the route's close, in one process.
+//! The proof's route to a controller against the running kernel, on a host of the kind with no IOMMU, in two cases that no lane runs: what the kernel's acts at the open of the function's device file leave of the function and of its controller, and that the group opens again behind the route's close; and the proof itself on a controller no owner holds, with the driver's attach behind it. Each runs as root, alone in its process, on a function reserved for it that no owner holds: no mount and no holder of its namespace, its kernel driver unbound and the function on `vfio-pci`, which is the operator's bind. Neither kills an owner.
 //!
-//! The case writes nothing: no register of the controller and no byte of the function's configuration space. What changes under it is the kernel's doing at each open and each close of the device file.
-//!
-//! The function is a spare controller of the kind that no owner holds: no mount and no holder of its namespace, its kernel driver unbound and the function on `vfio-pci`, which is the operator's bind. Run the case as root, alone in its process, with the function reserved for it:
+//! The route's case writes nothing: no register of the controller and no byte of the function's configuration space. What changes under it is the kernel's doing at each open and each close of the device file.
 //!
 //! ```text
 //! KESTRIKE_QUIET_FUNCTION=<the function's PCI address> \
-//!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route -- --ignored --nocapture
+//!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route::the_route_reads -- --ignored --nocapture
 //! ```
 //!
 //! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops behind the first two lines, ahead of the first open, where the function's shape reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
+//!
+//! The proof's case takes a volume of the kind that `kestrike-bind` bound, by the mappings file of its state directory, on a host whose hugepage counts outside a reserved pool all read 0. It makes one write, the proof's: the controller's configuration with the enable bit clear, where that bit read set. Then the driver attaches, passes its canary, stops with the disable proven and detaches.
+//!
+//! ```text
+//! KESTRIKE_MAPPINGS=<the state directory's mappings file> \
+//!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route::the_proof_lifts -- --ignored --nocapture
+//! ```
+//!
+//! It holds the volume's owner lock from its first line to its end. It prints each call of the proof behind the microseconds since the proof began, then the proof's result with its time and whether the mark stands, then the time of the environment's start and the time of the attach with its canary. A refused proof ends the case there: the controller is disabled or as it stood, bus mastering is off by the kernel's own act at the open, and every descriptor closes with the process. The mark the case lifts is one it wrote in a directory of its own, which it removes: no stop wrote it, and the volume's state directory holds no mark by this case.
 
-use super::super::quiet::{Controller, OnHost, QUEUE_ENTRIES, Registers};
-use crate::bind::{Host, SysfsKernel};
-use crate::native::{BUS_MASTER, MEMORY};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::super::quiet::{Config, Controller, OnHost, QUEUE_ENTRIES, Registers};
+use super::cell::binding::Host as CellHost;
+use super::cell::binding::proof::proved;
+use super::cell::measure::UNSTOPPED;
+use crate::bind::{Host, OwnerLock, SysfsKernel};
+use crate::native::{BUS_MASTER, EnvConfig, Environment, MEMORY, Unopened};
+use crate::storage::owner_fixture::TestPlatform;
+
+/// A part of the proof's controller with each of its answers printed behind the microseconds since the proof began: the gated run's own order log.
+struct Traced<T>(T, Instant);
+
+impl<T> Traced<T> {
+    fn said<A: std::fmt::Debug>(&self, call: &str, answer: A) -> A {
+        eprintln!(
+            "{:>9} us  {call}: {answer:x?}",
+            self.1.elapsed().as_micros()
+        );
+        answer
+    }
+}
+
+impl<C: Controller> Controller for Traced<C> {
+    type Config = Traced<C::Config>;
+    type Registers = Traced<C::Registers>;
+
+    fn config(&self) -> std::io::Result<Self::Config> {
+        let opened = self.0.config();
+        let _ = self.said("config: open", opened.as_ref().map(drop));
+        opened.map(|config| Traced(config, self.1))
+    }
+
+    fn registers(&self) -> Result<Self::Registers, Unopened> {
+        let opened = self.0.registers();
+        let _ = self.said("device file: open", opened.as_ref().map(drop));
+        opened.map(|registers| Traced(registers, self.1))
+    }
+}
+
+impl<C: Config> Config for Traced<C> {
+    fn flr(&self) -> std::io::Result<bool> {
+        self.said("config: shape", self.0.flr())
+    }
+
+    fn command(&self) -> std::io::Result<u16> {
+        self.said("config: command", self.0.command())
+    }
+
+    fn close(self) -> std::io::Result<()> {
+        let Self(config, began) = self;
+        Traced((), began).said("config: close", config.close())
+    }
+}
+
+impl<R: Registers> Registers for Traced<R> {
+    fn capabilities(&self) -> std::io::Result<u32> {
+        self.said("registers: capabilities", self.0.capabilities())
+    }
+
+    fn configuration(&self) -> std::io::Result<u32> {
+        self.said("registers: configuration", self.0.configuration())
+    }
+
+    fn status(&self) -> std::io::Result<u32> {
+        self.said("registers: status", self.0.status())
+    }
+
+    fn configure(&self, configuration: u32) -> std::io::Result<()> {
+        let _ = self.said("registers: configuration, to write", configuration);
+        self.said("registers: the write", self.0.configure(configuration))
+    }
+
+    fn close(self) -> std::io::Result<()> {
+        let Self(registers, began) = self;
+        Traced((), began).said("device file: close", registers.close())
+    }
+}
 
 /// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid, with a queue size in the capabilities' low word, as the proof's step 5 asks. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
 #[test]
@@ -76,4 +159,72 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
         );
     }
     config.close().unwrap();
+}
+
+/// The proof, the cell's own [`proved`], on the volume's controller while no owner holds it, and the driver's attach behind the proof's close in the same process. The mark of this boot stands in a directory of the case's own, so a refused proof leaves no mark in the volume's state directory. Each call the proof makes of the controller prints behind its microseconds, and the proof's time and the start's two times print behind them.
+#[test]
+#[ignore = "needs a cell: root and a disposable volume of the kind that no process holds, bound by kestrike-bind with no IOMMU behind it and named by KESTRIKE_MAPPINGS, on a host whose hugepages all stand in a reserved pool"]
+fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_driver_attaches_behind_it()
+ {
+    let (path, mappings) = super::mapped();
+    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    super::locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    let nvme = mappings.nvme.as_ref();
+    let nvme = nvme.expect("the mappings record a volume");
+    let bdf = &nvme.bdf;
+    let host = CellHost::system();
+    let (_, boot) = host.0.instance_and_boot().unwrap();
+    let marks = std::env::temp_dir().join(format!("kestrike-quiet-{}", std::process::id()));
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&marks).unwrap();
+    std::fs::write(marks.join(UNSTOPPED), &boot).unwrap();
+    let began = Instant::now();
+    let controller = Traced(
+        OnHost {
+            host: &host.0,
+            kernel: &SysfsKernel,
+            bdf,
+        },
+        began,
+    );
+    let at = (bdf.as_str(), nvme.pci);
+    let proof = proved(&host, &controller, at, std::thread::sleep, &marks, &boot);
+    let proof_took = began.elapsed();
+    let kept = std::fs::read(marks.join(UNSTOPPED)).is_ok();
+    std::fs::remove_dir_all(&marks).unwrap();
+    eprintln!(
+        "the proof: {proof:?} in {} us; the mark stands: {kept}",
+        proof_took.as_micros()
+    );
+    proof.unwrap();
+    assert!(!kept, "the proof's last step removed the mark");
+    let core = {
+        // SAFETY: reads this thread's CPU.
+        u32::try_from(unsafe { libc::sched_getcpu() }).unwrap()
+    };
+    let allowed = [super::address(bdf)];
+    let env = Environment::initialize(&EnvConfig {
+        core,
+        hugepage_dir: Path::new("/dev/hugepages"),
+        allowed: &allowed,
+    })
+    .unwrap();
+    let environment_took = began.elapsed() - proof_took;
+    let arena = super::arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, mut disk) = super::start(&lock, &env, &arena);
+    let attach_took = began.elapsed() - proof_took - environment_took;
+    eprintln!(
+        "behind the proof: the environment in {} us, the attach and its canary in {} us, {} us in all from the proof's end",
+        environment_took.as_micros(),
+        attach_took.as_micros(),
+        (environment_took + attach_took).as_micros()
+    );
+    super::stop(&mut disk);
+    super::teardown(registration, disk);
+    let within = Duration::from_secs(59);
+    assert!(
+        proof_took + environment_took + attach_took <= within,
+        "the proof and the start behind it, inside what the restart grace leaves"
+    );
 }

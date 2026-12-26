@@ -201,8 +201,14 @@ Optional:
                              `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
                              the gated start ahead of its launch, the gated owner ahead of its tenure
                              record and every custody step, and fill and check ahead of any connect
-  KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
-                             host before the next bind.
+  KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. There the owner starts its environment only where
+                             every hugepage of the host stands in a reserved pool: it refuses, with a reason
+                             that starts with hugepages, an overcommit setting or a size's overcommit or
+                             surplus count that reads above 0 or as no count. Behind a stop that exits 1
+                             there, the next start of the boot is admitted over the standing binding, and
+                             its owner starts only behind its proof that the volume's controller is quiet
+                             while it cannot write memory; where the proof is refused, reboot the host
+                             before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
   KESTRIKE_CELL_WORKLOAD_SHA256
@@ -328,7 +334,24 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
-start history and its removal of its took record. Where
+start history and its removal of its took record. start carries a well-formed mark of this boot, untouched,
+through its admission, its bind step and its read ahead of its launch to its owner. Under such a mark start
+goes on only with the reuse of the standing binding: any other step is refused by the mark's standing line,
+so no bind runs under the mark, and a release under it is refused by its own read. The owner reads the mark ahead of its environment, and that
+read removes the mark only behind a proof that the volume's
+controller is quiet
+while it cannot write memory: under the owner lock and the lock of the controller's address it holds the PCI
+pair of the function at the recorded address to the record's pair, reads the
+hugepage counts, opens the function by its config file, refuses a function that has a function-level reset,
+opens the function's device file through its group, at which the kernel clears bus mastering, reads the
+command register and the controller's registers, disables an enabled controller and reads the disable back
+with bus mastering still clear, and closes every descriptor. That proof alone removes the mark, by its bytes:
+no variable, option or word does. Where a step is refused the owner refuses with the mark kept, nothing mapped
+and no environment, in a line that names the step, and the host is rebooted, by a platform reset and no kexec,
+before the next bind; a release, a bind and a measure under the mark stay refused. The proof undoes no write that the controller
+made before it: from a kill to the close of the dead
+owner's device file the controller can still write the memory the owner held, which an IOMMU alone closes.
+Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each

@@ -33,7 +33,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
@@ -42,7 +42,7 @@ use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
 /// Memory-space enable: the function decodes its memory registers only while this bit of the command register is set.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) const MEMORY: u16 = 1 << 1;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
 const STATUS: u64 = 0x06;
@@ -212,7 +212,7 @@ impl Command {
     /// # Errors
     ///
     /// The I/O error of a read of `config`, or `InvalidData` where the function shows no PCI Express capability, as [`flr_capable`] judges it: the bit stands in that capability alone, so such a function shows neither answer.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn flr(&self) -> io::Result<bool> {
         flr_capable(&self.config)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
@@ -222,7 +222,7 @@ impl Command {
     /// # Errors
     ///
     /// As [`closed`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn close(self) -> io::Result<()> {
         closed(self.config)
     }
@@ -291,7 +291,7 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
 /// # Errors
 ///
 /// The error `close` reports. The descriptor is released either way: Linux frees the number before it reports a failed close.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(super) fn closed(file: File) -> io::Result<()> {
     let descriptor = file.into_raw_fd();
     // SAFETY: `descriptor` is the number `file` owned alone and gave up, so nothing else closes it.

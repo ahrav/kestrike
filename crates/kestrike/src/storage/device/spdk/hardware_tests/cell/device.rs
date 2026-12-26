@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
+use super::binding::{
+    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+};
 use super::cap::Capped;
-use super::measure::{Untenured, marked};
+use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
     CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
     condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
@@ -274,11 +276,12 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        marked,
-        started(cpus),
+        |held, boot| quiet(&Host::system(), binding, held, boot),
+        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
     )
 }
 
+/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -297,6 +300,20 @@ pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     initialized(cpus, Environment::initialize)
+}
+
+/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+pub(crate) fn pooled<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    move |nvme| {
+        if early {
+            hugepages_pooled(host).map_err(Refused::new)?;
+        }
+        start(nvme)
+    }
 }
 
 pub(crate) fn initialized<E, F>(

@@ -12,12 +12,12 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
-    claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
-    finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
-    outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
-    read_label, read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
-    shown_attribute, staged, stale_step, stopped,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, carried, cell_checked,
+    claim_kind, claimed, cleared, closed, collides, concluded, custody_begun, custody_ended,
+    device as probed, device_started, finished, handed_back, load_of, mark, mark_written, marked,
+    node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed, published,
+    published_admitted, read_label, read_within, released_then, retired, reused_under, runnable,
+    sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
     Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
@@ -51,6 +51,62 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
     std::fs::create_dir_all(host.sys().join("block")).unwrap();
     host
 }
+
+/// A start's probe carries a mark of the running boot to the owner's read: under it the probe answers the reuse of the standing binding as it does with no mark, the mark is the same entry with the same bytes behind it, and the probe of every other command still refuses. Another boot's mark is no mark to it, and a malformed one refuses by its standing line.
+#[test]
+fn a_start_s_probe_carries_a_mark_of_this_boot_over_a_reusable_binding_and_leaves_it_standing() {
+    use std::os::unix::fs::MetadataExt;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    let started = || device_started(&inputs.base(), &host, &lock);
+    let unmarked = started().unwrap();
+    assert_eq!(unmarked.step, Binding::Reuse);
+    assert_eq!(unmarked.bound, Some(nvme));
+    mark(&state, pair.1).unwrap();
+    let entry = state.join("cell-unstopped");
+    let stood = std::fs::metadata(&entry).unwrap().ino();
+    assert_eq!(started(), Ok(unmarked), "under a mark of this boot");
+    assert_eq!(std::fs::read(&entry).ok(), Some(pair.1.as_bytes().to_vec()));
+    assert_eq!(std::fs::metadata(&entry).unwrap().ino(), stood, "the entry");
+    let standing = probed(&inputs.base(), &host, &lock).unwrap_err();
+    let unproven =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    assert_eq!(standing, unproven, "the probe of every other command");
+    let stale = carried(&state, LATER);
+    assert_eq!(stale, Ok(None), "another boot's mark");
+    std::fs::write(&entry, "a mark of no boot").unwrap();
+    let malformed = started().unwrap_err();
+    assert!(malformed.contains("holds no boot's id"), "{malformed}");
+}
+
+/// Under a mark of the running boot a start goes on with the reuse of the standing binding alone: each other step is refused by the mark's standing line, and with no such mark every step passes.
+#[test]
+fn the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_mark_s_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let line = "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    for step in [Binding::Bind, Binding::RemoveThenBind, Binding::Refuse] {
+        let under = reused_under(Some(line.to_owned()), device(&inputs, step));
+        assert_eq!(under, Err(line.to_owned()), "{step:?} under the mark");
+        let free = reused_under(None, device(&inputs, step));
+        assert_eq!(free, Ok(device(&inputs, step)), "{step:?} with no mark");
+    }
+    let reuse = reused_under(Some(line.to_owned()), device(&inputs, Binding::Reuse));
+    assert_eq!(reuse, Ok(device(&inputs, Binding::Reuse)));
+}
+
+/// The well-formed id of a later boot than the sample record's.
+const LATER: &str = "7a3b0c2d-0000-4000-8000-000000000002";
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
@@ -5312,8 +5368,8 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        &Host::system(),",
         "        (state, boot),",
         "        binding,",
-        "        marked,",
-        "        started(cpus),",
+        "        |held, boot| quiet(&Host::system(), binding, held, boot),",
+        "        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),",
         "    )",
     ];
     let body = bound.split_once(" {\n").map(|(_, body)| body);

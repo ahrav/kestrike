@@ -2,7 +2,7 @@
 //!
 //! A killed owner leaves the volume's NVMe controller enabled with its queues. On a host with no IOMMU that controller writes by physical address, so a start in the same boot could register memory the controller still writes. [`admitted`] walks the steps below against one function and returns `Ok` only behind all of them. Its caller holds the volume's owner lock and the lock of the controller's address, and has started no environment, reserved no hugepage for one and set no bus mastering.
 //!
-//! This module and the route it takes to the controller's registers, `native/device_file.rs`, compile under `cfg(test)` alone, and no composition calls [`admitted`]: its cases are its callers, no build lifts a mark by it, and behind an unproven stop on a host with no IOMMU the rule stays the reboot.
+//! This module and the route it takes to the controller's registers, `native/device_file.rs`, compile in test builds and in the measure binary's build alone. One composition calls [`admitted`]: the measurement cell's start under a stop mark of the running boot (`hardware_tests/cell/binding/proof.rs`), whose removal of the mark is its `lift`. No product build compiles the proof, and where it refuses, the rule stays the reboot.
 //!
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
@@ -116,6 +116,20 @@ pub(crate) struct Certificate {
     configuration: u32,
     status: u32,
     command: u16,
+}
+
+impl fmt::Display for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            configuration,
+            status,
+            command,
+        } = self;
+        write!(
+            f,
+            "configuration {configuration:#010x}, status {status:#010x}, command {command:#06x}"
+        )
+    }
 }
 
 /// The volume's controller as the proof reaches it: its function's configuration space by `config` alone, and its registers by the function's device file.
@@ -360,4 +374,4 @@ impl Registers for DeviceFile {
 
 #[cfg(test)]
 #[path = "quiet_tests.rs"]
-mod tests;
+pub(crate) mod tests;
