@@ -19,7 +19,7 @@ use crate::storage::page_coverage::{
     Cover, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len, page_of,
 };
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Read, Store, Unavailable, Write};
+use crate::storage::store::{Client, Item, Key, Outcome, Read, Refusal, Store, Unavailable, Write};
 use crate::storage::store_tests::{client as store_client, page as stored, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CacheVersion, WorkBudget};
@@ -39,6 +39,7 @@ pub(super) struct Paged {
     inner: Shared,
     log: Rc<RefCell<Vec<(bool, u16)>>>,
     faults: Rc<RefCell<VecDeque<(On, Arm)>>>,
+    rejected: Rc<Cell<Option<u16>>>,
 }
 
 impl Paged {
@@ -48,6 +49,7 @@ impl Paged {
             inner: inner.clone(),
             log: Rc::default(),
             faults: Rc::default(),
+            rejected: Rc::default(),
         }
     }
 
@@ -75,6 +77,10 @@ impl Paged {
     pub(super) fn fault(&self, on: On, arm: Arm) {
         self.faults.borrow_mut().push_back((on, arm));
     }
+
+    fn reject(&self, page: u16) {
+        self.rejected.set(Some(page));
+    }
 }
 
 impl Store for Paged {
@@ -89,6 +95,9 @@ impl Store for Paged {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         if let Key::Page(_, page) = key {
             self.log.borrow_mut().push((true, *page));
+            if self.rejected.get() == Some(*page) {
+                return Outcome::NotCommitted(Refusal::Rejected);
+            }
             self.arm(On::PageWrite);
         }
         self.inner.write(key, write)
@@ -702,43 +711,50 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
 
 #[test]
 fn a_newer_fence_in_a_re_read_behind_the_first_error_of_its_job_deposes_the_tenure() {
+    crate::storage::store_tests::PAGES.with(|count| count.set(3));
     staged(|mut stage| {
         let (mut duties, probe) = page_duties(&stage);
         let store = stage.store.clone();
         let (mut phase, mut planted, mut observed) = (0, 0, false);
+        let mut committed = 0;
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
                 let pages = pages(owner);
                 if duties.open == Open::Opened && phase == 0 {
-                    store.0.borrow_mut().limit = page_len(0) - 1;
+                    let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+                    store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
+                    probe.reject(0);
                     hold(owner, entry(key_on(0, pages, 0)));
+                    hold(owner, entry(key_on(1, pages, 0)));
                     phase = 1;
                 }
-                if phase == 1 && !duties.page_next.is_empty() && probe.on(0) == [true] {
-                    hold(owner, entry(key_on(1, pages, 0)));
+                if phase == 1 && duties.page_next.len() == 2 && probe.on(1) == [true] {
+                    hold(owner, entry(key_on(2, pages, 0)));
                     phase = 2;
                 }
-                if phase == 2 && duties.page_next.len() == 2 && probe.on(1) == [true] {
+                if phase == 2 && duties.page_next.len() == 3 && probe.on(2) == [true] {
+                    let limit = store.0.borrow().limit;
                     store.0.borrow_mut().limit = usize::MAX;
                     let mut client = store_client(&store);
-                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 1)).unwrap();
+                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 2)).unwrap();
                     planted = read.value().fence + (1 << 33);
                     let newer = CoveragePage {
                         fence: planted,
                         ..read.value().clone()
                     };
                     client.replace(&read, newer).unwrap();
-                    store.0.borrow_mut().limit = page_len(0) - 1;
+                    store.0.borrow_mut().limit = limit;
+                    committed = commits(&store, 1);
                     phase = 3;
                 }
                 let exit = duties.turn(owner, now);
                 assert!(duties.acknowledged().is_empty(), "nothing is acknowledged");
                 if let Some(exit) = &exit {
-                    assert_eq!(phase, 3, "the job of the saturated write and the re-read");
+                    assert_eq!(phase, 3, "the job of two saturated writes and the re-read");
                     assert_eq!(exit, &Exit::Deposed);
                     let cause = Cause::NewerFence {
-                        page: 1,
+                        page: 2,
                         fence: planted,
                     };
                     assert_eq!(owner.authority_report().withdrawal, Some(cause));
