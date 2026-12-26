@@ -14,6 +14,8 @@ use super::samples::Phase;
 
 pub const TURN_US: u64 = 1_000;
 
+pub const MEMBER: &str = "stand_in";
+
 /// An object's metadata and its body.
 type Object = (Vec<u8>, Vec<u8>);
 
@@ -61,7 +63,7 @@ impl Client for StandIn {
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
-        BTreeMap::new()
+        BTreeMap::from([(MEMBER.to_owned(), 1)])
     }
 
     fn now_us(&self) -> u64 {

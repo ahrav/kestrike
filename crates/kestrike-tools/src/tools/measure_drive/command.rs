@@ -59,7 +59,9 @@ of a driver's file whose header states no pair for the owner, and no_digests of 
 file, whose form states no digests. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
-every object of the run in memory. A row's last three members are order, the count of the run's
+every object of the run in memory. The samples header's members hold stand_in at the value 1 in
+every build of the tool: measure-pair writes a header's members into each line it prints from the
+file and into the record of --record. A row's last three members are order, the count of the run's
 calls that the stand-in admitted ahead of it, in_flight, the count of requests the stand-in held
 admitted directly behind its admission, itself among them, and engine_us, the instant of an
 engine's admission, which is null: the stand-in reports none. Each phase's opening and closing

@@ -517,7 +517,7 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     // Its `patches` states that the command's program linked no native install.
     let built = cfg!(debug_assertions);
     let run = format!(
-        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\
+        "\",\"run\":\"dry-1\",\"members\":{{\"stand_in\":1}},\"zero_unix_us\":0,\"patches\":null,\
          \"caller\":\"polling\",\"debug_assertions\":{built}}}"
     );
     assert!(lines[0].ends_with(&run), "{}", lines[0]);
