@@ -172,10 +172,8 @@ impl Pool {
     }
 
     pub(super) fn pay_sweep(&self, owed: usize, visited: usize) {
-        let left = owed.saturating_sub(visited);
-        let _ = self
-            .sweep_owed
-            .compare_exchange(owed, left, Ordering::Relaxed, Ordering::Relaxed);
+        self.sweep_owed
+            .store(owed.saturating_sub(visited), Ordering::Relaxed);
     }
 
     /// Records that a warm attempt holds every restored slot it installs
