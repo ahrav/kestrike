@@ -2880,6 +2880,21 @@ fn a_build_whose_substitution_bash_cannot_make_is_refused_and_starts_no_old_bina
     );
 }
 
+#[test]
+fn a_failed_build_whose_output_ends_in_the_launcher_s_line_is_refused() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    script(
+        &tree.at("toolchain/bin/cargo"),
+        "#!/bin/sh\nprintf 'error: x\\ntool.sh: built'\nexit 1\n",
+    );
+    let output = tree.call(&["scan-weakened-tests"]);
+    refused(
+        "a failed build that prints the launcher's line",
+        &output,
+        "error: x\ntool.sh: built\ntool.sh: the build of kestrike-tools failed\n",
+    );
+}
+
 /// With a working binary of an earlier call in place, each state the launcher refuses exits 127 with its
 /// line and starts no binary: rustup absent from `PATH`, a `show` that names no host, two, or an empty
 /// one before the host, a host with a `/`, a failing `toolchain list`, a list without the pin, a failing
@@ -4080,6 +4095,11 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
         ),
         (
             "a link to an empty directory with a dot component behind it",
+            vec![format!("{}/.", at("link"))],
+            format!("{}/. ends in a dot component", at("link")),
+        ),
+        (
+            "a link to an empty directory with a dot component and a slash behind it",
             vec![format!("{}/./", at("link"))],
             format!("{}/./ ends in a dot component", at("link")),
         ),

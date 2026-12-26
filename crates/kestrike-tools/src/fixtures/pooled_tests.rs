@@ -1411,26 +1411,28 @@ fn a_report_end_at_a_standard_stream_s_number_moves_above_the_three() {
         libc::close(libc::STDOUT_FILENO);
         (saved, libc::pipe(ends.as_mut_ptr()))
     };
-    assert_eq!((piped, ends), (0, [0, 1]), "the pipe took 0 and 1");
+    if (piped, ends) != (0, [0, 1]) {
+        // SAFETY: `saved` is the copy of standard output that `dup` returned above.
+        unsafe { libc::dup2(saved, libc::STDOUT_FILENO) };
+        panic!("the pipe took {ends:?} with status {piped}");
+    }
     // SAFETY: `pipe` returned 0, so `ends[1]` is an open descriptor that the case owns.
     let moved = above_streams(unsafe { OwnedFd::from_raw_fd(ends[1]) });
     let mut byte = [7_u8];
     // SAFETY: `byte` provides one readable byte for `write` and one writable byte for `read`.
-    let (first, restored, carried) = unsafe {
+    let (first, restored, carried, flags) = unsafe {
         let first = libc::fcntl(ends[1], libc::F_GETFD);
         let restored = libc::dup2(saved, libc::STDOUT_FILENO);
         let copy = moved.as_ref().map_or(-1, AsRawFd::as_raw_fd);
         let wrote = libc::write(copy, byte.as_ptr().cast(), 1);
-        (
-            first,
-            restored,
-            wrote + libc::read(ends[0], byte.as_mut_ptr().cast(), 1),
-        )
+        let carried = wrote + libc::read(ends[0], byte.as_mut_ptr().cast(), 1);
+        (first, restored, carried, libc::fcntl(copy, libc::F_GETFD))
     };
     assert_eq!(restored, 1, "standard output is restored");
     let moved = moved.expect("the copy is made");
     assert!(moved.as_raw_fd() > libc::STDERR_FILENO, "{moved:?}");
     assert_eq!(first, -1, "the end kept its first number");
+    assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{flags}");
     assert_eq!(
         carried, 2,
         "the copy writes to the pipe that number 0 reads"

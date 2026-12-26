@@ -23,7 +23,9 @@ Two files that `frozen_paths` of `chaos/project.yaml` lists change in code:
 - `crates/kestrike-tools/src/hook/reads.rs`. The read of the object of
   `refs/remotes/origin/main`, which `sent_commits` makes for a clone whose `origin` names
   this repository, moves into one function, and `sent_commits` calls it. Its bounds stay
-  as they are.
+  as they are. The comparison of a URL with this repository's moves into one function
+  too, which reads the push's URL for the plan, and the test of `origin`'s URL becomes
+  visible to the plan.
 - `crates/kestrike-tools/src/hook/plan.rs`, in `record_commits`. Where `origin` names this
   repository and the push's URL, the hook's second argument, names it too, the listing
   takes that object as one more bound, beside the line's remote commit and the

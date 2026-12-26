@@ -245,8 +245,9 @@ fn a_clone_of_the_project_that_pushes_to_another_repository_by_url_reads_the_rec
     let fx = Fixture::new();
     let head = new_branch_above_a_placed_record_of_main(&fx);
     let main = fx.git(&["rev-parse", "refs/remotes/origin/main"]);
-    let url = "https://mirror.example/elsewhere.git";
-    let run = pushed_at(&fx, url, url, &[(&head, ZERO)]);
+    let url = format!("{}.git", PROJECT.replace("github.com", "mirror.example"));
+    assert_ne!(url, format!("{PROJECT}.git"), "the URL names another host");
+    let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed("chaos/runs/old/run.json", &main, HOSTED);
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);

@@ -209,7 +209,7 @@ the other one already names:
   reported, and the error says what that attempt found; `above_streams` is visible to the
   pool's cases.
 - `scripts/tool.sh`: the build counts as passed only where the command substitution that
-  holds it prints its own last line behind Cargo's exit 0, so a substitution that bash
+  holds it returns status 0 and prints its own last line behind Cargo's exit 0, so a substitution that bash
   cannot make starts no binary of an earlier build; a fresh-build path whose last
   component is `.` is refused.
 - `chaos/project.yaml`: the two items of `trusted_base` on unfenced reach give the one
@@ -220,4 +220,10 @@ the other one already names:
   could do. `chaos/READINESS.md` holds the earlier wording of those two items and of the
   two items above until the claim is rendered behind the make.
 
-No judge, harness step, ledger row, status, run or receipt changes with these rows.
+No judge, harness step, ledger row, status, run or receipt changes with these rows. Of the
+functions they change, the chaos tools call one: `process::pidfd`, which `started` of
+`crates/kestrike-tools/src/chaos_harness/stopper.rs` calls for each command of a run.
+`pidfd` answers as it did except for a returned 0. The kernel gives 0 as a new descriptor
+only to a process whose descriptor 0 is closed, and the Rust standard library opens the
+null device on each closed standard descriptor ahead of `main`, so the harness gets the
+descriptor it got.

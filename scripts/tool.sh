@@ -280,9 +280,10 @@ prepare() {
   built=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
-    log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
-      --target-dir "$output" 2>&1 && printf '\n%s' 'tool.sh: built') || :
-    [[ $log != *$'\n''tool.sh: built' ]] || built=yes
+    if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
+      --target-dir "$output" 2>&1 && printf '\n%s' 'tool.sh: built'); then
+      [[ $log != *$'\n''tool.sh: built' ]] || built=yes
+    fi
   fi
   if [[ -z $built ]]; then
     printf '%s\n' "$log" >&2 || true
