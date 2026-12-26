@@ -662,11 +662,7 @@ fn select(
 /// at most once. The first candidate that fits is the victim, and the hand
 /// then rests on the first refused candidate. When the pass ends with every
 /// candidate refused, the hand rests there as well and the step reports
-/// `beyond_allowance`. When `visits` end before the pass does, the step
-/// reports `budget_exhausted`. The round continues if the step advances it.
-/// A step that visits only members on the head side of `Domain::covered`
-/// and leaves `covered` in place ends the round, and the hand rests on the
-/// member the pass visits next.
+/// `beyond_allowance`.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
