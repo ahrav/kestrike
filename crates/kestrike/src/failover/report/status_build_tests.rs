@@ -2772,7 +2772,11 @@ fn replaced_at(number: u32, attempts: u32) -> ShardRecords {
     held.active.volume = held.record.active;
     held.active.shard = Some(shard(number));
     let mut receipt = crate::failover::loss::tests::receipt();
-    receipt.request.generation = held.record.generation;
+    receipt.request = crate::failover::loss::Request {
+        namespace: held.record.namespace,
+        shard: held.record.shard,
+        generation: held.record.generation,
+    };
     receipt.phase = crate::failover::loss::Phase::Created(held.record.active);
     held.receipt = Some(receipt);
     held

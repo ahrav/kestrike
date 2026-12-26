@@ -1019,11 +1019,53 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     );
     assert!(refused(|z| z[0].enrolling_past -= 1).is_ok());
     assert_eq!(
-        refused(|z| z[0].owners_lost_unfenced = 4097),
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4097;
+            z[0].owners_lost_unfenced = 4097;
+        }),
         field,
         "a count of lost owners at unfenced generations past MAX_SLOTS"
     );
-    assert!(refused(|z| z[0].owners_lost_unfenced = 4096).is_ok());
+    assert!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4096;
+            z[0].owners_lost_unfenced = 4096;
+        })
+        .is_ok()
+    );
+    let classed = |part: &ZonePart| {
+        part.classes[at_code(CLASSES, Class::Fresh)]
+            + part.classes[at_code(CLASSES, Class::Blocked)]
+    };
+    assert_eq!(classed(&sample(1, 3)), 11);
+    assert_eq!(
+        refused(|z| z[0].owners_lost_unfenced = 12),
+        field,
+        "more lost owners at unfenced generations than fresh and blocked shards together"
+    );
+    assert!(refused(|z| z[0].owners_lost_unfenced = 11).is_ok());
+    assert_eq!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].classes[at_code(CLASSES, Class::Blocked)] = 0;
+            z[0].owners_lost_unfenced = 1;
+            z[0].owners_lost_unfenced_replaced = 0;
+        }),
+        field,
+        "a counted shard in a part with no fresh and no blocked shard"
+    );
+    assert!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].owners_lost_unfenced = 4;
+        })
+        .is_ok(),
+        "a blocked shard carries a count"
+    );
+    assert!(
+        refused(|z| z[0].classes[at_code(CLASSES, Class::Blocked)] = 0).is_ok(),
+        "a fresh shard carries a count"
+    );
     let counted = sample(1, 3).owners_lost_unfenced;
     assert!(sample(1, 3).owners_lost_unfenced_replaced < counted);
     assert_eq!(
@@ -1084,11 +1126,30 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 34] = [
+    let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
+    let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
+    let cases: [Edit<'_>; 36] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
-            &[(unfenced + 2, 0x10), (unfenced + 3, 0x01)],
+            &[
+                (fresh + 2, 0x10),
+                (fresh + 3, 0x01),
+                (unfenced + 2, 0x10),
+                (unfenced + 3, 0x01),
+            ],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "one more lost owner at an unfenced generation than fresh and blocked shards together",
+            &[(unfenced + 3, 12)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "a lost owner at an unfenced generation in a part with no fresh and no blocked shard",
+            &[(fresh + 3, 0), (blocked + 3, 0)],
             0,
             ReportError::Field,
         ),
@@ -1358,9 +1419,23 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let all =
         edited(&[(unfenced + 7, 5)], 0).expect("every counted shard behind a replacement accepts");
     assert_eq!(all.zones[0].owners_lost_unfenced_replaced, 5);
-    let most = edited(&[(unfenced + 2, 0x10), (unfenced + 3, 0x00)], 0)
-        .expect("a count at the census bound accepts");
+    let most = edited(
+        &[
+            (fresh + 2, 0x10),
+            (fresh + 3, 0x00),
+            (unfenced + 2, 0x10),
+            (unfenced + 3, 0x00),
+        ],
+        0,
+    )
+    .expect("a count at the census bound accepts");
     assert_eq!(most.zones[0].owners_lost_unfenced, 4096);
+    let every =
+        edited(&[(unfenced + 3, 11)], 0).expect("a count of every fresh and blocked shard accepts");
+    assert_eq!(every.zones[0].owners_lost_unfenced, 11);
+    let held = edited(&[(fresh + 3, 0), (unfenced + 3, 4)], 0)
+        .expect("a count of every blocked shard accepts beside no fresh shard");
+    assert_eq!(held.zones[0].owners_lost_unfenced, 4);
 }
 
 /// WRITER-SEQUENCE: a seal the decoder refuses advances nothing. The writer's next status carries sequence 1, the

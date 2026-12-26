@@ -1500,6 +1500,10 @@ fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends
         part.rows.retain(|row| row.class == Class::Silent);
         part.classes = [0; CLASSES.len()];
         part.classes[silent] = 1;
+        (
+            part.owners_lost_unfenced,
+            part.owners_lost_unfenced_replaced,
+        ) = (0, 0);
         part
     };
     let (zone, shard) = (part().zone, part().rows[0].shard);

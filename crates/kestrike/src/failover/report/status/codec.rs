@@ -291,6 +291,9 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.counts(&mut part.events.begun)?;
     f.count(&mut part.owners_lost_unfenced)?;
     field(u64::from(part.owners_lost_unfenced) <= MAX_SLOTS as u64)?;
+    let fresh = u64::from(part.classes[at(CLASSES, Class::Fresh)]);
+    let blocked = u64::from(part.classes[at(CLASSES, Class::Blocked)]);
+    field(u64::from(part.owners_lost_unfenced) <= fresh + blocked)?;
     f.count(&mut part.owners_lost_unfenced_replaced)?;
     field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)
 }

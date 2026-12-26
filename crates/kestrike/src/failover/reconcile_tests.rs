@@ -2882,6 +2882,12 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
         "a failed read of page 0"
     );
     let unjudged = (Ok(Readiness::Unjudged), paged.clone());
+    plant_fence(&store, ((generation.get() - 1) << 32) | 3);
+    assert_eq!(
+        answer(&store),
+        unjudged,
+        "a stamp of the generation below that no session writes"
+    );
     plant_fence(&store, (generation.get() << 32) | 3);
     assert_eq!(
         answer(&store),
@@ -2891,8 +2897,21 @@ fn standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target
     plant_fence(&store, (generation.get() << 32) | 4);
     assert_eq!(
         answer(&store),
-        (Ok(Readiness::Ready), paged),
-        "a fence of the record's generation"
+        unjudged,
+        "a fence of the record's generation at an attempt above the record's"
+    );
+    bump(&store);
+    let ready = (Ok(Readiness::Ready), paged);
+    assert_eq!(
+        answer(&store),
+        ready,
+        "the same fence behind the record's second bump"
+    );
+    plant_fence(&store, (generation.get() << 32) | 2);
+    assert_eq!(
+        answer(&store),
+        ready,
+        "a fence of the generation's first attempt"
     );
     plant_fence(&store, ((generation.get() + 1) << 32) | 2);
     assert_eq!(answer(&store), unjudged, "a fence of a later generation");

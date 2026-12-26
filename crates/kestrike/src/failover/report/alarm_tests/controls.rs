@@ -1312,6 +1312,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let unfenced = owner_lost_unfenced().pick(f);
             zones(span(row), |_, z| {
                 z.flags.instances = true;
+                z.classes[slot(CLASSES, Class::Fresh)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),

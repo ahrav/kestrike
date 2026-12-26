@@ -4374,7 +4374,10 @@ fn page_fence<S: Store, L: WatermarkLog>(
 }
 
 fn fences(fence: u64, tenure: &ShardRecord) -> bool {
-    fence >> 32 == tenure.generation.get() && Session::is_activated(fence)
+    let attempt = (fence as u32) / 2;
+    fence >> 32 == tenure.generation.get()
+        && Session::is_activated(fence)
+        && attempt <= tenure.attempts
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and

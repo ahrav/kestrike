@@ -4311,16 +4311,21 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             0,
             "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
         );
-        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
-        let clean = vec![whole; usize::try_from(again).unwrap()].concat();
+        let again = usize::try_from(row[AGAIN]["reports"].as_u64().unwrap_or(1)).unwrap();
+        let clean = vec![whole.clone(); again].concat();
         let ended = [control.clone(), clean, control.clone()].concat();
         assert_eq!(
             fired(row, &ended).len(),
             2,
             "{signal}: the row's count of clean ticks that read their store ends the firing"
         );
-        let steps = [control.clone(), gap, control.clone()].concat();
-        assert_eq!(fired(row, &steps).len(), 1, "{signal}");
+        let short = vec![whole; again.saturating_sub(1)].concat();
+        let steps = [control.clone(), short, gap, control.clone()].concat();
+        assert_eq!(
+            fired(row, &steps).len(),
+            1,
+            "{signal}: a tick whose store flag reads false counts as no clean tick"
+        );
         let mut partial = control.clone();
         for step in &mut partial {
             if let controls::Step::Status(parts) = step {
@@ -4340,7 +4345,6 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             .cloned()
             .collect();
         unguarded["guard"] = Value::Array(kept);
-        unguarded.as_object_mut().unwrap().remove(AGAIN);
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
@@ -4427,13 +4431,14 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         let control = controls::history(&row, row["control"].as_str().unwrap());
         let clean = || controls::history(&row, row["clean"].as_str().unwrap()).remove(0);
         let around = |gap: controls::Step| [control.clone(), vec![gap], control.clone()].concat();
-        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
-        let zeros = vec![clean(); usize::try_from(again).unwrap()];
+        let again = usize::try_from(row[AGAIN]["reports"].as_u64().unwrap_or(1)).unwrap();
+        let zeros = vec![clean(); again];
         assert_eq!(
             fired(&row, &[control.clone(), zeros, control.clone()].concat()).len(),
             2,
             "{id}: the row's count of complete zeros rearms"
         );
+        let short = vec![clean(); again.saturating_sub(1)];
         for &field in guards {
             let mut gap = clean();
             let controls::Step::Status(parts) = &mut gap else {
@@ -4443,8 +4448,14 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             if id == "volume-unnamed" {
                 parts[0].unnamed_volumes = None;
             }
-            let steps = around(gap);
+            let steps = around(gap.clone());
             assert_eq!(fired(&row, &steps).len(), 1, "{id}: {field} holds its gap");
+            let counted = [control.clone(), short.clone(), vec![gap], control.clone()].concat();
+            assert_eq!(
+                fired(&row, &counted).len(),
+                1,
+                "{id}: {field} holds its gap out of the row's count of clear statuses"
+            );
             let mut at_once = row.clone();
             at_once.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(
@@ -4458,6 +4469,11 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
                 .cloned()
                 .collect();
             unguarded["guard"] = Value::Array(kept);
+            assert_eq!(
+                fired(&unguarded, &counted).len(),
+                2,
+                "{id}: without {field} the gap is the last of the row's count of clear statuses"
+            );
             unguarded.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(fired(&unguarded, &steps).len(), 2, "{id}: without {field}");
             let mut incomplete = control.clone();
@@ -4594,7 +4610,10 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
     let lost: Set = |part| part.volumes[health_at(Some(Health::Lost))] = 1;
     let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
     let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
-    let unfenced: Set = |part| part.owners_lost_unfenced = 1;
+    let unfenced: Set = |part| {
+        part.classes[controls::slot(CLASSES, Class::Fresh)] = 1;
+        part.owners_lost_unfenced = 1;
+    };
     let listed: Set = |part| part.flags.instances = true;
     let rows: [(&str, u64, Set, Set); 4] = [
         ("volume-lost", 1, lost, |_| {}),
