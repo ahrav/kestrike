@@ -50,7 +50,7 @@ impl Trace {
     /// # Errors
     ///
     /// `Trace::new` returns a `Refusal` if `steps` is present but not an integer (a float or a boolean
-    /// included), or if `steps` is absent and `recipe` is missing or has no length.
+    /// included) or below 0, or if `steps` is absent and `recipe` is missing or has no length.
     pub fn new(
         name: impl Into<String>,
         model: impl Into<String>,
@@ -74,6 +74,11 @@ impl Trace {
                 )));
             }
         };
+        if steps < Integer::from(0u64) {
+            return Err(Refusal(format!(
+                "{name}: declared steps must not be negative"
+            )));
+        }
         Ok(Self {
             name,
             model: model.into(),
@@ -83,14 +88,14 @@ impl Trace {
         })
     }
 
-    /// The replay stops ahead of the trace's end: it drives and compares the first `steps` steps alone, and its
+    /// The replay stops ahead of the trace's end: it drives and compares the first `leading` steps alone, and its
     /// report counts those.
     ///
     /// # Errors
     ///
-    /// A `Refusal` names a trace that holds fewer steps than `steps`.
-    pub fn driven(mut self, steps: usize) -> Result<Self, Refusal> {
-        self.driven = Integer::from(steps);
+    /// A `Refusal` names a trace that holds fewer steps than `leading`.
+    pub fn driven(mut self, leading: usize) -> Result<Self, Refusal> {
+        self.driven = Integer::from(leading);
         if self.driven > self.steps {
             return Err(Refusal(format!(
                 "{}: a replay drives {} steps of a trace of {}",
