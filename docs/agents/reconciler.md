@@ -1108,7 +1108,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1210,6 +1210,56 @@ The files:
   field, and no alarm row reads it. A document carries `owed` from format
   6 on, and a reader that requires it refuses a document of a lower
   format by its `format`.
+
+  The member `run` holds four facts that the process read once, at its
+  start, and every document of one run prints the same four.
+  `run.invocation` is the value of `INVOCATION_ID` in the process's
+  environment where that value is 32 lowercase hexadecimal digits, and
+  `null` otherwise. systemd gives that variable to every process it runs
+  as part of a unit, with the ID of the unit's invocation, the value
+  `systemctl show -p InvocationID --value kestrike-reconciler` prints while
+  that invocation stands. A match of the two shows that the environment of
+  the process that wrote the document held the ID of that invocation. The
+  unit's main process holds it. So does each process that inherits that
+  environment: a child of the unit's process, and a program started by
+  hand from a shell that holds the variable. A match shows that much and
+  no more, and a process started outside the unit prints `null`, or the ID
+  its caller's environment held. `run.directory` is the path of the
+  directory file as the configuration named it at the start, the path each
+  tick rereads; it reads `null` for a path that is no UTF-8 text, which a
+  configuration file cannot spell. The path is text: it names the same
+  file to a reader only where the reader resolves it as the process does,
+  and the unit's process sees a temporary directory and home directories
+  of its own ([Deployment](#deployment)). `run.debt_max_us` and
+  `run.detach_settle_us` are the two bounds as the zone loop holds them,
+  with every default applied, so an absent `debt_max_us` prints the value
+  the loader derived from the `detach_settle_us` in force.
+
+  The member `directory_read` states what became of the tick's own read of
+  the directory file. Its `outcome` reads `admitted`, `refused` or
+  `unread`. With `admitted` it holds `version`, the value
+  `directory_version` prints. With `refused` it holds one of two members:
+  `check`, the name of the check that refused the file, or `succession`,
+  the succession rule that refused it against the directory last admitted,
+  in the words of an `Unobserved` row's `error`, as `Version` or
+  `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
+  error at which the open of the file, the read of its metadata or the
+  read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
+  reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
+  `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
+  file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
+  of its shape; and the listing refusal in the journal's form, as
+  `MissingKey(Host(12))`. The member holds a name and a host or shard
+  number, and the journal's line of the same tick holds the line, the
+  column or the field ([Directory file](#directory-file)). The tick takes
+  `observed_at_us` ahead of its read of the directory file: a file that
+  stands at the path when the stamp is taken, or one that replaces it
+  behind the stamp and ahead of the read, is the file that this tick
+  reads. A document carries `run` and `directory_read` from format 7 on,
+  and a reader that requires them refuses a document of a lower format by
+  its `format`. The document is a report: the zone loop, the gates and a
+  takeover read the store and the loop's sources, and `status.sealed`, the
+  status line and the alarm rows hold neither member.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -1718,7 +1768,13 @@ values of a stopped unit, so enable the unit on each host that runs it.
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
-as they are on disk. `run` checks both at each start and exits 4 for a
+as they are on disk. It gives the service a temporary directory of its
+own at `/tmp` and at `/var/tmp` (`PrivateTmp=yes`) and shows it `/home`,
+`/root` and `/run/user` empty (`ProtectHome=yes`). A path under one of
+those five names another file to the service than to a shell on the host,
+or no file, so keep the configuration file, the directory file and the
+status key file outside them: `run.directory` of `status.json` then names
+to an operator the file that the service rereads. `run` checks both at each start and exits 4 for a
 directory that is absent, belongs to another user, or grants its group or
 others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new

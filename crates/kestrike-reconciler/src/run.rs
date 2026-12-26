@@ -42,7 +42,6 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
@@ -53,6 +52,7 @@ use crate::config::{ConfigError, Service};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{LockedState, StateError, Watermarks};
+use crate::status::DirectoryRead;
 use crate::{cli, directory, signal, status};
 
 /// How a run ended.
@@ -108,27 +108,28 @@ fn micros(duration: Duration) -> u64 {
 }
 
 /// Microseconds since the Unix epoch on the wall clock, 0 for a clock before the epoch.
-fn wall_us() -> u64 {
+pub fn wall_us() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, micros)
 }
 
-/// `read_directory` rereads the file each tick and returns `Unreachable` if validation fails or the file's zone
-/// differs from `zone`, naming the failed check on standard error, so an operator's edit takes effect at the next
-/// tick and a broken edit leaves the shards unobserved.
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
-    let refused = |error: &dyn fmt::Display| {
-        cli::report(format_args!("directory file {}: {error}", path.display()));
-        Unreachable
-    };
-    let keyed = directory::read_keyed(path).map_err(|error| refused(&error))?;
+struct Refusal {
+    read: DirectoryRead,
+    text: String,
+}
+
+fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Refusal> {
+    let keyed = directory::read_keyed(path).map_err(|error| Refusal {
+        read: DirectoryRead::failed(&error),
+        text: error.to_string(),
+    })?;
     if keyed.0.zone() != zone {
         let found = keyed.0.zone().0;
-        return Err(refused(&format_args!(
-            "zone {found}, the configuration's zone is {}",
-            zone.0
-        )));
+        return Err(Refusal {
+            read: DirectoryRead::Check("Zone".to_owned()),
+            text: format!("zone {found}, the configuration's zone is {}", zone.0),
+        });
     }
     Ok(keyed)
 }
@@ -183,6 +184,7 @@ pub fn serve<X, F, I, V>(
     instances: I,
     volumes: V,
     clock: impl FnMut() -> io::Result<u64>,
+    wall: impl FnMut() -> u64,
 ) -> Exit
 where
     X: Exchange,
@@ -232,7 +234,14 @@ where
         marks,
         late_us: (READ_US.saturating_mul(2)).saturating_add(service.bounds.config().tick_us),
     };
-    run(service, &directory, log, (exchange, faults), &mut sources)
+    run(
+        service,
+        &directory,
+        log,
+        (exchange, faults),
+        &mut sources,
+        wall,
+    )
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
@@ -250,6 +259,7 @@ fn run<X, F, I, V, C>(
     log: Watermarks,
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
+    mut wall: impl FnMut() -> u64,
 ) -> Exit
 where
     X: Exchange,
@@ -274,6 +284,7 @@ where
     };
     let mut announced = false;
     let directory_path = config.directory.clone();
+    let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
     let origin = match loop_us(&mut clock, 0) {
         Ok(origin) => origin,
@@ -302,15 +313,23 @@ where
                 now_us - previous
             ));
         }
-        let wall_us = wall_us();
-        let (read, keys) = match read_directory(&directory_path, zone) {
-            Ok((directory, keys)) => (Ok(directory), Some(keys)),
-            Err(unreachable) => (Err(unreachable), None),
+        let wall_us = wall();
+        let (read, keys, refused) = match read_directory(&directory_path, zone) {
+            Ok((directory, keys)) => (Ok(directory), Some(keys), None),
+            Err(refusal) => (Err(Unreachable), None, Some(refusal)),
         };
         let tick = zone_loop.tick(read, sources, now_us);
         let (failed, lost) = (sources.failures.take(), faults());
+        let (directory_read, refused) = match refused {
+            Some(Refusal { read, text }) => (read, Some(text)),
+            None => (DirectoryRead::observed(tick.survey.observation()), None),
+        };
         let report_failed = || {
             let number = tick.survey.status().tick;
+            if let Some(refused) = &refused {
+                let shown = directory_path.display();
+                cli::report(format_args!("directory file {shown}: {refused}"));
+            }
             let mut lost = lost.as_ref();
             for failed in &failed {
                 match lost.take_if(|_| failed.source == STORE) {
@@ -346,8 +365,17 @@ where
         let status = tick.survey.status();
         let runs = unread.count(status);
         let context = status::Context {
+            zone: zone.0,
+            alarm: tick.part.store.alarm,
+            run: &facts,
+            read: &directory_read,
+            now_us,
+            ended_us,
+            tick_us,
+            wall_us,
+            classes: &tick.classes,
+            unread: runs,
             fault,
-            ..status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us, runs)
         };
         let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
@@ -370,7 +398,7 @@ where
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
-        if let Some(Source::Succession(refusal)) = tick.survey.observation().unobserved() {
+        if let DirectoryRead::Succession(refusal) = &directory_read {
             cli::report(format_args!(
                 "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
                  read no store record; {SUCCESSION}",

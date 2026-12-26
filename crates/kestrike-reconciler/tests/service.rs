@@ -317,8 +317,13 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
 
 /// Starts the child of `scenario` with `stderr` as its standard error.
 fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
+    ServiceChild(child_command(scratch, scenario, stderr).spawn().unwrap())
+}
+
+fn child_command(scratch: &Scratch, scenario: &str, stderr: Stdio) -> Command {
     let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "runs::child",
             "--exact",
@@ -329,10 +334,24 @@ fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild 
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
         .stdout(Stdio::from(stdout))
-        .stderr(stderr)
-        .spawn()
+        .stderr(stderr);
+    command
+}
+
+fn replace_directory(scratch: &Path, version: u64) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
+    directory["version"] = json!(version);
+    let staged = scratch.join(".directory.json.replaced");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
         .unwrap();
-    ServiceChild(child)
+    file.write_all(directory.to_string().as_bytes()).unwrap();
+    fs::rename(&staged, scratch.join("directory.json")).unwrap();
 }
 
 /// The scratch directory that [`CHILD`] names, where the command line is the one a parent starts the child case
@@ -1060,7 +1079,7 @@ mod runs {
                 table.once.push("shard#1".to_owned());
                 None
             }
-            "directory" | "clock" => None,
+            "directory" | "stamped" | "clock" => None,
             "absent" => {
                 table.items.clear();
                 Some(2)
@@ -1155,7 +1174,7 @@ mod runs {
         // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
         // each published document aside at each clock read.
         let clock = || {
-            if scenario == "directory" {
+            if matches!(scenario.as_str(), "directory" | "stamped") {
                 keep_by_tick(&scratch);
             }
             let reads = (log.borrow().iter())
@@ -1166,7 +1185,17 @@ mod runs {
             }
             signal::boot_us()
         };
-        let exit = run::serve(&service, opener, instances, volumes, clock);
+        let mut stamps = 0;
+        let wall = || {
+            let stamp = run::wall_us();
+            stamps += 1;
+            if scenario == "stamped" && stamps == 2 {
+                replace_directory(&scratch, 2);
+                fs::write(scratch.join("stamp"), stamp.to_string()).unwrap();
+            }
+            stamp
+        };
+        let exit = run::serve(&service, opener, instances, volumes, clock, wall);
         if scenario == "limited" {
             file_size_limit(None);
         }
@@ -1488,7 +1517,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(6));
+            assert_eq!(document["format"], json!(7));
             assert_eq!(
                 document["owed"],
                 json!(0),
@@ -1633,6 +1662,9 @@ mod runs {
         let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
+        let syntax = json!({ "outcome": "refused", "check": "Syntax" });
+        assert_eq!(document["directory_read"], syntax, "{document}");
+        let file = scratch.path().join("directory.json");
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert!(
             log.contains("directory.json: missing field `format`"),
@@ -1644,6 +1676,8 @@ mod runs {
         });
         let document = document_at(&scratch, admitted);
         assert_eq!(document["directory_version"], json!(2), "{document}");
+        let second = json!({ "outcome": "admitted", "version": 2 });
+        assert_eq!(document["directory_read"], second, "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         let named = format!(
@@ -1683,6 +1717,21 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
+        let version = json!({ "outcome": "refused", "succession": "Version" });
+        assert_eq!(document["directory_read"], version, "{document}");
+        fs::remove_file(&file).unwrap();
+        let mut at = refused + 1;
+        let document = loop {
+            at = await_line(&scratch, at, |_| true);
+            let document = document_at(&scratch, at);
+            if document["directory_read"] != version {
+                break document;
+            }
+            at += 1;
+        };
+        let absent = json!({ "outcome": "unread", "kind": "NotFound" });
+        assert_eq!(document["directory_read"], absent, "{document}");
+        assert_eq!(document["directory_version"], Value::Null, "{document}");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(admissions(), both);
@@ -1691,6 +1740,92 @@ mod runs {
             calls.iter().all(|call| !call.starts_with("PutItem")),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn a_directory_file_replaced_behind_a_ticks_stamp_is_the_file_that_tick_reads() {
+        let scratch = Scratch::new("stamped");
+        let mut child = spawn(&scratch, "stamped");
+        let second = await_line(&scratch, 1, |_| true);
+        let document = document_at(&scratch, second);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stamp = fs::read_to_string(scratch.path().join("stamp")).unwrap();
+        let stamp: u64 = stamp.parse().unwrap();
+        let read = json!({ "outcome": "admitted", "version": 2 });
+        assert_eq!(
+            (
+                &document["tick"],
+                &document["observed_at_us"],
+                &document["directory_read"]
+            ),
+            (&json!(2), &json!(stamp), &read),
+            "{document}"
+        );
+    }
+
+    #[test]
+    fn each_document_names_its_run_by_its_invocation_its_directory_path_and_the_loops_bounds() {
+        const ID: &str = "00112233445566778899aabbccddeeff";
+        type Case = (
+            &'static str,
+            Option<&'static str>,
+            fn(&mut Value),
+            Value,
+            [u64; 2],
+        );
+        let cases: [Case; 3] = [
+            (
+                "run-set",
+                Some(ID),
+                |_| {},
+                json!(ID),
+                [900_000_000, 300_000_000],
+            ),
+            (
+                "run-none",
+                None,
+                |config| config["detach_settle_us"] = json!(400_000_000),
+                Value::Null,
+                [1_200_000_000, 400_000_000],
+            ),
+            (
+                "run-malformed",
+                Some("00112233445566778899AABBCCDDEEFF"),
+                |config| config["debt_max_us"] = json!(1_000_000_000),
+                Value::Null,
+                [1_000_000_000, 300_000_000],
+            ),
+        ];
+        for (name, invocation, edit, id, [debt_max_us, detach_settle_us]) in cases {
+            let scratch = Scratch::new(name);
+            let config = scratch.config(|config| {
+                config["tick_us"] = json!(50_000);
+                config["report_period_us"] = json!(50_000);
+                edit(config);
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{name}: {}", stderr(&init));
+            let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+            let mut command = child_command(&scratch, "directory", Stdio::from(stderr));
+            match invocation {
+                Some(value) => command.env("INVOCATION_ID", value),
+                None => command.env_remove("INVOCATION_ID"),
+            };
+            let mut child = ServiceChild(command.spawn().unwrap());
+            let first = await_line(&scratch, 0, |_| true);
+            let document = document_at(&scratch, first);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0), "{name}");
+            let directory = scratch.path().join("directory.json");
+            let run = json!({
+                "invocation": id,
+                "directory": directory.to_str().unwrap(),
+                "debt_max_us": debt_max_us,
+                "detach_settle_us": detach_settle_us,
+            });
+            assert_eq!(document["run"], run, "{name}: {document}");
+        }
     }
 
     /// WATERMARK: shard 1's record reads at version 1 on the first tick and absent on the second; the client
@@ -2651,7 +2786,14 @@ mod long_ticks {
             Ok(now)
         };
         let none = || None::<CallFaults>;
-        let exit = run::serve(&service, || Ok((table, none)), instances, volumes, clock);
+        let exit = run::serve(
+            &service,
+            || Ok((table, none)),
+            instances,
+            volumes,
+            clock,
+            run::wall_us,
+        );
         std::process::exit(i32::from(exit.code()));
     }
 
