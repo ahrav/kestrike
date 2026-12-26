@@ -1039,6 +1039,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
   builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
   for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
