@@ -1923,7 +1923,9 @@ name. A repeat of a key raises its count in
 `fuzz.json` and adds no line, unless the stored input no longer has the
 bytes its record names, as [the fuzz root](#the-fuzz-root) states. The stored input and claim are the bytes
 intake read when it keyed the failure, and the stored bundle is one read
-of the worker's bundle. Once a rerun's process has ended, the run syncs
+of the worker's bundle. A worker whose bundle write fails behind the
+file's create, as on a full disk, removes the file, so such a failure
+stores no bundle and its rerun compares the claims alone. Once a rerun's process has ended, the run syncs
 the file system before it stores the record, names the directory and
 appends the line. A corpus file with the failing input's
 bytes would end every worker that loads it, so intake takes it out of

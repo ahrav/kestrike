@@ -620,13 +620,18 @@ pub(crate) fn a_panicking_input_tears_down_before_the_driver_aborts() -> Result<
 /// executes it shares this process's open files, and a lock file another
 /// test holds would stay locked by it.
 pub(crate) fn worker(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
-    use std::process::{Command, Stdio};
-
     let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new(path);
+    command.args(args);
+    output(command)
+}
+
+fn output(mut command: std::process::Command) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+
     let quiet = crate::bind::fixture::spawn_quiet();
-    let child = Command::new(path)
+    let child = command
         .env_clear()
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -635,6 +640,16 @@ pub(crate) fn worker(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, 
     child
         .and_then(std::process::Child::wait_with_output)
         .map_err(|error| error.to_string())
+}
+
+/// The worker runs under a file size limit of 32 blocks with `SIGXFSZ`
+/// ignored, so a write past the limit fails with `EFBIG`.
+fn limited(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
+    let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("/bin/sh");
+    let limit = "ulimit -f 32 && trap '' XFSZ && exec \"$@\"";
+    command.args(["-c", limit, "sh"]).arg(path).args(args);
+    output(command)
 }
 
 /// The counts a driver's stderr reports for `class`.
@@ -1025,7 +1040,9 @@ pub(crate) fn a_merge_enters_the_driver_in_its_inner_process() -> Result<(), Str
 /// and reduces through the worker's replay forms in further fresh
 /// processes. A second worker whose artifact directory holds a directory
 /// at the bundle's name fails its bundle write and keeps the input and a
-/// claim whose contents match the first worker's claim.
+/// claim whose contents match the first worker's claim. A third worker
+/// under the 32-block file size limit keeps the input and matching claim
+/// and leaves the bundle path unoccupied.
 pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), String> {
     let dir = scratch("sim-fuzz-crash")?;
     let checked = (|| {
@@ -1084,6 +1101,33 @@ pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), S
         }
         if !blocked.join("first-failure.input").is_file() {
             return Err("a worker whose bundle write fails kept no input".into());
+        }
+        let full = dir.join("full");
+        std::fs::create_dir(&full).map_err(|error| error.to_string())?;
+        let short = limited(&[
+            "--fuzz".as_ref(),
+            "planted".as_ref(),
+            "--artifacts".as_ref(),
+            full.as_ref(),
+            "--".as_ref(),
+            "-handle_xfsz=0".as_ref(),
+            path.as_ref(),
+        ])?;
+        let said = String::from_utf8_lossy(&short.stderr).into_owned();
+        let refused = said.contains("; retained kept the earlier failure: File too large");
+        let kept = std::fs::read(full.join("first-failure.input"));
+        let kept = kept.is_ok_and(|kept| kept == input(0, 0));
+        if short.status.success() || !refused || !kept || claim(&full)? != claim(&artifacts)? {
+            return Err(format!(
+                "a worker whose bundle write is cut short exited {}: {said}",
+                short.status
+            ));
+        }
+        if let Ok(cut) = std::fs::symlink_metadata(full.join("first-failure.bundle")) {
+            return Err(format!(
+                "a bundle write cut short left {} bytes at the bundle's name",
+                cut.len()
+            ));
         }
         let replayed = worker(&[
             "--replay".as_ref(),
