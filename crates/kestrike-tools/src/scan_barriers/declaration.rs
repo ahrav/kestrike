@@ -91,7 +91,7 @@ fn unreadable(path: &Path, statement: &dyn std::fmt::Display) -> End {
     )))
 }
 
-/// Like [`load_declaration`], `loaded` opens the file once and reads it to EOF through that
+/// `loaded` opens the file once and reads at most `READ_LIMIT + 1` bytes through that
 /// descriptor. `loaded` calls `close` even if the read fails. If the close fails, `loaded` returns
 /// [`End::Refused`] with the close error.
 pub(super) fn loaded(

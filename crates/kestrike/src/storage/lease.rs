@@ -1572,11 +1572,11 @@ pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: Exten
     }
 }
 
-/// A slot's lifetime word under the two writes that end a command of a
-/// fill's write set, over the atomic that holds it: the slot table's, or a
-/// model's.
+/// `WriteWord` lets [`write_ended`] operate on either the slot table's
+/// atomic or a model's.
 pub(super) trait WriteWord {
     fn fetch_or(&self, bits: u64, order: Ordering) -> u64;
+    fn fetch_and(&self, bits: u64, order: Ordering) -> u64;
     fn fetch_sub(&self, value: u64, order: Ordering) -> u64;
 }
 
@@ -1586,6 +1586,11 @@ macro_rules! forward_write_word {
             #[inline(always)]
             fn fetch_or(&self, bits: u64, order: Ordering) -> u64 {
                 Self::fetch_or(self, bits, order)
+            }
+
+            #[inline(always)]
+            fn fetch_and(&self, bits: u64, order: Ordering) -> u64 {
+                Self::fetch_and(self, bits, order)
             }
 
             #[inline(always)]
@@ -1612,6 +1617,14 @@ forward_write_word!(loom::sync::atomic::AtomicU64);
 /// the return's read-modify-write and hands the extent to the hold set
 /// while its caps admit it. The
 /// `failed_write_model` loom kernel runs this body against that return.
+///
+/// Where the mark's `fetch_or` replaced a malformed word, the call clears
+/// the bits the mark added, which restores that word, and panics.
+///
+/// # Panics
+///
+/// If `failed` is nonzero and the slot's word is malformed; the word and
+/// the set's write right are unchanged.
 #[inline(always)]
 pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) {
     debug_assert!(
@@ -1619,7 +1632,11 @@ pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) 
         "a write command ends with no mark, the failed-write mark or both write marks"
     );
     if failed != 0 {
-        slot_word.fetch_or(failed, Ordering::Relaxed);
+        let previous = slot_word.fetch_or(failed, Ordering::Relaxed);
+        if !word::well_formed(previous) {
+            slot_word.fetch_and(!(failed & !previous), Ordering::Relaxed);
+            word::malformed(previous);
+        }
     }
     if last {
         let previous = slot_word.fetch_sub(word::REF, Ordering::Release);
@@ -1641,7 +1658,8 @@ pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) 
 ///
 /// # Panics
 ///
-/// If `id`'s slot is outside `storage`'s slot table.
+/// If `id`'s slot is outside `storage`'s slot table, or `failed` is nonzero
+/// and the slot's word is malformed.
 #[inline]
 pub(super) fn end_write<P: Platform>(
     storage: &Storage<P>,
