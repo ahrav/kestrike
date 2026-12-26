@@ -98,6 +98,12 @@ guarded directory, so the admission's lock file is the entry the inputs were com
 that by then leads to another directory, or to none, refuses the run with that other directory as it stood;
 the tenure behind the admission takes its owner lock by the path the admission's lock resolved, so a
 directory put at that path between the two is not caught ahead of that lock, and the tenure is then refused.
+The run's guard is a lock on cell-run.lock in the state directory, a file the run makes there with mode 0600
+where none stands, opens with no link followed and leaves in place at its end. An entry at that name that is
+no regular file of one name refuses the run by KESTRIKE_CELL_STATE, and an input that is that file or is
+reached through it is refused by its variable with exit 2, as one at bind.lock is. A guard file that is
+removed, moved or replaced while its run lives gives the next run of this entry a guard of its own: keep the
+file in place while a run of this entry may live.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
@@ -770,11 +776,17 @@ pub(super) fn locked_input(
     held: &Path,
 ) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
-    let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
-        Ok(entry) => std::collections::HashSet::from([(entry.dev(), entry.ino())]),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("KESTRIKE_CELL_STATE"),
-    };
+    let mut named = std::collections::HashSet::new();
+    for name in [OWNER_LOCK, GUARD] {
+        match std::fs::symlink_metadata(held.join(name)) {
+            Ok(entry) => named.insert((entry.dev(), entry.ino())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Some("KESTRIKE_CELL_STATE"),
+        };
+    }
+    if named.is_empty() {
+        return None;
+    }
     aliased_among(var, inputs, &named)
 }
 
@@ -930,42 +942,117 @@ pub(crate) const HELD_BY_A_RUN: &str =
 pub(crate) const BUSY: &str =
     "another start, fill, check, stop or measure of this state directory runs";
 
-/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the path the admission's lock resolved, which the cell's bind checks under that lock, and is not compared. The release and the hand-back of an unfinished bind go by that path as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]). Every run pins the entries at those names under its admission's lock, also where its retirement failed or was refused, and seals only where each still stands as pinned ([`Outputs`]). Beside the guard this value holds the cell's lifecycle lock, taken through the open directory ahead of the admission ([`alone`](Self::alone)): a start, fill, check or measure of the cell in this directory ends as busy, and a stop waits for the lock up to its own limit, until the run frees the lock behind its release or its hand-back ([`cycle_freed`](Self::cycle_freed)), so the binding a run can still release is adopted by no such command.
-pub(crate) struct AdmittedDir(std::fs::File, std::cell::Cell<Option<std::fs::File>>);
+pub(crate) const GUARD: &str = "cell-run.lock";
+
+/// `run_guard` returns `GUARD_FOREIGN` if the opened guard is nonregular or its link count differs from one.
+pub(crate) const GUARD_FOREIGN: &str =
+    "KESTRIKE_CELL_STATE: cell-run.lock is other than a regular file of one name";
+
+/// `run_guard` returns `GUARD_RENAMED` if, under the lock, the guard's name identifies a different inode from the locked file or is free.
+pub(crate) const GUARD_RENAMED: &str = "KESTRIKE_CELL_STATE: cell-run.lock was removed, moved or replaced while the run took its guard";
+
+fn held_form(dir: &std::fs::File) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    Path::new("/proc/thread-self/fd").join(dir.as_raw_fd().to_string())
+}
+
+/// `run_guard` opens [`GUARD`] under `held` with `O_NOFOLLOW`, requesting mode `0o600` on creation. It attempts an exclusive lock without waiting. The returned file holds the lock until drop.
+///
+/// # Errors
+///
+/// `run_guard` returns [`GUARD_FOREIGN`] if the opened guard is nonregular or its link count differs from one, [`HELD_BY_A_RUN`] on lock contention, and [`GUARD_RENAMED`] if the guard name is missing or identifies a different inode after locking. For other I/O errors, `run_guard` returns `KESTRIKE_CELL_STATE` with the guard name and error kind.
+pub(super) fn run_guard(held: &Path) -> Result<std::fs::File, String> {
+    run_guard_by(held, || ())
+}
+
+/// `run_guard_by` calls `opened` after validating the open file so tests can replace the directory entry before locking.
+pub(super) fn run_guard_by(held: &Path, opened: impl FnOnce()) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let unread =
+        |error: std::io::Error| format!("KESTRIKE_CELL_STATE: {GUARD}: {:?}", error.kind());
+    let entry = held.join(GUARD);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&entry)
+        .map_err(unread)?;
+    let own = file.metadata().map_err(unread)?;
+    if !own.is_file() || own.nlink() != 1 {
+        return Err(GUARD_FOREIGN.to_owned());
+    }
+    opened();
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(HELD_BY_A_RUN.to_owned()),
+        Err(std::fs::TryLockError::Error(error)) => return Err(unread(error)),
+    }
+    // A lock on a file that left the guard's name excludes only runs that already opened that file, so the name must still identify the locked inode.
+    match std::fs::symlink_metadata(&entry) {
+        Ok(named) if (named.dev(), named.ino()) == (own.dev(), own.ino()) => Ok(file),
+        Ok(_) => Err(GUARD_RENAMED.to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(GUARD_RENAMED.to_owned()),
+        Err(error) => Err(unread(error)),
+    }
+}
+
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the path the admission's lock resolved, which the cell's bind checks under that lock, and is not compared. The release and the hand-back of an unfinished bind go by that path as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on a file of the run's own in that directory, [`GUARD`], made and opened through the directory's descriptor ([`run_guard`]); runs of this entry alone lock that file. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A guard file that is removed, moved aside or replaced while its run lives stops excluding later runs: the next run of this entry locks the file it finds or makes at the name, and it then stands to the first run as a command of the cell does. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]). Every run pins the entries at those names under its admission's lock, also where its retirement failed or was refused, and seals only where each still stands as pinned ([`Outputs`]). Beside the guard this value holds the cell's lifecycle lock, taken through the open directory ahead of the admission ([`alone`](Self::alone)): a start, fill, check or measure of the cell in this directory ends as busy, and a stop waits for the lock up to its own limit, until the run frees the lock behind its release or its hand-back ([`cycle_freed`](Self::cycle_freed)), so the binding a run can still release is adopted by no such command.
+pub(crate) struct AdmittedDir {
+    dir: std::fs::File,
+    cycle: std::cell::Cell<Option<std::fs::File>>,
+    _guard: std::fs::File,
+}
 
 impl AdmittedDir {
-    /// Opens the directory at `state` by its name, as a directory and with no link followed at the name, and takes the run's guard on it. The directory is the one the name leads to at this call: [`admitting`](Self::admitting) holds the admission's lock to it.
+    /// `at` opens `state` with `O_DIRECTORY` and `O_NOFOLLOW` and takes the run's guard in the opened directory ([`run_guard`]). [`admitting`](Self::admitting) holds the admission's lock to that directory.
     pub(crate) fn at(state: &Path) -> Result<Self, String> {
+        Self::guarding(Self::opened(state)?)
+    }
+
+    pub(super) fn ruled_at(state: &Path, owner: u32, device: &Path) -> Result<Self, String> {
+        let dir = Self::opened(state)?;
+        let held = held_form(&dir);
+        state_rule(&held.join("."), owner).map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
+        held_apart(&held, device)?;
+        Self::guarding(dir)
+    }
+
+    fn opened(state: &Path) -> Result<std::fs::File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         let unread = |error: std::io::Error| format!("KESTRIKE_CELL_STATE: {:?}", error.kind());
         let opened = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(state);
-        let held = opened.map_err(unread)?;
-        match held.try_lock() {
-            Ok(()) => Ok(Self(held, std::cell::Cell::new(None))),
-            Err(std::fs::TryLockError::WouldBlock) => Err(HELD_BY_A_RUN.to_owned()),
-            Err(std::fs::TryLockError::Error(error)) => Err(unread(error)),
-        }
+        opened.map_err(unread)
+    }
+
+    fn guarding(dir: std::fs::File) -> Result<Self, String> {
+        let guard = run_guard(&held_form(&dir))?;
+        Ok(Self {
+            dir,
+            cycle: std::cell::Cell::new(None),
+            _guard: guard,
+        })
     }
 
     /// The device and inode numbers of the directory, read from the open descriptor. They name the admitted directory and no other for as long as this value lives.
     pub(crate) fn identity(&self) -> Option<(u64, u64)> {
         use std::os::unix::fs::MetadataExt;
-        let held = self.0.metadata().ok()?;
+        let held = self.dir.metadata().ok()?;
         Some((held.dev(), held.ino()))
     }
 
     /// The held form of the directory: the path of this value's open descriptor under `/proc/thread-self/fd`. It leads to the admitted directory, whatever stands at the directory's name, while this value lives and on a thread that holds the descriptor at its number.
     pub(crate) fn held(&self) -> PathBuf {
-        use std::os::fd::AsRawFd;
-        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+        held_form(&self.dir)
     }
 
-    /// The open descriptor of the directory, lent for a read of the directory's numbers from the descriptor itself: `stand::tenured` takes it so and holds the tenure's lock to those numbers, with the borrow keeping the descriptor open through its comparisons. The run's guard is a lock on this descriptor, so a borrower reads through it and does nothing else with it.
+    /// The open descriptor of the directory, lent for a read of the directory's numbers from the descriptor itself: `stand::tenured` takes it so and holds the tenure's lock to those numbers, with the borrow keeping the descriptor open through its comparisons. A borrower uses the descriptor only to read the directory's numbers.
     fn descriptor(&self) -> &std::fs::File {
-        &self.0
+        &self.dir
     }
 
     /// `alone` acquires the cell's lifecycle lock before the admission's owner lock and holds the lifecycle lock until [`cycle_freed`](Self::cycle_freed). If another command holds the lifecycle lock, `alone` returns [`BUSY`] as an error.
@@ -977,13 +1064,13 @@ impl AdmittedDir {
             WouldBlock => stated(BUSY.to_owned()),
             kind => stated(format!("the lifecycle lock: {kind:?}")),
         })?;
-        self.1.set(Some(cycle));
+        self.cycle.set(Some(cycle));
         Ok(self)
     }
 
     /// `cycle_freed` releases the lifecycle lock that [`alone`](Self::alone) took; the run's guard stays held. A run calls it once its release or its hand-back has returned.
     pub(super) fn cycle_freed(&self) {
-        drop(self.1.take());
+        drop(self.cycle.take());
     }
 
     /// The cell's admission under this guard, taken through the guarded directory and held to it: the admission is handed the state as the guard's held form ([`held`](Self::held)), so the cell's rule of a state directory and its acquisition of the owner lock act in the directory the guard holds, whatever stands at the state path's name by then, and over this tree's cell its claim of the identity does as well, through the lock's held form. Over the start commit's cell the claim of the identity goes by the path the lock resolved, as the doc of [`unmarked`] says: a directory that takes that path behind the probe's comparisons can receive the identity record, and [`identified`] then refuses a run whose locked directory does not state it. The owner lock's file is made, and in a candidate's executor its mode set, in the guarded directory alone: the entry that [`locked_input`] compared the inputs with, and no `bind.lock` of another directory. The run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers ([`admitted_held`]), and unless the state path of `base`, the operator's, read with no link followed at its name, names that directory by the same numbers: a path that leads to another directory or to none, or that cannot be read, refuses the run. Both are compared inside the admission's probe, ahead of `probe` itself: the cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory beyond the lock's own file, so behind a state path that was led elsewhere the device is not read, no input is checked and no identity is claimed, and the directory the path leads to is not opened, so it gains no entry and none of its entries changes. The refused entrant has held the guarded directory's owner lock, and no other directory's, for the time of its admission. Both are compared once more behind the admission, so an admission that returned without a call of its probe is refused as well. What stands at `bind.lock` in the guarded directory can still be replaced between the input check and the acquisition by another writer of that directory, which the guard does not hold out.
@@ -1065,21 +1152,16 @@ pub(super) fn entered_beside(
     unlocked: impl FnOnce(&Path) -> Option<&'static str>,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
 ) -> Result<(AdmittedDir, Admission), String> {
-    let guard = AdmittedDir::at(&base.state)?;
-    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.
-    state_rule(&guard.held().join("."), owner)
-        .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
-    held_apart(&guard, device)?;
+    let guard = AdmittedDir::ruled_at(&base.state, owner, device)?;
     if let Some(name) = unlocked(&guard.held()) {
         return Err(name.to_owned());
     }
     guard.alone()?.admitting(base, owner, probe)
 }
 
-/// Whether the directory `guard` holds stands apart from the cell's device directory `device`, by the cell's overlap rule over the guard's held form: the refusal of a guarded directory that the rule reads as overlapping `device`, or that it cannot read, by the state's variable.
-pub(super) fn held_apart(guard: &AdmittedDir, device: &Path) -> Result<(), String> {
+pub(super) fn held_apart(held: &Path, device: &Path) -> Result<(), String> {
     use super::super::cell::owner::{Overlap, overlap};
-    match overlap(&guard.held().join("."), device) {
+    match overlap(&held.join("."), device) {
         Overlap::Apart => Ok(()),
         Overlap::DeviceUnread(kind) => Err(format!(
             "KESTRIKE_CELL_STATE: device-directory view {kind:?}"

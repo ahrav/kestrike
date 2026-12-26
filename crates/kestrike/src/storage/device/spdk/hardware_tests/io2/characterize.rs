@@ -186,6 +186,11 @@ reached through it is refused by its variable, fio's program by KESTRIKE_CELL_FI
 taken and the entry's mode as it stood. In a candidate's executor the lock's acquisition sets that file's mode
 to 0600; in the baseline's executor, over the start form of the cell, it sets no mode on a lock file that
 stands.
+The guard is a lock on cell-run.lock in the state directory, a file the run makes there with mode 0600 where
+none stands, opens with no link followed and leaves in place at its end. An entry at that name that is no
+regular file of one name refuses the run by KESTRIKE_CELL_STATE, and an input or a fio program that is that
+file is refused as one at bind.lock is. A guard file that is removed, moved or replaced while its run lives
+gives the next run of this module a guard of its own: keep the file in place while such a run may live.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and the jobs of two more
 sections write there.
 It starts two commands of the sealed tools, each under the command's limit:
@@ -1284,11 +1289,7 @@ pub(super) fn guarded_lock_beside(
     unlocked: impl FnOnce(&Path) -> Result<(), String>,
     acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
 ) -> Result<(AdmittedDir, OwnerLock), String> {
-    let guard = AdmittedDir::at(state)?;
-    // The rule of mode and owner comes ahead of the acquisition, which makes the lock file: a directory the rule refuses gains no entry.
-    state_rule(&guard.held().join("."), owner)
-        .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
-    super::measure::held_apart(&guard, device)?;
+    let guard = AdmittedDir::ruled_at(state, owner, device)?;
     unlocked(&guard.held())?;
     let lock = acquire(&guard.held())
         .map_err(|error| format!("KESTRIKE_CELL_STATE: the owner lock: {:?}", error.kind()))?;

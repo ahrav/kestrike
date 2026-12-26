@@ -20,7 +20,7 @@ use super::characterize::{
     guarded_lock, guarded_lock_by, held_admitted, limit_admitted, misses_admitted, node_of,
     node_opened, printed, procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
 };
-use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
+use super::measure::{CAPTURE_SAMPLES, GUARD, HELD_BY_A_RUN, reserved_input};
 use super::measure_tests::{inputs, once_free, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure::identity;
@@ -2456,7 +2456,8 @@ fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_
     drop(pair);
     assert_eq!(other, Vec::new(), "no lock file in the other directory");
     assert_eq!(refused, Err(NAMED_ELSEWHERE.to_owned()));
-    assert_eq!(parked, [PathBuf::from("bind.lock")], "the lock file");
+    let made = [PathBuf::from("bind.lock"), PathBuf::from(GUARD)];
+    assert_eq!(parked, made, "the lock file beside the guard's");
     // If another test forks while the descriptors are open, its child can keep the locks held until `exec`. The `guarded_lock` retries accommodate that delay.
     let asked = std::time::Instant::now();
     let admitted = loop {
@@ -2489,12 +2490,8 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(refused, Err(rule.to_owned()));
     assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
     mode(0o700);
-    // A child that another test forked while the refused call above held the guard keeps it held until `exec`.
-    let wrong_owner =
-        || guarded_lock_by(state.path(), owner.wrapping_add(1), OwnerLock::acquire).map(drop);
-    let another = once_free(wrong_owner, |held| {
-        held.as_ref().is_err_and(|held| held == HELD_BY_A_RUN)
-    });
+    let another =
+        guarded_lock_by(state.path(), owner.wrapping_add(1), OwnerLock::acquire).map(drop);
     assert_eq!(another, Err(rule.to_owned()));
     assert_eq!(named(state.path()), Vec::<PathBuf>::new(), "no lock file");
     // If another test forks while the descriptors are open, its child can keep the guard held until `exec`: the acquisition is asked again inside ten seconds.
@@ -2509,7 +2506,8 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     };
     let (guard, lock) = admitted.expect("the directory of mode 0700");
     assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
-    assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
+    let made = [PathBuf::from("bind.lock"), PathBuf::from(GUARD)];
+    assert_eq!(named(state.path()), made);
 }
 
 /// A symlink retarget can invalidate `Overlap::Apart`. `guarded_lock_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before asking for the owner lock, whose acquisition creates the lock file.
@@ -2605,11 +2603,9 @@ fn an_input_or_fio_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahe
     let refused = guarded_lock_beside(held, owner, &device, free, acquire).map(drop);
     assert_eq!(refused, Err("KESTRIKE_CELL_FIO".to_owned()));
     assert_eq!(asked.get(), 0, "no owner lock is asked for");
-    assert_eq!(
-        entries(held),
-        before,
-        "each entry as it stood, its mode too"
-    );
+    let mut after = entries(held);
+    after.retain(|(name, ..)| name != Path::new(GUARD));
+    assert_eq!(after, before, "each entry as it stood, its mode too");
 }
 
 #[test]
@@ -2676,9 +2672,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         .expect("the guard and the lock");
     let (guarded, _) = guarded.split_once("\n}\n").expect("its end");
     let taken = [
-        "AdmittedDir::at(state)?;",
-        "state_rule(&guard.held().join(\".\"), owner)",
-        "super::measure::held_apart(&guard, device)?;",
+        "AdmittedDir::ruled_at(state, owner, device)?;",
         "unlocked(&guard.held())?;",
         "acquire(&guard.held())",
         "std::fs::symlink_metadata(state)",
