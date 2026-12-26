@@ -1766,6 +1766,15 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
 }
 
 #[test]
+fn a_reversed_monotonic_clock_refuses_a_held_snapshot() {
+    let (mut reader, now) = trusting();
+    let sampled = reader.host_mut().segment_reads;
+    now.set(MONO - 1);
+    assert_eq!(cause(reader.read()), Some(Untrusted::Malformed));
+    assert_eq!(reader.host_mut().segment_reads, sampled + 3);
+}
+
+#[test]
 fn a_clock_sample_that_fails_trusts_no_attempt_holds_no_sample_and_ends_the_start_s_wait() {
     for sample in [1, 2] {
         let (mut reader, _now) = recorded(SYNCED);
