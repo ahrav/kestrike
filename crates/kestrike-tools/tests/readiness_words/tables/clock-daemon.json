@@ -120,6 +120,65 @@
     "`systemctl is-enabled clockbound.service`",
     "`systemctl is-active clockbound.service` prints `inactive`"
    ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The build"}],
+   "in": [
+    "`bash scripts/tool.sh clock-daemon-build <dir>`",
+    "It exits 0 where the two are equal.",
+    "writes the `table` line to standard error and exits 1",
+    "that executable is not the audited one, and it is not installed",
+    "Behind every end but exit 0, see that no `cargo` of `<dir>` and no compiler it started still runs"
+   ],
+   "order": ["Build with the tool", "The recipe is the reference for what the tool runs"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## Laying the build on a host"}],
+   "in": [
+    "`systemctl disable --now clockbound.service` and `systemctl mask clockbound.service`",
+    "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
+    "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
+   ],
+   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## What the reader says of the writer"}],
+   "in": [
+    "run no restart of the record's unit, which is bound to the daemon's (`BindsTo=`) and would start it",
+    "start the container again"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A record that cannot be made"}],
+   "in": [
+    "`journalctl -u kestrike-clock-record.service -n 20`",
+    "`holds no exclusive lock on the segment file it maps`",
+    "`maps no shared writable mapping of the segment`"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A daemon replaced in service"}],
+   "in": ["restart of the record's unit asks the inspector the same question and changes nothing while the cause stands"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "The stop on the clock:",
+    "Where read 3 of a run is not trusted with `writer=admitted`, or a run cannot be made,"
+   ],
+   "order": ["The stop on the clock:", "Where no stop above applies, check that the format comparison record holds a verified set"]
   }
  ]
 }

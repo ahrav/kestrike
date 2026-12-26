@@ -422,6 +422,48 @@ fn a_link_at_pins_txt_is_refused_and_binds_no_target_s_lines_or_digest() {
 }
 
 #[test]
+fn a_pins_txt_past_its_lines_or_its_bytes_is_a_tool_failure_that_states_no_provenance() {
+    let top = Top::new("rc11-pins-bounds");
+    top.evidence_for(&|_, text| text);
+    let pins = top.evidence.join("pins.txt");
+    let at = "- pin\n".repeat(4096);
+    fs::write(&pins, &at).expect("writes");
+    let Derived { code, receipt, .. } = derived(&top, &Environ::new());
+    assert_eq!(code, 0);
+    assert_eq!(
+        member(&receipt, &["tool", "provenance"]),
+        &Value::Array(vec![string("- pin"); 4096])
+    );
+    for (text, bound) in [
+        (format!("{at}- pin\n"), "more than 4096 lines"),
+        ("\u{1}".repeat((1 << 20) + 1), "more than 1048576 bytes"),
+    ] {
+        fs::write(&pins, &text).expect("writes");
+        let Derived {
+            code,
+            reason,
+            receipt,
+            ..
+        } = derived(&top, &Environ::new());
+        assert_eq!(
+            (code, reason),
+            (2, Some(format!("pins.txt holds {bound}"))),
+            "{bound}"
+        );
+        assert_eq!(
+            member(&receipt, &["completion"]),
+            &string("tool failure"),
+            "{bound}"
+        );
+        assert_eq!(
+            member(&receipt, &["tool", "provenance"]),
+            &Value::Array(Vec::new()),
+            "{bound}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_evidence_name_gets_no_digest_in_the_receipt() {
     let top = Top::new("rc11-refused-digest");
     top.evidence_for(&|_, text| text);

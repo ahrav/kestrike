@@ -75,9 +75,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
-    VolumeEntry, held_tenure,
+    Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
+    RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -579,7 +579,7 @@ where
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
-                    let exit = fresh_exit(&refused, inputs.holder().volume);
+                    let exit = fresh_exit(&refused, inputs.shard(), inputs.holder().volume);
                     (exit, Some((class, cause)))
                 })
         }),
@@ -1233,17 +1233,6 @@ pub(crate) fn standing(
     }
 }
 
-/// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
-/// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
-/// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
-/// names, whose tenure is `(g, 2E)` and whose recovery part is what `recovery` reads at `now_us`. `recovery` is the
-/// volume's recovery status as [`recover`] left it for the incarnation that ended with `exit`, its last attempt
-/// refused with the incarnation's refusal. The status carries no tenure, so no heartbeat entry, progress baseline or
-/// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
-/// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
-/// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
-/// A held restart reports `Status` for `Refusal::Unsent` when both `recovery.unsent()` and `entry.held_unsent()` are true.
-///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
 /// untaken status in the cell; the status carries `run`'s incarnation, by which the agent drops it once it has taken
@@ -1265,8 +1254,11 @@ pub fn held_status(
         recovery: recovery.recovery(now_us),
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
-    let unsent = recovery.unsent() && entry.held_unsent();
-    (entry.held_restart() || unsent).then(|| Status {
+    let built = match entry.held_shape()? {
+        HeldShape::BumpUnsent => recovery.unsent(),
+        _ => true,
+    };
+    built.then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
@@ -1643,8 +1635,8 @@ fn split(refused: &restart::Refused) -> Exit {
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
 /// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
 ///   checks parks as `Refused`.
-pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
-    if let Some(retirement) = refused.retirement(volume) {
+pub(super) fn fresh_exit(refused: &fresh::Refused, shard: Shard, volume: VolumeId) -> Exit {
+    if let Some(retirement) = refused.retirement(shard, volume) {
         return Exit::Retire(retirement.target);
     }
     fresh_class(&refused.check, &refused.check)

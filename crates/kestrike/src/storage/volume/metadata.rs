@@ -131,7 +131,7 @@ pub(super) struct Metadata<'a> {
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
     /// `held` stores the longer slot A read deferred by a warm probe.
-    pub(super) held: Option<Wide>,
+    pub(super) held: Option<(u64, Probe)>,
     /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
     pub(super) gate_since: u64,
     pub(super) outcome: MetadataOutcome,
@@ -312,6 +312,34 @@ pub(super) fn scan_step(
     }
 }
 
+/// The end of a slot B scan whose candidates ran out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScanEnd {
+    /// The confirming read of slot A follows.
+    Confirm,
+    /// The warm bootstrap ends with this outcome.
+    Refused(MetadataOutcome),
+    /// The warm bootstrap goes on to its load.
+    Rooted,
+    /// The cold bootstrap decides the nominal pair.
+    Decide,
+}
+
+pub(super) fn scan_end(
+    pair: &(Probed, Probed),
+    label: Labeled,
+    cold_reads: bool,
+    warm: bool,
+) -> ScanEnd {
+    if cold_reads {
+        ScanEnd::Confirm
+    } else if !warm {
+        ScanEnd::Decide
+    } else {
+        warm_gate_under(&pair.0, &pair.1, label).map_or(ScanEnd::Rooted, ScanEnd::Refused)
+    }
+}
+
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
@@ -340,13 +368,9 @@ pub(super) enum Phase {
     ProbeA,
     /// Reading slot B, with slot A's probe.
     ProbeB(Probed),
-    /// Before writing a RESET or returning `Unformatted` for `pair`, a sealed cold bootstrap checks area block `block` for a longer layout's slot B root; a sealed warm bootstrap under a label other than `Labeled::Shared` checks it before ending `warm` with two invalid nominal slots.
-    Scan {
-        pair: (Probed, Probed),
-        block: u64,
-        warm: Option<MetadataOutcome>,
-    },
-    /// After both nominal probes return invalid results, `Widen` retains slot B's result `b` while the warm bootstrap rereads slot A at its recorded unit.
+    /// Before writing a RESET or returning `Unformatted` for `pair`, a sealed cold bootstrap checks area block `block` for a longer layout's slot B root. With two invalid nominal slots and a label other than `Labeled::Shared`, a sealed warm bootstrap checks `block` before [`scan_end`] selects the next action.
+    Scan { pair: (Probed, Probed), block: u64 },
+    /// After both nominal probes return invalid results, `Widen` retains slot B's result `b` while the warm bootstrap reads slot A's later blocks at its recorded unit.
     Widen { b: Probed },
     /// A warm bootstrap's root pair showed no volume of another format; the next metadata step begins the read of the
     /// named slot.
@@ -957,23 +981,32 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 metadata.copies.keep(command.recorded.block, block);
+                let nominal = metadata.wider.is_none();
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
                     None => match probe(self.crc, &metadata.area, block, slot, true) {
                         // The warm gate judges slot A on the one block this read holds.
-                        Probe::Read(_) if !cold => {
+                        Probe::Read(wide) if !cold => {
                             metadata.wide_gate = true;
+                            if held && matches!(metadata.phase, Phase::ProbeA) {
+                                let unit = wide.unit().map_or(0, u64::from);
+                                let slot_b = unit / u64::from(metadata.area.layout().unit);
+                                metadata.held = Some((slot_b, Probe::Read(wide)));
+                            }
                             probe(self.crc, &metadata.area, block, slot, false)
                         }
                         step => step,
                     },
                 };
-                if held
-                    && slot == Slot::A
-                    && matches!(metadata.phase, Phase::ProbeA)
-                    && let Probe::Read(wide) = probe(self.crc, &metadata.area, block, slot, true)
+                // Slot B's nominal block can supply the second block of a longer slot A root, so the held slot A probe consumes it when both nominal probes report invalid.
+                if nominal
+                    && slot == Slot::B
+                    && matches!(step, Probe::Decoded(Err(Undecodable::Invalid)))
+                    && matches!(&metadata.phase, Phase::ProbeB(a) if invalid(a))
+                    && let Some((slot_b, Probe::Read(wide))) = metadata.held.take()
                 {
-                    metadata.held = Some(wide);
+                    let fed = wide.feed(self.crc, &metadata.area, block);
+                    metadata.held = Some((slot_b, fed));
                 }
                 if let (Probe::Read(wide), Slot::A, None) = (&step, slot, metadata.wide_a) {
                     let unit = wide.unit().map_or(0, u64::from);
@@ -1125,14 +1158,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.warm_rooting() && !self.metadata.cold_reads {
             let gated = warm_gate_under(&a, &probed, label);
             if checks && invalid(&a) && invalid(&probed) {
-                if let Some(wide) = self.metadata.held.take() {
-                    let unit = wide.unit().map_or(0, u64::from);
-                    self.metadata.wide_a = Some(unit / u64::from(self.metadata.area.layout().unit));
-                    self.metadata.wider = Some(wide);
+                if let Some((slot_b, read)) = self.metadata.held.take() {
+                    self.metadata.wide_a = Some(slot_b);
                     self.metadata.phase = Phase::Widen { b: probed };
-                    return;
+                    return match read {
+                        Probe::Read(wide) => self.metadata.wider = Some(wide),
+                        Probe::Decoded(a) => self.probed(Slot::A, Some(a)),
+                    };
                 }
-                return self.scan((a, probed), Slot::B.block(), gated);
+                return self.scan((a, probed), Slot::B.block());
             }
             match gated {
                 Some(outcome) => self.end(outcome),
@@ -1144,7 +1178,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let wider = self.metadata.wide_gate && probed.is_some();
                     self.metadata.cold_owed = sealed && (writes || wider);
                     if checks && !sealed {
-                        return self.scan((a, probed), Slot::B.block(), None);
+                        return self.scan((a, probed), Slot::B.block());
                     }
                     self.rooted(!sealed && writes);
                 }
@@ -1153,14 +1187,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if self.metadata.cold_reads {
             return if writes {
-                self.scan((a, probed), Slot::B.block(), None)
+                self.scan((a, probed), Slot::B.block())
             } else {
                 self.rooted(false)
             };
         }
         let cold_writes = !matches!(decide(&a, &probed, session), Decision::Refused(_));
         if (sealed || checks) && cold_writes {
-            return self.scan((a, probed), Slot::B.block(), None);
+            return self.scan((a, probed), Slot::B.block());
         }
         self.decided(&a, &probed);
     }
@@ -1248,8 +1282,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.cold_owed && self.recovery.warm_droppable()
     }
 
-    /// `scan` stages a read of the next slot B candidate above area block `after`. When candidates run out, `cold_reads` takes precedence over `warm`: `scan` calls `confirm`. Otherwise, `scan` ends with the pending `warm` outcome. With `warm` at `None`, a warm bootstrap calls `rooted` with the cold decision for `pair`, and a cold bootstrap decides `pair`. Slot A's wider read identifies the last candidate only when its crc32c check fails and `pair.0` is invalid.
-    fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
+    fn scan(&mut self, pair: (Probed, Probed), after: u64) {
         if self.metadata.area.block_write() == BlockWrite::Atomic
             && let Some(outcome) = self.other_root(&pair, after)
         {
@@ -1257,25 +1290,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
-        match (next, warm) {
-            (Some(block), _) => {
-                if self.metadata.area.block_write() == BlockWrite::Sealed {
-                    self.metadata.wider = Some(Wide::candidate(block));
-                }
-                self.metadata.phase = Phase::Scan { pair, block, warm };
+        if let Some(block) = next {
+            if self.metadata.area.block_write() == BlockWrite::Sealed {
+                self.metadata.wider = Some(Wide::candidate(block));
             }
-            (None, _) if self.metadata.cold_reads => self.confirm(),
-            (None, Some(outcome)) => self.end(outcome),
-            (None, None) if self.warm_rooting() => {
-                let (session, label) = (self.authority.session(), self.authority.label);
+            self.metadata.phase = Phase::Scan { pair, block };
+            return;
+        }
+        let label = self.authority.label;
+        match scan_end(&pair, label, self.metadata.cold_reads, self.warm_rooting()) {
+            ScanEnd::Confirm => self.confirm(),
+            ScanEnd::Refused(outcome) => self.end(outcome),
+            ScanEnd::Rooted => {
                 let writes = !matches!(
-                    decide_under(&pair.0, &pair.1, session, label),
+                    decide_under(&pair.0, &pair.1, self.authority.session(), label),
                     Decision::Refused(_)
                 );
                 let sealed = self.metadata.area.block_write() == BlockWrite::Sealed;
                 self.rooted(!sealed && writes)
             }
-            (None, None) => self.decided(&pair.0, &pair.1),
+            ScanEnd::Decide => self.decided(&pair.0, &pair.1),
         }
     }
 
@@ -1318,8 +1352,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// A slot B candidate that yields an outcome from `scan_step` takes precedence over the pending decision for the nominal pair.
     fn scanned(&mut self, candidate: Result<(FormatId, Root), Undecodable>) {
-        let Phase::Scan { pair, block, warm } =
-            std::mem::replace(&mut self.metadata.phase, Phase::Ended)
+        let Phase::Scan { pair, block } = std::mem::replace(&mut self.metadata.phase, Phase::Ended)
         else {
             unreachable!("a candidate's probe follows the scan's start")
         };
@@ -1328,13 +1361,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             BlockWrite::Sealed => scan_step(&pair, candidate),
         };
         match step {
-            None => self.scan(pair, block, warm),
+            None => self.scan(pair, block),
             Some(_) if self.metadata.cold_reads => self.rooted(false),
             Some(outcome) => self.end(outcome),
         }
     }
 
-    /// If slot A's longer-unit read yields `Undecodable::Invalid` or `wide_a` is empty, `widened` starts the slot B scan with the `warm_gate_under` outcome for the longer-unit A result, the nominal B result, and the authority label. Otherwise, `widened` moves slot B's probe to the layout offset corresponding to the block in `wide_a` and returns to `Phase::ProbeB`.
     fn widened(&mut self, a: Probed) {
         let Phase::Widen { b } = std::mem::replace(&mut self.metadata.phase, Phase::Ended) else {
             unreachable!("a wider slot A read follows the nominal probes")
@@ -1344,10 +1376,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.metadata.wider = Some(Wide::candidate(block));
                 self.metadata.phase = Phase::ProbeB(a);
             }
-            _ => {
-                let gated = warm_gate_under(&a, &b, self.authority.label);
-                self.scan((a, b), Slot::B.block(), gated);
-            }
+            _ => self.scan((a, b), Slot::B.block()),
         }
     }
 

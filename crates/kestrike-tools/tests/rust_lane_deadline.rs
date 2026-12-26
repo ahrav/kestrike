@@ -432,10 +432,20 @@ fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// The line that the launcher of the steps' case writes into a step's file ahead of the tool's
+/// start.
+const LAUNCHED: &str = "the launcher starts the tool";
+
 /// Each step prints its own whole seconds, with its deadline where its command is `deadline`, and
 /// the step whose deadline passes fails the shell with `124` in `exit.txt`. The `EXIT` trap prints
 /// the shell's own `$SECONDS`, so the five figures, read from the same counter, sum to no more
 /// than that last figure, which the case takes as the bound of the sum.
+///
+/// A step that fails prints its seconds ahead of the last lines of its file. The steps' launcher
+/// is a stand-in that writes [`LAUNCHED`] to its standard output, the step's file, and then runs
+/// the checkout's launcher in its own process, so the stopped step's file holds that line ahead
+/// of the tool's start. The tool gives the write of each of its lines one second and goes on to
+/// its stop, so its limit line stands behind [`LAUNCHED`] or is absent.
 #[test]
 fn a_step_states_the_seconds_it_took_beside_its_deadline() {
     if crate::rust_lane::tool::host().is_none() {
@@ -443,11 +453,21 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
     }
     let lane = Lane::new();
     let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "step"]);
+    let launcher = lane.path("launcher");
+    executable(
+        &launcher,
+        &format!(
+            "#!/bin/bash\necho {}\nexec bash {} \"$@\"\n",
+            quoted(LAUNCHED),
+            quoted_path(&top().join("scripts/tool.sh"))
+        ),
+    );
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n{functions}trap on_signal TERM INT\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER={}\n{functions}trap on_signal TERM INT\n\
          trap 'echo \"lines took $SECONDS s\"' EXIT\n\
          step slept sleep 5\nstep bounded deadline 20s true\nstep plain true\n\
-         step drained deadline --drain 30s true\nstep stopped deadline 1s sleep 60\n"
+         step drained deadline --drain 30s true\nstep stopped deadline 1s sleep 60\n",
+        quoted_path(&launcher)
     );
     let mut command = bash(&lane, &program);
     command.current_dir(top());
@@ -459,7 +479,13 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
         ran.stdout
     );
     let lines = lines_of(&ran.stdout);
-    assert_eq!(lines.len(), 8, "{}", ran.stdout);
+    let written = [LAUNCHED, "deadline: sleep passed 1s; stopping it"];
+    let tail = match lines.len() {
+        9 => &written[..],
+        8 => &written[..1],
+        _ => panic!("{}", ran.stdout),
+    };
+    let last = lines.len() - 1;
     let forms = [
         ("slept", None),
         ("bounded", Some("20s")),
@@ -478,8 +504,8 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
         seconds[0] >= 5,
         "the step's figure holds its command's five seconds"
     );
-    let whole =
-        took(&lines[7], "lines", None).unwrap_or_else(|| panic!("{:?}: {}", lines[7], ran.stdout));
+    let whole = took(&lines[last], "lines", None)
+        .unwrap_or_else(|| panic!("{:?}: {}", lines[last], ran.stdout));
     let sum = seconds
         .iter()
         .try_fold(0u64, |sum, &figure| sum.checked_add(figure))
@@ -490,11 +516,14 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
         "the stopped step's figure holds its deadline"
     );
     assert_eq!(
-        lines[5..7],
-        [
-            "deadline: sleep passed 1s; stopping it",
-            "::error::stopped failed; see stopped.txt in the evidence",
-        ]
+        lines[5..last - 1],
+        *tail,
+        "the last lines of the stopped step's file stand behind its figure: {}",
+        ran.stdout
+    );
+    assert_eq!(
+        lines[last - 1],
+        "::error::stopped failed; see stopped.txt in the evidence"
     );
     assert_eq!(lane.read("evidence/exit.txt"), "124\n");
 }

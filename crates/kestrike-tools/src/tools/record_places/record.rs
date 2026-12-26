@@ -8,19 +8,28 @@
 pub(super) const CELL: &str = "not stated";
 
 /// The record's commit follows these three words. White space of any length separates them from
-/// each other and from the code span, a line break included.
+/// each other and from the code span, a line break included. One colon, comma or opening
+/// parenthesis may follow the last word. Emphasis asterisks may surround each word and the
+/// punctuation and may precede the code span.
 const READ_AT: [&str; 3] = ["read", "at", "commit"];
 
+fn bare(text: &str) -> &str {
+    text.trim_end_matches(|sign: char| sign.is_whitespace() || sign == '*')
+}
+
 fn marked(before: &str) -> bool {
-    let before = before.trim_end();
-    let before = before.strip_suffix([':', ',', '(']).unwrap_or(before);
+    let before = bare(before);
+    let before = bare(before.strip_suffix([':', ',', '(']).unwrap_or(before));
     let mut words = before
         .split_whitespace()
         .rev()
         .map(|word| word.trim_matches('*'));
     let [commit, at, read] = [words.next(), words.next(), words.next()];
-    let inside = |code: char| code.is_alphanumeric() || code == '_';
-    let read = read.and_then(|word| word.rsplit(|code: char| !inside(code)).next());
+    let free = |sign: char| sign.is_ascii() && !sign.is_ascii_alphanumeric() && sign != '_';
+    let read = read.and_then(|word| {
+        let (ahead, read) = word.split_at_checked(word.len().checked_sub(READ_AT[0].len())?)?;
+        ahead.chars().next_back().is_none_or(free).then_some(read)
+    });
     let same = |(word, expected): (Option<&str>, &str)| {
         word.is_some_and(|word| word.eq_ignore_ascii_case(expected))
     };
@@ -93,8 +102,8 @@ fn tokens(line: &str) -> Vec<Token<'_>> {
     found
 }
 
-/// `path` satisfies [`is_path`] and differs from the record's own path, and `words` is nonempty
-/// and differs from [`CELL`].
+/// `path` satisfies [`is_path`] and differs from the record's own path under ASCII case
+/// folding, and `words` is nonempty and differs from [`CELL`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     /// The record's line that holds the quotation, counted from 1.
@@ -117,7 +126,8 @@ pub(super) struct Record {
 
 /// A heading line starts with `#` and clears the path. Commit-prefix matching uses plain text
 /// since the last code span or quotation, across line breaks. A quotation whose path equals
-/// `own`, the record's own path, is a fault.
+/// `own`, the record's own path, under ASCII case folding is a fault: a file system that folds
+/// case opens the record under both spellings.
 pub(super) fn read(own: &str, text: &str) -> Record {
     let mut record = Record::default();
     let mut path: Option<&str> = None;
@@ -148,7 +158,7 @@ pub(super) fn read(own: &str, text: &str) -> Record {
                     record.faults.push((number, fault));
                 }
                 Token::Quoted(words) => match path {
-                    Some(path) if path == own => {
+                    Some(path) if path.eq_ignore_ascii_case(own) => {
                         let fault = format!("\"{words}\" follows the record's own path");
                         record.faults.push((number, fault));
                     }

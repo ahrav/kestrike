@@ -1916,3 +1916,54 @@ fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
         }
     }
 }
+
+fn lone_loss_beside_an_unread_neighbor(
+    ticks: u64,
+    unread: impl Fn(u64) -> bool,
+) -> Vec<(ShardState, Option<Blocker>)> {
+    let mut fixture = roomy_fixture(6, 2);
+    fixture.world.volume(volume(2), error());
+    let survey = warmed(&mut fixture);
+    assert_eq!(
+        state(&survey, 2),
+        replacing(),
+        "the warm-up decides the loss"
+    );
+    let mut states = Vec::new();
+    for step in 0..ticks {
+        let number = 11 + step;
+        if unread(step) {
+            let ahead = if number % 2 == 1 { 1 } else { 4 };
+            for _ in 0..ahead {
+                fixture.store.schedule(Arm::Pass);
+            }
+            fixture.store.schedule(Arm::Unavailable);
+        }
+        let survey = surveyed(&mut fixture, START + (100 + step * 10) * S);
+        let left = unobserved(&survey, 1).is_some();
+        assert_eq!(left, unread(step), "step {step}: shard 1 unread");
+        states.push(state(&survey, 2));
+    }
+    states
+}
+
+#[test]
+fn a_lone_loss_is_decided_only_on_the_second_of_two_ticks_in_a_row_that_read_the_whole_zone() {
+    let decided = |unread: fn(u64) -> bool| {
+        let states = lone_loss_beside_an_unread_neighbor(40, unread);
+        (states.iter())
+            .filter(|state| **state == replacing())
+            .count()
+    };
+    assert_eq!(decided(|_| false), 40, "every tick reads both shards");
+    assert_eq!(
+        decided(|step| step % 3 == 0),
+        13,
+        "two whole ticks in three: steps 2, 5, ..., 38 each follow a whole tick"
+    );
+    assert_eq!(
+        decided(|step| step % 2 == 0),
+        0,
+        "every second tick leaves shard 1 unread: no whole tick follows a whole tick"
+    );
+}

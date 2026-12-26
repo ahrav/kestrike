@@ -528,7 +528,7 @@ fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_mov
 #[test]
 fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_latched_halt() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 7] = [
+    let cases: [(&str, Spoil, Reason); 8] = [
         (
             "warm-up",
             |world| world.inputs.warming = true,
@@ -544,6 +544,11 @@ fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_
             "listings",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         ("hosts", |world| world.inputs.hosts = true, Reason::Hosts),
         (
@@ -1251,6 +1256,16 @@ fn move_identities_order_by_their_bytes_and_the_greatest_one_ends_its_host_s_mov
         [Decision::Accepted, Decision::Accepted, receipts, receipts]
     );
     assert_eq!(moves(&gate), []);
+    let mut successor = Gate::new(bounds());
+    let taken = successor.rebuild(gate.logged(), [], gate.handover(), world.now_us);
+    assert_eq!(taken, Ok(()));
+    world.later(1);
+    let again = tick(&mut successor, &mut world, vec![host_move_as(4, low)]);
+    assert_eq!(
+        (again.decisions, moves(&successor)),
+        (vec![Decision::Accepted], vec![(4, Some(world.now_us))]),
+        "a successor takes no ended identity, so it is the way on past the last one"
+    );
 }
 
 #[test]
@@ -1388,7 +1403,7 @@ fn a_wave_restart_a_delivery_and_a_retry_beside_a_standing_move_read_store_on_a_
 #[test]
 fn a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_tick() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 8] = [
+    let cases: [(&str, Spoil, Reason); 9] = [
         (
             "shard 2's owner reports an active roll, which puts its host in flight",
             |world| world.entry(2).roll_active = Some(true),
@@ -1427,6 +1442,11 @@ fn a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_
             "a failed listing",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's zone hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         (
             "a designation of this tick",
@@ -1514,7 +1534,7 @@ fn a_wave_that_waits_on_its_canary_holds_store_beside_a_delivery_a_standing_move
     for number in [1, 2] {
         world.hosts.get_mut(&host(number)).unwrap().placement = placed(number as u32, C);
     }
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     assert_eq!(gate.rebuild([canary], [], None, world.now_us), Ok(()));
     world.later(20);
     tick(&mut gate, &mut world, Vec::new());

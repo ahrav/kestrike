@@ -54,9 +54,10 @@ const LIVE: [Wait; 13] = [
     Wait::AnotherHostTakesNoMark,
 ];
 
-const ENDED: [Wait; 10] = [
+const ENDED: [Wait; 11] = [
     Wait::ListingUnread,
     Wait::ListingLate,
+    Wait::StandbyUnlisted,
     Wait::SharedInstance,
     Wait::Stray,
     Wait::BudgetSpent,
@@ -248,6 +249,7 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 Wait::DetachLingers,
                 Wait::WriteUnanswered,
                 Wait::ListingLate,
+                Wait::StandbyUnlisted,
             ];
             let sends = sends.contains(&wait);
             assert_eq!(
@@ -255,6 +257,18 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                 ended && sends,
                 "{row}: the detaches"
             );
+            if ended && wait == Wait::StandbyUnlisted {
+                let release = Step::ReleaseAttach {
+                    shard: shard(1),
+                    host,
+                };
+                let unlisted = Verdict::Wait(Reason::Unlisted);
+                let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+                assert!(
+                    first_at(&seen, waits).is_some(),
+                    "{row}: the release waits on the survey's listing, ahead of the mark's write"
+                );
+            }
             case.hold(wait, false);
             let fenced = |cell: &Cell| cell.volume(1).fenced(host);
             let seen = run(&mut case.cell, Some(standby), TICKS, fenced);
@@ -359,7 +373,14 @@ fn a_late_write_of_the_fence_ends_the_alarm_on_its_tick(paired: bool, closes: Ev
     let (written, before) = seen.split_last().expect("a tick");
     let fence =
         |(_, outcomes): &(u64, Vec<Outcome>)| outcomes.iter().any(alarmed(host, Reason::Fence));
+    let waits = |(_, outcomes): &(u64, Vec<Outcome>)| {
+        let release =
+            |of: &&Outcome| matches!(of.step, Step::ReleaseAttach { host: of, .. } if of == host);
+        let mut releases = outcomes.iter().filter(release);
+        releases.any(|of| of.verdict != Verdict::Alarm(Reason::Fence))
+    };
     assert!(before.iter().all(fence), "the wait alarms until the write");
+    assert!(!before.iter().any(waits), "a release waits past the bound");
     assert!(!fence(written), "the tick of the write alarms");
     let held = case.cell.volume(1);
     let latest = held.latest(host).map(|(_, entry)| entry.kind);

@@ -2,8 +2,9 @@
 //! header's seed fix, changed alone in the fixture, refuses the file. And the stamps of a file
 //! the cell's loop does not write refuse it: a first attempt behind a pass at which its GET
 //! was due, whether an earlier first attempt or admission stands at that pass or two ends of
-//! earlier lines that differ stand on either side of it, and a first GET admitted behind its
-//! first attempt.
+//! earlier lines that differ stand on either side of it, a first GET admitted behind its
+//! first attempt, and a later GET admitted behind its first attempt ahead of every earlier
+//! end. A header names either workload of the cell, which a case holds to the cell's table.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,8 +13,9 @@ use super::super::fixtures::{
     self, Desk, SEED, WORKLOAD, flying, gate, gate_of, held, latencies, member, recorded, text,
     with, workload,
 };
-use super::told;
-use crate::hit_gate::{self, HEADER_KEYS, Refusal};
+use super::{LARGE, Request, read, told};
+use crate::heap::{asked, limited};
+use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Refusal};
 use crate::measure::workload::Workload;
 use crate::text::Text;
 
@@ -24,6 +26,16 @@ const SKIPPED: &str =
 
 /// The refusal of line 0 where its admission is not its first attempt.
 const IDLE: &str = "sample 0: is the first GET and is admitted behind its first attempt";
+
+/// The refusal of a line admitted behind its first attempt where no earlier line ends at or
+/// ahead of its admission, behind the sample's index.
+const WAITED: &str = "is admitted behind its first attempt and ahead of every earlier sample's end";
+
+/// The refusal of a header that names neither workload of the cell.
+const NAMED: &str = "the header's workload is neither request-weighted nor large-object";
+
+/// The source of the open-loop hit gate's client cell, which declares the workloads it runs.
+const CELL: &str = include_str!("../../../../kestrike/src/net/host_pair_tests/hit_gate.rs");
 
 /// The refusal of a line first tried behind two ends of earlier lines that differ and stand
 /// at or behind its intended send, behind the sample's index.
@@ -78,6 +90,23 @@ fn third_tried_at(mut lines: Vec<String>, tried: u64, ended: u64) -> Vec<String>
     lines
 }
 
+/// `base` with its second GET admitted 2,600 microseconds behind the first intended send,
+/// behind its own first attempt, and its first GET ended `end` microseconds behind that send.
+/// One GET stands in flight, under the header's two slots, where the second is first tried,
+/// and the lines behind the second stand as they were.
+fn second_admitted_late(base: &[String], end: u64) -> Vec<String> {
+    let zero = fixtures::number(&base[1], 0);
+    let (tried, ended) = (fixtures::number(&base[2], 1), fixtures::number(&base[2], 3));
+    assert!(
+        tried < zero + 2600 && zero + 2600 < ended,
+        "the second GET's own stamps"
+    );
+    let mut lines = base.to_vec();
+    lines[1] = with(&lines[1], 3, zero + end);
+    lines[2] = with(&lines[2], 2, zero + 2600);
+    lines
+}
+
 /// The line of the first GET of `base` that is first tried 2 microseconds behind its intended
 /// send while the GET before it waits for its slot. That GET is admitted behind this one's
 /// first attempt and ahead of this one's own admission and of the first attempt of the GET
@@ -111,11 +140,85 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
     );
 }
 
+/// [`read`] tells a reservation that the judge's JSON reader was refused by what no memory
+/// holds, at both of its call sites. Under an allocation limit that the fixture's own file
+/// passes, a header whose `previous` is a text of 3,000 bytes is refused as `no memory holds
+/// the JSON value of the samples header`, and a line whose stratum is such a text as `sample
+/// 2: no memory holds its JSON value`. With the limit lifted each of the two files is refused
+/// by its own content, so the limit alone decides the two refusals.
+#[test]
+fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_holds() {
+    const LIMIT: usize = 2048;
+    let slow = WORKLOAD.replace("\"requests_per_second\": 400", "\"requests_per_second\": 3");
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    assert_eq!(lines.len(), 1 + 24, "3 a second for 8 seconds");
+    let long = "f".repeat(3000);
+    let mut headed = lines.clone();
+    headed[0] = headed[0].replace("\"none\"", &format!("\"{long}\""));
+    assert_eq!(headed[0].len(), lines[0].len() + 2996, "{}", headed[0]);
+    let mut lined = lines.clone();
+    lined[3] = lined[3].replace("\"hit\"", &format!("\"{long}\""));
+    assert_eq!(lined[3].len(), lines[3].len() + 2997, "{}", lined[3]);
+    assert!(
+        lined[3].len() <= 4096,
+        "the line stands inside a line's bound"
+    );
+    let read_under = |limit: usize, lines: &[String]| {
+        let bytes = text(lines).into_bytes();
+        limited(limit, || read(bytes, &slow).map(|run| run.requests.len()))
+    };
+    let taken = read_under(LIMIT, &lines);
+    assert_eq!(taken, Ok(24), "the fixture is taken under the limit");
+    let unformed = "sample 2: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
+    for (lines, unreserved, unlimited) in [
+        (
+            &headed,
+            "no memory holds the JSON value of the samples header",
+            "the header's previous is neither none nor a SHA-256",
+        ),
+        (&lined, "sample 2: no memory holds its JSON value", unformed),
+    ] {
+        let refused = read_under(LIMIT, lines);
+        assert_eq!(refused, Err(unreserved.to_owned()), "under the limit");
+        let refused = read_under(usize::MAX, lines);
+        assert_eq!(refused, Err(unlimited.to_owned()), "with the limit lifted");
+    }
+}
+
+/// [`read`] reserves its rows once, behind the count of lines. For the fixture it asks the
+/// allocator for the bytes that the judge's parse asks for the header and the lines, which
+/// the case reads line by line, and above them for at least one reservation of its 3,200
+/// rows and for less than two: a second reservation of the rows passes that bound. The early
+/// release of the file's bytes has no case: the measure counts the bytes asked and no live
+/// bytes, and a release changes none.
+#[test]
+fn the_reader_asks_for_one_reservation_of_its_rows() {
+    let lines = gate();
+    let what = Text::from("a sample");
+    let parsed: usize = lines
+        .iter()
+        .map(|line| {
+            let (value, bytes) = asked(|| hit_gate::parse(line.as_bytes(), &what));
+            assert!(value.is_ok(), "{line}");
+            bytes
+        })
+        .sum();
+    let rows = (lines.len() - 1) * size_of::<Request>();
+    let (bytes, workload) = (text(&lines).into_bytes(), workload());
+    let (taken, bytes) = asked(|| read(bytes, &workload).map(|run| run.requests.len()));
+    assert_eq!(taken, Ok(3200));
+    assert!(
+        (parsed + rows..parsed + 2 * rows).contains(&bytes),
+        "{bytes} bytes asked, {parsed} of them by the parse, and {rows} reserve the rows once"
+    );
+}
+
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, the first line's admission behind its first
-/// attempt, one line's first attempt and admission behind those
-/// of the line after it, one line's first attempt alone behind that of the line after it and
+/// attempt, a later line's admission behind its first attempt and ahead of every earlier
+/// line's end, one line's first attempt alone behind that of the line after it and
 /// one line's admission alone, one line's first attempt at the intended send of the line
 /// after it, which is first tried later, one line first tried behind two ends of earlier
 /// lines that differ and stand at or behind its intended send, the last line's line feed, and one line's admission
@@ -182,20 +285,9 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert_eq!(flying(&crowded[1..], 2, 3), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
-    // A sample tried, admitted and ended just behind the admission of the one behind it, in a
-    // place where the file still holds no more than two GETs in flight.
-    let pushed = |at: usize| {
-        let later = number(at + 1, 2) + 1;
-        let mut lines = lined(at, 1, later);
-        lines[at] = with(&with(&lines[at], 2, later), 3, later + 300);
-        lines
-    };
-    let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
-    let late = late.expect("a sample whose delay crowds no slot");
     let ahead = |sample: usize| {
         format!("sample {sample}: is first tried or admitted ahead of the sample before it")
     };
-    let behind = ahead(late);
     // The two comparisons, each alone. A GET that waited for its slot past the first attempt
     // of the GET behind it, first tried only as it was admitted: the first attempt of the
     // sample behind it alone lies below its own, and every admission stands as it was. And of
@@ -224,6 +316,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let due = tried_late_behind_a_waiting_get(&base);
     let skipped = format!("sample {}: {SKIPPED}", due - 1);
     let turned = format!("sample 2: {TURNED}");
+    let waited = format!("sample 1: {WAITED}");
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
     // Three files that agree with their own headers and differ from the workload file in one
     // member each: a file made at 401 requests a second, the fixture's first 3,199 lines
@@ -263,9 +356,9 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (
             headed(
                 "\"workload\":\"request-weighted\"",
-                "\"workload\":\"large-object\"",
+                "\"workload\":\"byte-weighted\"",
             ),
-            "the header's workload is not request-weighted",
+            NAMED,
         ),
         (
             headed("[8192,48]", "[8192,47]"),
@@ -292,10 +385,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
-        (pushed(late), behind.as_str()),
         (tried_late, tried_behind.as_str()),
         (admitted_late, admitted_behind.as_str()),
         (lined(1, 2, number(1, 2) + 1), IDLE),
+        (second_admitted_late(&base, 2601), waited.as_str()),
         (lined(due - 1, 1, number(due, 0)), skipped.as_str()),
         (first_two_ended_at(&base, 5100, 5200), turned.as_str()),
         (
@@ -558,6 +651,39 @@ fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
     assert_eq!(held(&record, &["lag_us"]), "3");
 }
 
+/// The cell's client refuses a GET for pressure alone, and pressure clears where a GET retires,
+/// behind its end. So a line admitted behind its first attempt where no earlier line ends at
+/// or ahead of its admission is refused at its index, with no line; with `--record` the
+/// ending is the same and no entry stands at the record's path. The rule does not ask that
+/// the slots were full at the first attempt: each file below holds one GET in flight, under
+/// its header's two slots, where its second GET is first tried.
+///
+/// Each file is [`second_admitted_late`] of the fixture: its second GET is admitted 2,600
+/// microseconds behind the first intended send, behind its own first attempt, and its first
+/// GET ends at a stamp of the file's own. With that end at 2,601, a microsecond behind the
+/// admission, the file is refused
+/// at sample 1. The controls are taken: the end at 2,600, the admission's stamp, the reading
+/// of a pass directly behind the turn that ended there, and at 2,599, a microsecond ahead.
+#[test]
+fn a_get_admitted_behind_its_first_attempt_ahead_of_every_earlier_end_refuses_the_file() {
+    let base = gate();
+    let desk = Desk::new();
+    let lines = second_admitted_late(&base, 2601);
+    let refused = desk.lines(&lines, &[]);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let reason = format!("sample 1: {WAITED}");
+    assert!(refused.err[0].ends_with(&reason), "{:?}", refused.err);
+    desk.unrecorded(&text(&lines), &refused);
+
+    for (end, what) in [
+        (2600, "an earlier end at the admission's stamp"),
+        (2599, "an earlier end a microsecond ahead of the admission"),
+    ] {
+        let taken = desk.lines(&second_admitted_late(&base, end), &[]);
+        assert_eq!(taken.code, 0, "{what} is taken: {:?}", taken.err);
+    }
+}
+
 /// A pass of the cell's loop runs one turn, which gives one end to every GET it decides. So
 /// two ends that differ are the ends of two passes' turns, and the later pass, at or behind
 /// the earlier end, first tries every GET whose intended send has come: a line first tried
@@ -647,33 +773,40 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 /// one pass until that GET retires, in the pass whose turn decided it or in the next, each
 /// of them at or behind that GET's end. Up to the second pass behind its end two ends that
 /// differ prove no pass between them, and from that pass on they are the ends of two passes'
-/// turns again; and an error that ended at or behind a line's first attempt ran no turn
-/// ahead of it. So a line first tried behind two ends of earlier lines that differ is
-/// refused at its index where no earlier line's error ended ahead of its first attempt, and,
-/// where one did, where the earlier of the two ends stands at or behind the second of two
+/// turns again; and the first turn that ended at the later of two ends is a further turn only
+/// of an error that ended below that end. So a line first tried behind two ends of earlier
+/// lines that differ is
+/// refused at its index where no earlier line's error ended ahead of the later of the two,
+/// and, where one did, where the earlier of the two ends stands at or behind the second of two
 /// passes that stand behind the greatest such end; with no line, and with `--record` the
 /// ending is the same and no entry stands at the record's path.
 ///
-/// Three files are refused at sample 3. In each the second and the third GET are first tried
+/// Five files are refused at sample 3. In each the second and the third GET are first tried
 /// and admitted at 2,500 and at 5,000 microseconds behind the first intended send and end at
 /// 7,600 and at 7,700, and the fourth, due at 7,500, is first tried at 7,800. The first GET
 /// ends in an error at 100, two passes ahead of those ends; at 7,900, behind the fourth
-/// GET's first attempt, under a header of three slots; and at 7,800, the instant of that
-/// first attempt, under three slots.
+/// GET's first attempt, under a header of three slots; at 7,800, the instant of that
+/// first attempt, under three slots; at 7,750, behind both ends and ahead of that first
+/// attempt, under three slots, a file that a reader takes which holds the two ends against
+/// each error that ended ahead of the first attempt; and at 7,650, between the two ends,
+/// under three slots, where the ends of 7,600 and 7,650 hold no error below the later of
+/// them, a file that a reader takes which holds the two latest ends alone.
 ///
 /// The controls are taken. Two hold the same four lines: with the error on the second GET,
 /// whose end of 7,600 is the earlier of the two ends, so no pass stands behind it; and with
 /// the first GET's error ended at 2,600, ahead of the fourth GET's first attempt, with one
-/// pass alone, at 5,000, behind it. One holds an error at the instant of a first attempt in
-/// a file the cell writes, under three slots: the first GET ends in an error at 7,600, a
+/// pass alone, at 5,000, behind it. One is a reader's control under a header of three slots,
+/// with an error at the instant of a first attempt: the first GET ends in an error at 7,600, a
 /// further turn of its retirement ends the second GET at 7,700 and another the third, in an
 /// error, at 7,800, the reading of the pass that first tries the fourth. The
-/// other two are files of three slots in which the first two GETs end in errors, the fourth
+/// other two are reader's controls under a header of three slots, in which the first two GETs
+/// end in errors, the fourth
 /// is first tried at 7,500 and admitted at 9,900, the third and the fourth end at 10,100 and
 /// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
 /// admission at 9,900, stands behind the errors' ends, at 7,700 and 7,600 in the one file
 /// and at 7,500 both in the other, the instant of the fourth GET's first attempt, a pass at
-/// that end and not behind it. A run writes such a file where a further turn of the pass
+/// that end and not behind it. A loop of three slots gives such stamps where a further turn
+/// of the pass
 /// that retires the second GET decides the first, the turn of the pass at 9,900 ends at
 /// 10,100, and the first GET's retirement in that pass runs the turn that ends at 10,200.
 #[test]
@@ -721,6 +854,14 @@ fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file()
         (
             slotted(failed(four([7800, 7600, 7700]), 1)),
             "an error ended at the first attempt",
+        ),
+        (
+            slotted(failed(four([7750, 7600, 7700]), 1)),
+            "an error ended behind both ends and ahead of the first attempt",
+        ),
+        (
+            slotted(failed(four([7650, 7600, 7700]), 1)),
+            "an error ended between the two other ends",
         ),
     ] {
         let refused = desk.lines(&lines, &[]);
@@ -891,4 +1032,97 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
         assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
         desk.unrecorded(&text(&header(rate, steady_s)), &ended);
     }
+}
+
+/// The reader takes a header that names the cell's large-object workload and ties no name to
+/// weights: it holds the header's weights to the workload file's under either name. The file
+/// of a run of that workload, with the weights 0, 0, 1 and 0, is refused by its weights beside
+/// the fixture's workload file, of equal weights, with no line; with `--record` the ending is
+/// the same and no entry stands at the record's path. Beside a workload file of its own
+/// weights it is taken and prints the four hit-latency lines, the lines that the same samples
+/// print under a header that names `request-weighted`.
+///
+/// The control is taken as well: the fixture's own file, of equal weights, under a header that
+/// names `large-object`, beside the fixture's workload file. It prints the fixture's four
+/// lines, where a reader that held the name `large-object` to the weights 0, 0, 1 and 0
+/// refuses it.
+#[test]
+fn a_header_of_the_large_object_workload_is_taken_beside_a_workload_file_of_its_weights() {
+    let weighed = WORKLOAD.replace("\"weights\": [1, 1, 1, 1]", "\"weights\": [0, 0, 1, 0]");
+    let large = Workload::read(weighed.as_bytes()).expect("the large-object workload reads");
+    let nominal = gate_of(&large, SEED);
+    assert!(
+        nominal[0].contains("\"weights\":[0,0,1,0]"),
+        "{}",
+        nominal[0]
+    );
+    // `lines` under a header that names the large-object workload, its weights as they were.
+    let renamed = |lines: &[String]| {
+        let mut lines = lines.to_vec();
+        lines[0] = lines[0].replace(
+            "\"workload\":\"request-weighted\"",
+            "\"workload\":\"large-object\"",
+        );
+        assert!(
+            lines[0].contains("\"workload\":\"large-object\""),
+            "{}",
+            lines[0]
+        );
+        lines
+    };
+    let lines = renamed(&nominal);
+    let rows = ["p50", "p90", "p99", "large-p99"];
+    let rows = rows.map(|row| format!("io2-served.hit-latency-{row}"));
+    let targets = |out: &str| -> Vec<String> {
+        let named = out.lines();
+        let named = named.map(|line| line.split('"').nth(3).expect("a line names its target"));
+        named.map(str::to_owned).collect()
+    };
+
+    let desk = Desk::new();
+    let refused = desk.lines(&lines, &[]);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let reason = "the header's weights are not the workload file's";
+    assert!(refused.err[0].ends_with(reason), "{:?}", refused.err);
+    desk.unrecorded(&text(&lines), &refused);
+
+    let fixture = gate();
+    assert!(
+        fixture[0].contains("\"weights\":[1,1,1,1]"),
+        "{}",
+        fixture[0]
+    );
+    let control = desk.lines(&renamed(&fixture), &[]);
+    assert_eq!(control.code, 0, "{:?}", control.err);
+    assert_eq!(targets(&control.out), rows, "{}", control.out);
+    let named = desk.lines(&fixture, &[]);
+    assert_eq!(control.out, named.out, "the workload's name moves no line");
+
+    desk.put("workload.json", &weighed);
+    let taken = desk.lines(&lines, &[]);
+    assert_eq!(taken.code, 0, "{:?}", taken.err);
+    assert_eq!(targets(&taken.out), rows, "{}", taken.out);
+    let named = desk.lines(&nominal, &[]);
+    assert_eq!(taken.out, named.out, "the workload's name moves no line");
+}
+
+/// The two workloads a header may name are the two the cell runs. The cell's file declares its
+/// table of workloads once, and the names of the table's rows, in their order, are the hit
+/// gate library's [`NOMINAL`] and the reader's own [`LARGE`]. So a workload that the cell
+/// alone renames, adds or drops, or a name that the reader alone changes, fails here and not
+/// as a file refused behind a run on the pair.
+#[test]
+fn the_workloads_a_header_may_name_are_the_rows_of_the_cell_s_table() {
+    let opening = "pub(super) const WORKLOADS: [Workload; 2] = [\n";
+    assert_eq!(CELL.matches(opening).count(), 1, "one table of workloads");
+    let table = CELL
+        .split_once(opening)
+        .and_then(|(_, rest)| rest.split_once("\n];\n"));
+    let (table, _) = table.expect("the table closes");
+    let names = table.lines();
+    let names: Vec<&str> = names
+        .filter_map(|line| line.trim().strip_prefix("name: \"")?.strip_suffix("\","))
+        .collect();
+    assert_eq!(table.matches("Workload {").count(), names.len(), "{table}");
+    assert_eq!(names, [NOMINAL, LARGE]);
 }
