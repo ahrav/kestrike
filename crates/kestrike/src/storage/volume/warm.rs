@@ -201,11 +201,16 @@ impl WarmSource {
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
 /// the slot's entries against, the read window, the destination count, and the envelope. The envelope is the reader's
-/// decode and replay estimate plus the [`warm_bytes`] of a load of the layout's `entries` entries with, per
+/// decode and replay estimate plus the [`warm_bytes`] for `min(entries, slot_count)` entries with, per
 /// destination, one chunk for each read window the slot can touch, `ceil(slot bytes / window) + 1` for a slot that
 /// starts inside a window, and one for the suffix's live entries, and one stitched chunk for each boundary between
 /// those windows, which one entry's rows can cross; attach charges it to the engine budget, and the
 /// attempt charges its actual estimates to a volume budget of exactly that size.
+/// [`warm_bytes`] counts the sum of [`Chunk::len`] over the load's destinations after the replay, and a load that
+/// reaches that count holds at most one entry per slot, each with a slot index below `slot_count`: the load guard's
+/// `Slot` rule in `recovery::load_guard` refuses a slot named twice or at or above the count, [`convert`] refuses an
+/// entry with `Bounds` if its slot index is at least `slot_count`, and installation returns `NotFree` if the slot is
+/// occupied.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Planned {
     limits: LoadLimits,
@@ -252,7 +257,7 @@ impl Planned {
             .index()
             .map_or(1, |index| groups_of(&index.geometry).1);
         let load = (
-            limits.n_max,
+            limits.n_max.min(limits.slot_count),
             (windows + 1)
                 .checked_mul(destinations)?
                 .checked_add(windows - 1)?,

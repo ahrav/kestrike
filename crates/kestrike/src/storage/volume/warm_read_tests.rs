@@ -2840,8 +2840,9 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let destinations = planned.destinations;
     let lanes = storage.recovery.helpers.max(1) as usize;
     let payload_units = storage.pool().descriptor().geometry.payload_units();
+    let slots = storage.pool().descriptor().slot_count;
     let load = (
-        layout.entries as usize,
+        (layout.entries as usize).min(slots),
         (reads + 1) * destinations + (reads - 1),
         destinations,
     );

@@ -450,7 +450,10 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         refusal(&whole, &[file, ("BYTES", "1099511627776")])
     };
     assert_eq!(unfiled(8), None);
-    assert_eq!(unfiled(600_000), named("Envelope"));
+    assert_eq!(unfiled(600_000), None);
+    let populous = unfiled(1_200_000).expect("a storage past the budget");
+    let storage = "KESTRIKE_CELL_WORKLOAD: storage: Envelope(";
+    assert!(populous.starts_with(storage), "{populous}");
     let large = member(&record(6000), "buffer_bytes", "2097152");
     let [backing, records] = with(&built, &large).cell_pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);
