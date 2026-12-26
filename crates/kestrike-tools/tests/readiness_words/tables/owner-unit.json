@@ -53,6 +53,12 @@
   },
   {
    "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs",
+   "region": [],
+   "in": ["const PATIENCE_US: u64 = 30_000_000;"]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": [

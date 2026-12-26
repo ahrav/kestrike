@@ -39,7 +39,8 @@ mod unit {
         ("Install", "WantedBy"),
     ];
 
-    /// The drain bound of an owner's teardown in seconds, which the unit's stop timeout stands above.
+    /// The drain bound of an owner's teardown in seconds, `PATIENCE_US` of the word `run`, which the unit's
+    /// stop timeout stands above.
     const TEARDOWN_S: u64 = 30;
 
     /// The seconds the supervisor's policy states for an incarnation's run behind its last status, and the
