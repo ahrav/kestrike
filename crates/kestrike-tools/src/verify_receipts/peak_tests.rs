@@ -264,7 +264,11 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
             "{parted:?}"
         );
         assert_eq!(unrun("ran-parted-each", &twice, &behind, true), None);
-        let split = RAN.replace("deps/net_unit-1f)", &format!("deps/{parted}net_unit-1f)"));
+        let split = RAN.replace(
+            "debug/deps/net_unit-1f)",
+            &format!("debug{parted}/deps/net_unit-1f)"),
+        );
+        assert_ne!(split, RAN);
         assert_eq!(
             unrun("ran-split", WITHIN, &split, true),
             Some(format!(
