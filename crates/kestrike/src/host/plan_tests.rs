@@ -2281,7 +2281,8 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         script: SCRIPT,
     };
     let facts = nvme_facts(bytes);
-    let (disk, _control) = sim_attached(config, media(bytes), facts);
+    let device = || sim_attached(config, media(bytes), facts.clone()).0;
+    let disk = device();
     let layout = plan.layout();
     let blocks = delta_blocks(&layout);
     let journal = Suffix {
@@ -2291,7 +2292,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         end: blocks,
     };
     let clock = ScriptedClock::trusted();
-    let warm_charge = |coverage: &Coverage| {
+    let warm = |coverage: &Coverage| {
         let authority = ServingAuthority::fixture();
         let session = authority.session();
         let record = ShardRecord {
@@ -2305,9 +2306,11 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             ..fresh_tests::shard_record(0)
         };
         let source = WarmSource::new(&record, layout, session, coverage).unwrap();
-        let authority = carrying(authority, source);
+        carrying(authority, source)
+    };
+    let charge = |authority: &ServingAuthority| {
         let depth = plan.depth();
-        Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK).unwrap()
+        Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK).unwrap()
     };
     let pages = NonZeroU16::new(2_691).unwrap();
     let reserved = |entries: u64| {
@@ -2317,9 +2320,11 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             bytes[8..16].copy_from_slice(&entry.to_le_bytes());
             page.entries.extend_from_slice(&bytes);
         }
-        warm_charge(&Coverage::of_pages(pages, &[page]))
+        warm(&Coverage::of_pages(pages, &[page]))
     };
-    let (full, past) = (reserved(3_670_015), reserved(3_670_016));
+    let (held, over) = (reserved(3_670_015), reserved(3_670_016));
+    let (full, past) = (charge(&held), charge(&over));
+    let cold = charge(&ServingAuthority::fixture());
 
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
@@ -2346,11 +2351,26 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         + Addressing::charge(peers).unwrap()
         + peers * size_of::<Station>()
         + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
-    let ahead = arena.config().charge() + native;
-    let (full, past) = (ahead + full + endpoint, ahead + past + endpoint);
-    assert!(full + side.used() <= BUDGET, "{full} + {}", side.used());
-    assert!(past <= BUDGET, "the attach and the endpoint fit: {past}");
-    assert!(past + side.used() > BUDGET, "{past} + {}", side.used());
+    let beside = arena.config().charge() + native + endpoint + side.used();
+    assert!(full + beside <= BUDGET, "{full} + {beside}");
+    assert!(past + beside > BUDGET, "{past} + {beside}");
+    let started = |authority: ServingAuthority| {
+        let storage = plan.storage(TestPlatform::heap(4096));
+        let storage = storage.expect("the storage of a start");
+        let mut left = EngineBudget::new(BUDGET - beside);
+        let (clock, depth) = (ScriptedClock::trusted(), plan.depth());
+        let device = device();
+        let volume = Attached::attach(
+            &storage, &arena, device, clock, authority, depth, TICK, &mut left,
+        );
+        volume
+            .map_err(|(error, _)| error)
+            .expect("the start attaches");
+        left.used()
+    };
+    let (warm, unfit) = (started(held), started(over));
+    assert!(warm > cold, "the warm plan: {warm} over {cold}");
+    assert_eq!(unfit, cold, "the cold plan");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
