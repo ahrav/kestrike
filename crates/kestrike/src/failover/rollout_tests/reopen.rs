@@ -1370,8 +1370,9 @@ fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_pro
     let row = logged(&world, 9, 2);
     let handed: Vec<Kept> = (100..=100 + MAX_SLOTS as u32).map(baseline).collect();
     let mut replaced = Gate::new(bounds());
-    let seeded = replaced.rebuild([row], [], Handover::owning(handed), world.now_us);
-    assert_eq!(seeded, Ok(()));
+    let seeded = replaced.rebuild([], [], Handover::owning(handed), world.now_us);
+    let restored = replaced.rebuild([row], [], None, world.now_us);
+    assert_eq!((seeded, restored), (Ok(()), Ok(())));
     world.inputs.store_alarm = true;
     let halted = tick(&mut replaced, &mut world, Vec::new());
     assert_eq!(

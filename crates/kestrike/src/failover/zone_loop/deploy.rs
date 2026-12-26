@@ -163,6 +163,8 @@ pub enum OpenRefusal {
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
     /// after its admission.
     RetryWindow,
+    /// The loop requires `bounds.authorization_us()` to exceed `config.tick_us`.
+    Life,
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
@@ -292,7 +294,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
+    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Life`] when `bounds.authorization_us()`
+    /// is at most the loop's tick. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
     /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
@@ -318,6 +321,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .and_then(|first_us| first_us.checked_add(config.tick_us));
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
+        }
+        if bounds.authorization_us() <= config.tick_us {
+            return Err(OpenRefusal::Life);
         }
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
