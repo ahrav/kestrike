@@ -511,13 +511,16 @@ pub(super) fn plans_end(survey: &Survey, owner: Host) -> bool {
 #[test]
 fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() {
     use crate::failover::serving::State as ServingState;
+    let standing = Some(OwnerPhase::Standby);
     let shapes = [
-        (Some(OwnerPhase::Serving), None),
-        (None, None),
-        (Some(OwnerPhase::Standby), Some(ServingState::Serving)),
-        (Some(OwnerPhase::Standby), None),
+        (Some(OwnerPhase::Serving), None, Some(true)),
+        (None, None, Some(true)),
+        (standing, Some(ServingState::Serving), Some(true)),
+        (standing, None, Some(false)),
+        (standing, None, None),
+        (standing, None, Some(true)),
     ];
-    for (phase, serving) in shapes {
+    for (phase, serving, named) in shapes {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let mut outcomes = Vec::new();
@@ -525,6 +528,7 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             let entry = VolumeEntry {
                 phase,
                 serving,
+                named,
                 ..nomination(&cell, FRESH_US)
             };
             let survey = cell.survey_of(|number| match number == standby.get() {
@@ -534,9 +538,10 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             outcomes.extend(cell.actuate(&survey));
             cell.after_actuate();
         }
-        let fences = phase == Some(OwnerPhase::Standby) && serving.is_none();
+        let fences = (phase, serving, named) == (standing, None, Some(true));
         let ended = outcomes.iter().any(advanced_end(owner));
-        assert_eq!(ended, fences, "{phase:?} {serving:?}: {outcomes:?}");
+        let shape = format!("{phase:?} {serving:?} {named:?}");
+        assert_eq!(ended, fences, "{shape}: {outcomes:?}");
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
         }

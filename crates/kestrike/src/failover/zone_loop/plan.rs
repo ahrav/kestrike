@@ -746,6 +746,7 @@ fn nominates(
         && entry.waiting_takeover()
         && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
+        && entry.named == Some(true)
         && current
         && attempt.age_us.is_some_and(stands)
 }
