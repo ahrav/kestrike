@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io::Write as _;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 use super::super::tests::until;
@@ -175,8 +175,8 @@ fn control_a_reader_that_skips_the_version_fails_the_foreign_version_row() {
 
 /// The child's side takes a descriptor of its own on the write end its starter left open under a number,
 /// writes frames through it and marks that number close-on-exec; it refuses a standard stream's number, a
-/// number that names no open descriptor, a pipe's read end and the write end of a pipe that is not in packet
-/// mode. The case clears the close-on-exec flag of a descriptor, as a starter does in its forked child, so it
+/// number that names no open descriptor, a pipe's read end and the write end of a pipe that lacks packet
+/// mode, the flag that does not wait, or both. The case clears the close-on-exec flag of a descriptor, as a starter does in its forked child, so it
 /// runs in a fresh process of the test executable, where no other case starts a process that would take the
 /// descriptor with it.
 #[test]
@@ -222,6 +222,19 @@ fn by_number() {
     let plain = OwnedFd::from(plain);
     let unpacketed = sink(plain.as_raw_fd());
     assert_eq!(invalid(unpacketed), std::io::ErrorKind::InvalidInput);
+    // A pipe with one of a status pipe's two flags is refused as one with neither: packet mode whose ends
+    // wait, and ends that do not wait with no packet mode.
+    for one in [libc::O_DIRECT, libc::O_NONBLOCK] {
+        let mut ends: [libc::c_int; 2] = [-1; 2];
+        // SAFETY: `ends` is storage for the two descriptor numbers `pipe2` writes, and it outlives the call.
+        let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | one) };
+        assert_eq!(made, 0, "a pipe under the flag {one:#o}");
+        // SAFETY: `pipe2` returned 0, so the two numbers are new descriptors that no other value owns.
+        let (_read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let half = sink(write.as_raw_fd());
+        assert_eq!(invalid(half), std::io::ErrorKind::InvalidInput, "{one:#o}");
+    }
 }
 
 /// The relay writes each status its cell holds as a frame, in the order of the publications it took, and
