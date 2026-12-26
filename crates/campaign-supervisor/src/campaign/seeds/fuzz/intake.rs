@@ -55,7 +55,9 @@ use super::super::{Error, KEY_BOUND, KEYS, OTHER, escaped, held, key};
 use super::{BOUNDS, Ended, Filing, Job, Session, Slot, entry, form, opening, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
+use crate::store::{
+    Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable, not_a_directory,
+};
 
 mod report;
 
@@ -186,13 +188,12 @@ impl From<Unhanded> for Error {
     }
 }
 
-/// `opened_under` classifies `NotADirectory` and `ELOOP` as entry
-/// refusals (`Unhanded::Another`) and all other open errors as host
-/// faults (`Unhanded::Fault`).
+/// `opened_under` classifies a refusal that [`not_a_directory`] accepts as
+/// another entry (`Unhanded::Another`) and every other open error as a host
+/// fault (`Unhanded::Fault`).
 fn opened_under(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Unhanded> {
     dir.subdirectory(name).map_err(|error| {
-        let other = error.kind() == io::ErrorKind::NotADirectory
-            || error.raw_os_error() == Some(libc::ELOOP);
+        let other = not_a_directory(&error);
         let refusal = unopened(name, error);
         match other {
             true => Unhanded::Another(refusal),
