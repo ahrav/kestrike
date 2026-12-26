@@ -1,6 +1,6 @@
 //! A crate's roots share a module directory. Only a root expands sibling includes.
 
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
@@ -486,8 +486,7 @@ pub(super) fn spliced_with(
         package: package.to_owned(),
         root: root.to_owned(),
         strict: walk.strict(),
-        read: HashMap::new(),
-        charged: 0,
+        reads: Rc::default(),
     };
     let (text, inserted) = siblings.expanded(text, false, opened)?;
     Ok(Root {
@@ -515,7 +514,9 @@ struct Sibling {
 /// The sibling files of one root: where its includes are looked up, each file a splice has
 /// asked for by the name its include writes, read once, and the bytes charged for the files
 /// read. The splice of the root's own scope and each later splice of one of its inline
-/// modules share the files read and the charge.
+/// modules share the files read and the charge, and so does each copy of these siblings:
+/// every lookup from one root reads a sibling once, and the charge is the root's over all
+/// of them.
 #[derive(Clone, Debug)]
 pub(crate) struct Siblings {
     /// The directory the root stands in, where an include's file is looked up.
@@ -524,11 +525,29 @@ pub(crate) struct Siblings {
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
     strict: bool,
-    read: HashMap<String, Option<Rc<Sibling>>>,
+    reads: Rc<RefCell<Reads>>,
+}
+
+/// What the splices of one root have read, which every copy of its [`Siblings`] holds.
+#[derive(Debug, Default)]
+struct Reads {
+    /// Each file a splice has asked for, by the name its include writes.
+    files: HashMap<String, Option<Rc<Sibling>>>,
+    /// The bytes read from those files.
     charged: u64,
+    /// How many files the splices have opened.
+    #[cfg(test)]
+    opened: usize,
 }
 
 impl Siblings {
+    /// How many sibling files the splices of this root have opened, over every copy of
+    /// these siblings.
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> usize {
+        self.reads.borrow().opened
+    }
+
     /// The sibling file an include names as `name`, or `None` for a file that the walk over a
     /// package's roots leaves as written: one that is absent or no regular file, resolves
     /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
@@ -550,14 +569,19 @@ impl Siblings {
         name: &str,
         opened: &mut dyn FnMut(&Path),
     ) -> Result<Option<Rc<Sibling>>, PathError> {
-        if let Some(known) = self.read.get(name) {
+        let mut reads = self.reads.borrow_mut();
+        if let Some(known) = reads.files.get(name) {
             return Ok(known.clone());
         }
         let file = self.source.join(name);
         opened(&file);
+        #[cfg(test)]
+        {
+            reads.opened += 1;
+        }
         // Every byte read is charged, ahead of the answer on the file's text.
-        let found = sibling(&file, &self.package, &mut self.charged);
-        if self.charged > LIMIT {
+        let found = sibling(&file, &self.package, &mut reads.charged);
+        if reads.charged > LIMIT {
             let words =
                 format!("the root includes sibling files of more than {LIMIT} bytes in all");
             return Err(generated::too_large(&self.root, words));
@@ -585,7 +609,7 @@ impl Siblings {
                 returned,
             })
         });
-        self.read.insert(name.to_owned(), read.clone());
+        reads.files.insert(name.to_owned(), read.clone());
         Ok(read)
     }
 

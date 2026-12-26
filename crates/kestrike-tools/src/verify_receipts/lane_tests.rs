@@ -764,6 +764,50 @@ fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declarat
     }
 }
 
+/// The lookups of one root share its sibling files: each lookup that passes an inline
+/// module splices the module's includes from the same record of files read, so a sibling
+/// is opened once for every lookup and both architectures, and the bytes read are charged
+/// to the root over all of them. Two siblings of half the limit and one byte each, included
+/// by two modules, pass the root's total at the second module's lookup, where a record of
+/// its own for each lookup holds each file below it.
+#[test]
+fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
+    let scratch = Scratch::new("lane-sibling-shared");
+    let source = scratch.0.join("src");
+    std::fs::create_dir(&source).unwrap();
+    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\n";
+    let half = vec![b' '; (4 << 20) + 1];
+    written(
+        &scratch,
+        &[
+            ("src/lib.rs", text.as_bytes()),
+            ("src/part.rs", b"#[test]\nfn held() {}\n"),
+            ("src/first.rs", &half),
+            ("src/second.rs", &half),
+        ],
+    );
+    let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
+    let lib = source.join("lib.rs");
+    let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let siblings = read.siblings.as_ref().expect("a placed root's siblings");
+    assert_eq!(siblings.opened(), 0);
+    for arch in Arch::LANE {
+        assert_eq!(root.lane_compiles("a::held", arch, false), Ok(true));
+        assert_eq!(root.lane_compiles("a::x::t", arch, false), Ok(true));
+        let found = Ok(Some("a::held".to_owned()));
+        assert_eq!(root.lane_witness("a", arch), found);
+    }
+    assert_eq!(siblings.opened(), 1);
+    assert_eq!(root.lane_compiles("b", Arch::X86_64, true), Ok(true));
+    assert_eq!(siblings.opened(), 2);
+    let fault = root.lane_compiles("c", Arch::X86_64, true).unwrap_err();
+    assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    let total = "the root includes sibling files of more than 8388608 bytes in all";
+    assert!(reason.starts_with(total), "{reason}");
+    assert!(reason.ends_with("/src/lib.rs'"), "{reason}");
+}
+
 const DIVIDED_WITHIN: &str = "\
 mod cpu {
     #![cfg(target_arch = \"x86_64\")]
