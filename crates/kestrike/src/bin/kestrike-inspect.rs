@@ -947,13 +947,19 @@ mod format_words {
   each file holds one set as format-set prints it, and each row is read by its family's name
   exit 0: compatible: each of the two builds reads every version the other writes, in every family
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
-  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written
+  behind an answer over two files that name one executable-sha256, a line on standard error says that the answer shows nothing of two builds; the exit status stays the answer's";
+
+    const ONE: &str = "--present and --target name one executable-sha256, so the answer shows nothing of two builds: print each build's set with that build's own kestrike-inspect, run by its path";
+
+    fn written(text: &str) -> io::Result<()> {
+        (io::stdout().as_fd().try_clone_to_owned())
+            .map(File::from)
+            .and_then(|mut out| out.write_all(text.as_bytes()))
+    }
 
     fn put(word: &str, text: &str, status: u8) -> ExitCode {
-        let written = (io::stdout().as_fd().try_clone_to_owned())
-            .map(File::from)
-            .and_then(|mut out| out.write_all(text.as_bytes()));
-        match written {
+        match written(text) {
             Ok(()) => ExitCode::from(status),
             Err(error) => refused(word, &format!("writing the answer: {error}")),
         }
@@ -1013,14 +1019,17 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
-        match compatible(&present.set, &target.set) {
-            Ok(()) => put("format-compare", "compatible\n", 0),
-            Err(refusal) => put(
-                "format-compare",
-                &format!("incompatible refusal={refusal:?}\n"),
-                1,
-            ),
+        let (answer, status) = match compatible(&present.set, &target.set) {
+            Ok(()) => ("compatible\n".to_owned(), 0),
+            Err(refusal) => (format!("incompatible refusal={refusal:?}\n"), 1),
+        };
+        if let Err(error) = written(&answer) {
+            return refused(format!("writing the answer: {error}"));
         }
+        if present.digest == target.digest {
+            let _ = writeln!(io::stderr(), "kestrike-inspect: format-compare: {ONE}");
+        }
+        ExitCode::from(status)
     }
 }
 

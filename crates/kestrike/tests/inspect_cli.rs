@@ -2366,7 +2366,9 @@ mod format_words {
   each file holds one set as format-set prints it, and each row is read by its family's name
   exit 0: compatible: each of the two builds reads every version the other writes, in every family
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
-  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written
+  behind an answer over two files that name one executable-sha256, a line on standard error says that the answer shows nothing of two builds; the exit status stays the answer's";
+    const ONE: &str = "kestrike-inspect: format-compare: --present and --target name one executable-sha256, so the answer shows nothing of two builds: print each build's set with that build's own kestrike-inspect, run by its path\n";
 
     fn plain() -> String {
         let mut text = format!("format-set=1\nexecutable-sha256={}\n", "ab".repeat(32));
@@ -2437,12 +2439,18 @@ mod format_words {
             .replace(&"ab".repeat(32), &"cd".repeat(32));
         assert_ne!(wide.lines().nth(1), ahead.lines().nth(1));
         let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
-        for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&own, &own)] {
+        let other = plain().replace(&"ab".repeat(32), &"cd".repeat(32));
+        for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&plain(), &other)] {
             assert_eq!(
                 compared(&dir, present, target),
                 (Some(0), "compatible\n".to_owned(), String::new())
             );
         }
+        assert_eq!(
+            compared(&dir, &own, &own),
+            (Some(0), "compatible\n".to_owned(), ONE.to_owned()),
+            "two files that name one executable-sha256"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2451,15 +2459,21 @@ mod format_words {
      {
         let dir = scratch("format-refused");
         let old = plain();
-        let new = old.replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
+        let one = old.replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
+        let new = one.replace(&"ab".repeat(32), &"cd".repeat(32));
         let said = |refusal: &str| {
             let answer = format!("incompatible refusal={refusal}(Census)\n");
             (Some(1), answer, String::new())
         };
         assert_eq!(compared(&dir, &old, &new), said("PresentReads"));
         assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
-        let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
-            .replace(&"ab".repeat(32), &"cd".repeat(32));
+        let (status, answer, _) = said("PresentReads");
+        assert_eq!(
+            compared(&dir, &old, &one),
+            (status, answer, ONE.to_owned()),
+            "two files that name one executable-sha256"
+        );
+        let both = new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n");
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
         assert_eq!(lines[2], "family=AttachmentEra reads=1-1 writes=1-1");
