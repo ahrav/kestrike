@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 47] = [
+pub(crate) const DECLINED: [Candidate; 49] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -479,7 +479,8 @@ pub(crate) const DECLINED: [Candidate; 47] = [
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only `supervise` of \
              `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
-             those cases call `supervise`, whose module compiles for tests and under the lab \
+             those cases and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab \
              cfg alone; the supervisor's shell is the loop of a parent process that starts each \
              incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),
@@ -493,6 +494,29 @@ pub(crate) const DECLINED: [Candidate; 47] = [
             "no profile enters the function: by the callers in the source, only \
              `Locked::open_receipt` and the crate's tests call it, and only the soak binary's run \
              calls that; no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Partial::begin",
+        file: "soak/partial.rs",
+        kind: Attempt::TryLock,
+        outcome: "`EBUSY` for the run's first receipt line while another open of the new partial \
+                  file holds its lock",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the output \
+             thread of a receipt that `Locked::open_receipt` opened calls it, and only the soak \
+             binary's run opens one; no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "hold",
+        file: "storage/device/spdk/connect.rs",
+        kind: Attempt::TryLock,
+        outcome: "the park writes its notice with no line of the run ahead of it",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the native \
+             driver's attach, stop, fence and teardown call it, on a controller they hold; no \
+             profile's plan attaches one",
         ),
     },
     Candidate {

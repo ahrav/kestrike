@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -217,11 +217,12 @@ pending receipt step 2 admits, does not wait for it.
   releases only a volume step 3 found lost. The exit of a held receipt whose volume recovered:
   `TBD - BLOCKS EXECUTION`. No code clears a hold but the release, so the row keeps reading `ReplacementHeld`,
   ahead of the volume's health, and each status keeps counting the held receipt (`zones.receipts.held`). The row
-  `replacement-held` fires once, at the first status that counts a held receipt, and fires no second time while
-  the statuses keep counting one; it fires again once a status has ended the firing, as one that counts
-  none on a complete read of the store does (`run` of the reference evaluator in
-  `failover/report/alarm_tests/mod.rs`, and the row's guard on `zones.flags.store`). So the one firing stands
-  for as long as the receipt reads held. Do not release it to end the page: a released
+  `replacement-held` fires at the first status that counts a held receipt, and again at each status that counts more
+  of them than the last one read, so a second shard's hold pages beside the first one's; it fires no second time
+  while the count stands or falls (`again` 0 of the row). A status that counts none on a complete read of the store
+  ends the firing, and the next hold fires anew (`counted` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`, and the row's guard on `zones.flags.store`). So this receipt's one firing
+  stands for as long as the receipt reads held. Do not release it to end the page: a released
   receipt stays unheld for every later attempt, and over a volume that is not lost the row then reads `Replacing`
   while the replace step waits for a confirmed loss.
 - **Retry or reconcile:** none.
@@ -326,9 +327,11 @@ pending receipt step 2 admits, does not wait for it.
   survey that reads the volume's record retired and paired with the shard, it settles the shard record and then
   moves the receipt, whichever writer retired the volume
   ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2). One receipt at `Created` goes on to its flip under such a
-  loss: where the running loop itself sent a detach for this attempt's loss fence, the evidence that the receipt's
-  fence mark keeps stands in place of the reading, on a tick whose view is complete (`ZoneLoop::loss_kept`), and the
-  flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits.
+  loss: where the running loop itself sent a detach for this attempt's loss fence under the shard record's present
+  owner and `E`, a fence mark of the active volume in the receipt, whose run of lost readings (`streak`) is at least
+  the loop's own loss run, stands in place of the reading, on a tick whose view is complete (`ZoneLoop::loss_kept`),
+  and the flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits until
+  it has sent its own.
   Otherwise read the receipt as step 2 does and go by its phase.
   At `Open` one of five holds: the released receipt waits for a free in-flight unit
   (`replacements_inflight_max`), which a receipt behind a `RetirementRequested` row that reads `held: false` and is
@@ -421,6 +424,13 @@ incident; escalate to `{escalation_owner}` with the row and the volume. Beside
 another, a record of shared reach holds, and this runbook's step 1 applies. At the last generation a replacement can activate it
 provisions none for such a record: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
 [an exhausted generation](#an-exhausted-generation) applies in place of step A1.
+
+The owner of the lost volume holds, and its host reports itself unhealthy where the lost shard's record names a
+standby on another host. The standbys of that host's other shards keep each one whose tenure the host's
+unhealthy heartbeat lists on an active volume, so the loss moves the lost shard and leaves each neighbour the
+host serves. A neighbour that still loads names no tenure and moves with the lost shard. One heartbeat holds 128
+entries: on a host that serves more tenures, the tenures the heartbeat leaves out are open to a takeover beside
+the lost shard, and every shard of the host is once its heartbeats stop.
 
 ### Step A1: Watch the replacement
 

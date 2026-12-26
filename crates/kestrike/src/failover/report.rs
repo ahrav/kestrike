@@ -42,16 +42,16 @@
 //!   within the shard; the recovery attempt count and the detector's nomination count restart under a new
 //!   `WriterId::boot`. The contract's `resets` map names each count's reset identity, and its `reset_identities`
 //!   map gives the report fields that key each identity.
-//! - A restart held after a bump whose reply is unknown reports one diagnostic entry ([`VolumeEntry::held_restart`]):
-//!   its tenure is the `(g, 2E)` of the `(g, owner, E)` the restart read, which names no session of the held
-//!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
-//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
-//!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
+//! - HELD-SHAPE: a restart that ended held at a named check reports one diagnostic entry, whose shape
+//!   [`VolumeEntry::held_shape`] names: role `Owner`, phase `Held`, the exit label `held`, its recovery part, and as
+//!   its tenure the `(g, 2E)` of the `(g, owner, E)` its refusal names ([`held_tenure`]), a record the restart read
+//!   or the one its acknowledged bump wrote. The tenure identifies that record and can equal the tenure of the
+//!   earlier session that set `E`. Every other field reads null or unavailable, so the entry starts a series of
+//!   its recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery
+//!   part whose next step is `hold` only in one of the held shapes.
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.
-//! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
-//!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -675,8 +675,8 @@ pub struct VolumeEntry {
     /// `None` without an accepted shard record, and without an own-volume read when the shard record names neither
     /// the owner nor the replacement role.
     pub role: Option<RecordedRole>,
-    /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_restart`]),
-    /// the [`held_tenure`] of the record the restart read; for a waiting standby's takeover entry
+    /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_shape`]),
+    /// the [`held_tenure`] of the record its refusal names; for a waiting standby's takeover entry
     /// ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's target.
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
@@ -904,6 +904,21 @@ impl Recovery {
                 Some(RecoveryNext::Hold),
                 Some(StoreClass::Refused),
             )
+    }
+
+    pub fn held(&self) -> Option<HeldShape> {
+        let hold =
+            (self.outcome, self.next) == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
+        match (self.kind, self.check) {
+            _ if !hold => None,
+            _ if self.unknown_bump_hold() => Some(HeldShape::BumpUnknown),
+            _ if self.refused_bump_hold() => Some(HeldShape::BumpUnsent),
+            (Some(RecoveryKind::Lineage), Some(RecoveryCheck::RecordedHolder)) => {
+                Some(HeldShape::Lineage)
+            }
+            (Some(RecoveryKind::Restart), Some(_)) => Some(HeldShape::Refusal),
+            _ => None,
+        }
     }
 
     pub const UNAVAILABLE: Self = Self {
@@ -1408,12 +1423,24 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
-/// What a tenure whose warm load ended refused reports of it: the refusal, the retention account when the load's
-/// stage recorded one, and the tenure's completed reads. The owner's entry and the final entry of a bring-up held on
-/// the refusal ([`VolumeEntry::held_load`]) both read it.
+/// [`VolumeEntry::held_shape`] classifies the final entry of an incarnation that ended held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldShape {
+    BumpUnknown,
+    BumpUnsent,
+    Lineage,
+    Load,
+    Refusal,
+}
+
+/// What a tenure whose warm load ended `unloadable`, `collided` or `metadata-failed` reports of it: the ending's
+/// label, the refusal, which an unloadable load alone has, and its cause where the warm report names one, the
+/// retention account when the load's stage recorded one, and the tenure's completed reads. The owner's entry and
+/// the final entry of a bring-up held on the load ([`VolumeEntry::held_load`]) both read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusedLoad {
-    pub refusal: LoadRefusal,
+    pub metadata: Metadata,
+    pub refusal: Option<LoadRefusal>,
     pub cause: Option<LoadCause>,
     /// The class of the reason the load recorded beside the cause `Clock`; `None` beside every other cause.
     pub class: Option<ClockClass>,
@@ -1484,6 +1511,24 @@ impl VolumeEntry {
         }
     }
 
+    pub fn held_shape(&self) -> Option<HeldShape> {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let diagnostic = Self {
+            role: Some(RecordedRole::Owner),
+            tenure: self.tenure,
+            phase: Some(Phase::Held),
+            ended: Some(Ended::Held),
+            recovery: self.recovery,
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        match () {
+            () if !activated => None,
+            () if *self == diagnostic => self.recovery.held(),
+            () if self.held_load() => Some(HeldShape::Load),
+            () => None,
+        }
+    }
+
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
     /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
     /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit
@@ -1494,31 +1539,13 @@ impl VolumeEntry {
     /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
     /// tenure in any other shape.
     pub fn held_restart(&self) -> bool {
-        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
-        let diagnostic = Self {
-            role: Some(RecordedRole::Owner),
-            tenure: self.tenure,
-            phase: Some(Phase::Held),
-            ended: Some(Ended::Held),
-            recovery: self.recovery,
-            ..Self::unobserved(self.volume, self.shard)
-        };
-        activated && self.recovery.unknown_bump_hold() && *self == diagnostic
+        self.held_shape() == Some(HeldShape::BumpUnknown)
     }
 
     /// Whether this is the diagnostic entry of a restart held on a bump that was not sent (`Refusal::Unsent`).
     /// It has the shape of [`VolumeEntry::held_restart`] with the recovery part of [`Recovery::refused_bump_hold`].
     pub fn held_unsent(&self) -> bool {
-        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
-        let diagnostic = Self {
-            role: Some(RecordedRole::Owner),
-            tenure: self.tenure,
-            phase: Some(Phase::Held),
-            ended: Some(Ended::Held),
-            recovery: self.recovery,
-            ..Self::unobserved(self.volume, self.shard)
-        };
-        activated && self.recovery.refused_bump_hold() && *self == diagnostic
+        self.held_shape() == Some(HeldShape::BumpUnsent)
     }
 
     /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
@@ -1549,11 +1576,17 @@ impl VolumeEntry {
             && self.recovery.kind == Some(RecoveryKind::Takeover)
     }
 
-    /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
-    /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
-    /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than
-    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flag or
-    /// duration. Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
+    /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
+    /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
+    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
+    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
+    /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
+    /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
+    /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
+    /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
+    /// the sequence that acquired the tenure, which completed, so an entry of either label beside a recovery that
+    /// reads `refused` or `running` is none of its entries and reads by each reader's standing rule.
+    /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
     pub fn held_load(&self) -> bool {
@@ -1563,7 +1596,7 @@ impl VolumeEntry {
             tenure: self.tenure,
             phase: Some(Phase::Held),
             ended: Some(Ended::Held),
-            metadata: Some(Metadata::Unloadable),
+            metadata: self.metadata,
             load_refusal: self.load_refusal,
             load_cause: self.load_cause,
             clock_class: self.clock_class,
@@ -1573,8 +1606,31 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
-        let refused = self.load_refusal.is_some() && !bump;
-        activated && refused && self.classed() && *self == held
+        let ending = match self.metadata {
+            Some(Metadata::Unloadable) => self.load_refusal.is_some(),
+            Some(Metadata::Collided | Metadata::MetadataFailed) => {
+                let recovery = &self.recovery;
+                let ended = matches!(recovery.outcome, None | Some(RecoveryOutcome::Completed))
+                    && (recovery.check, recovery.next, recovery.store) == (None, None, None);
+                self.load_refusal.is_none()
+                    && self.load_cause.is_none()
+                    && self.retention.is_some()
+                    && ended
+            }
+            _ => false,
+        };
+        activated && ending && !bump && self.classed() && *self == held
+    }
+
+    /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
+    /// `metadata-failed`: it carries the account and no refusal. The host agent's status table, the zone loop's
+    /// device hold and the rollout grade each read such an entry as they read no entry of its process, by this
+    /// predicate. The entry carries the load's account into a report; when its host reads unhealthy and what a
+    /// rollout grades or halts on are decisions of their own, which the entry does not take (`docs/DECISIONS.md`,
+    /// under checkpoint and recovery correctness).
+    pub fn held_unrefused_load(&self) -> bool {
+        use Metadata::{Collided, MetadataFailed};
+        matches!(self.metadata, Some(Collided | MetadataFailed)) && self.held_load()
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts
@@ -2247,11 +2303,10 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.read_defects = f.count()?;
     out.served = f.count()?;
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
-    // HELD-RESTART-SHAPE: phase held beside the unknown-bump hold and a tenure is the held restart's diagnostic entry
-    // alone.
-    let bump = out.recovery.unknown_bump_hold() || out.recovery.refused_bump_hold();
-    let reserved = out.phase == Some(Phase::Held) && out.tenure.is_some() && bump;
-    field(!reserved || out.held_restart() || out.held_unsent())
+    let hold = (out.recovery.outcome, out.recovery.next)
+        == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
+    let reserved = out.phase == Some(Phase::Held) && out.tenure.is_some() && hold;
+    field(!reserved || out.held_shape().is_some())
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage
