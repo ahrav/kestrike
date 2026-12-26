@@ -279,6 +279,7 @@ fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fa
     };
     assert_eq!(busy.details, [Some(unreleased)]);
     world.later(1);
+    resumed_in_place(&mut world, &first.admitted[0], operation(7));
     let abandon = Command::Abandon { id: operation(7) };
     let commands = vec![abandon, handoff(&world, 5, 9)];
     let spaced = tick(&mut gate, &mut world, commands);

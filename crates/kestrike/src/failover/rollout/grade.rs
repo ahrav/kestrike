@@ -321,7 +321,7 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     at_tenure(entry, record.generation, record.attempts)
 }
 
-fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
+pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
     entry
         .tenure
         .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))
@@ -394,7 +394,7 @@ fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool 
         let above = (record.attempts.checked_mul(2))
             .and_then(ActivatedEpoch::new)
             .is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));
-        record.owner != host && above
+        record.shard == entry.shard && record.owner != host && above
     };
     let passed = (record.zip(entry.tenure)).is_some_and(|(record, tenure)| later(record, tenure));
     waits && planned && passed

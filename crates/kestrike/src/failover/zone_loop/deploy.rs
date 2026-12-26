@@ -16,6 +16,8 @@
 //!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
 //!   with the action and its slot kept, `Resume` proceeds once the owner's report verifies the action, and `Abandon`
 //!   ends an action whose copy reached no owner.
+//! - CANCEL: `ZoneLoop::deploy` sends `cancel` of an action of [`Gate::abandoned`] to its host when `Deploy::resend` permits.
+//!   `ZoneLoop::deploy` sends cancellation requests with a 1-microsecond deadline.
 //! - LOGGED-FIRST: the admission tick returns the action in [`ZoneLoop::deployed`]; its first copy leaves on a
 //!   later tick. The caller logs every admitted action before its next [`ZoneLoop::actuate`], so a successor that
 //!   rebuilds from the log counts every request in transit as in flight.
@@ -118,10 +120,12 @@ use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
-use crate::failover::rollout::grade::{ended_exit, in_progress, target, transfer_entries};
+use crate::failover::rollout::grade::{
+    admitted_entries, ended_exit, in_progress, target, transfer_entries,
+};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
-    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
+    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome, cancel_identity,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -177,6 +181,8 @@ pub enum OpenRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Predecessor {
     /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
+    /// `Read` requires the caller of a successor to pass the [`ZoneLoop::handover`] record of that reading to
+    /// [`ZoneLoop::rebuild_deploy`].
     Read,
     /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,
@@ -205,6 +211,7 @@ impl Deploy {
     fn send(
         &mut self,
         action: &Action,
+        deadline_us: NonZeroU32,
         view: &ZoneView,
         sink: &mut impl RequestSink,
     ) -> Option<Delivery> {
@@ -223,7 +230,7 @@ impl Deploy {
             generation,
             attempts,
             owner: action.host,
-            deadline_us: self.deadline_us,
+            deadline_us,
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
         self.gate.sent(action.id);
@@ -257,20 +264,15 @@ impl Deploy {
 }
 
 fn answered(view: &ZoneView, action: &Action) -> bool {
-    let (shard, ..) = action.shard;
     let report = (view.hosts.iter())
         .find(|host| host.entry.host == action.host)
         .and_then(|host| host.report.as_deref());
     report.is_some_and(|report| {
-        let mut exits = (report.entries.iter())
-            .filter(|entry| entry.shard == shard)
-            .flat_map(|entry| {
-                [
-                    entry.exit,
-                    ended_exit(entry, action).map(|ended| ended.exit),
-                ]
-            })
-            .flatten();
+        let own = admitted_entries(report, action).filter_map(|entry| entry.exit);
+        let ended = (report.entries.iter())
+            .filter(|entry| entry.shard == action.shard.0)
+            .filter_map(|entry| ended_exit(entry, action).map(|ended| ended.exit));
+        let mut exits = own.chain(ended);
         exits.any(|exit| exit.operation == action.id)
     })
 }
@@ -519,13 +521,37 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
             };
-            if deploy.send(action, view, sink).is_some() {
+            if (deploy.send(action, deploy.deadline_us, view, sink)).is_some() {
                 let sent_us = budget.behind(ahead_us);
                 deploy.sent.insert(action.id.bytes(), sent_us);
             }
         }
-        let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
-            .map(|action| action.id.bytes())
+        let mut heads: BTreeMap<(Host, Shard, u64, u32), Action> = BTreeMap::new();
+        for request in (deploy.gate.abandoned()).map(cancel) {
+            let (shard, generation, attempts) = request.shard;
+            let tenure = (request.host, shard, generation.get(), attempts);
+            let sent = |request: &Action| deploy.sent.contains_key(&request.id.bytes());
+            let head = heads.entry(tenure).or_insert(request);
+            if sent(&request) && !sent(head) {
+                *head = request;
+            }
+        }
+        let cancels: Vec<Action> = (heads.into_values())
+            .filter(|request| deploy.resend(request, view, now_us))
+            .collect();
+        for request in &cancels {
+            let Ok(ahead_us) = budget.in_tick() else {
+                break;
+            };
+            if deploy.send(request, NonZeroU32::MIN, view, sink).is_some() {
+                let sent_us = budget.behind(ahead_us);
+                deploy.sent.insert(request.id.bytes(), sent_us);
+            }
+        }
+        let cancelling = (deploy.gate.abandoned()).map(|action| cancel_identity(action.id));
+        let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased().map(|action| action.id))
+            .chain(cancelling)
+            .map(|id| id.bytes())
             .collect();
         deploy.sent.retain(|id, _| kept.contains(id));
         deploy.last = Some(outcome);
@@ -600,6 +626,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|host| host.entry.state == DirectoryState::Retired)
             .filter_map(|host| host.report.as_deref())
             .collect();
+        let retirees = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired)
+            .map(|host| host.entry.host)
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -655,6 +685,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             shards,
             volumes: view.volumes.as_deref().ok(),
             retired,
+            retirees,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
@@ -706,6 +737,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (outcome, deliverable, format!("{gate:?}"))
         };
         Some([answer(true), answer(false)])
+    }
+}
+
+fn cancel(abandoned: &Action) -> Action {
+    Action {
+        id: cancel_identity(abandoned.id),
+        kind: ActionKind::Transfer {
+            target: abandoned.host,
+        },
+        ..*abandoned
     }
 }
 
@@ -847,6 +888,7 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
 /// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
 /// unreleased action, its report shows an exit in progress or an active roll, it holds a slot of the installed
 /// wave ([`Gate::slotted`]), or the gate lists it in [`Gate::host_moves`].
+/// `withhold` also reads the host of each action in [`Gate::abandoned`] as in flight.
 pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan: &mut Plan) {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return;
@@ -873,7 +915,8 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
         .map(|host| &host.entry)
         .filter(|entry| (deploy.gate).slotted(entry.host, entry.placement.color, owned(entry.host)))
         .map(|entry| entry.host);
-    let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
+    let standing = || deploy.gate.unreleased().chain(deploy.gate.abandoned());
+    let flying: BTreeSet<_> = (standing().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
         .chain(deploy.gate.host_moves().map(|held| held.host))
@@ -881,10 +924,8 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
     // The target of an unreleased transfer runs that shard's warm takeover, so the gate refuses it as the standby of
     // another owner in flight. A shard of the transfer's own host takes the designation: the gate admits that pair,
     // and the transfer's request waits for a standby of every shard its host owns.
-    let taking = |host, owner| {
-        (deploy.gate.unreleased())
-            .any(|action| action.host != owner && target(action) == Some(host))
-    };
+    let taking =
+        |host, owner| standing().any(|action| action.host != owner && target(action) == Some(host));
     let paired = |step: &Step| match *step {
         Step::Designate { shard, host, .. } => {
             let owner = records(view, shard).map(|records| records.record.owner);
