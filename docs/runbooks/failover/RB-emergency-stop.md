@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a pre-send check of that step fails or cannot be completed, its format comparison record check, its current deployment check or its read of the two history lists and of the shard records with their stops, or because a return to step 1 of RB-rollback meets a family whose comparison fails or cannot be shown, also where it reads `Halted`, `Held` or `Done` and no host is in flight, a stop that needs no alarm and no faulty release; and an installed wave that [RB-wave](RB-wave.md) step 3 or [RB-rollback](RB-rollback.md) step 3 stops ahead of a move of a host outside the gate, because that move's read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, because a family of its compatibility comparison failed in either direction or could not be shown, or because its format comparison record check or its current deployment check failed or could not be completed, an owner the wave restarted that is found on a build other than the release's target and missing evidence that the checked deployment holds until the move has ended among those failures, also where the wave reads `Done` and no host is in flight. And an installed wave that [RB-wave](RB-wave.md) step 4's escalation of a hold `inventory` stops ahead of a directory change that lists an omitted shard again, also where the wave reads `Held` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5), apart from an installed wave that one of those steps stops, whose halt stays latched. A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose `Resume` is withheld there at a failed format comparison record check or current deployment check stays halted and is escalated there where none of those causes holds. A halted wave whose cause is repaired, with those two checks passed, both lists and the shard records read clear under a hold shown to stand, or to have ended as step 2 states, and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
@@ -155,7 +155,7 @@ abandoned action is accounted for.
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
   for no such proof: `observed_us` at or above the `until_us` of the authorization the gate holds, in a document
-  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and has installed no `Start` or `Rollback` of it since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no such install behind it proves the end. The gate
+  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and has installed no `Start` or `Rollback` of it since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no such install behind it proves the end. A gate reopened over a latched halt took no wave at a rebuild: it keeps the wave it held with the authorization unlapsed (`Gate::succeeding`), and the first proof alone shows its end. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. An unreleased handoff that resumed
   in place masks it too while it waits for its one retry: `Gate::advance` runs `Gate::retry` ahead of its
@@ -165,8 +165,8 @@ abandoned action is accounted for.
   `HostCap`, `HandoffCap` or `Spacing`), and `Admitting` on the tick that admits the retry. A `Busy` for another
   unreleased action of the gate on the handoff's host or on its target reads `Held`, not `Verifying`
   ([RB-wave](RB-wave.md) step 4). The retry is an
-  unreleased action under a new id; an `Abandon` of the handoff it replaced abandons the retry. If the expiry
-  cannot be proved, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each
+  unreleased action under a new id; an `Abandon` of the handoff it replaced abandons the retry. If neither proof
+  shows the end, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each
   unreleased action through the controller's command path (`{controller_abandon}`; the path into
   `ZoneLoop::command` has no production caller on this tree: `TBD - BLOCKS EXECUTION`): an abandon under a current
   authorization frees a slot the wave can fill again. A request already sent for an abandoned action may still
@@ -205,7 +205,9 @@ abandoned action is accounted for.
   `Handoff` command's admission reads no `Admitting` by itself: `Gate::tick` takes the commands ahead of
   `Gate::advance`, whose state the document shows (`failover/rollout/gate.rs`). It shows as an action on the list
   whose `admitted_us` reads at or above `until_us`, and it means that the controller sent a command after its stop
-  or that the Precondition left one undecided. Abandon each action admitted after the end with the list's rest
+  or that the Precondition left one undecided. For a wave lapsed at a rebuild the end is that rebuild, and
+  `admitted_us` is compared with no `until_us`, which stands on the earlier gate's clock: an action that the
+  controller's record shows admitted by a deploy phase behind the rebuild is one admitted after the end. Abandon each action admitted after the end with the list's rest
   (Retry or reconcile); the abandon does not replace the escalation.
   A submission the controller sent before its stop is still unresolved when the Timeout's first wait ends, with
   neither a recorded refusal nor a decision read: the Precondition does not hold. Keep the controller's stop and
@@ -225,7 +227,7 @@ abandoned action is accounted for.
 - **Rollback or roll-forward:** none for the abandoned actions. An abandoned canary stays its release's canary, so
   the release admits no further action in the zone; a `Start` or `Rollback` of another release id, with a new
   authorization, goes forward after step 4 ([RB-rollback](RB-rollback.md)), sent as step 4's action states.
-- **Evidence:** the documents, the decision of each command sent before the stop, the `until_us` of the authorization the gate held, against which `observed_us` was read, the proof that the document read came from that authorization's run of the loop or that none could be had, the abandoned ids, and the page's alarm id or the approver.
+- **Evidence:** the documents, the decision of each command sent before the stop, the `until_us` of the authorization the gate held, against which `observed_us` was read, the proof that the document read came from that authorization's run of the loop or that none could be had, or for a wave lapsed at a rebuild the controller's record of that rebuild and of the decision of each command sent since, the abandoned ids, and the page's alarm id or the approver.
 
 ### Step 3: Close the zone and color to writable traffic
 
