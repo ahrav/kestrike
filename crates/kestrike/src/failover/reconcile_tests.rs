@@ -15492,6 +15492,97 @@ fn a_shed_gone_entrys_key_still_reads_as_an_ended_key() {
     );
 }
 
+#[test]
+fn a_paired_entry_s_release_leaves_it_gone_with_its_instance_for_a_full_record_s_first_record_to_remove()
+ {
+    use crate::failover::records::{MAX_ATTACHED, MAX_EVENTS};
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let store = activated();
+    bump(&store);
+    let filler: Vec<u64> = (0..13).map(|at| SPARE + 10 + at).collect();
+    for &h in &filler {
+        cycle(&store, h);
+    }
+    let (third, other, slot) = (SPARE, SPARE + 1, SPARE + 40);
+    for h in [third, other] {
+        let listing = attached_now(&store);
+        let binding = binding_of(h, &[], Some(&listing));
+        reconciler(&store)
+            .record_standby(&gate, sid(), active, host(h), ERA, &wide(), &binding)
+            .unwrap();
+        edit_volume(&store, active, |held| {
+            let pair = attach_pair(held, h);
+            held.enroll(host(h), pair, &wide()).unwrap().unwrap()
+        });
+    }
+    let full = stored_volume(&store, active);
+    assert_eq!(
+        (full.events.len(), full.live_hosts().count()),
+        (MAX_EVENTS, MAX_ATTACHED)
+    );
+    let shown = |store: &Shared| -> Vec<String> {
+        let gone = filler.iter().map(|&h| instance_of_host(host(h)));
+        let gone = gone.map(|instance| instance.as_str().to_owned());
+        attached_now(store).into_iter().chain(gone).collect()
+    };
+    let record_slot = |store: &Shared, listing: &[String]| {
+        let binding = binding_of(slot, &[], Some(listing));
+        reconciler(store).record_standby(&gate, sid(), active, host(slot), ERA, &wide(), &binding)
+    };
+    let seq = latest_seq(&store, third);
+    reconciler(&store)
+        .end_attach(&gate, sid(), active, host(third), seq)
+        .unwrap();
+    let ended = stored_volume(&store, active);
+    let kind = |held: &VolumeRecord| held.event(seq).map(|entry| entry.kind);
+    assert_eq!(kind(&ended), Some(EventKind::Ended));
+    assert!(
+        ended.pinned(host(third), seq).is_some(),
+        "the end keeps the pair"
+    );
+    let witness =
+        reconciler(&store).detachable(ZONE, &shard_held(&store), active, host(third), &[], &[]);
+    assert_eq!(
+        witness.err(),
+        Some(ReconcileError::Conflict),
+        "the pair stands: no detach witness, so no release"
+    );
+    let candidate = (host(slot), Some(instance_of_host(host(slot))));
+    let open = Attach::reserving(&ended, &shard_held(&store), candidate, &wide());
+    assert_eq!(open, Attach::Open, "the ended attach left a live place");
+    let before = commits(&store, Key::Volume(active));
+    assert_eq!(
+        record_slot(&store, &shown(&store)).map(drop),
+        Err(ReconcileError::Conflict),
+        "the pair keeps the entry ended"
+    );
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    drop_ended_pair(&store, third);
+    detach_and_release(&store, third);
+    let released = stored_volume(&store, active);
+    let entry = released.event(seq).unwrap();
+    assert_eq!(
+        (entry.kind, entry.instance),
+        (EventKind::Gone, Some(instance_of_host(host(third))))
+    );
+    let listing = shown(&store);
+    assert_eq!(
+        record_slot(&store, &listing).map(|written| written.removed()),
+        Ok(1)
+    );
+    let after = stored_volume(&store, active);
+    assert_eq!(kind(&after), None, "the released entry left");
+    let gone = |entry: &&AttachmentEvent| entry.kind == EventKind::Gone;
+    assert_eq!(
+        after.events.iter().filter(gone).count(),
+        filler.len(),
+        "each listed gone entry stays"
+    );
+    assert!(after.live(host(slot)).is_some());
+}
+
 /// A failed attach that lands after its entry's detach request. While the entry is ended, its listed instance is
 /// expected state: the owner's poll continues, and the gone mark refuses until two settled listings omit the instance
 /// again. [`Settle`] leaves the landing of every request to the caller: an attachment that lands after the gone mark
