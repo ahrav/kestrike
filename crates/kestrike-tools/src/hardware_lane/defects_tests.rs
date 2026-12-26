@@ -789,6 +789,61 @@ fn a_case_that_records_an_unproven_device_stop_is_the_defect() {
     );
 }
 
+/// The lane's close writes `close_requested` and `grace`, and its close, its containment of an
+/// exit with survivors and its hold write `stopped`: each says that the lane closed or stopped
+/// the case. A case whose entry holds one of the three is no pass, by the member's presence and
+/// whatever its value, and the sentence names each member the entry holds. The hold writes
+/// `stopped` into an entry that holds no `stop`, no `descendants` and no `containment`, so the
+/// three are read on their own. Beside a `stop`, and for `stopped` beside `descendants` and
+/// `containment`, the sentence comes last, so the first defect of such an entry stays the one
+/// it was.
+///
+/// The case rejects a judge that reads none of the three, which credits a receipt whose other
+/// members pass; one that reads them only behind a `stop`, or only in a role that holds no
+/// `kill`; and one that puts their sentence ahead of the stop's, the descendants' or the
+/// containment's.
+#[test]
+fn a_case_that_records_the_lane_s_close_or_stop_is_the_defect() {
+    assert_eq!(defects("pair", "[]"), Vec::<String>::new());
+    for member in ["close_requested", "grace", "stopped"] {
+        for value in [r#""exited within grace""#, "null"] {
+            let edits = format!(r#"[[["section", "cases", 0, "{member}"], {value}]]"#);
+            assert_eq!(
+                alone("pair", &edits),
+                format!("{A} records that the lane closed or stopped it: {member}"),
+                "{member} {value}"
+            );
+        }
+    }
+    // A role that holds `kill` reads its case's exit by another rule, and the check stands in it
+    // as well: a judge that reads the three only where it reads a summary credits this receipt.
+    assert_eq!(
+        alone("killed", r#"[[["section", "cases", 0, "stopped"], null]]"#),
+        format!("{K} records that the lane closed or stopped it: stopped")
+    );
+    let closed = r#"[[["section", "cases", 0, "stop"], "lane signal 15"],
+                     [["section", "cases", 0, "grace"], "exited within grace"],
+                     [["section", "cases", 0, "close_requested"], 1.57]]"#;
+    assert_eq!(
+        defects("pair", closed),
+        [
+            format!("{A} stopped by lane signal 15; its output is cut off"),
+            format!("{A} records that the lane closed or stopped it: close_requested, grace"),
+        ]
+    );
+    let contained = r#"[[["section", "cases", 0, "descendants"], "left running after the case exited"],
+                        [["section", "cases", 0, "stopped"], "every member stopped before the controller was asked"],
+                        [["section", "cases", 0, "containment"], {"acknowledged": true}]]"#;
+    assert_eq!(
+        defects("pair", contained),
+        [
+            format!("{A} left descendants running"),
+            format!("{A} asked for containment or holds custody"),
+            format!("{A} records that the lane closed or stopped it: stopped"),
+        ]
+    );
+}
+
 /// A 20 s deadline has an inclusive limit of 20 + 0.05 + 5.0 = 25.05 s in double precision.
 #[test]
 fn a_duration_outside_its_limit_is_the_defect() {
