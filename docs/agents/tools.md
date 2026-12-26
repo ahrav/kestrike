@@ -696,7 +696,7 @@ that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
 holds the program behind `--quint` and the `java` on `PATH` to the versions that
 `verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
-The Rust runner selects all 46
+The Rust runner selects all 47
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
