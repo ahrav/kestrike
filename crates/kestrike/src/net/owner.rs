@@ -3436,6 +3436,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     // An exhausted epoch retired the peer in the session table, so its buffered work and its kept INVALIDATED answers leave here, as at a spent send sequence.
                     if reject == SessionReject::Exhausted {
                         self.retire_peer(peer, now_us, None);
+                        // The peer opens no session again, so an INVALIDATE it holds answers no one: its entry, its page write and every other asker's answer stand.
+                        for held in &mut self.invalidations {
+                            if held.1.is_some_and(|asker| asker.peer == peer) {
+                                held.1 = None;
+                            }
+                        }
                     }
                     DropReason::Session
                 })?;
