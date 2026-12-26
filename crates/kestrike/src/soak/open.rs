@@ -253,9 +253,12 @@ pub(super) fn format_kept<P: Platform, D: Disk>(
     if !volume.format_admitted() {
         return Err(metadata(volume.metadata_outcome()));
     }
-    let id = match nonce_from(os_entropy) {
-        Ok(id) => FormatId(id),
-        Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+    let id = match label.kept() {
+        StoreLabel::Pending(id) => id,
+        _ => match nonce_from(os_entropy) {
+            Ok(id) => FormatId(id),
+            Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+        },
     };
     label
         .write(StoreLabel::Pending(id))

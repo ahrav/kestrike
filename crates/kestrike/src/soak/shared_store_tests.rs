@@ -215,8 +215,8 @@ fn a_crash_at_each_step_of_the_label_s_life_opens_or_formats_at_the_next_run() {
     let again = run(&mut lock, &device, &table);
     assert_eq!(again.failure, None, "{again:?}");
     assert!(again.code("opened fresh"), "{again:?}");
-    assert_eq!(again.label, label_text("committed", again.format));
-    assert_ne!(again.format, Some(format), "a format of the run's own");
+    assert_eq!(again.label, committed);
+    assert_eq!(again.format, Some(format), "the pending label's format");
     let (pending, none) = (
         label_text("pending", Some(format)),
         label_text("none", None),
@@ -342,7 +342,10 @@ fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_
     assert!(whole.code("opened fresh"), "{whole:?}");
     assert_eq!(whole.label, label_text("committed", whole.format));
     let back = all - 1 - pending;
-    assert!(back > 0, "premise: the committed write follows the pending one");
+    assert!(
+        back > 0,
+        "premise: the committed write follows the pending one"
+    );
     drop(lock);
     remove(&state);
     for step in WRITE_STEPS {
@@ -363,6 +366,8 @@ fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_
         assert_eq!(next.failure, None, "{step:?}: {next:?}");
         assert!(next.code("opened fresh"), "{step:?}: {next:?}");
         assert_eq!(next.label, label_text("committed", next.format), "{step:?}");
+        let kept = cut.label.replace("pending", "committed");
+        assert_eq!(next.label == kept, renamed, "{step:?}: {cut:?}");
         drop(lock);
         remove(&state);
     }
