@@ -321,11 +321,12 @@ pub(crate) struct Replaced {
 
 /// The rows both sequences run, each over its own first records and with its own refusals: a page count lowered
 /// by one, the single-reach form, a suffix-only record, a record past the journal's bound, and an in-bounds
-/// suffix of the sequence's own session behind a named checkpoint. The last two rows hold several defects, for
+/// suffix of the sequence's own session behind a named checkpoint. The last three rows hold several defects, for
 /// the order of the last read's checks: a suffix-only record past the bound whose page cap lies below the empty
-/// page, and a suffix-only record inside the bound with that page cap. A case joins the rows to an array of its
-/// expectations of this length.
-pub(crate) const REPLACED: [Replaced; 7] = [
+/// page, a suffix-only record inside the bound with that page cap, and the in-bounds suffix of the own session
+/// behind a named checkpoint with that page cap. The last row names a later checkpoint in the layout's last
+/// slot under the committed cut. A case joins the rows to an array of its expectations of this length.
+pub(crate) const REPLACED: [Replaced; 9] = [
     Replaced {
         replace: one_page_fewer,
         named: true,
@@ -373,6 +374,21 @@ pub(crate) const REPLACED: [Replaced; 7] = [
         named: false,
         admitted: false,
         rerun: Some(|_| Check::SuffixOnly),
+    },
+    Replaced {
+        replace: |record| ShardRecord {
+            page_cap: below_the_empty_page(),
+            ..own_suffix(record)
+        },
+        named: true,
+        admitted: false,
+        rerun: None,
+    },
+    Replaced {
+        replace: |record| named_later_at(record, volume_record().layout.slots - 1),
+        named: true,
+        admitted: true,
+        rerun: None,
     },
 ];
 

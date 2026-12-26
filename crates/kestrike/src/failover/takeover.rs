@@ -139,25 +139,27 @@
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
 //!   returned, so the sequence completes only over the record its own compare-and-swap committed or a lawful
 //!   successor of it: a record that the successor rule of a replacement admits behind the committed one, compared
-//!   under the committed record's standby. `restart::judge_last_read` states the rule that read's record is held
-//!   to and the order of its checks; a record with several defects refuses by the first of them. The takeover
-//!   gives each ground its own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1 gives them,
-//!   and `Records` with `StoreError::Successor` for a record that breaks the successor rule against the committed
-//!   one or names a suffix of the takeover's own session. Each refusal names the own tenure as the recovery hint,
-//!   with no page fenced and no warm source. The refusal issues no further device command, so it does not release
-//!   the reservation Report #2 showed this host's pair holding. The same-host restart that follows refuses a
-//!   single-reach record, a record past the bound and a suffix-only record in its step 1, and, where it passes its
-//!   step 1 and the local record's step, a checkpoint the layout cannot hold and a page cap below the empty page
-//!   at its step 2, each ahead of its device and its bump, as `restart::Check` states for each: a restart refused
-//!   there issues no device command either, and one that passes both steps issues its own. A page count lowered
-//!   on the final read refuses there by the successor rule, and the restart that follows, which reads the lowered
-//!   count as its first, refuses it at its step 2 where a written page stands past the count (COUNT-STANDS), so no
-//!   later run adopts a count lowered below a page a tenure fenced. The refusal of a suffix of the takeover's own
-//!   session holds for the run that makes it: the restart reads the record it finds as its first, where a suffix
-//!   of an earlier session is the ordinary form and no check holds it to an earlier record, so the restart passes
-//!   its two record steps and runs on, and completes over that record where its device steps and its fencing pass.
-//!   The sequence drops the record that the shard read ahead of the preempt returns and checks that read's tenure
-//!   and active volume alone.
+//!   under the committed record's standby, with the committed record's checkpoint and cut and no suffix of the
+//!   takeover's own session. `restart::judge_last_read` states the rule that read's record is held to and the order
+//!   of its checks; a record with several defects refuses by the first of them. The takeover gives each ground its
+//!   own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1 gives them, and `Records` with
+//!   `StoreError::Successor` for a record that breaks the successor rule against the committed one, or names
+//!   another checkpoint or cut than the committed one's or a suffix of the takeover's own session. Each refusal
+//!   names the own tenure as the recovery hint, with no page fenced and no warm source. The refusal issues no
+//!   further device command, so it does not release the reservation Report #2 showed this host's pair holding. The
+//!   same-host restart that follows refuses a single-reach record, a record past the bound and a suffix-only record
+//!   in its step 1, and, where it passes its step 1 and the local record's step, a checkpoint the layout cannot
+//!   hold and a page cap below the empty page at its step 2, each ahead of its device and its bump, as
+//!   `restart::Check` states for each: a restart refused there issues no device command either, and one that passes
+//!   both steps issues its own. A page count lowered on the final read refuses there by the successor rule, and the
+//!   restart that follows, which reads the lowered count as its first, refuses it at its step 2 where a written
+//!   page stands past the count (COUNT-STANDS), so no later run adopts a count lowered below a page a tenure
+//!   fenced. The refusal of a later checkpoint, of a higher cut and of a suffix of the takeover's own session holds
+//!   for the run that makes it: the restart reads the record it finds as its first, where a later checkpoint and a
+//!   suffix of an earlier session are ordinary forms and no check holds them to an earlier record, so the restart
+//!   passes its two record steps and runs on, and completes over that record where its device steps and its fencing
+//!   pass. The sequence drops the record that the shard read ahead of the preempt returns and checks that read's
+//!   tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -242,7 +244,8 @@ pub enum Check {
     /// A record read failed: step 1, step 2's read of the coverage page at the record's page count, a volume
     /// reread after a Report, or a shard read of a tenure check. The final shard read: its record, compared under
     /// the standby of the record the compare-and-swap committed, breaks a rule of `Record::succeeds` against that
-    /// record, as `StoreError::Successor` names it, or names a suffix of the takeover's own session, which reads
+    /// record, as `StoreError::Successor` names it, or names another checkpoint or cut than that record's, which
+    /// reads `Successor(Checkpoint)`, or a suffix of the takeover's own session, which reads
     /// `Successor(Ancestry)`, and the takeover refuses ahead of step 9 with the own tenure (LAST-READ-JUDGED).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
