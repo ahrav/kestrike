@@ -12415,7 +12415,7 @@ fn plan_moved(scene: &Scene, count: u32, owners: &[u64]) -> Plan {
 }
 
 #[test]
-fn a_standby_read_silent_deposes_its_owner_at_the_move_bound_and_nowhere_else() {
+fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     use super::takeover_fence::{FRESH_US, nominating};
     let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
     let nomination = nominating(&scene.shards[0].record, FRESH_US);
@@ -12445,10 +12445,21 @@ fn a_standby_read_silent_deposes_its_owner_at_the_move_bound_and_nowhere_else() 
     let silent: BTreeSet<Shard> = [shard(1)].into();
     let free = Slots::default();
     let bound = Slots::moved_to((shard(1), volume(1)), MOVES_MAX, &[host(14), host(OWNER)]);
+    let moved = || Slots::moved_to((shard(1), volume(1)), 1, &[host(14), host(OWNER)]);
+    let short = moved().shown_short(shard(1));
     assert!(ends(&heard, &free), "a standby that nominates");
     assert!(!ends(&silent, &free), "read silent, a successor comes");
     assert!(ends(&silent, &bound), "read silent at the move bound");
     assert!(ends(&heard, &bound), "at the move bound");
+    assert!(
+        !ends(&silent, &moved()),
+        "read silent behind one move, a successor comes"
+    );
+    assert!(
+        ends(&silent, &short),
+        "read silent behind one move whose new owner shows a hold"
+    );
+    assert!(ends(&heard, &short), "behind such a move");
 }
 
 #[test]

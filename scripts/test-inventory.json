@@ -3168,7 +3168,7 @@
             "failover::zone_loop::tests::survey::a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan_does",
             "failover::zone_loop::tests::survey::a_full_volume_ends_a_third_attach_for_the_unreserved_start_of_a_silent_standby_s_successor",
             "failover::zone_loop::tests::survey::a_shard_whose_owner_holds_its_first_format_reserves_no_standby_and_names_the_hold",
-            "failover::zone_loop::tests::survey::a_standby_read_silent_deposes_its_owner_at_the_move_bound_and_nowhere_else",
+            "failover::zone_loop::tests::survey::a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes",
             "failover::zone_loop::tests::survey::a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands",
             "failover::zone_loop::tests::survey::a_displaced_standby_with_a_live_attach_keeps_its_place_beside_an_ended_one",
             "failover::zone_loop::tests::survey::a_displacing_slot_host_that_choose_accepts_again_waits_for_its_unit",

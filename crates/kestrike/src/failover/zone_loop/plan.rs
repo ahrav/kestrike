@@ -2810,7 +2810,8 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let succeeded = self.silent.contains(&shard) && !self.slots.bound(shard);
+        let stays = self.slots.bound(shard) || self.slots.short(shard);
+        let succeeded = self.silent.contains(&shard) && !stays;
         let acts = live && !succeeded;
         let deposes = |host| acts && self.nominated(records, standby, host);
         if volume.live(owner).is_some() && !deposes(owner) {
