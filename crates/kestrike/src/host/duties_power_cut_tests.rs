@@ -4479,6 +4479,9 @@ fn a_tenure_cut_past_two_to_the_32_less_one_restarts_and_is_taken_over_with_each
     );
 }
 
+#[path = "duties_power_cut_cold_pair_tests.rs"]
+mod cold_pair;
+
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
 

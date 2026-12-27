@@ -1485,6 +1485,9 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
     assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
+#[path = "duties_read_fault_pair_tests.rs"]
+mod pair;
+
 #[path = "duties_read_span_tests.rs"]
 mod span;
 
