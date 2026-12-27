@@ -117,7 +117,31 @@ Pull requests and pushes to `main` run, in dependency order:
    test process holds `run.txt` open: the suite's standard output and
    error are a pipe, and the lane copies what arrives into `run.txt`,
    so a test process adds to that file by printing and changes no line
-   that stands there. The files
+   that stands there. A case that writes to its process's descriptors,
+   or starts a process that does, can put bytes between a case's name
+   and its outcome word, which breaks that line of `run.txt`. The judge
+   therefore takes the outcomes of each test binary that runs libtest's
+   harness from a record of the binary's own: the lane names the
+   evidence directory in `PEAK_RSS_OUTCOMES`, the runner gives such a
+   binary a file of the runner's private directory as libtest's
+   `--logfile` and copies it to
+   `<binary>.<the runner's process ID>.outcomes` in the evidence when
+   the binary ends, and the lane passes `--outcomes "$EVIDENCE"` to
+   `select-tests run`, as [The tool peak-rss](tools.md#the-tool-peak-rss)
+   and [The test selector](tools.md#the-test-selector) state. `judge`
+   removes the evidence's `.outcomes` files ahead of the suite, with
+   `run.txt`, so each record behind the suite is this run's. A record
+   stands under `EVIDENCE` once its binary has ended, so a held test
+   process changes none that stands; the log of a running binary stands
+   in the runner's directory under the temporary directory, where the
+   binary itself writes it. The
+   judge reads the `doc:` targets and the four targets with a harness
+   of their own (`sim_worker`, `sim_launch`, `custody` and `host`) from
+   `run.txt` as before: a case of one of them can still break its own
+   line there. The workspace receipt binds the digest of each record
+   its judgment read, and credit derives that judgment again over the
+   records the evidence holds; an evidence directory that holds no
+   record is judged on `run.txt` alone. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its

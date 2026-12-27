@@ -969,10 +969,16 @@ fn check_outcomes(
             &identity.ignored,
         ),
     ];
-    for (verb, names, counted, _) in partitions {
+    for (verb, names, counted, expected) in partitions {
         if Integer::from(names.len()) != *counted {
             let found = text!(target, " reports ", names.len(), " ", verb);
-            let reason = text!(found, " outcomes for a summary of ", counted);
+            let mut reason = text!(found, " outcomes for a summary of ", counted);
+            if summary.recorded() {
+                let named: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+                let listed = expected.iter().map(String::as_str);
+                let lacking = listed.filter(|name| !named.contains(name));
+                reason = text!(reason, "; its record lacks ", list_of(lacking));
+            }
             return Err(members.mismatch(reason));
         }
     }

@@ -1961,8 +1961,8 @@ fn a_suite_called_in_an_or_list_ends_the_lane_at_a_record_it_cannot_unlink() {
     command.current_dir(top());
     let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
     assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
-    let refusal = "::error::the lane could not unlink run.txt, exit.txt or report.json in the \
-                   evidence and starts no suite\n";
+    let refusal = "::error::the lane could not unlink run.txt, exit.txt, report.json or an outcome \
+                   record in the evidence and starts no suite\n";
     assert_eq!(ran.stdout, refusal, "{}", ran.stderr);
     assert!(!lane.path("evidence/run.txt").exists(), "the suite started");
 }
