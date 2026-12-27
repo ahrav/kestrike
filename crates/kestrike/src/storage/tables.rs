@@ -218,6 +218,8 @@ pub(crate) struct Telemetry {
     /// arithmetic. Only a refund changes it, with one read-modify-write.
     pub refunded: AtomicU64,
     run_bound: AtomicU64,
+    /// The largest `units` passed to [`keep_run`](Self::keep_run), zero before the first call.
+    kept_run: AtomicU64,
 }
 
 impl Telemetry {
@@ -265,6 +267,19 @@ impl Telemetry {
     #[inline(always)]
     pub(crate) fn run_bound(&self) -> u64 {
         self.run_bound.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn kept_run(&self) -> u64 {
+        self.kept_run.load(Ordering::Relaxed)
+    }
+
+    /// `_hold` proves the caller holds the pool gate, which serializes the load and store.
+    #[inline(always)]
+    pub(crate) fn keep_run(&self, _hold: &mut Tables<'_>, units: u64) {
+        if self.kept_run.load(Ordering::Relaxed) < units {
+            self.kept_run.store(units, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1090,6 +1105,7 @@ impl TableImage {
                 promised: AtomicU64::new(0),
                 refunded: AtomicU64::new(0),
                 run_bound: AtomicU64::new(u64::MAX),
+                kept_run: AtomicU64::new(0),
             });
             self.retired.init(control, |_| 0);
             self.retired_summary.init(control, |_| 0);

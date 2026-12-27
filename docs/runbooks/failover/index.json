@@ -537,6 +537,11 @@
      "path": "crates/kestrike/src/bind/kind.rs",
      "symbol": "pub fn stated",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2318,11 +2323,17 @@
      "path": "crates/kestrike/src/host/supervise.rs",
      "symbol": "pub struct Core",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub enum DropReason",
+     "sha256": null
     }
    ],
    "alarms": [
     "exit-restarting",
     "exit-stuck",
+    "frames-other-version",
     "handoff-due",
     "report-label",
     "report-schema",
@@ -2384,7 +2395,9 @@
     }
    ],
    "alarms": [
+    "block-disputed",
     "read-defect",
+    "unit-disputed",
     "volume-lost"
    ],
    "status": "DRAFT",
@@ -2596,12 +2609,18 @@
      "path": "crates/kestrike/src/failover/report/observed.rs",
      "symbol": "pub fn absent_pairs",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "const CAPTURE_CEILING_NS",
+     "sha256": null
     }
    ],
    "alarms": [
     "absent-pair",
     "capture-side-list",
     "chain-at-cap",
+    "checkpoint-stale",
     "first-hit-slow",
     "load-refused",
     "load-refused-clock",
@@ -2994,6 +3013,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/cache/coverage.rs",
+     "symbol": "pub fn fenced",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn client_withdrawn",
      "sha256": null
@@ -3036,6 +3060,8 @@
    ],
    "alarms": [
     "mutation-backlog-full",
+    "store-refused-rate",
+    "store-unavailable-rate",
     "store-unknown-rate",
     "store-unknown-rate-reconciler"
    ],

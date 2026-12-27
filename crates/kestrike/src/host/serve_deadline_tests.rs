@@ -27,7 +27,7 @@ const T0: u64 = 9_000_000_000;
 const PAST: u64 = T0 + 3_600_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
-fn beyond_root(control: &SimControl) -> usize {
+pub(super) fn beyond_root(control: &SimControl) -> usize {
     (control.capture().events.iter())
         .filter(|event| {
             matches!(event, Captured::Submitted { operation: Operation::Read, device, .. }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -39,7 +39,9 @@ deploy gate, or the loop reads every host as under a move ([RB-wave](RB-wave.md)
 withholds that end and gives the entry to no other host: the entry host takes no step of its enrollment until
 the move ends, so the shard stays `Closed` with its attaches as they stand. The plan withholds that end as well
 where that entry host's last report holds the device-failure hold on the shard's active volume, since the
-enrollment gives a host under that hold no step. It withholds that end while that entry host's last accepted
+enrollment gives a host under that hold no step. A held restart's diagnostic entry whose
+`entries.recovery.check` reads `bump` or `coverage` is no such hold and withholds no end (`holds_at_device` in
+`failover/zone_loop/plan.rs`). It withholds that end while that entry host's last accepted
 report holds an entry for the shard and its active volume whose `entries.serving` reads `pre-boundary`,
 `recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host
 that shows such a serving machine no step: the shard record names another owner, and the plan holds the end
@@ -368,7 +370,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       record binds the instance the directory lists for it; else the listing refuses the rows. An `End`
       that reads `Alarm(RowMismatch)` has a fourth cause, which the outcome names: a fresh report
       contradicts the host's row (BIND-STATED). Read the `instance` of the host's report and of each
-      other reporting host of the record under `{report_viewer}`, beside `{directory_file}`: the row
+      other reporting host of the zone under `{report_viewer}`, beside `{directory_file}`: the row
       names another instance than the host's own report states, or another host's report states the
       row's instance. Either the row is wrong, or the report key of the host whose report disagrees
       stands on another machine, whose agent seals reports under that host's name. Which of the two
@@ -422,8 +424,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       where the record that the first record would leave holds no row for the ended owner's mark and no
       earlier cause parks it (`Parked::Capped`). `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
-      A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
-      shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
+      A slot whose host's report contradicts its row keeps that host until the slot's clock passes
+      `attach_stuck_us`, when the slot moves to another host (`ZoneLoop::slots`). Until then the shard
+      gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
       alarm, which the published status carries. Where the listing refuses the record as well, the
       line reads `Alarm(Binding)` and the row no blocker.
       `Alarm(Binding)` is the listing's refusal of the rows, or an entry that binds the slot host's

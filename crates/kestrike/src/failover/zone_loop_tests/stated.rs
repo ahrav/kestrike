@@ -691,6 +691,28 @@ fn a_reserved_host_whose_first_report_contradicts_its_row_reads_row_mismatch_on_
     assert_eq!(cell.shard(1).standby, Some(candidate));
 }
 
+#[test]
+fn a_reserved_host_under_a_contradicting_report_loses_its_slot_at_the_stuck_bound() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), stray);
+    let bound = cell.now_us + cell.bounds.config().attach_stuck_us;
+    while cell.now_us < bound {
+        cell.tick();
+        let held = slot(&cell, 1).map(|slot| slot.host);
+        assert_eq!(held, Some(candidate), "at {}", cell.now_us);
+    }
+    let moved = |cell: &Cell| slot(cell, 1).is_some_and(|slot| slot.host != candidate);
+    cell.run_until(3, moved);
+    assert!(moved(&cell), "the slot stays on the refused host");
+    let fresh = slot(&cell, 1).map(|slot| slot.host);
+    cell.run_until(20, |cell| cell.shard(1).standby.is_some());
+    assert_eq!(cell.shard(1).standby, fresh);
+    assert!(cell.volume(1).latest(candidate).is_none());
+}
+
 /// The scene of the `Alone` form above: the owner's entry binds no instance, its row names a stray instance and
 /// its report states the instance that the listing shows and that the gone entry of `earlier` binds.
 fn stated_alone(kind: EventKind) -> (Cell, Host, Host, InstanceId, InstanceId) {
@@ -800,7 +822,7 @@ fn a_recorded_standby_whose_report_contradicts_its_row_takes_no_attach_request()
 /// with no statement sends the detach in both.
 #[test]
 fn a_planned_detach_meets_the_statement_of_a_host_that_went_live_behind_its_survey() {
-    let actuated = |live_behind: bool| {
+    let actuated = |kind: EventKind, live_behind: bool| {
         let mut cell = Cell::new(6, 1);
         let owner = cell.shard(1).owner;
         let own = instance(owner.get());
@@ -812,10 +834,17 @@ fn a_planned_detach_meets_the_statement_of_a_host_that_went_live_behind_its_surv
             let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
             let entry = held.events.iter_mut().find(|event| event.seq == seq);
             let entry = entry.unwrap();
-            (entry.kind, entry.instance) = (EventKind::Ended, Some(own));
+            (entry.kind, entry.instance) = (kind, Some(own));
         });
         name(&mut cell, owner, stray);
         cell.fixture.stated.insert(stating.get(), own);
+        assert_eq!(stated_by(&cell.survey(), stating), Some(own));
+        cell.silent.push(stating.get());
+        for _ in 0..4 {
+            cell.now_us += 10 * S;
+            cell.survey();
+        }
+        assert_eq!(stated_by(&cell.survey(), stating), None);
         let detach = Step::Detach {
             shard: shard(1),
             host: earlier,
@@ -831,9 +860,12 @@ fn a_planned_detach_meets_the_statement_of_a_host_that_went_live_behind_its_surv
         let verdict = steps.next().map(|outcome| outcome.verdict);
         (verdict, detaches(&cell).contains(&own))
     };
-    assert_eq!(actuated(false), (Some(Verdict::Advance), true));
-    let moved = Some(Verdict::Wait(Reason::Moved));
-    assert_eq!(actuated(true), (moved, false));
+    for kind in [EventKind::Ended, EventKind::Gone] {
+        let sent = (Some(Verdict::Advance), true);
+        assert_eq!(actuated(kind, false), sent, "{kind:?}");
+        let moved = Some(Verdict::Wait(Reason::Moved));
+        assert_eq!(actuated(kind, true), (moved, false), "{kind:?}");
+    }
 }
 
 /// BIND-STATED at the standby's attach request, past the stuck bound. A recorded slot host's report contradicts

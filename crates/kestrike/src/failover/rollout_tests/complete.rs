@@ -1188,3 +1188,67 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
         assert_eq!(reads.last(), Some(&read), "recovered {recovered}");
     }
 }
+
+#[test]
+fn a_removal_reads_busy_while_the_view_lists_its_shard_beside_an_action_in_the_flight() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    let busy = Decision::Refused(Reason::Busy);
+    let unknown = Decision::Refused(Reason::Unknown);
+    let stale = Command::Removed {
+        shard: shard(1),
+        directory: world.directory + 1,
+    };
+    let both = vec![removal(&world, 1), removal(&world, 2), stale];
+    world.later(20);
+    let unreleased = tick(&mut gate, &mut world, both.clone());
+    assert_eq!(unreleased.decisions, [busy, unknown, busy]);
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    for _ in 0..2 {
+        world.later(20);
+        let held = tick(&mut gate, &mut world, both.clone());
+        assert_eq!(held.decisions, [busy, unknown, busy]);
+        assert_eq!(held.abandoned, [action]);
+    }
+    super::abandoned::cancel_resumed(&mut world, &action);
+    world.later(20);
+    let ended = tick(&mut gate, &mut world, both);
+    assert_eq!(ended.decisions, [unknown, unknown, unknown]);
+    assert_eq!(ended.abandoned, []);
+}
+
+#[test]
+fn a_wave_of_the_other_shards_goes_on_behind_an_omitted_shard_whose_abandoned_action_stands() {
+    let mut world = World::new();
+    world.put(shard_record(5, 1, Some(3)));
+    let mut gate = super::rules::gate_with(2, 2);
+    let canary = tick(&mut gate, &mut world, vec![super::rules::only_color_a(1)]).admitted;
+    assert_eq!(super::rules::pairs(&canary), [(1, 1)]);
+    world.later(20);
+    let command = handoff(&world, 2, 7);
+    let abandoned = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    assert_eq!((abandoned.host, abandoned.shard.0), (host(2), shard(2)));
+    world.later(20);
+    let abandon = Command::Abandon { id: abandoned.id };
+    let held = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(held.abandoned, [abandoned]);
+    world.records.remove(&shard(2));
+    world.entries.remove(&shard(2));
+    world.directory += 1;
+    world.later(20);
+    let command = removal(&world, 2);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    let (reads, order) = run(&mut gate, &mut world, canary, 4);
+    assert_eq!(order, [(1, 5)], "the wave admits behind the omitted shard");
+    assert_eq!(reads.last(), Some(&DONE));
+    let flight = gate.flight(&world.observation());
+    assert_eq!((flight.hosts, flight.transfers), (vec![host(2)], 1));
+    let last = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(last.abandoned, [abandoned]);
+}
