@@ -50,6 +50,11 @@ The gated start and its owner also read:
                              takes no pass on such a word. A crash exercise's cycle is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
                              start's instant from its cell-armed.<ordinal> record under either arm
+  KESTRIKE_CELL_POINT        unset or empty, or one of segment-write, segment-landed, header-write, header-landed,
+                             suffix-write, suffix-landed, checkpoint-write, checkpoint-landed, invalidation-write,
+                             invalidation-landed: the point of a crash exercise's kill, read under either arm.
+                             Another word exits 2, and so does a point beside a nonempty KESTRIKE_CELL_INSTANT
+                             and a point other than the one the cycle's cell-writes states
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
 where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache

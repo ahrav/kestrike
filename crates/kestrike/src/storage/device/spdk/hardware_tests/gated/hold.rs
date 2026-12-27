@@ -1485,6 +1485,7 @@ impl Hold {
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
     /// last. The header's take the first payload write that starts below the payload write before it. The
     /// suffix's take the first write of one unit inside the delta region behind a payload write.
+    /// A point's hold ([`Behind`]) requires `Behind::published` to be nonzero before it can take a write.
     fn takes(&self, range: (u64, u32)) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
@@ -2650,7 +2651,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
+    fn single(&self, rig: &R) -> Result<Option<crate::bind::NvmeBinding>, String> {
         self.inner.single(rig)
     }
 

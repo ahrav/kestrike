@@ -366,7 +366,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::{Named, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::silent::{Named, Taking, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -924,6 +924,13 @@ pub(crate) fn nominated(
     }
     let elapsed_us = elapsed_us.checked_add(gap_us.saturating_sub(period_us));
     elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
+}
+
+/// NOMINATION-WAIT: `takes_over` returns `true` when the owner's attach of the active volume has ended, or when
+/// the named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
+pub(super) fn takes_over(bounds: &ZoneBounds, view: &HostView, records: &ShardRecords) -> bool {
+    let owner = records.record.owner;
+    records.active.ended(owner) || nominated(bounds, view, records, owner, 0)
 }
 
 fn refusals<'a>(
@@ -2794,7 +2801,8 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = |host| live && self.nominated(records, standby, host);
+        let acts = live && !self.silent.contains(&shard);
+        let deposes = |host| acts && self.nominated(records, standby, host);
         if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();
         }
@@ -4572,6 +4580,8 @@ pub(crate) struct Memory {
     pub(super) unserved: Clocks,
     /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
+    /// NOMINATION-WAIT: the takeovers that the unhealthy count of SILENT-STANDBY waits for.
+    pub(super) taking: Taking,
     pub(super) slots: Slots,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
