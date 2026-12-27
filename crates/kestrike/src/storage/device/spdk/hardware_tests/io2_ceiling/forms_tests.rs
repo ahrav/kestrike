@@ -141,7 +141,7 @@ const CURED: [(&str, &str); 27] = [
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "serial_admitted(&named, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
     ),
-    // The admission's first read of the stop mark opens it for data only behind a read of its type. The cell's own reads behind it do not.
+    // The admission's read of the stop mark opens it for data only behind a read of its type. The cell's own reads in the run do not.
     (
         "marked(&binding::held_state(lock), &boot)?;",
         r#"let held = binding::held_state(lock);

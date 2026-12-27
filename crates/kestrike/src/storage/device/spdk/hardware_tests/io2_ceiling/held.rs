@@ -69,7 +69,7 @@ pub(super) fn guarded_lock_beside(
 const NAMED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
-/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so do a mark that cannot be read and an entry at its name that is no regular file, which is not opened by this first read. The cell's own reads of the mark behind it open the name ahead of a check of its type. `host` gives the boot's id, and a host that gives none is refused.
+/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so do a mark that cannot be read and an entry at its name that is no regular file, which is not opened by this read, the admission's only one. The cell's own reads of the mark in the run open the name ahead of a check of its type. `host` gives the boot's id, and a host that gives none is refused.
 pub(super) fn unmarked<'p>(
     host: &'p Host,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
