@@ -7,6 +7,7 @@
 //! only from the scripted listings: a read of anything else leaves the hop
 //! unresolved, solicits it and ends `NextHop`.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::net::Ipv4Addr;
 
@@ -53,6 +54,26 @@ fn resolved(entries: &str) -> (Hops, usize) {
 /// A reachable entry of [`HOP`] with its hardware address.
 fn reachable() -> Entry {
     Entry::at("10.0.1.9").lladdr(LLADDR).state("REACHABLE")
+}
+
+/// A reply queued for a listing answers one run of it, and each run behind
+/// it reads the fixture's own table again: the first read of the hop finds
+/// the queued empty listing, and the read behind the solicitation finds
+/// the entry the solicitation wrote into the table.
+#[test]
+fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
+    let fixture = Fixture::new(512);
+    fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
+    let kernel = FakeKernel::new(&fixture.host);
+    let once = VecDeque::from([Some("[]\n".to_owned())]);
+    kernel.queued.borrow_mut().insert(READ[1].to_owned(), once);
+    kernel.answers.borrow_mut().insert(HOP, LLADDR);
+    let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Ok(vec![(HOP, MAC)])
+    );
+    assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
 /// One read is one `ip` process fed the two listings by device, each

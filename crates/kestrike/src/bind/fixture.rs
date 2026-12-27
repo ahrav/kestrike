@@ -1846,7 +1846,8 @@ impl FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// A line in `outputs` or `queued` takes precedence over the fixture's
+    /// A line in `outputs`, or one with a reply still queued, takes
+    /// precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
     /// listing fail or print a text outside the form. Each file holds one
     /// entry's JSON object a line, and a listing prints them as one array. As
@@ -1855,7 +1856,11 @@ impl FakeKernel {
     /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if self.outputs.borrow().contains_key(line) || self.queued.borrow().contains_key(line) {
+        let queued = |line: &str| {
+            let queued = self.queued.borrow();
+            queued.get(line).is_some_and(|replies| !replies.is_empty())
+        };
+        if self.outputs.borrow().contains_key(line) || queued(line) {
             return None;
         }
         let listed = |table: &str, netdev: &str| {
