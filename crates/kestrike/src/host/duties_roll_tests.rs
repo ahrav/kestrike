@@ -2305,11 +2305,15 @@ struct LatePublish {
     record: ShardRecord,
     session: u64,
     fills_behind_the_cut: u32,
+    head_above_cut: u64,
+    busy_turns: u32,
+    starts_under_the_mutex: u32,
 }
 
 fn exit_whose_publish_lands_behind_its_deadline(
     request: Option<crate::failover::planned::Kind>,
     refused_by_the_store: bool,
+    (second_start_above, second_start_busy_turns): (u64, u32),
 ) -> LatePublish {
     use super::capture_tests::Unanswered;
     use super::step_tests::{Churn, STEP_US, step_duties_on};
@@ -2329,6 +2333,7 @@ fn exit_whose_publish_lands_behind_its_deadline(
         let storage = stage.storage;
         let mut churn = Churn::new();
         let (mut asked, mut held, mut session) = (0_u8, false, 0_u64);
+        let (mut above, mut busy_turns, mut starts_under_the_mutex) = (0_u64, 0_u32, 0_u32);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -2338,7 +2343,10 @@ fn exit_whose_publish_lands_behind_its_deadline(
                 let own = (record.checkpoint).is_some_and(|named| named.session == session);
                 let opened = duties.open() == super::Open::Opened;
                 let resumed = resumes() > 0;
-                let wanted = match (resumed, own || refused_by_the_store) {
+                let head = storage.with_suffix(|log| log.head());
+                let head = head.expect("the capture mutex is free between two turns");
+                let short = own && head.saturating_sub(record.cut) < second_start_above;
+                let wanted = match (resumed, (own && !short) || refused_by_the_store) {
                     (false, _) => 1,
                     (true, true) => 2,
                     (true, false) => asked,
@@ -2353,6 +2361,10 @@ fn exit_whose_publish_lands_behind_its_deadline(
                     }
                     asked = wanted;
                 }
+                let probes = asked == 2 && second_start_busy_turns > 0 && busy_turns == 0;
+                if probes && !duties.roll_starting(owner, now) {
+                    (duties.roll_due, asked) = (false, 1);
+                }
                 let pass = &duties.capture.as_ref().unwrap().pass;
                 let staged = matches!(pass, Pass::Writing { .. } | Pass::Proving { .. });
                 if duties.roll_active() && staged && !resumed && !held {
@@ -2365,12 +2377,29 @@ fn exit_whose_publish_lands_behind_its_deadline(
                 if resumed {
                     while duties.lane.inline_mut().release_deferred() {}
                 }
-                if resumed && request.is_none() && starts() == 1 && churn.published == 0 {
+                let churns = churn.published == 0 || short;
+                if resumed && request.is_none() && starts() == 1 && churns {
                     churn.step(owner, storage, now);
                 }
-                let exit = duties.turn(owner, now);
+                let busy = resumed
+                    && asked == 2
+                    && busy_turns < second_start_busy_turns
+                    && starts_under_the_mutex == 0;
+                let exit = match busy {
+                    true => {
+                        let before = starts();
+                        busy_turns += u32::from(duties.roll_starting(owner, now));
+                        let exit = storage.with_suffix(|_| duties.turn(owner, now));
+                        starts_under_the_mutex += starts() - before;
+                        exit.expect("the capture mutex")
+                    }
+                    false => duties.turn(owner, now),
+                };
                 if starts() as usize > kinds.borrow().len() {
                     kinds.borrow_mut().extend(started_kind());
+                    let head = storage.with_suffix(|log| log.head());
+                    let head = head.expect("the capture mutex is free behind a turn");
+                    above = head.saturating_sub(shard_record(&store).cut);
                 }
                 exit
             },
@@ -2381,13 +2410,16 @@ fn exit_whose_publish_lands_behind_its_deadline(
             record: shard_record(&store),
             session,
             fills_behind_the_cut: churn.published,
+            head_above_cut: above,
+            busy_turns,
+            starts_under_the_mutex,
         }
     })
 }
 
 #[test]
 fn a_roll_whose_publish_lands_behind_its_deadline_runs_again_with_no_publish() {
-    let late = exit_whose_publish_lands_behind_its_deadline(None, false);
+    let late = exit_whose_publish_lands_behind_its_deadline(None, false, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(
         late.kinds,
@@ -2422,7 +2454,7 @@ fn a_roll_whose_publish_lands_behind_its_deadline_runs_again_with_no_publish() {
 
 #[test]
 fn a_roll_whose_publish_the_store_refused_publishes_at_its_next_start() {
-    let late = exit_whose_publish_lands_behind_its_deadline(None, true);
+    let late = exit_whose_publish_lands_behind_its_deadline(None, true, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(
         late.kinds,
@@ -2438,9 +2470,64 @@ fn a_roll_whose_publish_the_store_refused_publishes_at_its_next_start() {
 }
 
 #[test]
+fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_beyond() {
+    let margin = super::step_tests::wide().margin;
+    let taken = [
+        ExitKind::Roll { publish: true },
+        ExitKind::Roll { publish: false },
+    ];
+    for above in [margin + 1, 2 * margin] {
+        let late = exit_whose_publish_lands_behind_its_deadline(None, false, (above, 0));
+        assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
+        assert_eq!(late.head_above_cut, above, "the head at the second start");
+        assert_eq!(
+            late.kinds, taken,
+            "a publication {above} blocks below the head stands"
+        );
+        let named = late.record.checkpoint.expect("a checkpoint is named");
+        assert_eq!((named.session, named.capture), (late.session, 1));
+    }
+    let beyond = 2 * margin + 1;
+    let late = exit_whose_publish_lands_behind_its_deadline(None, false, (beyond, 0));
+    assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(late.head_above_cut, beyond, "the head at the second start");
+    assert_eq!(
+        late.kinds,
+        [ExitKind::Roll { publish: true }; 2],
+        "a publication {beyond} blocks below the head is replaced by the roll's own pass"
+    );
+    let named = late.record.checkpoint.expect("a checkpoint is named");
+    assert_eq!((named.session, named.capture), (late.session, 2));
+}
+
+#[test]
+fn a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_with_no_publish() {
+    let late = exit_whose_publish_lands_behind_its_deadline(None, false, (0, 3));
+    assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(
+        late.starts_under_the_mutex, 0,
+        "a turn that cannot read the log's head starts no roll"
+    );
+    assert_eq!(
+        late.busy_turns, 3,
+        "three turns on which the roll starts ran with the capture mutex held"
+    );
+    assert_eq!(
+        late.kinds,
+        [
+            ExitKind::Roll { publish: true },
+            ExitKind::Roll { publish: false }
+        ],
+        "the start behind the busy turns takes the publication that stands"
+    );
+    let named = late.record.checkpoint.expect("a checkpoint is named");
+    assert_eq!((named.session, named.capture), (late.session, 1));
+}
+
+#[test]
 fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
     let kind = crate::failover::planned::Kind::Restart;
-    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false);
+    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(late.kinds, [ExitKind::Restart; 2]);
     assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
@@ -2456,7 +2543,7 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own()
     let target = shard_record(&warm_volume_certified(0).0).standby;
     let target = target.expect("the fixture names a standby");
     let kind = crate::failover::planned::Kind::Transfer { target };
-    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false);
+    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
     assert_eq!(late.exit, Exit::Stopped);
     assert_eq!(late.kinds, [ExitKind::Transfer { target }; 2]);
     assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
