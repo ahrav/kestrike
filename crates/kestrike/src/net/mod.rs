@@ -530,8 +530,8 @@ pub use auth::{
 };
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
-    ClientMemory, ClientRefusal, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved,
-    SessionState, route::ShardRoutes,
+    ClientMemory, ClientRefusal, GetRefused, InvalidateSent, Invalidated, PollReport, PutRefused,
+    SessionObserved, SessionState, route::ShardRoutes,
 };
 pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
