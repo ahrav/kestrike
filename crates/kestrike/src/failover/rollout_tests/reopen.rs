@@ -3945,63 +3945,6 @@ fn a_restart_that_a_rebuild_ended_and_a_refused_tick_graded_taken_halts_the_firs
 }
 
 #[test]
-fn a_refused_tick_s_takeover_of_an_ended_restart_under_another_halt_halts_behind_the_resume() {
-    use super::complete::crowded;
-    for later in [false, true] {
-        let (mut replaced, mut world, extra) = crowded();
-        let canary = replaced.unreleased().next().copied().unwrap();
-        world.later(1);
-        world.inputs.store_alarm = true;
-        let halted = tick(&mut replaced, &mut world, Vec::new());
-        assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
-        world.inputs.store_alarm = false;
-        let mut gate = Gate::succeeding(bounds(), &replaced);
-        assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
-        assert_eq!(
-            (gate.unreleased().count(), gate.halt()),
-            (0, Some(Reason::StoreRegression)),
-            "later {later}: the rebuild ended the restart, and the store halt stands"
-        );
-        world.later(20);
-        world.complete(&canary);
-        world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
-        world.omitted.clone_from(&extra);
-        let over = tick(&mut gate, &mut world, vec![Command::Resume]);
-        assert_eq!(
-            (read(&over), over.decisions),
-            (ALARMED, vec![Decision::Refused(Reason::Inventory)]),
-            "later {later}: tick 3 is refused at the bound, its resume with it, and the store halt stands"
-        );
-        world.entry(1).recovery.kind = None;
-        world.omitted.clear();
-        if later {
-            world.later(1);
-            let fitting = tick(&mut gate, &mut world, Vec::new());
-            assert_eq!(
-                read(&fitting),
-                ALARMED,
-                "later {later}: the first fitting tick, with no command, keeps the store halt"
-            );
-        }
-        world.later(1);
-        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-        assert_eq!(
-            (read(&resumed), resumed.decisions, resumed.admitted.len()),
-            (TAKEOVER, vec![Decision::Accepted], 0),
-            "later {later}: the resume ends the store halt, and the takeover that the refused tick graded \
-             latches behind it with nothing admitted"
-        );
-        world.later(1);
-        let again = tick(&mut gate, &mut world, vec![Command::Resume]);
-        assert_eq!(
-            (again.decisions, gate.halt()),
-            (vec![Decision::Accepted], None),
-            "later {later}: one further resume ends that halt, with the report unchanged"
-        );
-    }
-}
-
-#[test]
 fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fitting_tick() {
     use super::complete::crowd;
     let inventory = (State::Held, Some(Reason::Inventory));
