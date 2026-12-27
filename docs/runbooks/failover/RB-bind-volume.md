@@ -1741,10 +1741,10 @@ What the read does not see:
     actor moved the ENI meanwhile, and where it names another driver or none, escalate to `{escalation_owner}`
     with the output. The controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of
     this line and removed its record. Where the record's unlink failed the record stays, and the next bind in
-    the directory refuses with `AlreadyBound`, whose item then holds; where the removal failed behind the unlink
-    the record is gone; this line shows neither failure. This item does not hold for a bind with
-    `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that run, by the
-    `; device now` that its line holds. Where `<error>` reads
+    the directory without `--earlier-boot` refuses with `AlreadyBound`, whose item then holds; where the removal
+    failed behind the unlink the record is gone; this line shows neither failure. This item does not hold for a
+    bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
+    run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
     seconds, by one holder or by several in turn: a release, a failed bind's rollback or a bind of an ENI by
     another owner on `{bind_host}`, or an `ip` that such a command started and that still writes its routes
