@@ -108,6 +108,12 @@ fn document_shows(row: &Value, earlier: Option<&str>) -> String {
     let records = row["window"]["reports"].as_u64();
     let seconds = row["window"]["us"].as_u64().map(|us| us / 1_000_000);
     match (one_document(row), records, seconds) {
+        ("yes", ..) if row["again"]["reports"] == 0 => {
+            "the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no \
+             firing stands, and again at each later one whose count is above the last one read. One document shows no \
+             rise"
+                .to_owned()
+        }
         ("yes", ..) => "the condition on this tick: the evaluator fires the row at one accepted status that meets \
                         it, where no firing stands"
             .to_owned(),

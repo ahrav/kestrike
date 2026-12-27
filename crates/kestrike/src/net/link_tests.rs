@@ -204,13 +204,14 @@ fn selectors_isolate_their_traffic_and_windows_keep_state() {
     }
     let mut other = message(Kind::Get, 1, 2);
     if let Some(header) = other.header.as_mut() {
-        header.request = 8;
+        header.request = 1 << 48 | 7;
     }
-    let cases: [(Selector, [bool; 3]); 9] = [
+    let cases: [(Selector, [bool; 3]); 10] = [
         (Selector::Any, [true, true, true]),
         (Selector::Kind(Kind::Data), [true, false, false]),
         (Selector::Toward(1), [false, true, true]),
         (Selector::Request(7), [true, true, false]),
+        (Selector::Slot(1), [false, false, true]),
         (Selector::Serial(9), [true, false, false]),
         (Selector::Session(4), [true, false, false]),
         (

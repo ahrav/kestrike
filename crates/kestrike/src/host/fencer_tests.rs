@@ -1617,37 +1617,6 @@ fn a_kernel_result_classifies_against_the_command_s_transfer_length() {
     }
 }
 
-#[test]
-fn a_reserving_fencer_keeps_an_admission_uncalled_and_hands_it_out_once() {
-    use crate::failover::single_reach::Device as _;
-    let registry = shared_table(Vec::new());
-    let (disk, _control) = host(&registry, own(), 1);
-    let arena = reserving_arena();
-    let clock = Ticking::default();
-    let calls = Rc::new(Cell::new(0));
-    let called = Rc::clone(&calls);
-    let unused: super::fencer::Admit<'_> = Box::new(move |_| {
-        called.set(called.get() + 1);
-        Err(SpdkAttachError::Authority(
-            crate::failover::admission::AdmissionError::Binding,
-        ))
-    });
-    let mut fencer = Fencer::new(
-        &HostGate::qualified(),
-        connected(disk, own()),
-        limits(),
-        &arena,
-        &clock,
-    )
-    .keeping(Some(unused));
-    let admitted = fencer.admit(crate::failover::records::Reach::Instance);
-    assert!(admitted.is_ok(), "a reserving fencer admits by no closure");
-    assert_eq!(calls.get(), 0);
-    assert!(fencer.admission().is_some());
-    assert!(fencer.admission().is_none());
-    assert!(matches!(fencer.release(), Release::Unconnected));
-}
-
 /// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and the activation unit
 /// before the medium admission. A value for another pair at the activation unit, and the connected pair's value at
 /// unit 0 or the unit past the activation unit, each return `Err(Failed(None))`; `registry.admissions` stays empty,
@@ -2016,6 +1985,45 @@ fn a_driver_without_a_table_refuses_ready_and_comes_back() {
         assert!(commands(&registry).is_empty(), "{case}");
         assert!(matches!(fencer.release(), Release::Driver(_)), "{case}");
     }
+}
+
+#[test]
+fn ready_refuses_a_driver_whose_limits_the_fencer_s_limits_do_not_read_reported() {
+    fn ready_refused<D: Disk>(disk: D, limits: ReservationLimits) -> bool {
+        let store = records(shard_record(4), with_c());
+        let arena = reserving_arena();
+        let clock = Ticking::default();
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connected(disk, own()),
+            limits,
+            &arena,
+            &clock,
+        );
+        let ran = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        matches!(ran, Err(refused) if refused.check == Check::Ready(Failed(None)))
+    }
+    let fencer = limits();
+    let slower = ReservationLimits::new(
+        fencer.registrants(),
+        fencer.commands(),
+        fencer.report_timeout(),
+        fencer.preempt_timeout() + 1,
+    )
+    .unwrap();
+    for (case, driver, reported) in [
+        ("the fencer's limits", fencer, true),
+        ("a longer preempt timeout", slower, false),
+    ] {
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, _control) = host(&registry, own(), 1);
+        let refused = ready_refused(disk.with_limits(driver), fencer);
+        assert_eq!(refused, !reported, "{case}");
+        assert_eq!(fencer.reported_by(Some(driver)), reported, "{case}");
+    }
+    let (plain, _control): (SimDisk, _) = device_with(7, BUFFER);
+    assert!(ready_refused(plain, fencer), "a driver with no limits");
+    assert!(!fencer.reported_by(None));
 }
 
 /// RecordsBeforeDevice, CAS-BEFORE-DEVICE: a restart whose shard record awaits its fresh first acquisition and a

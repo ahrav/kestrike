@@ -59,11 +59,14 @@ const ATTACHMENT_RULE: &str =
 /// that names a wipe states it in these words, and the gated guide states the same rule for the step `wipe`.
 /// A `stop` that ended with 0 freed the device and found no custody mark of its boot; one whose release did not
 /// free the device ends with 1 behind its unit's end and keeps the mappings record for its next run, which a
-/// wipe would remove under a device still bound.
+/// wipe would remove under a device still bound. A custody mark of the running boot goes by a reboot, behind
+/// which it reads stale, or by the owner of a `start` that makes the proof of a quiet controller, which
+/// removes it.
 pub(crate) const QUIET: &str = "once no command or owner still uses the state directory and the device of an \
                                 earlier cycle is confirmed handed back, by a stop of the cell that ended \
                                 with 0 or by a directory that holds no mappings record; a custody mark of \
-                                this boot is no wipe's to clear, and the cell answers it with a reboot";
+                                this boot is no wipe's to clear, and the cell answers it with a reboot or \
+                                with a start whose owner makes the proof of a quiet controller";
 
 /// Why [`laid`] did not report a record laid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,14 +142,6 @@ fn refused(why: &str) -> i32 {
 
 /// `stated_by` reads the state directory and the record the command lays, under the pair a gated open demands;
 /// `placed` classifies the state path's overlap with the cell's device directory.
-///
-/// # Errors
-///
-/// The variable's name for a word that is unset or not UTF-8, for a state path the reader refuses and for one
-/// whose `owner.sock` path fits no Unix socket address, which a gated start refuses in the same words; the name
-/// with its rule for an instance or a volume outside its ID form and for an attachment the record's encoding
-/// refuses; `device-directory view <kind>` where the overlap check cannot read the cell's device directory or
-/// that directory's parent, for a cause other than an absent entry.
 pub(crate) fn stated_by(
     var: Var<'_>,
     placed: Placed<'_>,
@@ -156,9 +151,7 @@ pub(crate) fn stated_by(
     if let Some(kind) = unread {
         return Err(format!("device-directory view {kind:?}"));
     }
-    if std::os::unix::net::SocketAddr::from_pathname(state.join(SOCKET)).is_err() {
-        return Err(Reader::name("STATE"));
-    }
+    Reader::socketed(&state)?;
     let binding = Binding {
         instance: reader.text(INSTANCE)?,
         volume: reader.text(VOLUME)?,
@@ -249,16 +242,6 @@ pub(crate) fn held_by(
 /// ahead of every such check, along the path as configured, through an open that can wait on a FIFO; this
 /// function therefore opens and checks by itself and syncs last. The sync follows the opened directory's own
 /// chain of names and no link of the path as configured.
-///
-/// # Errors
-///
-/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
-/// another owner than `owner` or another mode than 0700; for the opened directory, where its own path stands
-/// under `/run` or does not resolve, and where another user can write an ancestor of it; for the path as
-/// configured, where another user can write a directory on its route or retarget a link of it; and for a sync
-/// that fails, an entry that is no directory at a holder's name among them. The state variable's name alone
-/// where the opened directory's place overlaps the cell's device directory or cannot be read, and
-/// `device-directory view <kind>` as [`stated_by`] gives it.
 pub(crate) fn held_synced(
     state: &Path,
     owner: u32,
@@ -285,7 +268,8 @@ pub(crate) fn held_synced(
     match placed(&opened) {
         Overlap::Apart => {}
         Overlap::DeviceUnread(kind) => return Err(format!("device-directory view {kind:?}")),
-        Overlap::Overlapping | Overlap::StateUnread(_) => return Err(Reader::name("STATE")),
+        Overlap::Overlapping => return Err(Reader::misplaced(state, None)),
+        Overlap::StateUnread(kind) => return Err(Reader::misplaced(state, Some(kind))),
     }
     persisted_by(&own, sync).map_err(cause)?;
     Ok(held)
