@@ -323,6 +323,10 @@ mod pmull {
         }
         // A running checksum finishes to the complement of its register.
         let register = !running.finish();
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalPmull);
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCrc);
         // SAFETY: `whole >= 1`, and `split_at` guarantees `steps.as_ptr()` points to `whole` readable 1,024-byte steps. This function's caller proved the CPU has the loop's features: `neon`, `aes`, `sha3` and `crc`.
         let (sum, register) =
             unsafe { steps_eor3_crc(&powers.entries, sum, register, steps.as_ptr(), whole) };

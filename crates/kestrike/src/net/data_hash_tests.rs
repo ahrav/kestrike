@@ -198,6 +198,18 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
     }
 }
 
+/// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, `digest_with_crc` returns crc32c exactly when at least 1,024 bytes remain after the leading blocks.
+#[test]
+fn the_crc_folding_loop_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    witness(
+        "polyval-crc",
+        detected!(aarch64: "neon", "aes", "sha3", "crc"),
+        || runs(Kernel::PolyvalCrc),
+        digest_with_crc_matches_the_references_at_every_length_and_alignment,
+    );
+}
+
 /// The mutation loop covers 30 leading blocks, three whole steps and a last step of 1,013 bytes. At byte `at` it flips bit `at % 8`, and the digest and, when present, the checksum must each differ from the original's.
 #[test]
 fn a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc() {
