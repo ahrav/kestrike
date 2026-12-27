@@ -3417,6 +3417,8 @@ impl Gate {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);
+        // UNSENT: a `Resume` that the gate accepts over a latched halt renews the bound of each unsent restart.
+        let renews = matches!(command, Command::Resume) && self.halt.is_some();
         let decision = match command {
             Command::Start {
                 release,
@@ -3447,15 +3449,6 @@ impl Gate {
                 if self.unsurveyed() {
                     return (Decision::Refused(Reason::Rebuilding), None);
                 }
-                // UNSENT: a `Resume` that ends a halt starts the progress bound of each such restart anew, at the
-                // first tick that can deliver its copy (`Gate::deliverable`). Its evidence window stands.
-                if self.halt.is_some() {
-                    let unsent =
-                        |row: &&mut Admitted| row.unsent && row.progress == Progress::Unverified;
-                    for row in self.actions.iter_mut().filter(unsent) {
-                        (row.begun_us, row.stood_us) = (None, 0);
-                    }
-                }
                 self.halt = None;
                 self.changed |= self.began.against;
                 Decision::Accepted
@@ -3483,11 +3476,24 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
+        if renews && decision == Decision::Accepted {
+            self.renew();
+        }
         let listed = matches!(
             decision,
             Decision::Refused(Reason::Digest | Reason::Incompatible)
         );
         (decision, fault.filter(|_| listed))
+    }
+
+    /// UNSENT: starts anew the progress bound of each unverified restart that this gate admitted and of which the
+    /// phase attempted no copy. The first tick that can deliver its copy (`Gate::deliverable`) starts the bound,
+    /// and the row's evidence window stands.
+    fn renew(&mut self) {
+        let unsent = |row: &&mut Admitted| row.unsent && row.progress == Progress::Unverified;
+        for row in self.actions.iter_mut().filter(unsent) {
+            (row.begun_us, row.stood_us) = (None, 0);
+        }
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
