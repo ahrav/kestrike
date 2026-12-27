@@ -3778,7 +3778,7 @@
    "region": [{"flat": true}],
    "count": {"const RING: &str = \"anon_inode:[io_uring]\";": 1,
              "const DELETED: &str = \"\\\\040(deleted)\";": 1,
-             "keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));": 1}},
+             "let path = matches!(self.at, At::Root | At::Name); let unlinked = name.strip_suffix(DELETED.as_bytes()).filter(|_| path); keep(unlinked.unwrap_or(name));": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bin/kestrike-bind.rs",
    "region": [{"flat": true}],

@@ -959,10 +959,14 @@ enum At {
     /// Behind the space that follows the colon, at the first byte of a
     /// slot's text.
     Text,
+    /// In a slot's text that has shown a byte and no `/`: the carry holds
+    /// the text so far.
+    Bare,
     /// In a slot's text that began with `/` and holds no other: the carry
     /// holds what follows that `/`.
     Root,
-    /// In a slot's text: the carry holds what follows its last `/` so far.
+    /// In a slot's text that held a `/`: the carry holds what follows its
+    /// last `/` so far.
     Name,
     /// In a slot's text, in a path component that passed [`CARRY`] bytes:
     /// the carry is empty and takes no byte of the component.
@@ -973,25 +977,29 @@ enum At {
 
 /// Reads a ring's `fdinfo` piece by piece and hands over the last path
 /// component of every slot-shaped line it holds behind its `UserFiles`
-/// count, without the [`DELETED`] suffix of an unlinked file, which the
-/// ring still holds open. A slot-shaped line is blank text, digits, a colon
-/// and a space, then the slot's text. The scan keeps no line: between two
-/// pieces it holds its place in the line and, in the carry, the count's
-/// text or the bytes behind the last `/` of a slot's text. A path
-/// component that passes [`CARRY`] bytes is read past with none of its
-/// bytes kept: behind its `/` the scan takes up the next component, and a
-/// line that ends in it reads the record as [`Table::Unread`], since the
-/// scan hands over a slot's last component whole or not at all.
+/// count. A slot-shaped line is blank text, digits, a colon and a space,
+/// then the slot's text, which a line feed alone ends: a carriage return
+/// ahead of it is a byte of the text. Where the text held a `/`, as a
+/// kernel that prints paths prints a file, the scan hands the component
+/// over without the [`DELETED`] suffix of an unlinked file, which the ring
+/// still holds open. A text with no `/` is a name as it stands, the
+/// suffix's text in it. The scan keeps no line: between two pieces it
+/// holds its place in the line and, in the carry, the count's text or the
+/// bytes of a slot's text behind its last `/`, all of them where it holds
+/// none. A path component that passes [`CARRY`] bytes is read past with
+/// none of its bytes kept: behind its `/` the scan takes up the next
+/// component, and a line that ends in it reads the record as
+/// [`Table::Unread`], since the scan hands over a slot's last component
+/// whole or not at all.
 ///
 /// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
 /// and no more, shows no last component, and its file can be any, a
 /// claimed device's node among them, as the module documentation states.
 /// The scan calls such a slot a root, though its text proves none. It
 /// tells a root by the bytes as the kernel printed them, ahead of the
-/// strips a name takes, so a name that is a carriage return alone is a
-/// name. It hands over the empty name it reads behind the `/` and keeps,
-/// to the end of the record, that it read a root: the record then reads as
-/// [`Table::Unread`], whatever else it lists.
+/// strip a name takes. It hands over the empty name it reads behind the
+/// `/` and keeps, to the end of the record, that it read a root: the
+/// record then reads as [`Table::Unread`], whatever else it lists.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -1072,9 +1080,9 @@ impl<'c> Scan<'c> {
                 At::Slot if byte == b':' => At::Colon,
                 At::Colon if byte == b' ' => At::Text,
                 At::Text if byte == b'/' => At::Root,
-                At::Text | At::Root | At::Name if ends => {
+                At::Text | At::Bare | At::Root | At::Name if ends => {
                     // A root is told by the bytes as printed, ahead of
-                    // the strips below: `/` and no more, or `/` and the
+                    // the strip below: `/` and no more, or `/` and the
                     // mark and no more. The name behind its `/` is empty
                     // and names no file.
                     if matches!(self.at, At::Root)
@@ -1082,20 +1090,24 @@ impl<'c> Scan<'c> {
                     {
                         self.rooted = true;
                     }
-                    let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
-                    keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
+                    // The kernel appends the mark to a path, which holds a
+                    // `/`: a text with none is a name as it stands.
+                    let name = self.carry.as_slice();
+                    let path = matches!(self.at, At::Root | At::Name);
+                    let unlinked = name.strip_suffix(DELETED.as_bytes()).filter(|_| path);
+                    keep(unlinked.unwrap_or(name));
                     self.carry.clear();
                     self.listed = true;
                     At::Start
                 }
-                At::Root | At::Name if byte == b'/' => {
+                At::Bare | At::Root | At::Name if byte == b'/' => {
                     self.carry.clear();
                     At::Name
                 }
-                At::Text | At::Root | At::Name => match self.carried(byte, CARRY) {
-                    // A text that begins with another byte than `/` is a
-                    // name's from that byte on.
-                    ControlFlow::Continue(At::Text) => At::Name,
+                At::Text | At::Bare | At::Root | At::Name => match self.carried(byte, CARRY) {
+                    // A text that begins with another byte than `/` holds
+                    // none from that byte on, until it shows one.
+                    ControlFlow::Continue(At::Text) => At::Bare,
                     ControlFlow::Continue(at) => at,
                     // The component passes the carry. Behind a `/` it is
                     // no slot's name, so the scan drops what it holds of
