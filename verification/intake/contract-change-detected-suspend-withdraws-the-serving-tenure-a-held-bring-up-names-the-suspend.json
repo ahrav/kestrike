@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-detected-suspend-withdraws-the-serving-tenure-a-held-bring-up-names-the-suspend",
+  "kind": "contract-change",
+  "changed": "The invariant of detected-suspend-withdraws-the-serving-tenure gains four sentences at its end, and every other word of it stands. The sentences added: \"A bring-up that the suspend holds hands over one final status at every such reading of a warm load and of a first format: phase withdrawn, the exit label held, the tenure's (g, owner, E) as its target, no tenure, and an entry of the role owner with the serving state withdrawn, the withdrawal label suspend, the recovery part of the completed restart and every other field absent, the metadata label among them, also where the root reads Unformatted or Open at the hold; the entry encodes, decodes to itself and has no held shape. Where the load refuses ahead of a withdrawal, the load's own final status stands alone and carries no withdrawal label. A storage withdrawn at the same readings holds the bring-up under an authority that stands and hands over no final status. The host agent reads a status whose entry carries the label suspend as no hold: it seals the entry, credits no produced role, and leaves the health bit until the next start's Starting status, which carries the label held, turns it; the same end with no withdrawal label turns the bit at its take.\" Before this change such a bring-up handed its host no final status, so no report named the suspend.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "detected-suspend-withdraws-the-serving-tenure",
+    "reason": "Its invariant states what a detected suspend does to a tenure and to a bring-up, and the bring-up's end now states its cause in a report: serve::ended_short hands over the status that recover::suspended_status builds, behind the builders of a refused load, an unsupported root and a held-back first format, and Agent::holds leaves a status whose entry carries the label out of the host-health rule. The five added cases hold the status at each reading of a warm load and of a first format, the load's own status where the load refuses first, no status for a withdrawn storage, and the health bit."
+  }
+}
