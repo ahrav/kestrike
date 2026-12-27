@@ -2516,7 +2516,10 @@ impl Host {
     /// other answer counts as covered, since the lookup was not checked,
     /// an answer that is no descriptor and no error of the kernel's among
     /// them: under a kernel or a system call policy without `openat2`, no
-    /// entry under `proc` passes, present or absent.
+    /// entry under `proc` passes, present or absent. An answer of 0 is such
+    /// an answer also where the kernel gave it, to a process whose
+    /// descriptor 0 was closed ahead of the call: the entry is refused, and
+    /// that descriptor stays open and owned by nobody.
     ///
     /// The calls are made one behind another, and what they hold ends
     /// there. An entry that appears behind them is outside it. So is a
@@ -3793,7 +3796,10 @@ struct OpenHow {
 /// `resolve`: from the directory `from` holds, or from the working directory
 /// and, for an absolute path, the root where `from` is `None`. An answer of
 /// 0 and an answer below -1 read as a refused open with no error number of
-/// the kernel's. `openat2` needs Linux 5.6 or later.
+/// the kernel's. That holds for a descriptor 0 of the kernel's own as well,
+/// which a process with descriptor 0 closed ahead of the call gets: the
+/// open is refused, and the descriptor stays open and owned by nobody.
+/// `openat2` needs Linux 5.6 or later.
 fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
