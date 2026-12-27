@@ -190,7 +190,8 @@ fn a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound(
         tick(&mut cell);
     }
     let owner = take_over(&cell, 1);
-    let (reserved, _, _) = tick(&mut cell);
+    let served = super::deposed::serving(&cell.shard(1));
+    let reserved = super::moves::round(&mut cell, owner, &[served]);
     let (designated, named, _) = tick(&mut cell);
     assert_eq!(kinds(&reserved), [("reserve", deposed)]);
     assert_eq!(
@@ -1122,7 +1123,7 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
 }
 
 /// `holds` reports a device-failure hold for each shard whose census slot names that host.
-fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
+pub(super) fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
     let held = |number: u32| {
         let record = cell.shard(number);
         let generation = record.generation.get();
@@ -1206,6 +1207,41 @@ fn a_slot_whose_owner_fences_records_no_attach_while_another_slot_holds_the_one_
     assert_eq!(before, Some(Some(false)));
     super::actuate::fence(cell.store(), 1);
     assert!((0..12).all(|_| round(&mut cell) == Some(false)));
+}
+
+#[test]
+fn a_slot_that_waits_for_the_one_unit_past_the_stuck_bound_times_out_no_host() {
+    let mut config = config_of(2);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, false, config.validate().unwrap());
+    super::actuate::fence(cell.store(), 2);
+    let holds = |cell: &Cell| slot_host(cell, 2).unwrap_or(crate::failover::sim::host(99));
+    for _ in 0..12 {
+        let holder = holds(&cell);
+        held_round(&mut cell, holder);
+    }
+    let holder = holds(&cell);
+    super::actuate::fence(cell.store(), 1);
+    let waits = slot_host(&cell, 1).unwrap();
+    assert!(waits != holder && cell.volume(1).live(waits).is_none());
+    let waited_from = cell.now_us;
+    let waiting = |cell: &Cell| {
+        let failed = cell.zone.survey.slots.failed(shard(1), waits);
+        slot_host(cell, 1) == Some(waits) && !failed
+    };
+    for at in 0..80 {
+        held_round(&mut cell, holder);
+        assert!(waiting(&cell), "held round {at}");
+    }
+    cell.unenrolled.push(holder.get());
+    while cell.volume(1).live(waits).is_none() {
+        cell.tick();
+        assert!(waiting(&cell), "at {}", cell.now_us - waited_from);
+    }
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    assert!(cell.now_us - waited_from > stuck_us + 200 * super::observe::S);
+    cell.run_until(200, |cell| cell.shard(1).standby.is_some());
+    assert_eq!(cell.shard(1).standby, Some(waits));
 }
 
 #[test]

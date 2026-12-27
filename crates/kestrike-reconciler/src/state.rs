@@ -386,16 +386,20 @@ impl WatermarkLog for Watermarks {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
-        self.log.record(mark)
+        self.log.record(mark).inspect_err(unrecorded)
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
-        self.log.raise(mark, keys)
+        self.log.raise(mark, keys).inspect_err(unrecorded)
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
         self.log.reload().map_err(named)
     }
+}
+
+fn unrecorded(error: &io::Error) {
+    crate::cli::report(format_args!("the watermark did not record: {error}"));
 }
 
 #[cfg(test)]

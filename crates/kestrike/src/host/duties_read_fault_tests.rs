@@ -322,7 +322,7 @@ fn duties_of<'w>(
         },
         ..wide()
     };
-    let duties = Duties::new(
+    let mut duties = Duties::new(
         (
             &HostGate::qualified(),
             crate::failover::reconcile::StandbyGate::qualified(),
@@ -335,6 +335,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
+    duties.period_only = true;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),

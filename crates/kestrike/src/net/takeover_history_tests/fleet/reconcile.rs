@@ -1822,6 +1822,7 @@ impl Fleet<'_> {
         if !round.is_multiple_of(TICK_ROUNDS) {
             return;
         }
+        self.lose_loop();
         for actor in &mut self.reconcilers {
             let served = std::mem::take(&mut actor.effects.borrow_mut().stale_served);
             self.recon.stale_reads += u32::from(served);
@@ -2208,6 +2209,7 @@ impl Fleet<'_> {
         };
         self.raced_back();
         self.log_wave(r, &survey);
+        self.control_record(r);
         let detaches = self.detaches_since(at, log_from);
         self.logged(r, &survey, &outcomes, &detaches);
         self.crossed_back(r, &outcomes, (at, log_from));
@@ -2259,7 +2261,11 @@ impl Fleet<'_> {
     }
 
     pub(super) fn drop_loop(&mut self, r: usize) {
-        let until = self.round + RESTART_ROUNDS;
+        let down = match self.config.scenario {
+            Scenario::Replace(cell) => cell.down_rounds(),
+            _ => RESTART_ROUNDS,
+        };
+        let until = self.round + down;
         let actor = &mut self.reconcilers[r];
         actor.zone_loop = None;
         actor.status = Status::Down { until };

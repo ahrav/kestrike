@@ -38,7 +38,7 @@ mod verification {
     use crate::host::supervise::{
         BACKOFF_CAP_US, Core, Event, Output, Policy, PolicyError, State, Terms, Wait,
     };
-    use crate::host::supervise_rules::{Judge, LABELS, PHASES};
+    use crate::host::supervise_rules::{Judge, LABELS};
     use crate::host::time_namespace::Source;
 
     /// The events of one sequence.
@@ -80,7 +80,7 @@ mod verification {
             },
             1 => Event::Status {
                 incarnation: incarnation(),
-                phase: any_of(&PHASES),
+                served: kani::any(),
             },
             2 => Event::End {
                 incarnation: incarnation(),

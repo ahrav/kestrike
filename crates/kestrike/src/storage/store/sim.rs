@@ -59,6 +59,11 @@ pub(crate) enum Arm {
     /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
     /// reply.
     Unsent,
+    /// The exchange returns a throttling code for the write, and the store applies the write only when `commit` is
+    /// true. [`Dynamo`] maps the code to its production reply.
+    Throttled {
+        commit: bool,
+    },
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -355,6 +360,13 @@ impl SimStore {
             }
             Arm::Unavailable => Outcome::Unknown,
             Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
+            Arm::Throttled { commit } => {
+                if commit {
+                    self.apply(key, write, serial, false);
+                }
+                let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+                Dynamo(Faulting(Fault::Error(code.to_owned()))).write(key, write)
+            }
             Arm::LostWrite => {
                 let next = self
                     .current(key)

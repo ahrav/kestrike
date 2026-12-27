@@ -24,13 +24,13 @@ use super::stops::Room;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
-/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
+/// How an operation ended, as the client observed it: an outcome names the reply or the local event that decided the operation at the client, and states no more of the owner's store than that. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
     /// A get whose bytes arrived whole.
     Complete = 1,
-    /// A get for which the owner holds no live object.
+    /// A get whose reply returned no live object: the owner's lookup missed, or the owner withheld the hit. It proves neither absence nor deletion.
     Missing = 2,
     /// A put the owner published.
     Published = 3,
@@ -38,7 +38,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published, by a conclusive refusal that reached the client and decided the put ahead of its deadline, where a refusal that comes late or is lost leaves the put `Expired` or `Unknown`; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
@@ -66,12 +66,11 @@ pub enum Request {
         body_len: u32,
         ttl_ms: u32,
     },
-    /// The key's versions `low..=high`.
+    /// The removal of the key's object at the owner, whatever version it holds, with `low..=high` as the versions the owner's coverage then holds. The owner ends every version of the key, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
     Invalidate { low: u64, high: u64 },
 }
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
-#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -112,8 +111,24 @@ impl Limits {
     /// A submit is invalid for a deadline not after `now_us`; a put with a length above its cap or a zero time to live; an invalidate whose `low` exceeds its `high`; and a buffer shorter than the bytes the request names, both caps for a get and both lengths for a put.
     #[must_use = "an unread check refuses nothing"]
     pub fn admits(&self, submit: &Submit, now_us: u64) -> bool {
-        let room = submit.buffer.len() as u64;
-        let shaped = match submit.request {
+        self.takes(
+            submit.request,
+            submit.buffer.len(),
+            submit.deadline_us,
+            now_us,
+        )
+    }
+
+    /// [`admits`](Self::admits) for a request whose buffer of `room` bytes stands apart from it, as a lent buffer that went back to its entry does.
+    pub(super) fn takes(
+        &self,
+        request: Request,
+        room: usize,
+        deadline_us: u64,
+        now_us: u64,
+    ) -> bool {
+        let room = room as u64;
+        let shaped = match request {
             Request::Get => room >= u64::from(self.metadata_cap) + u64::from(self.body_cap),
             Request::Put {
                 metadata_len,
@@ -128,7 +143,7 @@ impl Limits {
             }
             Request::Invalidate { low, high } => low <= high,
         };
-        shaped && submit.deadline_us > now_us
+        shaped && deadline_us > now_us
     }
 }
 
@@ -170,12 +185,11 @@ pub struct Object {
 
 /// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
 #[derive(PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,

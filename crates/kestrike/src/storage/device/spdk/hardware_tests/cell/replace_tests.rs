@@ -1745,8 +1745,9 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let source = include_str!("commands.rs");
     let launched = body_of(source, "\npub(crate) fn launched(");
     let probe = concat!(
+        "letprobe=|lock:&OwnerLock|super::measure::device_started(base,binder,lock);",
         "letadmission=admitted_start(base,owner,|lock|{",
-        "letprobed=super::measure::device(base,binder,lock);",
+        "letprobed=probe(lock);",
         "#[cfg(not(test))]",
         "letprobed=probed.and_then(|device|super::replace::unfinished(base).map(|()|device));",
         "#[cfg(test)]letprobed={",

@@ -296,11 +296,34 @@ processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thre
 from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
 member of the line.
-Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
-there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that
-failed, or found the stop mark of such a run of this boot, and the device is still bound: reboot
-the host before the next bind. Under that mark every tenure and every release of the boot is refused.
+Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
+where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
+hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages
+or surplus_hugepages (under /sys/kernel/mm/hugepages), that reads above 0 or as no count. A run the
+controller ends at its limit there is a killed owner, and it leaves the stop mark of this boot: reboot the
+host before the next bind. A run whose RECORD holds `unstopped` ended with a driver's stop unproven, an arena
+registration that failed with its error retained or a registration's undo that failed, or found the stop mark
+of such a run of this boot, and the device is still bound: reboot the host before the next bind. Under that
+mark every release of the boot is refused, and every run of the boot is refused at its admission, ahead of
+any tenure, by the mark's standing line. Behind its admission a tenure reads the mark once more, ahead of its
+environment, and that read removes a mark of this boot only behind a proof that the volume's controller is
+quiet while it cannot write memory; a run meets it only where the mark appears behind its admission. Under
+the owner lock and the lock of the controller's address the tenure holds the PCI pair of the function at the
+recorded address to the record's pair, reads the hugepage
+counts above, opens the function by its config file, refuses a function that has a function-level reset,
+opens the function's device file through its group, at which the kernel clears bus mastering, reads the
+command register and the controller's capabilities, configuration and status, and where the enable bit reads
+set waits for ready, writes the bit clear and reads the status until ready reads clear; it reads the
+configuration and the status again as a proven disable with bus mastering still clear, and closes every
+descriptor. Each of its two
+waits is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter. That proof
+alone removes the mark, by its bytes, and the environment starts behind it: no variable, option or word
+removes a mark of this boot. Where a step is refused the tenure ends with the mark kept, nothing mapped and no
+environment, and its reason names the step: reboot the host, by a platform reset and no kexec, before the
+next bind. On a host with an IOMMU the device file's container is refused, so there that read refuses as
+well. The proof covers what the controller writes from then on and undoes no write made before it: from a
+kill to the close of the dead owner's device file the controller can still write the memory the owner held,
+which an IOMMU alone closes, and the hugepage counts keep that memory in the pool that one later owner maps.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.
 The command installs the stop mark by a link of a file it wrote with no name and holds that file open. A file

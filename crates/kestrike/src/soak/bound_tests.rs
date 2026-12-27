@@ -4443,6 +4443,7 @@ struct Steps {
     renumbered: Option<u32>,
     refused: Option<usize>,
     fatal: Option<usize>,
+    mistranslated: Option<usize>,
     watched: bool,
     seen: Seen,
     lease_first: bool,
@@ -4486,6 +4487,7 @@ impl Steps {
             renumbered: None,
             refused: None,
             fatal: None,
+            mistranslated: None,
             watched: false,
             seen: Seen::default(),
             lease_first: false,
@@ -4509,7 +4511,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         env: &'a Environment,
         arena: &'a BufferArena<TestPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        let mut registration = registration_tests::registered(env, arena);
+        let mut registration = match self.mistranslated == Some(self.requests.len()) {
+            true => registration_tests::mistranslated(env, arena),
+            false => registration_tests::registered(env, arena),
+        };
         if self.lease_first && self.requests.is_empty() {
             self.leases.push(registration.device_attached());
         }
@@ -4607,6 +4612,7 @@ fn attached_from(
             session: crate::storage::next_session(),
             records: None,
             line: driven_under(shape),
+            label: None,
         })
     })
 }
@@ -5420,6 +5426,101 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
     );
 }
 
+#[test]
+fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of_the_store_and_the_device()
+ {
+    use super::bound::{receipted, receipted_under};
+    use super::policy::tests::mapped;
+    use crate::bind::Trusted;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let rows = [
+        ("another user's file", own + 1, 0o644, false),
+        ("a file any user can write", own, 0o666, false),
+        ("a file its group can write", own, 0o664, false),
+        ("the owner's rewrite", own + 1, 0o600, true),
+    ];
+    for (case, user, mode, rewritten) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let named = setup.state.join("mappings");
+        if rewritten {
+            let mut mappings = setup.lock.mappings().unwrap();
+            let other = crate::bind::NvmeBinding {
+                bdf: "0000:00:1e.0".into(),
+                ..nvme
+            };
+            mappings.nvme = Some(other);
+            mappings.write(&named).unwrap();
+        }
+        fs::set_permissions(&named, fs::Permissions::from_mode(mode)).unwrap();
+        let held = fs::read(&named).unwrap();
+        let entries = |state: &std::path::Path| {
+            let listed = fs::read_dir(state).unwrap();
+            let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let stood = entries(&setup.state);
+        let called = Cell::new(false);
+        let trusted = Trusted::read(user).unwrap();
+        let refused = receipted_under(&host, &mut setup.lock, trusted, |_| {
+            called.set(true);
+            Ok(())
+        })
+        .map(drop);
+        let sentence = format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: it is user {own}'s, with mode {mode:04o}"
+        );
+        assert_eq!(refused, Err(sentence), "{case}");
+        assert!(!called.get(), "{case}: the receipt's callback ran");
+        assert_eq!(store_files(&setup.state), None, "{case}: a soak store");
+        let stands = entries(&setup.state);
+        assert_eq!(stands, stood, "{case}: an entry of the state directory");
+        assert_eq!(fs::read(&named).unwrap(), held, "{case}");
+        fs::set_permissions(&named, fs::Permissions::from_mode(0o644)).unwrap();
+        let taken = receipted(&host, &mut setup.lock, |_| Ok(()));
+        assert!(taken.is_ok(), "{case}: the user's own file of mode 0644");
+    }
+}
+
+#[test]
+fn each_bound_takes_the_one_decimal_spelling_of_its_number() {
+    use super::bound::{Input, OperatorInputError, count, number};
+    for input in Input::ALL {
+        let read_as = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).ok(), count(&read, input).ok())
+        };
+        let refused = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).err(), count(&read, input).err())
+        };
+        let invalid = || Some(OperatorInputError::Invalid(input));
+        for text in ["+3", "003", "00", "18446744073709551616"] {
+            assert_eq!(refused(text), (invalid(), invalid()), "{input:?} {text}");
+        }
+        assert_eq!(read_as("0"), (Some(0), Some(0)), "{input:?}");
+        assert_eq!(
+            read_as("18446744073709551615"),
+            (Some(u64::MAX), None),
+            "{input:?}"
+        );
+        assert_eq!(
+            read_as("4294967295"),
+            (Some(u64::from(u32::MAX)), Some(u32::MAX)),
+            "{input:?}"
+        );
+        assert_eq!(
+            refused("4294967296"),
+            (None, invalid()),
+            "{input:?}: a count above its type"
+        );
+    }
+}
+
 /// `written` writes `line` and retries `flush` on `WouldBlock` while `patience` remains.
 fn written<W: std::io::Write + ?Sized>(
     receipt: &mut W,
@@ -5477,7 +5578,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 6] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5508,6 +5609,16 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     |steps| steps.fatal = Some(1),
                     Ok(Err(
                         "controller: not ready, or it reports a fatal status".to_owned()
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's registration fails its verification",
+                    |steps| steps.mistranslated = Some(1),
+                    Ok(Err(
+                        "verify: RegistrationError { step: Verify, code: None, page: Some(0), retained: false }"
+                            .to_owned(),
                     )),
                     1,
                     None,

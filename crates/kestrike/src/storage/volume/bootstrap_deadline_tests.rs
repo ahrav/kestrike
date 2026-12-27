@@ -8,7 +8,7 @@ use super::super::device::sim::{Captured, Fault, Media, SimControl, media};
 use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Disk, Operation};
 use super::super::owner::Storage;
 use super::super::readiness::State;
-use super::super::recovery::{Labeled, MetadataOutcome, Slot};
+use super::super::recovery::{Labeled, MetadataOutcome, Slot, StoreLabel};
 use super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::volume_fixture::{MEDIA, OneBlock, fixture_format};
 use super::Volume;
@@ -252,11 +252,31 @@ fn cold<R>(
         &SimControl,
     ) -> R,
 ) -> R {
+    cold_under(store, ServingAuthority::fixture(), body)
+}
+
+/// Formatting an unformatted volume with `LAID` reaches `Phase::Clear`, where the test can hold the clear write.
+const LAID: crate::failover::records::Layout = crate::failover::records::Layout {
+    units: 16,
+    slots: 3,
+    slot_units: 2,
+    entries: crate::failover::records::UNIT_ENTRIES as u32,
+};
+
+fn cold_under<R>(
+    store: &Media,
+    authority: ServingAuthority,
+    body: impl for<'s, 'a> FnOnce(
+        &'s Storage<TestPlatform>,
+        &mut super::super::volume_fixture::TestVolume<'s, 'a>,
+        &SimControl,
+    ) -> R,
+) -> R {
     let storage = plain(2);
     let arena = arena();
     let (disk, control) = over(store);
     at(&storage, Some(T0));
-    let mut volume = attach(&storage, &arena, disk);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
     body(&storage, &mut volume, &control)
 }
 
@@ -453,6 +473,28 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
                 })
             });
             held_as_it_stood(&format!("{area:?} RESET root write, late {late:?}"), seen);
+            let laid = ServingAuthority::fixture().laid_out(LAID);
+            let seen = cold_under(&media(MEDIA), laid, |storage, volume, control| {
+                unformatted(volume, control);
+                held_past(storage, volume, control, late, |volume, _, submitted| {
+                    !submitted.reads && matches!(volume.metadata.phase, Phase::Clear { .. })
+                })
+            });
+            held_as_it_stood(&format!("{area:?} clear command, late {late:?}"), seen);
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                volume.authority.store_label = StoreLabel::Nothing;
+                volume.guard_first_format();
+                let seen = held_past(storage, volume, control, late, |volume, _, submitted| {
+                    submitted.reads && matches!(volume.metadata.phase, Phase::Look { .. })
+                });
+                assert_eq!(control.accepted(Operation::Write), 0, "{area:?}");
+                assert!(
+                    volume.first_format_held().is_some(),
+                    "{area:?}: an unended look"
+                );
+                seen
+            });
+            held_as_it_stood(&format!("{area:?} look read, late {late:?}"), seen);
         }
         drop(held);
         let warm_rows: &[WarmRow] = match area {

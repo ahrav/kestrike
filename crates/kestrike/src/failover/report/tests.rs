@@ -23,6 +23,9 @@ const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const STATED: &str = "i-0123456789abcdef0";
 const CONTRACT: &str = include_str!("contract.json");
+const EXITS: &[ExitStatus] = super::EXITS.split_at(EXITS_6).0;
+const ENDINGS: &[Ended] = super::ENDINGS.split_at(ENDINGS_6).0;
+const SEALED_MAX: usize = report_len(MAX_ENTRIES, ENTRY_LEN);
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -88,6 +91,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
             side_list: false,
         },
         exit: None,
+        ended_exit: None,
+        witness: None,
         pressure: unavailable_pressure(),
         registrants: None,
         hold: None,
@@ -225,8 +230,9 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 37,
-            omitted: 2,
+            installed: Some(37),
+            omitted: Some(2),
+            expired: None,
             held_units: 40,
             failed_units: 1,
             unread_units: 0,
@@ -530,6 +536,7 @@ pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
         ExitStatus::Restarting(Restart::Planned) => "restarting-planned",
         ExitStatus::Restarting(Restart::TransferRefused) => "restarting-transfer-refused",
         ExitStatus::Restarting(Restart::TransferUnknown) => "restarting-transfer-unknown",
+        ExitStatus::Overtaken => "overtaken",
     }
 }
 
@@ -1373,7 +1380,7 @@ fn fields_and_fixtures() {
         ("entry_recovery", RECOVERY_LEN),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
-        ("max_len", MAX_LEN),
+        ("max_len", SEALED_MAX),
     ] {
         assert_eq!(
             layout[name],
@@ -1391,6 +1398,7 @@ fn fields_and_fixtures() {
         let bytes = unhex(case["bytes"].as_str().unwrap());
         let report = Reader::default().accept(&bytes, key_of).unwrap();
         let expected = HostReport {
+            schema: SCHEMA,
             writer: writer(next).envelope.id,
             sequence: next,
             sealed_at_us: SEALED,
@@ -2249,6 +2257,7 @@ mod field_by_field {
             entries.push(entry);
         }
         Ok(HostReport {
+            schema: SCHEMA,
             writer,
             sequence,
             sealed_at_us,
@@ -2409,8 +2418,9 @@ mod field_by_field {
                 let mut rest = Bytes(&rest);
                 let retention = Retention {
                     first_damage: optional(&mut rest, DAMAGES)?,
-                    installed: rest.u64()?,
-                    omitted: rest.u64()?,
+                    installed: Some(rest.u64()?),
+                    omitted: Some(rest.u64()?),
+                    expired: None,
                     held_units: rest.u64()?,
                     failed_units: rest.u32()?,
                     unread_units: rest.u32()?,
@@ -2482,6 +2492,8 @@ mod field_by_field {
             checkpoint_age_us,
             captures,
             exit,
+            ended_exit: None,
+            witness: None,
             pressure,
             registrants,
             hold,
@@ -2582,9 +2594,8 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4..6 => ReportError::Schema {
-                found: u16::from_be_bytes([flipped[4], flipped[5]]),
-            },
+            4 => ReportError::Schema { found: 0x0109 },
+            5 => ReportError::Schema { found: 8 },
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
         };
@@ -2634,7 +2645,7 @@ fn mac_and_bounds() {
     assert_eq!(refused, Err(SealError::Entries));
     let mut counted = body(&writer(1), &state, &full, SEALED);
     counted.extend([0; TAG_LEN]);
-    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1));
+    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1, ENTRY_LEN));
     let calls = Cell::new(0);
     let refused = Reader::default().accept(&retagged(counted), |host| {
         calls.set(calls.get() + 1);
@@ -2646,7 +2657,7 @@ fn mac_and_bounds() {
         "the reader's entry cap"
     );
     let largest = w.seal(&state, &full[..MAX_ENTRIES], 0, 0).unwrap();
-    assert_eq!(largest.len(), MAX_LEN);
+    assert_eq!(largest.len(), SEALED_MAX);
     let mut reader = Reader::default();
     assert_eq!(
         reader.accept(&largest, key_of).unwrap().entries.len(),
@@ -3306,6 +3317,21 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         );
     }
     assert_eq!(status_readers(sources), Vec::<String>::new());
+    let stamp_readers: Vec<&str> = sources
+        .iter()
+        .filter(|(path, text)| {
+            let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+            let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
+            !test_source(path) && !module && tokens.any(|token| token == "sealed_at")
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        stamp_readers,
+        ["crates/kestrike-reconciler/src/status.rs"],
+        "the reconciler's read of the last seal stamp in its state directory is the one production call of \
+         StatusKey::sealed_at"
+    );
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
@@ -3867,7 +3893,11 @@ fn a_reader_of_the_schema_before_the_class_refuses_each_class_s_report_at_the_sc
         let calls = Cell::new(0);
         let refused = authenticated(
             &bytes,
-            (MAGIC, SCHEMA_BEFORE_THE_CLASS, DOMAIN),
+            (
+                MAGIC,
+                (SCHEMA_BEFORE_THE_CLASS, SCHEMA_BEFORE_THE_CLASS),
+                DOMAIN,
+            ),
             |bytes| layout(bytes, TAG_LEN).map(drop),
             |host| {
                 calls.set(calls.get() + 1);
@@ -3933,6 +3963,8 @@ fn largest(at: usize) -> VolumeEntry {
             operation: operation(0xFF),
             status: *EXITS.last().unwrap(),
         }),
+        ended_exit: None,
+        witness: None,
         pressure: Pressure {
             frontier: top,
             ancestry: top,
@@ -3970,8 +4002,9 @@ fn largest(at: usize) -> VolumeEntry {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Content),
-            installed: u64::MAX,
-            omitted: u64::MAX,
+            installed: Some(u64::MAX),
+            omitted: Some(u64::MAX),
+            expired: None,
             held_units: u64::MAX,
             failed_units: u32::MAX,
             unread_units: u32::MAX,
@@ -4068,9 +4101,10 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     let bytes = writer(u64::MAX - 1)
         .seal(&host, &entries, u64::MAX, 0)
         .unwrap();
-    assert_eq!(bytes.len(), MAX_LEN);
+    assert_eq!(bytes.len(), SEALED_MAX);
     let report = Reader::default().accept(&bytes, key_of).unwrap();
     let expected = HostReport {
+        schema: SCHEMA,
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,
@@ -5850,8 +5884,9 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     );
     let account = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -5987,8 +6022,9 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
 pub(crate) fn undamaged(omitted: u64) -> Retention {
     Retention {
         first_damage: None,
-        installed: 0,
-        omitted,
+        installed: Some(0),
+        omitted: Some(omitted),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

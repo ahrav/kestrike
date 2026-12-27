@@ -427,7 +427,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
-                "the lines outside the prompt that name a secret are the committed seven",
+                "the lines outside the prompt that name a secret are the committed eight",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
@@ -1457,9 +1457,20 @@ fn a_second_run_that_differs_from_the_first_or_starts_on_another_end_is_refused(
     let harmless = format!("{gate}        continue-on-error: true\n");
     let output = "          STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}\n";
     let exit = "without a second run\" >&2\n          exit 1\n";
+    let relisting = "      - name: Review comments behind the first run\n";
+    let relisted = format!("{relisting}{started}");
+    let unguarded = format!("{relisting}{started}        continue-on-error: true\n");
+    let strict = "'true'\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          PR_NUMBER: ${{ github.event.pull_request.number }}\n        run: |\n          set -euo pipefail\n";
+    let loose = "'true'\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          PR_NUMBER: ${{ github.event.pull_request.number }}\n        run: |\n";
     refuses(
         second_run,
         &[
+            (&[(&relisted, relisting)], FRAMED),
+            (&[(&relisted, &unguarded)], FRAMED),
+            (
+                &[(strict, loose)],
+                "the second listing has the body of the first",
+            ),
             (
                 &[(started, "        if: steps.review.outcome != 'success'\n")],
                 FRAMED,

@@ -157,10 +157,10 @@ fn rechecks_its_own_reading<D: Disk>(
         (None, "absent"),
         (Some(sample - 1), "below the latest deadline sample"),
     ];
-    // Each reading is the first one tried for two of the six command kinds.
+    // Each reading is the first one tried for at least two of the seven command kinds.
     readings.rotate_left(match expect {
         Target::Probe { .. } | Target::Delta(_) => 0,
-        Target::Root | Target::UnitWrite { .. } => 1,
+        Target::Root | Target::Clear | Target::UnitWrite { .. } => 1,
         Target::Slot | Target::UnitRead { .. } => 2,
     });
     if admitted == Admitted::Inside {
@@ -226,6 +226,7 @@ fn by_the_step<D: Disk>(volume: &mut Tested<'_, '_, D>) {
 enum Stage {
     ProbeA,
     ProbeB,
+    Clear,
     Root,
     UnitWrite,
     UnitRead,
@@ -288,7 +289,19 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::Unformatted)
     });
     volume.format_from(fixture_format).expect("fresh media");
-    assert!(matches!(volume.metadata.phase, Phase::Reset { .. }));
+    assert!(matches!(volume.metadata.phase, Phase::Clear { .. }));
+    if stage == Stage::Clear {
+        return rechecks_its_own_reading(
+            volume,
+            &control,
+            &time,
+            (Target::Clear, case.0, case.1),
+            by_the_step,
+        );
+    }
+    settle(volume, &control, "the RESET of slot A", |volume| {
+        matches!(volume.metadata.phase, Phase::Reset { .. })
+    });
     if stage == Stage::Root {
         return rechecks_its_own_reading(
             volume,
@@ -369,6 +382,14 @@ fn a_staged_probe_is_submitted_only_on_its_own_reading_inside_the_window() {
     for case in ARRIVALS {
         over_the_reserving_driver(Stage::ProbeA, case, reading);
         over_the_reserving_driver(Stage::ProbeB, case, reading);
+    }
+}
+
+/// During a first format, the volume submits the staged clear command only when the serving-clock reading for that submission falls inside the Report window.
+#[test]
+fn a_staged_clear_command_is_submitted_only_on_its_own_reading_inside_the_window() {
+    for case in ARRIVALS {
+        over_the_reserving_driver(Stage::Clear, case, reading);
     }
 }
 

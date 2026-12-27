@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -184,7 +184,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   state is neither fresh nor active, or its origin is no longer intact (`reservable` in
   `failover/reconcile.rs`, which `Zone::enroll` reads ahead of `Closed::of`). No stall of this runbook fits
   such a row and no bullet below applies: read the record's state, creation source, lineage, modification and
-  layout, and escalate to `{escalation_owner}` with the row and the record. For a host with
+  layout, and escalate to `{escalation_owner}` with the row and the record. Nothing in the product sets the
+  record's modification mark: provisioning writes it absent and each later write keeps it as read
+  (`failover/reconcile.rs`, `failover/records.rs`), so a set mark is the work of a writer outside the product. For a host with
   no live attach the checks run in the order `OwnEntry`, `LiveCap`, `EntryCap` for a full entry list, the next
   entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`), and behind them the
   room for the marks still owed (`EntryCap`, `Zone::closed` in `failover/zone_loop/plan.rs`). An earlier bound
@@ -640,8 +642,7 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop does not interrupt once it runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
   an abort do not stop; escalate to `{escalation_owner}` with the records. The host agent
   turns the host's health bit false for a process that gives no status for longer than `RESTART_GRACE_US`
-  (60 s) after a status other than parked or closing, or after the parked status of a restart refused for want
-  of a holder, where its last synced record names the host owner of the
+  (60 s) after the last status that renewed its silence clock, a parked or closing one included, where its last synced record names the host owner of the
   process's volume and a standby on another host. The bit is host-wide, and a standby's detector that reads the
   host failed by it nominates each shard the host owns whose tenure the host's unhealthy heartbeat leaves out:
   a shard whose tenure that heartbeat lists on an active volume keeps its owner, and every shard whose
@@ -660,9 +661,8 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop flag and a serving one at the end of its turn (`wait_with` and `serve` in `host/serve.rs`), each
   `Exit::Stopped` with no final status, so the agent keeps the process's last status. While the agent's last
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
-  once that status, other than a parked or closing one, is older than `RESTART_GRACE_US` (`healthy` in
-  `host/agent.rs`; the parked status of a restart refused for want of a holder ages as an unparked one does)
-  and the agent has received no status of a next incarnation, and the standby of each shard
+  once the last status that renewed the agent's silence clock, a parked or closing one included, is older than `RESTART_GRACE_US` (`healthy` in
+  `host/agent.rs`) and no later status has renewed it, which past the eighth start of the shard since it last served only a `serving` status does, and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
   host standby or in no role for the volume, the stop leaves the health bit as it is.
@@ -688,16 +688,13 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   stop; it does not after every stop.
   Three conditions give it, each for a shard whose last synced record names the host owner beside a standby on
   another host (HOST-HEALTH in `host/agent.rs`): the process of the record's active volume reports a hold, it
-  is silent past the restart grace after a status other than parked or closing or after the parked status of a
-  restart refused for want of a holder (`unheld_park` in `host/agent.rs`), or the agent holds no status of
+  is silent past the restart grace, a process whose last status was parked or closing included, or the agent holds no status of
   it for longer than the grace. The stop of this step produces the second, and the bit does not say which of
   the three stands. Read it as the case the target proof names, and escalate to `{escalation_owner}` with the
   records and the reports, whose owner entries hold each process's phase and exit label; where no takeover
   follows, follow [RB-blocker](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) step H1's
   deviation. A report that still reads `healthy` after the grace is the other outcome and no deviation: the
-  agent's last sync names the host in no such role for the stopped process's volume, or the process's last
-  status was closing, or parked and not the parked status of a restart refused for want of a holder, and the
-  silence of such a process does not reach the bit. One report shows the
+  agent's last sync names the host in no such role for the stopped process's volume. One report shows the
   bit at that report alone. The bit can have read false between the stop and the report and read true again once a later sync dropped the role
   from the agent's view, as after a takeover that committed (`Agent::sync` rebuilds the roles it judges at
   each sync, `host/agent.rs`). Before concluding that no takeover committed, read every shard record again as

@@ -329,8 +329,9 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
 
 /// One restore runs at most 102 write batches, two for each of its 51 replays. Every replay passes
 /// its batch of the MTU, the link state and the addresses and its route read and is refused its
-/// route command, and every interval renames the device. Each replay is then four `ip` processes:
-/// the link listing, the batch ahead of the route read, the read, and the batch of the routes. No
+/// route command, and every interval renames the device. Each replay is then five `ip` processes:
+/// the link listing, the batch ahead of the route read, the read's route listings, its link
+/// listing, and the batch of the routes. No
 /// word of the fixture's record makes a batch run as several processes, so each write batch is one
 /// process here, and the count of processes that write is the count of write batches. The
 /// 51st failure, after the 50th rename, is returned as the network step's error with the record
@@ -360,7 +361,7 @@ fn a_restore_runs_at_most_two_write_batches_a_replay_and_one_hundred_and_two_acr
     let first: Vec<&str> = (starts.iter())
         .map(|start| seen.runs[*start].as_str())
         .collect();
-    let replays = first.iter().filter(|run| **run == LISTING).count();
+    let replays = first.iter().filter(|run| **run == MTU).count();
     let write_batches = first.iter().filter(|run| !lists(run)).count();
     assert_eq!(
         (
@@ -372,14 +373,15 @@ fn a_restore_runs_at_most_two_write_batches_a_replay_and_one_hundred_and_two_acr
             seen.settles_left,
             seen.record_kept
         ),
-        ("step:network", 51, 102, 205, 51, 60 - 51, true),
+        ("step:network", 51, 102, 256, 51, 60 - 51, true),
         "{seen:?}"
     );
     assert!(
         first[0] == VERSION
-            && (first[1..].chunks(4)).all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], ROUTE]),
+            && (first[1..].chunks(5))
+                .all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], LISTING, ROUTE]),
         "the release reads the tool's version once, and each replay lists the links, writes its \
-         first batch, reads the routes and is refused its route: {first:?}"
+         first batch, reads the routes, lists the links again and is refused its route: {first:?}"
     );
 }
 

@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (9, 9), (9, 9)),
-    ("Report", (8, 8), (8, 8)),
+    ("Link", (10, 10), (10, 10)),
+    ("Report", (9, 9), (9, 9)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -65,7 +65,7 @@ const TABLE: &[Row] = &[
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (10, 10), (10, 10)),
-    ("Report", (9, 9), (9, 9)),
+    ("Report", (9, 10), (9, 9)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -144,7 +144,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 24] = [
+const BREAKS: [Break; 26] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -207,6 +207,22 @@ const BREAKS: [Break; 24] = [
         change: "status-standby-stalled-count",
         migration: Migration::Telemetry {
             step: (7, 8),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-move-bound-counts",
+        migration: Migration::Telemetry {
+            step: (8, 9),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-gate-hold-alarm",
+        migration: Migration::Telemetry {
+            step: (9, 10),
             reader: STATUS_ROAD,
         },
     },
@@ -506,6 +522,52 @@ fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
 }
 
 #[test]
+fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_seals_the_next_forms()
+ {
+    let current = FormatSet::current();
+    let reads = |low: u32, writes: u32| Versions {
+        reads: (low, low + 1),
+        writes: (writes, writes),
+    };
+    let link = current.versions(Family::Link).writes.0;
+    assert_eq!(current.versions(Family::Link), Versions::one(link));
+    assert_eq!(current.versions(Family::Report), reads(9, 9));
+    let with = |link: Versions, report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Link.position()] = link;
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with(Versions::one(link), Versions::one(9));
+    let sealing = with(reads(link, link + 1), reads(9, 10));
+    for (present, target) in [
+        (&landed, &current),
+        (&current, &landed),
+        (&current, &sealing),
+        (&sealing, &current),
+    ] {
+        assert_eq!(compatible(present, target), Ok(()));
+    }
+    let report = Family::Report;
+    let unread = FormatRefusal::PresentReads(report);
+    assert_eq!(compatible(&landed, &sealing), Err(unread));
+    assert_eq!(
+        compatible(&sealing, &landed),
+        Err(FormatRefusal::TargetReads(report))
+    );
+    let apart = with(Versions::one(link + 1), current.versions(report));
+    let neither = FormatRefusal::PresentReads(Family::Link);
+    assert_eq!(compatible(&current, &apart), Err(neither));
+    assert_eq!(compatible(&apart, &current), Err(neither));
+    let one_way = with(Versions::one(link), reads(10, 10));
+    assert_eq!(
+        compatible(&current, &one_way),
+        Err(FormatRefusal::TargetReads(report)),
+        "every family but the link is read in both directions"
+    );
+}
+
+#[test]
 fn the_written_table_holds_this_build_s_rows_in_the_families_order() {
     let current = FormatSet::current();
     let built = Family::ALL.map(|family| (format!("{family:?}"), current.versions(family)));
@@ -562,7 +624,10 @@ fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
     assert_eq!(unrecorded(&with_row("Link", from), &BREAKS), [""; 0]);
     let unexcused = ["Link 9 to 10 is refused with no break that holds its two rows"];
     assert_eq!(
-        unrecorded(&with_rows("Link", (8, 10), (8, 9)), &BREAKS),
+        unrecorded(
+            &with_rows("Link", (from - 1, from), (from - 1, from)),
+            &BREAKS
+        ),
         unexcused
     );
     assert_eq!(
@@ -708,8 +773,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 9), &BREAKS),
-        ["Status left the table at 9 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 11), &BREAKS),
+        ["Status left the table at 11 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";

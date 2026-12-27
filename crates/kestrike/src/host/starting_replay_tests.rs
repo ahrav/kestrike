@@ -48,7 +48,7 @@ use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::time_namespace::Source;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
 const STATE: &str = "startingCase::starting::st";
@@ -207,6 +207,12 @@ fn volume() -> VolumeId {
 fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
     let mut status = Status::idle(Shard::new(1).unwrap(), volume(), (PID, incarnation), phase);
     status.ended = ended;
+    status.tenure = (phase == Phase::Serving).then(|| {
+        (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        )
+    });
     status
 }
 

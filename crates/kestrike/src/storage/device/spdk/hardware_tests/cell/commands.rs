@@ -31,10 +31,10 @@ use super::ledger::{
 };
 use super::measure::{
     Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NodeRead, NodeResolved,
-    ReadDeadline, Reads, ReleaseReadError, Standing, Steps, Stopped, Untenured, WHOLE_READ, bind,
-    clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial, held_to, inside,
-    kernel_node, kernel_read, mark_written, marked, pause_node, placed, poll_slice, read_within,
-    released_then, state_rule, tagged, unrecorded_read,
+    ReadDeadline, Reads, ReleaseReadError, Standing, Steps, Stopped, Untenured, WHOLE_READ,
+    bind_by, carried, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
+    held_to, inside, kernel_node, kernel_read, mark_written, marked, pause_node, placed,
+    poll_slice, read_within, released_then, reused_under, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{
     FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable, warm_reads_peak,
@@ -2421,8 +2421,9 @@ pub(crate) fn launched(
     };
     #[cfg(test)]
     let replaced = std::cell::Cell::new(None);
+    let probe = |lock: &OwnerLock| super::measure::device_started(base, binder, lock);
     let admission = admitted_start(base, owner, |lock| {
-        let probed = super::measure::device(base, binder, lock);
+        let probed = probe(lock);
         #[cfg(not(test))]
         let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
@@ -2451,8 +2452,8 @@ pub(crate) fn launched(
         return failed("the clock");
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
-    let bound = bind(&device, manifest, binder, lock, clock, base);
-    let custody = || marked(dir, &boot);
+    let bound = bind_by(&device, manifest, binder, lock, clock, base, probe);
+    let custody = || reused_under(carried(dir, &boot)?, device.clone()).map(drop);
     let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s).is_some_and(|limit| {
             released(binder, serial, whole, (&mut clock_us, limit), base.limit_s).0

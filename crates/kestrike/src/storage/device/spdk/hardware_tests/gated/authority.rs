@@ -59,11 +59,14 @@ const ATTACHMENT_RULE: &str =
 /// that names a wipe states it in these words, and the gated guide states the same rule for the step `wipe`.
 /// A `stop` that ended with 0 freed the device and found no custody mark of its boot; one whose release did not
 /// free the device ends with 1 behind its unit's end and keeps the mappings record for its next run, which a
-/// wipe would remove under a device still bound.
+/// wipe would remove under a device still bound. A custody mark of the running boot goes by a reboot, behind
+/// which it reads stale, or by the owner of a `start` that makes the proof of a quiet controller, which
+/// removes it.
 pub(crate) const QUIET: &str = "once no command or owner still uses the state directory and the device of an \
                                 earlier cycle is confirmed handed back, by a stop of the cell that ended \
                                 with 0 or by a directory that holds no mappings record; a custody mark of \
-                                this boot is no wipe's to clear, and the cell answers it with a reboot";
+                                this boot is no wipe's to clear, and the cell answers it with a reboot or \
+                                with a start whose owner makes the proof of a quiet controller";
 
 /// Why [`laid`] did not report a record laid.
 #[derive(Debug, Clone, PartialEq, Eq)]

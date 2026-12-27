@@ -602,6 +602,7 @@ impl Start<'_> {
                         &mappings,
                         lock,
                         Arc::new(Parked),
+                        &lines.err,
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,

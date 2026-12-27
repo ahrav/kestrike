@@ -473,6 +473,7 @@ impl SuffixLog {
     }
 
     /// The highest end the log admits: `min(floor, start) + J` for the settled floor.
+    #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
@@ -501,6 +502,26 @@ impl SuffixLog {
         self.open.is_some()
             && self.reserved < self.capacity
             && self.head.saturating_add(margin) >= self.reserved
+    }
+
+    pub fn extension(&self, step: u64, margin: u64) -> Option<u64> {
+        let end = self.head.saturating_add(step).min(self.capacity);
+        (self.needs_extension(margin) && end > self.reserved).then_some(end)
+    }
+
+    pub fn certification_due(&self, margin: u64) -> bool {
+        self.open.is_some_and(|(limits, _)| {
+            self.durable > self.certified
+                && self.head.saturating_add(margin)
+                    >= self.certified.saturating_add(limits.uncertified)
+        })
+    }
+
+    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
+    pub fn ends_stamp(&self) -> u64 {
+        [self.durable, self.certified, self.reserved, self.capacity]
+            .iter()
+            .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
     #[cfg(test)]

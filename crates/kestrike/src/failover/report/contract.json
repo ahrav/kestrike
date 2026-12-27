@@ -12,7 +12,7 @@
     "tag": 32,
     "max_entries": 128,
     "max_len": 66640,
-    "bound": "a report is 336 + 518 * n bytes for n entries; at 128 entries it is 66,640 bytes, within one sixth of the store's 409,600-byte item limit"
+    "bound": "a report is 336 + 518 * n bytes for n entries; at 128 entries it is 66,640 bytes; a reader takes a report of up to 69,968 bytes, 128 entries of 544 bytes, within 73,728 bytes, 18 pages of 4,096, and one fifth of the store's 409,600-byte item limit"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",
@@ -930,7 +930,8 @@
       "unresolved-page",
       "release",
       "retention",
-      "unfenced"
+      "unfenced",
+      "window"
     ],
     "recovery.next": [
       "flip",

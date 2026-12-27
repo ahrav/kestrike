@@ -803,6 +803,19 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
         matches!(&bound, Err(untenured) if untenured.is_marked()),
         "{bound:?}"
     );
+    let proof = "no proof of a quiet controller lifts its mark";
+    assert!(
+        matches!(&bound, Err(untenured) if untenured.why().contains(proof)),
+        "the start's read of a mark of this boot is the proof's: {bound:?}"
+    );
+    let mark = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, handed.boot, "the mark behind the refused proof");
+    let start = "let start = pooled(self.host(), no_iommu_allowed(), started(cpus));";
+    let pooled = include_str!("kinds.rs").matches(start).count();
+    assert_eq!(
+        pooled, 1,
+        "the environment's start behind the hugepage counts"
+    );
     assert_eq!(handed.device(), held);
 }
 

@@ -52,7 +52,7 @@ const FALLBACK_MODEL: &str = "--model claude-opus-5-5";
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 80] = [
+pub const FRAME: [&str; 86] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -113,6 +113,12 @@ pub const FRAME: [&str; 80] = [
     "        continue-on-error: true",
     "        env:",
     "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}",
+    "        run: |",
+    "      - name: Review comments behind the first run",
+    "        if: steps.class.outputs.rate_limited == 'true'",
+    "        env:",
+    "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "          PR_NUMBER: ${{ github.event.pull_request.number }}",
     "        run: |",
     "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
     "        id: fallback",

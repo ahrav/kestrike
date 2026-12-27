@@ -827,6 +827,7 @@ mod survey {
             exposure_us: Some(1),
             overdue,
             unserved: None,
+            moved: None,
         }
     }
 
@@ -1579,10 +1580,23 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some((state, reason));
+        status.gate = Some(GateReading {
+            state,
+            reason,
+            hold_alarm: false,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
         let tally = crate::storage::store::Tally::default();
         let clock = crate::failover::report::status::Clock {
@@ -1605,6 +1619,46 @@ fn the_status_builder_gives_the_wave_halted_row() {
     let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
     let verifying = gate(State::Verifying, None);
     assert_eq!(twin(halted, verifying), controls::wave_halted());
+}
+
+#[test]
+fn the_status_builder_gives_the_wave_held_row() {
+    use crate::failover::rollout::{GateReading, Reason, State};
+    let alarm = |hold_alarm| {
+        let mut status = survey::zone(Some(0));
+        status.gate = Some(GateReading {
+            state: State::Held,
+            reason: Some(Reason::Authorization),
+            hold_alarm,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
+        let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
+        let tally = crate::storage::store::Tally::default();
+        let clock = crate::failover::report::status::Clock {
+            now_us: 5,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let mut memory = Memory::default();
+        let builder = Builder::new(
+            (crate::failover::standbys::Zone(1), &status),
+            std::iter::empty(),
+            &mut memory,
+            &bounds,
+            (crate::storage::store::Alarm::Clear, &tally),
+            clock,
+        );
+        builder.finish().gate_hold_alarm
+    };
+    assert_eq!(twin(alarm(true), alarm(false)), controls::wave_held());
 }
 
 /// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An

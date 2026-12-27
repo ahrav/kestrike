@@ -6751,10 +6751,32 @@ mod grids {
                     *store.borrow() == before,
                     "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
                 );
-                if (label, ended) != (Labeled::Committed(own), MetadataOutcome::OtherDevice) {
+                if label != Labeled::Committed(own)
+                    || !matches!(
+                        ended,
+                        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+                    )
+                {
                     continue;
                 }
                 let paired = store.borrow().clone();
+                for unit in [8192, 12_288, 16_384] {
+                    let far = root(own, 3, layout.units, Slot::B, unit);
+                    let damaged = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+                    for (flipped, ends) in [(unit - 1, damaged), (0, ended)] {
+                        store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                        store.borrow_mut()[unit + flipped] ^= 1;
+                        assert_eq!(
+                            labeled_attach(&store, label, (named, layout), None).0,
+                            ends,
+                            "{write:?}: {held_a:?} in slot A, {held_b:?} in slot B, byte {flipped} of the root at {unit}"
+                        );
+                        store.borrow_mut().copy_from_slice(&paired);
+                    }
+                }
+                if ended == MetadataOutcome::BlankDevice {
+                    continue;
+                }
                 for (at_far, far) in &fars {
                     assert_eq!(
                         labeled_attach(&store, label, (named, layout), Some((*at_far, 0))).0,

@@ -12,7 +12,7 @@ pub(super) fn passing(config: &Config) -> Report {
     report
 }
 
-fn assert_two_swept_recoveries(report: &Report, objects: u32) {
+pub(super) fn assert_two_swept_recoveries(report: &Report, objects: u32) {
     for shard in &report.shards {
         assert!(shard.blockers.is_empty());
         let order: Vec<bool> = shard.recoveries.iter().map(|r| r.after_crash).collect();
@@ -490,7 +490,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_and_118_to_120()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -500,14 +500,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_9
             72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
             101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
             60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-            89, 106, 90, 107, 108
+            89, 106, 90, 107, 108, 120
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 91);
+    assert_eq!(identities.len(), 92);
 }
 
 #[test]
@@ -4653,7 +4653,7 @@ fn a_fresh_activation_retries_only_over_the_replacement_and_owner_it_installed()
 }
 
 /// Commits `record` as the next version of its shard's stored record.
-fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
+pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     let key = Key::Shard(record.shard);
     let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
     let write = Write::Exact {

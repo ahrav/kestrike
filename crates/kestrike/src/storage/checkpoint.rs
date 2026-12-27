@@ -970,10 +970,23 @@ pub(crate) fn reserve_unbound<S: Store, L: WatermarkLog>(
     reserve_suffix(client, possible, tenure, suffix)
 }
 
-/// Raises the certified end of the suffix of `session` to `certified`: the tenure's own log's `durable`, or for a
-/// predecessor the blocks a recovery read whole, so a later hole below that end counts as damage. Refuses `Tenure`,
-/// or `Chain` when no suffix is of `session`, before any request.
+/// Raises the certified end of the suffix of the set's own session to `certified`, the `durable` of the tenure's own
+/// log, so a later hole below that end counts as damage. A predecessor's end rises in [`open_suffix`] alone, to an end
+/// that the attachment's own load established. Refuses `Tenure`, or `Chain` when the record holds no suffix of that
+/// session, before any request.
 pub fn certify<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    (read, own): (&Read<ShardRecord>, Target),
+    certified: u64,
+) -> Result<Read<ShardRecord>, WriteRefused> {
+    let session = possible.tenure.1;
+    raise_certified(client, possible, (read, own), (session, certified))
+}
+
+/// Raises the certified end of the suffix of `session` to `certified`. For a predecessor that end is the blocks a
+/// recovery read whole.
+fn raise_certified<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (&Read<ShardRecord>, Target),
@@ -993,14 +1006,14 @@ pub fn certify<S: Store, L: WatermarkLog>(
 /// # Errors
 ///
 /// The first [`WriteRefused`] other than `Chain`, with the earlier writes committed.
-pub fn certify_suffixes<S: Store, L: WatermarkLog>(
+fn certify_suffixes<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (mut read, own): (Read<ShardRecord>, Target),
     ends: &[(u64, u64)],
 ) -> Result<Read<ShardRecord>, WriteRefused> {
     for &end in ends {
-        match certify(client, possible, (&read, own), end) {
+        match raise_certified(client, possible, (&read, own), end) {
             Ok(committed) => read = committed,
             Err(WriteRefused::Chain) => {}
             Err(refused) => return Err(refused),
@@ -1411,11 +1424,9 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 log.covered(floor);
             }
         }
-        let end = log.head().saturating_add(bounds.step).min(log.capacity());
-        let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
         Some(Ok(Sampled {
             suffix: log.recorded(),
-            extension: extend.then_some(end),
+            extension: log.extension(bounds.step, bounds.margin),
             durable: log.durable(),
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
@@ -1465,7 +1476,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             return Ok(read);
         }
         if durable > suffix.certified {
-            read = certify(client, possible, (&read, own), (suffix.session, durable))?;
+            read = certify(client, possible, (&read, own), durable)?;
             let applied = storage.with_suffix(|log| log.certified(durable));
             count_lost(&mut lost.certification, &applied);
         }

@@ -43,6 +43,11 @@ pub(crate) fn periods() -> Periods {
     Periods::new(&bounds, TEST_VIEW_US, 50 * TEST_VIEW_US, (500, 1_000)).unwrap()
 }
 
+pub(crate) fn brisk_periods() -> Periods {
+    let bounds = bounds_of(limits());
+    Periods::new(&bounds, 500, 50 * TEST_VIEW_US, (100, 200)).unwrap()
+}
+
 fn instance(host: Host) -> Option<InstanceId> {
     Some(instance_of(host))
 }

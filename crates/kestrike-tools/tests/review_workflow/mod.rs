@@ -456,11 +456,12 @@ fn token_reach(workflow: &Workflow) {
             job_token,
             token,
             action_token,
+            job_token,
             token,
             action_token,
             job_token
         ],
-        "the lines outside the prompt that name a secret are the committed seven, each whole"
+        "the lines outside the prompt that name a secret are the committed eight, each whole"
     );
     // `github.token` and `toJSON(github)` both expose the job's token.
     for prompt in prompts {
@@ -643,7 +644,7 @@ fn keys(step: &str) -> Vec<String> {
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
-const CLASS_BODY: &str = "5836ddd9a61a8e08530e5bf5d8686374d2b7c45d8f8ffbd3f22c84e14d4c04d9";
+const CLASS_BODY: &str = "46bcc77f315919ee3dad0a1bea791431ea45f281f9950d985634e12f10ef3f25";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -2099,6 +2100,7 @@ fn posted_summary(workflow: &Workflow) {
 }
 
 const GATE: &str = "Failed review without a second run";
+const RELISTING: &str = "Review comments behind the first run";
 
 #[test]
 fn a_review_that_ends_on_a_rate_limit_runs_once_more_on_the_fallback_model() {
@@ -2109,9 +2111,11 @@ fn second_run(workflow: &Workflow) {
     let uses =
         "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10";
     let gate = format!("      - name: {GATE}");
+    let relisting = format!("      - name: {RELISTING}");
     let order = [
         uses,
         "      - name: Class of a failed model call",
+        &relisting,
         uses,
         &gate,
         "      - name: Post review summary",
@@ -2121,8 +2125,9 @@ fn second_run(workflow: &Workflow) {
     let starts: Vec<&str> = starts.map(|line| workflow::rstrip(line)).collect();
     assert!(
         starts.ends_with(&order),
-        "the job ends with the first run, the class step, the second run, the step that fails \
-         the job behind a skipped second run, and the summary: {starts:?}"
+        "the job ends with the first run, the class step, the second listing of the comments, the \
+         second run, the step that fails the job behind a skipped second run, and the summary: \
+         {starts:?}"
     );
     let [review, fallback] = workflow.actions();
     assert_eq!(
@@ -2157,6 +2162,21 @@ fn second_run(workflow: &Workflow) {
             "        run: |"
         ],
         "the class step runs behind a failed first run and fails nothing"
+    );
+    let relisting = workflow.step_named(RELISTING);
+    assert_eq!(
+        keys(&relisting),
+        [
+            "        if: steps.class.outputs.rate_limited == 'true'",
+            "        env:",
+            "        run: |"
+        ],
+        "the second listing runs where the second run starts, and its failure fails the job"
+    );
+    assert_eq!(
+        after_run(&relisting),
+        after_run(&workflow.step_named("Existing review comments")),
+        "the second listing has the body of the first"
     );
     let gate = workflow.step_named(GATE);
     assert_eq!(

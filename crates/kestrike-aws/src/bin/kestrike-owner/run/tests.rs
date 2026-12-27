@@ -1281,8 +1281,7 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
 /// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
 /// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
 /// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each extent a key may
-/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries, and the same keys
-/// with an object of one byte more, which spans two extents, lay out 3,072; both worked by hand. A lab
+/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries. A lab
 /// configuration whose largest object spans two extents fails it.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
@@ -1299,7 +1298,11 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         object_bytes: 253_889,
         ..loaded
     };
-    assert_eq!(entries(&wider), Ok(3_072));
+    let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
+                   253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
+                   object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
+                   that a larger value laid out set keys_max to half of the volume record's entries";
+    assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }
 
@@ -1839,6 +1842,33 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
         let said = err.text();
         let unwritten = "a line was not written whole: standard output";
         assert!(said.contains(unwritten), "{end:?}: {said}");
+    }
+}
+
+/// DRAINED where the one lost line is standard error's. Standard output's handoff is whole, and standard
+/// error's refuses a line of 4,097 bytes, one past its bound, as it refuses such a line of a port's reset
+/// log. A stop then ends with the unwritten status, 8, a store cycle's end keeps 9, and each run's standard
+/// error names the refusal in standard error's tally. A status rule that reads standard output's tally
+/// alone fails it, and so does a condition of the tally line that does. The written count of standard
+/// error's tally is not held: the drain thread may or may not have written the run's last line when the
+/// tally is read.
+#[test]
+fn a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named() {
+    for (end, status) in [(End::Stopped, 8), (End::Cycle, 9)] {
+        let err = Kept::default();
+        let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+        let long = format!("{}\n", "x".repeat(4096));
+        let refused = (&lines.err).write(long.as_bytes());
+        assert!(refused.is_err(), "the handoff refuses the line");
+        assert_eq!(
+            finished(end, "the run's last line", lines),
+            status,
+            "{end:?}"
+        );
+        let said = err.text();
+        let named = "a line was not written whole: standard output Tally { taken: 0, refused: 0, \
+                     written: 0, failed: 0 }, standard error Tally { taken: 1, refused: 1, ";
+        assert!(said.contains(named), "{end:?}: {said}");
     }
 }
 

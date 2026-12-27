@@ -8,6 +8,7 @@ use super::*;
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Gauge;
+use crate::failover::zone_loop::MOVES_UNCOUNTED;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -1081,30 +1082,73 @@ fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_o
 
 const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 
-fn a_seeded_replacement_reports_as_a_zeroed_one() {
+const LED_HORIZON: u64 = 700;
+
+fn a_led_replacement_is_held_back() {
+    a_led_replacement_walked((3, 4, 3, Blocker::MoveBound));
+}
+
+/// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
+/// starts, number of distinct owners in the shard's record history, attempt count in the last record, and final
+/// blocker.
+fn a_led_replacement_walked((held, hosts, attempts, blocker): (usize, usize, u32, Blocker)) {
     let config = Config::lost_alone(1);
-    let shared = passing(&config);
-    replaced_once(&shared, S3, &[]);
-    assert_eq!(shared.volumes.cold, [S3], "the replacement starts cold");
-    let zeroed = run(&config);
+    let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let mut stalled = None;
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.horizon = LED_HORIZON;
+        match fleet.run_hosts(live, slots) {
+            Err(Stopped::Stalled(stall)) => {
+                stalled = Some((stall.waited, fleet.unwinding()));
+                Ok(())
+            }
+            other => other,
+        }
+    });
+    let report = played.expect("the run over a led replacement ends or stalls at its settle");
+    let volumes = &report.volumes;
+    assert_eq!((&volumes.lost, volumes.made), (&vec![S3], 1));
+    let s3 = &report.shards[FAULTED];
+    let held_back = (s3.blockers.iter())
+        .filter(|blocker| *blocker == "Unformatted")
+        .count();
+    let served: Vec<u64> = s3.recoveries.iter().map(|served| served.tenure.g).collect();
+    let history = &report.evidence.histories[FAULTED].1;
+    let last = *history.last().unwrap();
+    let mut owners: Vec<u64> = history.iter().map(|record| record.owner.get()).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    let (inputs, _) = super::alarms::inputs(&report.alarm_log);
+    let catalog = crate::failover::report::alarm_tests::catalog();
+    let fired = super::alarms::rows(&super::alarms::fired(&catalog, &inputs));
     assert_eq!(
-        zeroed.as_ref().ok(),
-        Some(&shared),
-        "a second run over a zeroed replacement"
-    );
-    let seeded = {
-        let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
-        run(&config)
-    };
-    assert_eq!(
-        seeded.as_ref().ok(),
-        Some(&shared),
-        "seed {UNWRITTEN:#x}: a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
+        (
+            held_back,
+            volumes.cold.as_slice(),
+            served.as_slice(),
+            (owners.len(), last.attempts),
+            fired.contains("first-format-held"),
+            carried(&report, S3),
+            stalled,
+        ),
+        (
+            held,
+            &[][..],
+            &[3][..],
+            (hosts, attempts),
+            true,
+            Some(blocker),
+            Some(("the host scenario's settle", true)),
+        ),
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the bound on moves ends the loop's walk behind its second move, a loop that counts no move takes the volume to each of six hosts, whichever of them it takes last, and a rule that stops the walk at the first held-back start turns the blockers, the owners and attempts of the shard's records, the carried blocker and the stall"
     );
 }
 
 #[test]
-fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
+fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serves_no_tenure() {
     let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
     let prefix = crate::storage::warm_sim::prefix() as usize * crate::storage::IO_UNIT;
     for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
@@ -1113,14 +1157,43 @@ fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_on
             "seed {UNWRITTEN:#x}: each block of the metadata prefix holds nonzero bytes"
         );
     }
-    a_seeded_replacement_reports_as_a_zeroed_one();
-    let failed = crate::storage::unwritten_armed(a_seeded_replacement_reports_as_a_zeroed_one);
+    let zeros = media.borrow()[..512]
+        .iter()
+        .filter(|&&byte| byte == 0)
+        .count();
+    assert!(
+        zeros >= 34,
+        "premise: the led root's first sector holds {zeros} zero bytes, 3 of its unit, 7 of its prefix and 24 of its payload words among them"
+    );
+    a_led_replacement_is_held_back();
+    MOVES_UNCOUNTED.set(true);
+    a_led_replacement_walked((6, 6, 6, Blocker::AttachClosed));
+    MOVES_UNCOUNTED.set(false);
+    let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
     assert!(
         failed.contains(
-            "a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
+            "a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here)"
         ),
         "{failed}"
     );
+}
+
+#[test]
+fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
+    use crate::storage::device::sim::Fill;
+    let config = Config::lost_alone(1);
+    let shared = passing(&config);
+    replaced_once(&shared, S3, &[]);
+    assert_eq!(shared.volumes.cold, [S3], "the replacement starts cold");
+    for fill in Fill::ALL {
+        let _fill = fill.hold();
+        let seeded = run(&config);
+        assert_eq!(
+            seeded.as_ref().ok(),
+            Some(&shared),
+            "{fill:?}: a run whose volumes hold this fill returns the report of the run over zeroed ones"
+        );
+    }
 }
 
 /// s3's volume is lost while s4's is impaired: the receipt latches held, the loop's replacement step waits `Held` and

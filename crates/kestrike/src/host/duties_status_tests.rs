@@ -1298,11 +1298,20 @@ fn churned(
     unnamed: bool,
     limit: usize,
 ) -> Churned {
+    churned_each(false, policy, (rolling, unnamed), limit)
+}
+
+fn churned_each(
+    periodic: bool,
+    policy: Option<crate::storage::CapturePolicy>,
+    (rolling, unnamed): (bool, bool),
+    limit: usize,
+) -> Churned {
     let volume = warm_volume_certified(1);
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
-    churned_over(volume, policy, rolling, limit)
+    churned_over_each(volume, policy, rolling, (limit, periodic))
 }
 
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
@@ -1317,10 +1326,20 @@ fn churned_over(
     rolling: bool,
     limit: usize,
 ) -> Churned {
+    churned_over_each(volume, policy, rolling, (limit, false))
+}
+
+fn churned_over_each(
+    volume: (Shared, crate::storage::device::sim::Media),
+    policy: Option<crate::storage::CapturePolicy>,
+    rolling: bool,
+    (limit, periodic): (usize, bool),
+) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
+        duties.period_only = periodic;
         if rolling {
             duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
@@ -1386,7 +1405,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: stuck,
         raised_by,
         ..
-    } = churned(policy(), true, true, 2 * window + 4);
+    } = churned_each(true, policy(), (true, true), 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
         raised_by.is_some_and(|due| due.handoff),
@@ -1406,7 +1425,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: rolled,
         raised_by,
         ..
-    } = churned(policy(), true, false, 2 * window + 4);
+    } = churned_each(true, policy(), (true, false), 2 * window + 4);
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),

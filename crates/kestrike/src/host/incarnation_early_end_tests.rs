@@ -35,7 +35,7 @@ fn turned(
 ) -> Sealed {
     let synced = Synced {
         records: &[shard_now(store)],
-        placement,
+        directory: &directory(1, placement),
     };
     let turn = Turn {
         statuses,
