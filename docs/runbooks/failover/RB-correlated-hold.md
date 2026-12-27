@@ -701,9 +701,14 @@ each.
 - **Precondition:** a build whose gate is open; step L1 read `Replacing` with the blocker
   `NoEligibleHost` on the present document; and `{approver}`,
   not the requester, checked the size, the host and the disk's reading below.
-- **Target proof:** at `Created`, the two entries as the last directory version that held them states them: the created
-  volume of the receipt's `phase:` line and the volume of the shard record's `active:` line, each with its host and its
-  whole size. At `Open` and `Issued`, three things, each read now.
+- **Target proof:** at `Created`, the lines of two entries, as the evidence of the edit that took them out or changed
+  them holds them ([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) keeps them). Hold each
+  to the records: the created volume of the receipt's `phase:` line under the host of the first `event:` line of its
+  record, where it has one, and the volume of the shard record's `active:` line under its `owner:`, both under its
+  `reach:`. The created disk's `units` are its whole size, as the evidence of its bind or of its first listing states
+  it. Where no evidence holds a line, where a line and a record differ, or where that size is below the layout's
+  `units` plus 2, list nothing and escalate to `{escalation_owner}` with the row, the records and the list.
+  At `Open` and `Issued`, three things, each read now.
   - The size. Take `units` of the `layout:` line of `kestrike-record 'replacement#<shard>'` or, with no receipt, of
     the active volume's record, and add 2. The step's own verdict holds the same number beside the units of the largest
     free listed disk, and no output of this tree prints it: read the largest from `disks`, over the entries whose
@@ -720,7 +725,8 @@ each.
   - The disk. Its serial, from `/sys/class/nvme/<controller>/serial` on the host, its reading as blank by the fifth premise of
     [RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight), and a
     volume ID that no record holds: `kestrike-record 'volume#<volume id>'` prints `no item:`.
-- **Action:** at `Created`, bind nothing and list the two entries again by the edit that ends this Action. At `Open` and
+- **Action:** at `Created`, bind nothing and list the two entries, each with its whole size, by the edit that ends this
+  Action. At `Open` and
   `Issued`, bind the disk on its host under that volume ID: `TBD - BLOCKS EXECUTION`. The tool is
   `kestrike-bind --volume <volume id> --kind <nvme|hdd> --serial <serial>`, and
   [RB-bind-volume](RB-bind-volume.md), which excludes these two kinds, holds no step for it. Then add one entry to

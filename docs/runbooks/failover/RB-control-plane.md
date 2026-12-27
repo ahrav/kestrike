@@ -1108,8 +1108,8 @@
         ([reading a store record](README.md#reading-a-store-record)): one short of
         `retired` whose `shard:` line names a shard with another volume active is the disk of a replacement under way or
         a displaced one. No act follows from a record left short of retired: the
-        later edit lists that entry again, also where its disk is gone, and the loop then retires it. No build that the service runs actuates, and there a removal changes no shard. A later edit lists the
-        disk again, behind a reading of the disk on its host.
+        later edit lists that entry again, also where its disk is gone, and the loop then retires it. No build that the service runs actuates, and there a removal changes no shard. A disk that
+        its host still has goes back into the list behind a reading of the disk there.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
