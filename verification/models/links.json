@@ -969,7 +969,7 @@
       "model": "tla/LossFence.tla", "kind": "action", "name": "Wait",
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn unconfirmed(", "digest": "b5c2d87adef5c112df579a1dba8345826aa184f7ec00cd68ff027c09edf9558d"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_restaged(", "digest": "d5e6f3b56d1ba2f77f20ad316f760424d7b8bbe1395c4385b2c9f3119c944406"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_restaged(", "digest": "5513ea92d8f5d6c5dbb2262605450ed3972ea1e5cc6b6b33aa5fabc5b36ec657"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn barred(", "digest": "9d9fd12af5b2fa4a4914392d89fdca38122ce5968534cbad28d73176488b0729"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn sighting_bar(", "digest": "a5a574404fef32476e846761c87075a2a50a5737498b878822beec98e91c30c7"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_overdue(", "digest": "a85d906468b3bdacb512a92e8d40580380c42f63425333e805f95d3db5e2a8cf"}
