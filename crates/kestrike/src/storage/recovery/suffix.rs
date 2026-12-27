@@ -498,6 +498,7 @@ impl SuffixLog {
 
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
     /// capacity admits more.
+    #[cfg(test)]
     pub fn needs_extension(&self, margin: u64) -> bool {
         self.open.is_some()
             && self.reserved < self.capacity
