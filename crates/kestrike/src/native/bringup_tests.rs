@@ -1119,12 +1119,15 @@ struct Caller {
     claiming: Option<(Host, NvmeBinding)>,
     /// The claim the stage took at its claim and keeps for its attach.
     claimed: Option<DeviceClaim>,
+    /// `asked` counts every `Caller::claim` call, including calls when `claiming` is `None`.
+    asked: usize,
 }
 
 impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
 
     fn claim(&mut self) -> Result<(), Refused> {
+        self.asked += 1;
         if let Some((host, nvme)) = &self.claiming {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
         }
@@ -1299,6 +1302,7 @@ impl Process {
                 handed: None,
                 claiming: None,
                 claimed: None,
+                asked: 0,
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
@@ -2549,6 +2553,7 @@ fn refused_by_its_value(
     };
     let mut bad = good;
     change(&mut bad);
+    let asked = process.caller.asked;
     let (ended, log) = start_under(process, &bad);
     let refused = StartError::Value(refused);
     assert_eq!(refused.stage(), None);
@@ -2566,6 +2571,7 @@ fn refused_by_its_value(
         process.caller.claimed.is_none(),
         "the caller's stage holds no claim"
     );
+    assert_eq!(process.caller.asked, asked, "the claim is not asked");
     let (corrected, log) = start_under(process, &good);
     let body = corrected.body;
     body.expect("the corrected value starts in the same process");
@@ -2575,12 +2581,14 @@ fn refused_by_its_value(
         process.latched(),
         "premise: the corrected start spent the process's one start"
     );
+    assert_eq!(process.caller.asked, asked + 1, "the corrected start asks");
     let (again, log) = start_under(process, &bad);
     assert_eq!(
         (again.body, log),
         (Err(refused), vec![]),
         "the value is refused ahead of the reservation, which a spent start refuses"
     );
+    assert_eq!(process.caller.asked, asked + 1, "the claim is not asked");
 }
 
 #[cfg_attr(
