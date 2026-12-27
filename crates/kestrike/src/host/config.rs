@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -90,6 +91,31 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
+}
+
+/// The rule that refused the file, as a sentence for a program's error stream. It names a path only for
+/// [`FileError::Above`], whose path is one of the directory rule's own.
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Relative => f.write_str("the path is not absolute"),
+            Self::Above(path) => write!(
+                f,
+                "the rule of the file's directory refuses {path:?}: another user than root and this one can \
+                 write or retarget that path, it cannot be read, or it stands on a file system type outside the \
+                 rule's list"
+            ),
+            Self::Link => f.write_str("the path's last name is a symbolic link, which is not followed"),
+            Self::Open => f.write_str("the file cannot be opened: its name does not stand, or this user may not read it"),
+            Self::Kind => f.write_str("the path names no regular file"),
+            Self::Owner => f.write_str(
+                "the file belongs to neither root nor this user, or this user or the overflow user ID cannot be read or told from an unmapped user",
+            ),
+            Self::Mode => f.write_str("the file's mode grants access to its group or to others"),
+            Self::Size => write!(f, "the file holds more than {FILE_BYTES} bytes"),
+            Self::Read => f.write_str("the read failed, or gave another count of bytes than the file held"),
+        }
+    }
 }
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is

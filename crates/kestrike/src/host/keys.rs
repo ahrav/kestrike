@@ -34,6 +34,7 @@
 //!   never removes a key file, and when an earlier key file may be removed is the writer's rule to state.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::Path;
 
 use super::config::{Config, FileError, lines_of, read, read_in};
@@ -62,6 +63,50 @@ pub enum KeysError {
     Ring(KeyError),
     /// The PUT grant refused the configuration's `put` key: a principal that is no peer, or one listed twice.
     Put(KeyError),
+}
+
+/// The refusal as a sentence for a program's error stream. KEYS-NOT-QUOTED: the sentence holds fields of the
+/// refusal alone, and no refusal holds key text.
+impl fmt::Display for KeysError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(refused) => refused.fmt(f),
+            Self::Line(line) => write!(
+                f,
+                "line {line} opens with no principal's number and `=`, or holds a malformed key for a principal \
+                 the file is not read for"
+            ),
+            Self::Malformed { principal } => {
+                write!(
+                    f,
+                    "the key of principal {principal} is not 64 hexadecimal digits"
+                )
+            }
+            Self::Ring(KeyError::Missing { principal }) => {
+                write!(f, "the file holds no line for principal {principal}")
+            }
+            Self::Ring(KeyError::Unknown { principal }) => write!(
+                f,
+                "the file holds a line for principal {principal}, which is none of the principals it is read for"
+            ),
+            Self::Ring(KeyError::Duplicate { principal }) => write!(
+                f,
+                "the file holds two lines for principal {principal}, or it is read for that principal twice"
+            ),
+            Self::Ring(KeyError::Shared { first, second }) => {
+                write!(f, "principals {first} and {second} hold one key")
+            }
+            Self::Ring(other) => write!(f, "the key ring refuses the keys: {other:?}"),
+            Self::Put(KeyError::Unknown { principal }) => write!(
+                f,
+                "the PUT grant names principal {principal}, which is none of the principals the file is read for"
+            ),
+            Self::Put(KeyError::Duplicate { principal }) => {
+                write!(f, "the PUT grant names principal {principal} twice")
+            }
+            Self::Put(other) => write!(f, "the PUT grant is refused: {other:?}"),
+        }
+    }
 }
 
 /// The peers' principals in peer order, the principals granted PUT and the key file's keys, which

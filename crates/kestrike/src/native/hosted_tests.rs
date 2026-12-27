@@ -3960,7 +3960,7 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     for text in [two, other] {
         key_file(&client.root, &text);
         let refused = credential_of(&client.start).map(drop).unwrap_err();
-        let named = refused.contains("Unknown { principal: 3090 }");
+        let named = refused.contains("a line for principal 3090, which is none of the principals");
         assert!(refused.starts_with("--key-file: ") && named, "{refused}");
         let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
         assert!(!shown, "{refused}");
@@ -3968,7 +3968,9 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     let open = key_file(&client.root, &format!("3089={}\n", digits("6b")));
     std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
     let refused = credential_of(&client.start).map(drop).unwrap_err();
-    assert!(refused.contains("Mode"), "{refused}");
+    let mode =
+        format!("--key-file: {open:?}: the file's mode grants access to its group or to others");
+    assert_eq!(refused, mode);
     let relative = Start {
         key_file: PathBuf::from("principal.key"),
         ..client.start.clone()
@@ -3985,7 +3987,7 @@ fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_
     assert_eq!(status, 1, "{heard:?}");
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert!(
-        heard[0].starts_with("--key-file: Ring(Unknown"),
+        heard[0].ends_with(": the file holds a line for principal 3090, which is none of the principals it is read for"),
         "{heard:?}"
     );
     assert!(out.is_empty());

@@ -825,7 +825,7 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
         _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| refused(&format_args!("{:?}: {error}", words.key_file)))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());

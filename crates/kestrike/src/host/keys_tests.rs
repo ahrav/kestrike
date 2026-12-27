@@ -198,7 +198,10 @@ fn refuses_each_row(load: Load) {
             row.name,
             row.error
         );
-        let shown = format!("{loaded:?}");
+        let sentence = loaded
+            .as_ref()
+            .map_or_else(ToString::to_string, |_| String::new());
+        let shown = format!("{loaded:?} {sentence}");
         // What each line of the row wrote behind its principal, whole keys and malformed ones alike.
         let texts = (row.text.lines())
             .map(|line| line.split_once('=').map_or(line, |(_, key)| key))
@@ -214,6 +217,72 @@ fn refuses_each_row(load: Load) {
 #[test]
 fn each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing() {
     refuses_each_row(PrincipalKeys::load);
+}
+
+/// The sentence a program prints for each refusal states the rule that refused the file, with the refusal's
+/// principal or line. A `Display` that prints the `Debug` form, as `File(Mode)`, fails each row, and one that
+/// gives two refusals one sentence fails the row of the second.
+#[test]
+fn a_refusal_prints_as_the_sentence_of_its_rule_with_its_principal_or_line() {
+    let file = KeysError::File;
+    let rows = [
+        (
+            file(FileError::Open),
+            "the file cannot be opened: its name does not stand, or this user may not read it",
+        ),
+        (
+            file(FileError::Mode),
+            "the file's mode grants access to its group or to others",
+        ),
+        (file(FileError::Kind), "the path names no regular file"),
+        (
+            file(FileError::Link),
+            "the path's last name is a symbolic link, which is not followed",
+        ),
+        (
+            file(FileError::Size),
+            "the file holds more than 65536 bytes",
+        ),
+        (
+            KeysError::Line(3),
+            "line 3 opens with no principal's number and `=`, or holds a malformed key for a principal the \
+             file is not read for",
+        ),
+        (
+            KeysError::Malformed { principal: 12 },
+            "the key of principal 12 is not 64 hexadecimal digits",
+        ),
+        (
+            KeysError::Ring(KeyError::Missing { principal: 12 }),
+            "the file holds no line for principal 12",
+        ),
+        (
+            KeysError::Ring(KeyError::Unknown { principal: 13 }),
+            "the file holds a line for principal 13, which is none of the principals it is read for",
+        ),
+        (
+            KeysError::Ring(KeyError::Duplicate { principal: 11 }),
+            "the file holds two lines for principal 11, or it is read for that principal twice",
+        ),
+        (
+            KeysError::Ring(KeyError::Shared {
+                first: 11,
+                second: 12,
+            }),
+            "principals 11 and 12 hold one key",
+        ),
+        (
+            KeysError::Put(KeyError::Unknown { principal: 13 }),
+            "the PUT grant names principal 13, which is none of the principals the file is read for",
+        ),
+        (
+            KeysError::Put(KeyError::Duplicate { principal: 12 }),
+            "the PUT grant names principal 12 twice",
+        ),
+    ];
+    for (refusal, sentence) in rows {
+        assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
+    }
 }
 
 /// Control for `each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing`. The planted
