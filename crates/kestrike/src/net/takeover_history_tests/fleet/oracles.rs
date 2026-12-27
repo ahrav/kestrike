@@ -440,6 +440,12 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unlabeled => {
+            let of = |version: &&ShardRecord| {
+                super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+            };
+            !row.blockers.is_empty() && versions.iter().filter(of).all(|v| v.label.is_none())
+        }
         BringUp::Served => true,
     }
 }

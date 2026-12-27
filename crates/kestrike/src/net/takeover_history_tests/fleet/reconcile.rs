@@ -2225,7 +2225,9 @@ impl Fleet<'_> {
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
             self.reread_hosts(at);
         }
-        self.reconcilers[r].planned = survey.plan().steps.len();
+        let plan = survey.plan();
+        let picked = |step: &&Step| !plan.picks.get(&step.shard()).is_some_and(Result::is_err);
+        self.reconcilers[r].planned = plan.steps.iter().filter(picked).count();
         let status = survey.status();
         let (dead, taken, condition) = {
             let mut held = effects.borrow_mut();

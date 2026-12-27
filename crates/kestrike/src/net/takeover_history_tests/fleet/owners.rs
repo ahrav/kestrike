@@ -1056,9 +1056,7 @@ impl Fleet<'_> {
                 cell.marked_tenure(tenure, &record),
             );
             let here = live[at].as_ref().filter(|serving| serving.tenure == tenure);
-            let rising = here.is_some_and(|serving| {
-                serving.rising.is_some() || serving.owner.readiness().initializing()
-            });
+            let rising = here.is_some_and(rises_on);
             let risen = here
                 .is_some_and(|serving| matches!(serving.risen, Some(host::serve::Rising::Live)));
             let fenced = ended && (marked || late || !rising);
@@ -1076,7 +1074,7 @@ impl Fleet<'_> {
                 continue;
             };
             if !opened {
-                if serving.rising.is_some() || serving.owner.readiness().initializing() {
+                if rises_on(serving) {
                     if late {
                         return Err(self.stalled(Some(at), "the bootstrap"));
                     }
@@ -1138,7 +1136,8 @@ impl Fleet<'_> {
         // fresh activation's tenure, or, where a crash dropped that tenure before it served, the restart's or the
         // takeover's that followed. The replacement's record names no checkpoint until a tenure of it publishes
         // one, so that first tenure carries no warm source and attached cold.
-        if std::mem::take(&mut self.cells[at].cold_start_due) {
+        let cold = std::mem::take(&mut self.cells[at].cold_start_due);
+        if cold {
             self.volumes.cold.push(self.cells[at].placement.shard.get());
         }
         // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
@@ -1202,12 +1201,12 @@ impl Fleet<'_> {
             Then::Fresh { lost_at } => {
                 self.unhold(at);
                 self.recovered(live, at, tenure, active - lost_at, (true, true))?;
-                if self.cells[at].reach != Reach::Shared {
-                    self.refill(live, at)?;
-                }
                 None
             }
         };
+        if cold && self.cells[at].reach != Reach::Shared {
+            self.refill(live, at)?;
+        }
         // A tenure that serves over a volume that is up closes the cell's stall window, whichever of a restart, a
         // takeover or a first activation brought it up: the host loop runs a queued takeover ahead of the restart a
         // cleared stall queued, and that restart then finds its owner serving and runs nothing.
@@ -1219,6 +1218,11 @@ impl Fleet<'_> {
         }
         Ok(())
     }
+}
+
+fn rises_on(serving: &super::Serving<'_>) -> bool {
+    let short = matches!(serving.risen, Some(host::serve::Rising::Short(_)));
+    serving.rising.is_some() || (serving.owner.readiness().initializing() && !short)
 }
 
 /// One extended Report issued as `pair` through a fencer over the host's device double on `cell`, on the arena and

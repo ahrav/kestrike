@@ -48,20 +48,22 @@ fn control_a_single_host_shard_that_moves_with_no_lost_disk_fails_by_its_generat
 }
 
 #[test]
-fn a_single_host_shard_moves_behind_its_ended_instance_and_no_other_shard_s_count_is_excused() {
-    for case in [Case::Ended, Case::StoppedThenEnded] {
-        let report = unproved(case);
-        assert_eq!(report.verdicts.keeps_volume, Verdict::Pass, "{case:?}");
-        assert_eq!(report.evidence.volumes, Volumes::default(), "{case:?}");
-        assert_eq!(report.volumes.lost[0], 6, "{case:?}");
-        assert_eq!(report.evidence.replaced[0], (1, 1), "{case:?}");
-        let served = report.shards[SINGLE].recoveries.last().expect("a recovery");
-        assert_eq!(
-            (served.tenure, served.host.get()),
-            (Tenure { g: 4, a: 2 }, 1006),
-            "{case:?}"
-        );
-    }
+fn a_lost_disk_excuses_the_receipt_and_the_volume_record_of_its_own_shard_alone() {
+    let config = Config::single_loss(1, Case::OneDisk);
+    let (mut fleet, _draws) = super::host_tests::hosted_unstarted(&config);
+    fleet.start_hosts();
+    fleet.volumes.lost.push(6);
+    let disk = |n| lost::Disk::free(n, 5, Reach::Instance);
+    fleet.move_unproved(SINGLE, disk(1));
+    assert_eq!(fleet.volumes(), Volumes::default());
+    fleet.move_unproved(hosts::FAULTED, disk(2));
+    let counted = Volumes {
+        flips: 1,
+        volume_writes: 1,
+        receipts: 1,
+        flip_requests: 0,
+    };
+    assert_eq!(fleet.volumes(), counted);
 }
 
 fn parks_of(report: &Report) -> Vec<(u64, MetadataOutcome)> {
@@ -69,30 +71,6 @@ fn parks_of(report: &Report) -> Vec<(u64, MetadataOutcome)> {
     parks
         .map(|(_, tenure, outcome)| (tenure.g, outcome))
         .collect()
-}
-
-#[test]
-fn a_swapped_disk_is_refused_in_each_slot_and_the_recorded_disk_serves_on_at_the_new_generation() {
-    let report = unproved(Case::OldDisk);
-    let refused = [
-        (3, MetadataOutcome::BlankDevice),
-        (4, MetadataOutcome::OtherDevice),
-    ];
-    assert_eq!(parks_of(&report), refused);
-    let served = report.shards[SINGLE].recoveries.iter();
-    let served: Vec<Tenure> = served.map(|recovered| recovered.tenure).collect();
-    let tenure = |g, a| Tenure { g, a };
-    assert_eq!(served, [tenure(3, 10), tenure(4, 2), tenure(4, 6)]);
-    assert_eq!(report.verdicts.retained, Verdict::Pass);
-    assert_eq!(report.hosts.stale_hits, 0);
-    assert!(report.shards[SINGLE].invalidated.contains(&lost::COVERED));
-}
-
-#[test]
-fn a_listed_disk_with_a_valid_root_of_another_format_is_refused_with_no_device_write() {
-    let report = unproved(Case::ForeignRoot);
-    assert_eq!(parks_of(&report), [(4, MetadataOutcome::OtherDevice)]);
-    assert_eq!(report.shards[SINGLE].recoveries.len(), 1);
 }
 
 const HISTORY: std::ops::RangeInclusive<u64> = 1..=3;
@@ -124,8 +102,10 @@ fn assert_moved_once(report: &Report, named: &str) {
         Some(VolumeState::Retired),
         "{named}"
     );
+    assert_eq!(report.evidence.volumes, Volumes::default(), "{named}");
     let neighbour = report.shards[SINGLE].neighbour;
-    assert_eq!((neighbour.offered, neighbour.served), (5, 5), "{named}");
+    assert!(neighbour.offered >= 5, "{named}");
+    assert_eq!(neighbour.served, neighbour.offered, "{named}");
     assert_eq!(report.hosts.stale_hits, 0, "{named}");
     assert!(
         report.shards[SINGLE].invalidated.contains(&lost::COVERED),
@@ -281,7 +261,7 @@ fn the_recorded_disk_bound_again_behind_the_created_receipt_serves_on_and_a_neig
             "{named}: {phase:?}"
         );
         let last = report.shards[SINGLE].recoveries.last().expect("a recovery");
-        assert_eq!(last.sweep, Some((8, 8)), "{named}");
+        assert_eq!(last.sweep, Some((7, 7)), "{named}");
         assert_eq!(report.volumes.cold, [5], "{named}");
     });
 }

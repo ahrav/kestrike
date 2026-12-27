@@ -1636,13 +1636,17 @@ pub(crate) enum BringUp {
     Deposed,
     Fenced,
     Refused,
+    Unlabeled,
     Opened,
     Served,
 }
 
 impl BringUp {
     fn owes_a_sweep(self) -> bool {
-        !matches!(self, Self::Crashed | Self::Deposed | Self::Fenced)
+        !matches!(
+            self,
+            Self::Crashed | Self::Deposed | Self::Fenced | Self::Unlabeled
+        )
     }
 }
 
@@ -5689,7 +5693,8 @@ impl<'c> Fleet<'c> {
             let other = before[draws.pick(draws::NEIGHBOUR, Tag::Shard, &serving)?].at;
             let round = draws.value(draws::ROUND, Tag::Round, &rounds)?;
             let invalidated = &self.cells[other].invalidated;
-            let objects: Vec<u64> = (1..=self.config.shape.objects)
+            let objects: Vec<u64> = self
+                .held_objects(other)
                 .filter(|n| !invalidated.contains(n))
                 .map(u64::from)
                 .collect();
@@ -5817,7 +5822,12 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
-            self.brought_up(at, tenure, BringUp::Refused);
+            let unformatted = outcome == MetadataOutcome::Unformatted;
+            let ended = match short {
+                Some(crate::host::Exit::Held { .. }) if unformatted => BringUp::Unlabeled,
+                _ => BringUp::Refused,
+            };
+            self.brought_up(at, tenure, ended);
             // The bring-up that ended short of `Live` goes to its one cold fallback and its release with the
             // owner its last turn left; a load that did not open under a bring-up that reads `Live` drops.
             if let Some(exit) = short {

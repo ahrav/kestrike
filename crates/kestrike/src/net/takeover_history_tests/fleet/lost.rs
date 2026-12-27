@@ -25,7 +25,7 @@ pub(crate) const SINGLE: usize = 5;
 
 pub(crate) const OWNER: usize = 4;
 
-pub(crate) const TERMINATED_ROUNDS: u64 = 60;
+pub(crate) const TERMINATED_ROUNDS: u64 = 120;
 
 pub(crate) const STOPPED_ROUNDS: u64 = 4 * LOSS_ROUNDS;
 
@@ -215,7 +215,8 @@ fn long_stopped(fleet: &Fleet<'_>) -> bool {
 }
 
 fn row_left(fleet: &Fleet<'_>) -> bool {
-    matches!(fleet.faults.fired[..], [Some((_, true)), ..])
+    let host = &fleet.hosts[OWNER];
+    host.up == Up::Down && fleet.round > host.stopped + TERMINATED_ROUNDS
 }
 
 fn started_again(fleet: &Fleet<'_>) -> bool {
@@ -409,6 +410,14 @@ impl Fleet<'_> {
         self.restarts.push_back(at);
     }
 
+    pub(super) fn held_objects(&self, at: usize) -> std::ops::RangeInclusive<u8> {
+        let first = self.config.shape.objects + 2;
+        match self.cells[at].refilled {
+            0 => 1..=self.config.shape.objects,
+            _ => first..=first + REFILLED - 1,
+        }
+    }
+
     pub(super) fn refill(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
         self.drain(live)?;
         let first = self.config.shape.objects + 2;
@@ -454,6 +463,10 @@ impl Fleet<'_> {
     ) {
         let cell = &self.cells[at];
         if cell.reach == Reach::Shared {
+            return;
+        }
+        if let crate::host::Exit::Held { .. } = exit {
+            self.restarts.push_back(at);
             return;
         }
         let of = self.topology.members[member];
@@ -543,7 +556,7 @@ impl Fleet<'_> {
         }
     }
 
-    fn move_unproved(&mut self, at: usize, disk: Disk) {
+    pub(super) fn move_unproved(&mut self, at: usize, disk: Disk) {
         let record = self.record_now(at);
         let of = self.topology.members[disk.member];
         let mut store = self.store.clone();
