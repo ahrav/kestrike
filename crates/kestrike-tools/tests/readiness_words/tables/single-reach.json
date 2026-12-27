@@ -65,6 +65,8 @@
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"after": "## What the code does"}, {"before": "### Step 1"}, {"flat": true}],
    "in": ["where that evidence rests on an `Attached` volume in state `error` beside another impaired or lost volume, the claim opens the receipt held or latches it, and the release of step 4 lets it go on.",
+          "A hold that the claim latches on a receipt at `Created` counts from the same second write as above: the claim writes the shard record back unchanged behind the receipt's hold (HOLD-BARRIER), and the shard write of `Reconciler::supersede` that read the shard record ahead of that write-back can commit until it commits.",
+          "The loop repeats the write-back through `Reconciler::latch` on later ticks until it has seen it commit.",
           "A created receipt of a later generation names its volume here as beside a record of shared reach."],
    "out": ["latches no hold for it", "names no created volume"]},
   {"case": "the_committed_runbooks_read_a_receipt_beside_a_single_reach_record_as_pending",
