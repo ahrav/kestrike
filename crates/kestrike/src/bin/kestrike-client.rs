@@ -545,7 +545,7 @@
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
