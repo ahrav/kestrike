@@ -232,7 +232,9 @@ fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s
     let unnamed = Err(IdentityError::Attribute("namespace"));
     renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
     assert_eq!(resolved(), unnamed);
-    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n0");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n0", "nvme1/nvme1n10");
     assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
     renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
     renamed("nvme1", "nvme01");
@@ -265,6 +267,7 @@ fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node()
         ("nvme090", "nvme090n1"),
         ("nvme90", "nvme90n01"),
         ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n0"),
         ("nvme90", "nvme90n"),
         ("nvme90", "nvme90n1x"),
     ] {
