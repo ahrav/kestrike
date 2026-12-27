@@ -4918,13 +4918,15 @@ pub(crate) fn shed_of(
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
+/// The copy is sound when [`bindings_hold`] passes for it and [`of_another`] reads no given instance as another
+/// host's.
 ///
 /// `bind_listed` returns [`ReconcileError::RowUnlisted`] when:
-/// - [`bindings_hold`] passes for the copy, `held` has an unbound live attach, and `listing`
+/// - the copy is sound, `held` has an unbound live attach, and `listing`
 ///   contains either an invalid ID or a valid ID that neither the copy binds nor [`looked_up`] accepts;
-/// - `bindings_hold` fails for the copy and `listing` holds a row that no attach or ended entry of `held` binds.
+/// - the copy is not sound and `listing` holds a row that no attach or ended entry of `held` binds.
 ///
-/// `bind_listed` returns [`ReconcileError::Conflict`] when `bindings_hold` fails under any other `listing`.
+/// `bind_listed` returns [`ReconcileError::Conflict`] when the copy is not sound under any other `listing`.
 /// Two wrong rows pass when every ID in `listing` is one that those rows or the copy's other bindings name.
 pub(crate) fn bind_listed(
     held: &VolumeRecord,
@@ -4965,7 +4967,7 @@ pub(crate) fn bind_listed(
 /// [`ReconcileError::RowUnlisted`]:
 /// - `listing` holds an invalid ID, or a valid ID that no attach or ended entry of `held` binds and that
 ///   [`looked_up`] rejects;
-/// - [`row_of`] gives `host` the instance it gives the host of another unbound live attach.
+/// - [`row_of`] gives `host` an instance that [`of_another`] reads as another host's.
 pub(crate) fn end_refused(
     held: &VolumeRecord,
     rows: &[Peer],
