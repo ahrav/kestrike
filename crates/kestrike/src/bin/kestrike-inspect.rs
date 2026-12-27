@@ -6,7 +6,7 @@
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
-//! kestrike-inspect format-compare --present <file> --target <file>
+//! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect --version
 //! ```
 //!
@@ -941,9 +941,10 @@ mod format_words {
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
-    const COMPARE: &str = "give format-compare --present <file> --target <file>
+    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
@@ -998,12 +999,18 @@ mod format_words {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
-        let [present, target] = match options(["--present", "--target"], args) {
+        let [present, target, command] = match options(["--present", "--target", "--command"], args)
+        {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {COMPARE}")),
         };
         let (Some(present), Some(target)) = (present, target) else {
             return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let rollback = match command.as_ref().map(|word| word.to_str()) {
+            None | Some(Some("start")) => false,
+            Some(Some("rollback")) => true,
+            Some(_) => return refused(format!("--command takes start or rollback; {COMPARE}")),
         };
         let sets = read("--present", &present)
             .and_then(|present| Ok((present, read("--target", &target)?)));
@@ -1011,7 +1018,7 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
-        match compatible(&present.set, &target.set) {
+        match compatible(&present.set, &target.set, rollback) {
             Ok(()) => put("format-compare", "compatible\n", 0),
             Err(refusal) => put(
                 "format-compare",

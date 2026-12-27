@@ -2363,7 +2363,10 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let suffix = match run.planted(Plant::SwappedClass) {
+        true => serving.open_suffix_of_a_planted_cold_start(&world.records),
+        false => serving.open_suffix(&world.records),
+    };
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;

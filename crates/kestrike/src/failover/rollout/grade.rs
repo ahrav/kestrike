@@ -11,6 +11,9 @@ use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::Readiness;
 
+/// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
+pub(crate) const VERSION: u32 = 1;
+
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
@@ -388,6 +391,11 @@ pub(crate) fn ended_exit(entry: &VolumeEntry, action: &Action) -> Option<EndedEx
         let (at, epoch) = ended.tenure;
         at == generation && Some(epoch.get()) == attempts.checked_mul(2)
     })
+}
+
+pub(crate) fn ended_in_progress(entry: &VolumeEntry, action: &Action) -> Option<Exit> {
+    let ended = ended_exit(entry, action).map(|ended| ended.exit);
+    ended.filter(active)
 }
 
 fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool {

@@ -1,8 +1,10 @@
 //! [`Gate`] admits planned restarts and transfers per `(host, shard)` and moves its zone between [`State`]s.
 //!
 //! - CAPS: every admission leaves the flight, its hosts and its transfers, within both caps of [`Bounds`], and
-//!   [`room`] refuses while the flight already stands above a cap. A reported exit the gate did not admit counts its
-//!   host in flight and counts as a transfer, since a report does not name an exit's kind.
+//!   [`room`] refuses while the flight already stands above a cap.
+//!   For each exit that [`in_progress`] returns and no row of the gate admitted, the gate counts the host in flight.
+//!   The gate charges each such exit as one transfer, whatever kind of exit the host runs.
+//!   For a moved exit, [`in_progress`] returns `None`, so the exit contributes zero hosts and zero transfers to the flight.
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
@@ -93,6 +95,7 @@
 //!   `HostMoved`, and an `Abandon` of an action that is no longer unverified. It refuses every other command
 //!   with [`Reason::Inventory`]. [`Gate::deliverable`] reads both bounds on the view it is given, so a view past
 //!   one that no tick read delivers nothing.
+//!   [`Gate::parted`] marks the wave of a record lapsed, and the next install clears the mark.
 //! - COMPLETE: a wave's install fixes the wave's membership ([`Gate::members_of`]). A shard is a member when its
 //!   owner is a listed host of the wave's color. The install reads the owner from the tick's record of the shard,
 //!   or from the shard's baseline when the tick holds no record of the shard. A renewed authorization of the
@@ -553,7 +556,7 @@ pub enum Reason {
     HostCap,
     /// The flight holds as many transfers as the handoff cap, or more.
     HandoffCap,
-    /// The host's last admission is younger than the spacing bound.
+    /// The host's last admission or the gate's `seeded` timestamp falls within the spacing bound.
     Spacing,
     /// The release's canary, its first action in the zone or the retry that replaced it, lacks full evidence or was
     /// abandoned.
@@ -1034,8 +1037,7 @@ impl<'a> Observation<'a> {
     }
 }
 
-/// The hosts in flight and the transfers in flight: the gate's unreleased transfers and each reported exit the gate
-/// did not admit.
+/// `transfers` counts the gate's own transfers in flight and each exit in progress ([`in_progress`]) outside its rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flight {
     pub hosts: Vec<Host>,
@@ -1265,11 +1267,31 @@ impl Debt {
 }
 
 impl Admitted {
+    fn completes(&self, grade: Grade, observation: &Observation<'_>, backed: bool) -> bool {
+        let (shard, _, attempts) = self.action.shard;
+        let record = observation.shard(shard).and_then(|fact| fact.record);
+        let bumped = |record: &ShardRecord| {
+            (attempts.checked_add(2)).is_some_and(|floor| record.attempts >= floor)
+        };
+        let standby = |record: &ShardRecord| record.standby.is_none() || backed;
+        self.latched.releases()
+            && self.clean()
+            && !resumed(&self.action, observation)
+            && !matches!(grade, Grade::Unhealthy(_))
+            && record.is_some_and(|read| bumped(read) && standby(read))
+            && serving_target(&self.action, observation)
+    }
+
     /// [`Gate::action_halt`] compares the total that `stood` returns with `bounds.progress_us` for an unverified row.
     /// `stood` returns `stood_us` alone while `begun_us` is `None`.
     fn stood(&self, now_us: u64) -> u64 {
         let here = (self.begun_us).map_or(0, |begun_us| now_us.saturating_sub(begun_us));
         here.saturating_add(self.stood_us)
+    }
+
+    fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
+        let opens_us = self.action.admitted_us.saturating_add(bounds.window_us);
+        self.stood(now_us) > bounds.progress_us && now_us >= opens_us
     }
 
     fn spend(&mut self, observation: &Observation<'_>) {
@@ -1340,10 +1362,16 @@ impl Admitted {
         if restart && graded == Grade::Unhealthy(Reason::Takeover) {
             row.latched = Latched::Taken;
         }
-        if let Grade::Healthy { full } = graded
-            && (restart || row.latched.releases())
-            && backed
-        {
+        let verifies = match open {
+            true => row.completes(graded, observation, backed),
+            false => {
+                matches!(graded, Grade::Healthy { .. })
+                    && (restart || row.latched.releases())
+                    && backed
+            }
+        };
+        if verifies {
+            let full = matches!(graded, Grade::Healthy { full: true });
             let kept = row.progress == Progress::Verified { full: true };
             row.progress = Progress::Verified { full: full || kept };
         }
@@ -1368,6 +1396,8 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
+    /// `rollback` is true when a `Rollback` installed the wave.
+    rollback: bool,
     lapsed: bool,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
@@ -1543,6 +1573,9 @@ pub struct Gate {
     debts: BTreeMap<Shard, Debt>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
+    /// `presumed` tracks transfer IDs that [`Gate::presume_sent`] treats as sent.
+    /// [`Gate::sent`] moves a matching unreleased transfer's ID to `dispatched`.
+    presumed: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
@@ -1773,6 +1806,7 @@ impl Gate {
             debts: BTreeMap::new(),
             began: Began::default(),
             dispatched: BTreeSet::new(),
+            presumed: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
             named: BTreeSet::new(),
@@ -1876,6 +1910,7 @@ impl Gate {
         });
         match staged {
             Ok(((actions, restored), moves, kept)) => {
+                let presumes = self.seeded.is_none() && self.halt == Some(Reason::Halted);
                 let own = taken.map(|taken| std::mem::replace(self, taken));
                 if !restored.is_empty() || !moves.is_empty() {
                     self.moves.values_mut().for_each(Move::lapse);
@@ -1892,7 +1927,11 @@ impl Gate {
                 }
                 for admitted in &actions[self.actions.len()..] {
                     if target(&admitted.action).is_some() {
-                        self.dispatched.insert(admitted.action.id.bytes());
+                        let id = admitted.action.id.bytes();
+                        match presumes {
+                            true => self.presumed.insert(id),
+                            false => self.dispatched.insert(id),
+                        };
                     }
                 }
                 let abandoned = |(held, staged): (&Admitted, &Admitted)| {
@@ -1904,6 +1943,12 @@ impl Gate {
                     .map(|(held, _)| held.action.id.bytes());
                 self.omitted.extend(ended);
                 self.actions = actions;
+                if own
+                    .as_ref()
+                    .is_some_and(|own| own.halt == Some(Reason::Halted))
+                {
+                    self.presume_sent();
+                }
                 self.unsupplied = false;
                 self.rebuilt = true;
                 self.seeded.get_or_insert(now_us);
@@ -1981,7 +2026,7 @@ impl Gate {
     }
 
     fn leave(&mut self, left: &BTreeMap<[u8; 16], Action>) {
-        let dispatched = &mut self.dispatched;
+        let (dispatched, presumed) = (&mut self.dispatched, &mut self.presumed);
         self.actions.retain(|row| {
             let id = row.action.id;
             let replaced = || {
@@ -1992,6 +2037,7 @@ impl Gate {
                 || (row.progress == Progress::Replaced && replaced());
             if gone {
                 dispatched.remove(&id.bytes());
+                presumed.remove(&id.bytes());
             }
             !gone
         });
@@ -2331,6 +2377,10 @@ impl Gate {
     /// The installed release, whose id this gate holds to one descriptor.
     fn bound(&self) -> Option<&Release> {
         self.wave.as_ref().map(|started| &started.release)
+    }
+
+    fn commanded(&self) -> Option<(&Release, bool)> {
+        (self.wave.as_ref()).map(|started| (&started.release, started.rollback))
     }
 
     fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
@@ -2990,7 +3040,30 @@ impl Gate {
             (self.unreleased()).any(|action| action.id == id && target(action).is_some());
         if transfer {
             self.dispatched.insert(id.bytes());
+            self.presumed.remove(&id.bytes());
         }
+    }
+
+    pub(super) fn presume_sent(&mut self) {
+        let sent = (self.actions.iter())
+            .filter(|row| row.progress == Progress::Unverified && target(&row.action).is_some())
+            .map(|row| row.action.id.bytes())
+            .filter(|id| !self.dispatched.contains(id));
+        self.presumed.extend(sent);
+    }
+
+    fn counted_sent(&self, id: ExitOperation) -> bool {
+        self.dispatched.contains(&id.bytes()) || self.presumed.contains(&id.bytes())
+    }
+
+    pub fn overdue_at(&self, id: ExitOperation, at_us: u64) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            admitted.action.id == id
+                && admitted.progress == Progress::Unverified
+                && admitted.resumed_us.is_none()
+                && admitted.begun_us.is_some()
+                && admitted.overdue(at_us, &self.bounds)
+        })
     }
 
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
@@ -3029,9 +3102,13 @@ impl Gate {
         let owned: Vec<bool> = (self.actions.iter())
             .map(|admitted| self.sent_to_owner(&admitted.action))
             .collect();
+        let sent: Vec<bool> = (self.actions.iter())
+            .map(|admitted| self.counted_sent(admitted.action.id))
+            .collect();
         let mut verified = Vec::new();
         let mut against = false;
-        for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
+        let rows = self.actions.iter_mut().zip(backed).zip(owned).zip(sent);
+        for (((admitted, backed), owned), sent) in rows {
             if !admitted.action.saved && named_ahead(&admitted.action, observation) {
                 admitted.action.saved = true;
             }
@@ -3062,7 +3139,8 @@ impl Gate {
                 let by_lineage = matches!(read.latched, Latched::Shown(shown) if shown.recovered || shown.labeled);
                 let waits = by_lineage
                     && shown == Grade::Inconclusive
-                    && admitted.clean()
+                    && read.clean()
+                    && sent
                     && parked_target(&admitted.action, observation);
                 if waits {
                     admitted.latched = read.latched;
@@ -3266,7 +3344,7 @@ impl Gate {
 
     fn sent_to_owner(&self, action: &Action) -> bool {
         let (shard, generation, attempts) = action.shard;
-        self.dispatched.contains(&action.id.bytes())
+        self.counted_sent(action.id)
             && (self.owners.get(&shard)).is_some_and(|&(owner, at, count)| {
                 Some(owner) == target(action) && at == generation && count > attempts
             })
@@ -3385,9 +3463,7 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    let opens_us = action.admitted_us.saturating_add(self.bounds.window_us);
-                    let overdue = admitted.stood(observation.now_us) > self.bounds.progress_us;
-                    if overdue && observation.now_us >= opens_us {
+                    if admitted.overdue(observation.now_us, &self.bounds) {
                         return Some(Reason::ProgressUnverified);
                     }
                 }
@@ -3489,7 +3565,7 @@ impl Gate {
                     return Some(Reason::Withdrawal);
                 }
             }
-            if let Err(reason) = passed.check(&started.release, &digest) {
+            if let Err(reason) = passed.check(&started.release, &digest, started.rollback) {
                 return Some(reason);
             }
         }
@@ -3520,12 +3596,12 @@ impl Gate {
         (from, generation, attempts): (Host, ShardGeneration, u32),
         record: &ShardRecord,
     ) -> bool {
-        self.dispatched.contains(&action.id.bytes())
-            && action.host == from
+        action.host == from
             && action.shard == (shard, generation, attempts)
             && record.generation == generation
             && record.attempts > attempts
             && target(action) == Some(record.owner)
+            && self.counted_sent(action.id)
     }
 
     fn stepped(
@@ -3554,7 +3630,7 @@ impl Gate {
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
         let unread =
-            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release).is_err());
+            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release, true).is_err());
         let holds = [
             (unread, Reason::OwnBuild),
             (inputs.warming, Reason::Rebuilding),
@@ -3635,6 +3711,7 @@ impl Gate {
                     };
                     return (Decision::Refused(reason), None);
                 };
+                let owned = self.sent_to_owner(&self.actions[at].action);
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified {
                     let ended = admitted.action.id;
@@ -3643,6 +3720,23 @@ impl Gate {
                     let spent = unsent || spent(&admitted.action, observation);
                     admitted.progress = Progress::Abandoned { past: false, spent };
                     out.retain(|action| action.id != ended);
+                    let action = admitted.action;
+                    let unproven = admitted.clean() && !admitted.latched.releases();
+                    let (shard, generation, attempts) = action.shard;
+                    let record = observation.shard(shard).and_then(|fact| fact.record);
+                    let moved = record.is_some_and(|record| {
+                        target(&action) == Some(record.owner)
+                            && record.generation == generation
+                            && record.attempts > attempts
+                    });
+                    let presumed = self.presumed.remove(&ended.bytes());
+                    if presumed && unproven {
+                        if moved || owned {
+                            self.changed = true;
+                        } else if record.is_none() && self.owners.contains_key(&shard) {
+                            self.kept.entry(shard).or_insert(None);
+                        }
+                    }
                 }
                 Decision::Accepted
             }
@@ -3978,7 +4072,7 @@ impl Gate {
             Head::Decided(decision) => return decision,
         };
         let wave = authorization.wave;
-        if let Err((reason, _)) = own_build(&release) {
+        if let Err((reason, _)) = own_build(&release, rollback) {
             return Decision::Refused(reason);
         }
         let own = FormatSet::current();
@@ -3988,10 +4082,11 @@ impl Gate {
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = passed.check(&release, &digest) {
+            if let Err(reason) = passed.check(&release, &digest, rollback) {
                 return Decision::Refused(reason);
             }
-            if !requests_read(&release, &digest, &own) {
+            let stalled = rollback && stalls(&release, &digest, observation.owned(fact.host));
+            if stalled || !requests_read(&release, &digest, &own) {
                 return Decision::Refused(Reason::Incompatible);
             }
         }
@@ -4067,6 +4162,7 @@ impl Gate {
         self.wave = Some(Started {
             release,
             authorization,
+            rollback,
             lapsed: false,
             done,
             finished_hosts,
@@ -4183,7 +4279,7 @@ impl Gate {
             report.host.build.digest
         };
         let owner = (Some(action.host), build(action.host));
-        ends_read(self.bound(), (to, build(to)), owner).err()
+        ends_read(self.commanded(), (to, build(to)), owner).err()
     }
 
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, not halted, within
@@ -4888,7 +4984,7 @@ impl Gate {
     }
 
     /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
-    /// standing move of the host or of its transfer's target, an exit or a roll the host's report shows, another
+    /// standing move of the host or its transfer target, an exit in progress or an active roll in the host's report, another
     /// unreleased action on the host or on its transfer's target ([`Gate::busy`] holds the order of these), the
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
@@ -5041,7 +5137,7 @@ impl Gate {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
-                standby_ready(fact, record, own, (observation, self.bound()), compared)?;
+                standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -5181,12 +5277,12 @@ fn standby_ready(
     fact: &ShardFact<'_>,
     record: &ShardRecord,
     own: Placement,
-    (observation, release): (&Observation<'_>, Option<&Release>),
+    (observation, wave): (&Observation<'_>, Option<(&Release, bool)>),
     compared: [Option<End>; 2],
 ) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::StandbyUnchecked, || {
-        standby_ready(fact, record, own, (observation, release), compared).is_err()
+        standby_ready(fact, record, own, (observation, wave), compared).is_err()
     }) {
         return Ok(());
     }
@@ -5194,12 +5290,13 @@ fn standby_ready(
         return Err(Reason::NoStandby);
     }
     let (standby, report) = standby_of(fact, record, observation)?;
+    let release = wave.map(|(release, _)| release);
     if !takes(release, report.host.build.digest, record, observation) {
         return Err(Reason::Incompatible);
     }
     for other in compared.into_iter().flatten() {
         let taking = (standby, report.host.build.digest);
-        ends_read(release, taking, other).map_err(|(reason, _)| reason)?;
+        ends_read(wave, taking, other).map_err(|(reason, _)| reason)?;
     }
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),
@@ -5253,7 +5350,7 @@ fn takes(
 type End = (Option<Host>, Option<[u8; 32]>);
 
 fn ends_read(
-    release: Option<&Release>,
+    wave: Option<(&Release, bool)>,
     (taking_host, taking): (Host, Option<[u8; 32]>),
     (other_host, other): End,
 ) -> Result<(), (Reason, Option<Detail>)> {
@@ -5268,12 +5365,17 @@ fn ends_read(
         return Ok(());
     }
     let set = |host: Option<Host>, digest: [u8; 32]| {
-        let listed = release.and_then(|release| release.formats(&digest));
+        let listed = wave.and_then(|(release, _)| release.formats(&digest));
         listed.ok_or((Reason::Digest, Some(Detail::Digest { host, digest })))
     };
     let taking_set = set(Some(taking_host), taking)?;
     let other_set = set(other_host, other)?;
-    compatible(taking_set, other_set).map_err(|refusal| {
+    // [`Family::Link`] connects each host's agent to processes on that host.
+    let rollback = match other_host {
+        Some(_) => taking_set.reads(other_set, Family::Link),
+        None => wave.is_some_and(|(_, rollback)| rollback),
+    };
+    compatible(taking_set, other_set, rollback).map_err(|refusal| {
         let detail = Detail::Incompatible {
             host: taking_host,
             digest: taking,
@@ -5447,30 +5549,54 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 }
 
 /// For each family, the first flag requires the running build to read every version the target writes, and the
-/// second requires the target to read every version the running build writes.
-const OWN: [(Family, bool, bool); 4] = [
-    (Family::ShardRecord, true, true),
-    (Family::VolumeRecord, true, true),
-    (Family::Report, true, false),
-    (Family::Request, false, true),
-];
+/// second requires the target to read every version the running build writes. A new family compiles only with
+/// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
+    match family {
+        Family::ShardRecord | Family::VolumeRecord => (true, true),
+        Family::CoveragePage | Family::Report | Family::AttachmentEra => (true, false),
+        Family::Request | Family::TakeoverFence => (false, true),
+        Family::WaveGrade => (false, !rollback),
+        Family::Census
+        | Family::Receipt
+        | Family::HostRecord
+        | Family::Activation
+        | Family::RecordHeader
+        | Family::RecoveryBlock
+        | Family::CheckpointUnit
+        | Family::Watermark
+        | Family::Assignment
+        | Family::Frame
+        | Family::ClockContract
+        | Family::Mappings
+        | Family::Link
+        | Family::Heartbeat
+        | Family::Probe => (false, false),
+    }
+}
 
 /// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
-/// each row of [`OWN`] in the directions the row marks.
-fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
+/// each family in the directions that [`own`] marks. The gate reports the first incompatible family in
+/// [`Family::ALL`]. [`Gate::hold`] applies rollback checks to the active wave's release.
+fn own_build(release: &Release, rollback: bool) -> Result<(), (Reason, Option<Detail>)> {
     let digest = release.target;
     let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::OwnBuildUnread) {
         return Ok(());
     }
-    let own = FormatSet::current();
+    let current = FormatSet::current();
     let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
-    for (family, reads, writes) in OWN {
-        if reads && !own.reads(target, family) {
+    for family in Family::ALL {
+        let (reads, writes) = own(family, rollback);
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::OwnRowOut(family)) {
+            continue;
+        }
+        if reads && !current.reads(target, family) {
             return unread(Detail::OwnReads { family });
         }
-        if writes && !target.reads(&own, family) {
+        if writes && !target.reads(&current, family) {
             return unread(Detail::OwnWrites { family, digest });
         }
     }
@@ -5481,15 +5607,28 @@ fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool 
     (release.formats(digest)).is_none_or(|listed| listed.reads(own, Family::Request))
 }
 
-/// Whether the build of `digest` and the release's target each read every format version the other writes.
-fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+fn formats(release: &Release, digest: &[u8; 32], rollback: bool) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::ColdOnMismatch) {
         return Ok(());
     }
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
-    compatible(present, target).map_err(|_| Reason::Incompatible)
+    compatible(present, target, rollback).map_err(|_| Reason::Incompatible)
+}
+
+/// `stalls` returns true when the build of `digest` writes a [`Family::Link`] version outside the target's
+/// readable set and `owned` yields at least two records.
+fn stalls<'a>(
+    release: &Release,
+    digest: &[u8; 32],
+    mut owned: impl Iterator<Item = &'a ShardRecord>,
+) -> bool {
+    let sets = release
+        .formats(&release.target)
+        .zip(release.formats(digest));
+    sets.is_some_and(|(target, present)| !target.reads(present, Family::Link))
+        && owned.nth(1).is_some()
 }
 
 /// `format_fault` returns the first format fault for `Start` or `Rollback`.
@@ -5498,11 +5637,12 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
+    let rollback = matches!(command, Command::Rollback { .. });
     let Some(target) = release.formats(&release.target) else {
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
-    if let Err((_, Some(unread))) = own_build(release) {
+    if let Err((_, Some(unread))) = own_build(release, rollback) {
         return Some(unread);
     }
     let own = FormatSet::current();
@@ -5515,10 +5655,19 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
             let read = requests_read(release, &digest, &own);
             (!read).then_some(Detail::OwnWrites { family, digest })
         };
+        let stalled = || {
+            let stalled = rollback && stalls(release, &digest, observation.owned(host));
+            let refusal = compatible(release.formats(&digest)?, target, false).err()?;
+            stalled.then_some(Detail::Incompatible {
+                host,
+                digest,
+                refusal,
+            })
+        };
         let mut listed = || {
-            passed.check(release, &digest).err()?;
-            let refusal =
-                (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+            passed.check(release, &digest, rollback).err()?;
+            let refusal = (release.formats(&digest))
+                .and_then(|present| compatible(present, target, rollback).err());
             Some(match refusal {
                 Some(refusal) => Detail::Incompatible {
                     host,
@@ -5531,7 +5680,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
                 },
             })
         };
-        listed().or_else(unread)
+        listed().or_else(stalled).or_else(unread)
     })
 }
 
@@ -5544,11 +5693,16 @@ struct Passed([Option<[u8; 32]>; 2]);
 
 impl Passed {
     /// The answer of [`formats`] for `digest`, read from the pass where the digest already passed.
-    fn check(&mut self, release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+    fn check(
+        &mut self,
+        release: &Release,
+        digest: &[u8; 32],
+        rollback: bool,
+    ) -> Result<(), Reason> {
         if self.0.contains(&Some(*digest)) {
             return Ok(());
         }
-        formats(release, digest)?;
+        formats(release, digest, rollback)?;
         self.0 = [Some(*digest), self.0[0]];
         Ok(())
     }
@@ -5600,15 +5754,20 @@ fn handled(mut exits: impl Iterator<Item = ShownExit>) -> bool {
     })
 }
 
+fn target_entry<'a>(action: &Action, observation: &'a Observation<'_>) -> Option<&'a VolumeEntry> {
+    let (shard, generation, _) = action.shard;
+    let to = target(action)?;
+    let named = |record: &&ShardRecord| record.owner == to && record.generation == generation;
+    let record = observation.shard(shard)?.record.filter(named)?;
+    entry_of(observation.report(to)?, record)
+}
+
 fn parked_target(action: &Action, observation: &Observation<'_>) -> bool {
-    let record = observation
-        .shard(action.shard.0)
-        .and_then(|fact| fact.record);
-    let report = target(action).and_then(|host| observation.report(host));
-    let entry = record
-        .zip(report)
-        .and_then(|(record, report)| entry_of(report, record));
-    entry.is_some_and(|entry| !entry.in_service())
+    target_entry(action, observation).is_some_and(|entry| !entry.in_service())
+}
+
+fn serving_target(action: &Action, observation: &Observation<'_>) -> bool {
+    target_entry(action, observation).is_some_and(|entry| entry.in_service())
 }
 
 fn refused(action: &Action, observation: &Observation<'_>) -> bool {

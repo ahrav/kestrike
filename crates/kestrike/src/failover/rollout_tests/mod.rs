@@ -54,6 +54,7 @@ mod rules;
 mod send;
 mod stood;
 mod succession;
+mod sweep;
 mod unhealthy;
 mod unknown_build;
 mod wait;
@@ -95,6 +96,8 @@ pub(crate) enum Plant {
     ListingUnread,
     DisplacedUnread,
     OwnBuildUnread,
+    /// The gate skips this family's row when comparing its own build.
+    OwnRowOut(Family),
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
@@ -334,7 +337,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: crate::failover::report::SCHEMA,
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })

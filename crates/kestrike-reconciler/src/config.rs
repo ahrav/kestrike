@@ -147,6 +147,7 @@ impl Service {
             population_cap: _,
             writes_per_tick: _,
             calls_per_tick: _,
+            unfenced_exit: _,
         } = self.bounds.config();
         let listed = |times: &[(&str, u64)]| {
             let each = times
@@ -261,7 +262,12 @@ impl fmt::Display for ConfigError {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
             Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")
+                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+                // Format 1 includes the `replacement` field.
+                match format {
+                    1 => f.write_str(", which states no `replacement`"),
+                    _ => Ok(()),
+                }
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
@@ -368,6 +374,7 @@ macro_rules! config_file {
                     report_period_us: _,
                     $($field,)+
                     host_hold,
+                    unfenced_exit: _,
                 } = config;
                 $(if let Some(value) = self.$field {
                     *$field = value;
