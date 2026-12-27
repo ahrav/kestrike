@@ -2304,6 +2304,8 @@ What the read does not see:
     with no record removed, no count read and no stage called, and a service that hosts the client through
     the library reads the same refusal from its start. That line is a reason to keep custody and lifts
     nothing: do not remove the file, which a start in the next boot removes itself.
+    The mark refuses the starts that name this directory alone, so a host with clients under two such
+    directories stays under the operator's rule: the host is rebooted before a further start.
     Where the lock is held
     with no client up and no bind or release running, do not remove or replace `bind.lock`: the next command
     would then lock a new file while the holder keeps the old one. Escalate to `{escalation_owner}` with the
