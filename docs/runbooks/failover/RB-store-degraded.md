@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -33,8 +33,11 @@
   ring.
 - A serving owner keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
-  shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
-  host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
+  shard-record read more than `M_US` (1 s) after this tenure's first failed one, and only while that peer read
+  is no older than `P_US` (10 s) (`failover/withhold.rs`): a host-local partition, in which the peers' reads
+  stay young. Where an outage reaches an owner more than 1 s ahead of the last peer it hears, that owner
+  answers misses until that peer's last read is 10 s old and answers hits from then on, with the outage still
+  standing. The owner's entry reads `entries.withheld` true while it withholds.
 - An INVALIDATE stays held until a coverage page write that carries its entry is acknowledged. Behind the
   acknowledged write the owner queues INVALIDATED in the peer's reply ring, whose capacity the owner's
   configuration sets. A wire INVALIDATE whose entry an acknowledged page write of the tenure already blocks, and
@@ -243,7 +246,8 @@
     IPv6 address beyond its loopback's: on a host with none, `getent` can answer at once while the run waits
     for an IPv6 query that the name server drops, and the line's `step` of `lookup` then names the fault.
   - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step passes: the
-    owner's host alone cannot read the store, since an owner withholds only beside a peer of its zone that could.
+    owner's host alone cannot read the store, since an owner withholds only beside a peer of its zone that read
+    it inside the last 10 s.
     Escalate to `{escalation_owner}` with the shard, the owner's host and its `entries.store` counters over
     several reports. The shard is served again once the entry reads `entries.withheld` false.
 - **Retry or reconcile:** none.
