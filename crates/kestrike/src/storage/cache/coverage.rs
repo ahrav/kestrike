@@ -2002,7 +2002,7 @@ impl Fencing {
     }
 
     pub(crate) fn successor_bytes(&self, pending: usize) -> Option<usize> {
-        let held = self.growth().held_saturated_pages > 0;
+        let held = pending > 0 && self.growth().held_saturated_pages > 0;
         let entries = self.pairs.saturating_add(pending);
         Some(self.coverage()?.successor_bytes(entries, held))
     }

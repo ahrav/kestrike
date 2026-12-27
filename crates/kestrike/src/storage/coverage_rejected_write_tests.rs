@@ -285,6 +285,7 @@ fn the_saturation_is_held_before_its_write_is_acknowledged() {
 #[derive(Debug, PartialEq)]
 struct Priced {
     held: (usize, Option<usize>),
+    dropped: Option<usize>,
     heap: usize,
     acknowledged: (usize, Option<usize>),
     refenced: usize,
@@ -300,19 +301,20 @@ fn priced_through_a_saturation() -> Priced {
     }
     let entries = [blocked(covered_key)];
     let _ = world.fencing.cover_page(&mut world.client, &entries);
-    let priced = |world: &World| {
+    let priced = |world: &World, pending: usize| {
         (
             world.fencing.growth().held_saturated_pages,
-            world.fencing.successor_bytes(0),
+            world.fencing.successor_bytes(pending),
         )
     };
-    let held = priced(&world);
+    let (held, dropped) = (priced(&world, 1), priced(&world, 0).1);
     let heap = (world.fencing.coverage()).map_or(0, Coverage::heap_bytes);
     let _ = world.fencing.cover_page(&mut world.client, &entries);
-    let acknowledged = priced(&world);
+    let acknowledged = priced(&world, 0);
     let stored = [page(&world.store, 0), page(&world.store, 1)];
     let seen = Priced {
         held,
+        dropped,
         heap,
         acknowledged,
         refenced: Coverage::of_pages(record().pages, &stored).heap_bytes(),
@@ -328,6 +330,11 @@ fn priced_through_a_saturation() -> Priced {
 fn a_successor_s_table_is_priced_at_the_serving_heap_only_while_a_saturation_is_held() {
     let seen = priced_through_a_saturation();
     assert_eq!(seen.held, (1, Some(seen.heap)), "a held saturation");
+    assert_eq!(
+        seen.dropped,
+        Some(seen.refenced),
+        "a saturation held in memory whose INVALIDATE the owner dropped"
+    );
     assert_eq!(
         seen.acknowledged,
         (0, Some(seen.refenced)),
