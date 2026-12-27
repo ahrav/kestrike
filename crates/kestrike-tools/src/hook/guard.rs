@@ -287,15 +287,24 @@ static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 /// The keys whose number is a user's.
 const USER_KEYS: [&str; 5] = ["uid", "euid", "gid", "egid", "user"];
 
+static USER_PAIR: LazyLock<Regex> = LazyLock::new(|| {
+    let keys = USER_KEYS.join("|");
+    compiled(&format!(r#""(?:{keys})"\s*:\s*"?\s*-?[0-9]"#))
+});
+
 /// `unhosted` returns `text` with `<path>` in place of each absolute path that [`HOST_VALUE`] opens,
-/// up to the next whitespace character, single quote, double quote, or backtick, and `<user>` in place
-/// of the ASCII digits of each number matched by [`HOST_VALUE`]. `unhosted` preserves the path
+/// up to the next whitespace character, single quote, double quote, or backtick, `<user>` in place
+/// of the ASCII digits of each number matched by [`HOST_VALUE`] or [`USER_PAIR`], and `<account>` in
+/// place of each account number that [`account`] finds in the result. `unhosted` preserves the path
 /// delimiter and the number's key and separator.
 pub fn unhosted(text: &str) -> String {
     let quote = |mark: char| mark.is_whitespace() || "\"'`".contains(mark);
     let mut cleared = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some(found) = HOST_VALUE.find_at(text, at) {
+    loop {
+        let found = [HOST_VALUE.find_at(text, at), USER_PAIR.find_at(text, at)];
+        let first = found.into_iter().flatten().min_by_key(regex::Match::start);
+        let Some(found) = first else { break };
         let (kept, word) = match found.as_str().find('/') {
             Some(slash) => (found.start() + slash, "<path>"),
             None => (found.end() - 1, "<user>"),
@@ -310,7 +319,15 @@ pub fn unhosted(text: &str) -> String {
         at = kept + end.unwrap_or(rest.len());
     }
     cleared.push_str(&text[at..]);
-    cleared
+    let mut named = String::with_capacity(cleared.len());
+    let mut at = 0;
+    while let Some((start, length)) = account(cleared.as_bytes(), at) {
+        named.push_str(&cleared[at..start]);
+        named.push_str("<account>");
+        at = start + length;
+    }
+    named.push_str(&cleared[at..]);
+    named
 }
 
 /// `host_value` holds when a key or a string of the JSON document `text`, at any depth, holds a match of
@@ -356,7 +373,12 @@ fn decimal(value: &Text) -> bool {
 /// Every test is of an ASCII byte, and each byte of a code point outside ASCII is 0x80 or above in the
 /// text's encoding, so the bytes are tested in place of the code points.
 pub fn account_number(value: &Text) -> bool {
-    let bytes = value.as_bytes();
+    account(value.as_bytes(), 0).is_some()
+}
+
+/// `account` returns the offset and the length of the first match of either form of
+/// [`account_number`] that starts at or after byte offset `from` in `bytes`.
+fn account(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
     let word = |at: Option<usize>| {
         at.and_then(|at| bytes.get(at))
@@ -364,7 +386,7 @@ pub fn account_number(value: &Text) -> bool {
     };
     let dash = |at: Option<usize>| at.and_then(|at| bytes.get(at)) == Some(&b'-');
     let digits = |from: usize, count: usize| (from..from + count).all(digit);
-    (0..bytes.len()).any(|at| {
+    (from..bytes.len()).find_map(|at| {
         let before = at.checked_sub(1);
         let twelve = !word(before) && digits(at, 12) && !word(Some(at + 12));
         let grouped = !word(before)
@@ -376,6 +398,10 @@ pub fn account_number(value: &Text) -> bool {
             && digits(at + 10, 4)
             && !word(Some(at + 14))
             && !dash(Some(at + 14));
-        twelve || grouped
+        match (twelve, grouped) {
+            (true, _) => Some((at, 12)),
+            (_, true) => Some((at, 14)),
+            _ => None,
+        }
     })
 }
