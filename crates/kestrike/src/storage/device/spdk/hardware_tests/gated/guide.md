@@ -133,10 +133,18 @@ the cache's own owner.
   `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
-  refused. The seeding tenure is refused `sizing-carried` as well, ahead of every write of the cache's fresh
-  sequence, where another writer replaced the volume record behind its seed with another layout than the one it
-  sized, a larger prefix included: it built its storage and checked its pool for the sized layout alone. The
-  records it seeded stay for the next start.
+  refused. The seeding tenure is refused as well where another writer replaced the volume record behind its
+  seed, by what its own next two reads of that record return. The first is the read that its write of the
+  host's instance into the seeded attach is conditioned on: a record that names another shard or holds other
+  attachment events than the tenure seeded ends the tenure `store`, with no write. The second is the
+  preparation's survey, behind that write: where it reads the tenure's role as the shard's owner, a record of
+  another layout than the one the tenure sized, a larger prefix included, ends the tenure `sizing-carried`,
+  ahead of every write of the cache's fresh sequence, since the tenure built its storage and checked its pool
+  for the sized layout alone. A layout that the incarnation's role read, behind the survey, returns otherwise
+  than the survey read it ends a tenure of an unchanged owner role `sizing`, ahead of the same writes, and
+  none of the three checks reads a volume record that changes behind that read. A refusal restores nothing:
+  the replacing volume record stays in the store beside the other records the tenure seeded, and the next
+  start builds its storage from that record's layout only where its own sizing carries it.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
