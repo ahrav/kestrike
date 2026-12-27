@@ -3801,6 +3801,10 @@ fn block_device(opened: &fs::Metadata, number: (u32, u32)) -> bool {
 /// path and returns `ELOOP` at the next one.
 pub(super) const LINKS_FOLLOWED: u32 = 40;
 
+/// The places of one walk as [`lookups`] keeps them: each relative to the
+/// root, with what the walk saw there.
+type Places = Vec<(Seen, PathBuf)>;
+
 /// The places where a name is looked up on the way of `below`, a path
 /// walked from `start`, as [`walk_names`] hands them on: each with what
 /// the walk saw there, a name or a link, and relative to `root` as the
@@ -3817,7 +3821,7 @@ pub(super) const LINKS_FOLLOWED: u32 = 40;
 ///
 /// `None` where the walk gives none: reading a name or a link fails, or it
 /// follows more than [`LINKS_FOLLOWED`] links.
-fn lookups(root: &Path, start: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf)>, bool, bool)> {
+fn lookups(root: &Path, start: &Path, below: &Path) -> Option<(Places, bool, bool)> {
     let mut places = Vec::new();
     let mut left = false;
     let mut note = |seen, place: &Path| match seen {
@@ -3856,7 +3860,7 @@ fn lookups(root: &Path, start: &Path, below: &Path) -> Option<(Vec<(Seen, PathBu
 /// inode of both. A walk that reaches the end of `base` does not show
 /// that the kernel resolves `base`: the walk steps a `..` back by the
 /// text, and [`Host::covered`] holds `base` to its directory first.
-pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
+pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Places> {
     let start = match base.is_absolute() {
         true => PathBuf::from("/"),
         false => {
