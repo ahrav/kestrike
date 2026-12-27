@@ -595,9 +595,9 @@ impl Trusted {
     }
 }
 
-/// Whether `entry`, a record or the mappings file, is one that an owner
-/// `trusted` admits owns and no other user can write: the rule the
-/// directories are held to, for the file a start takes its facts from.
+/// Whether `entry` is an entry that an owner the caller trusts owns and
+/// that no other user can write: `trusted` admits its owner, and neither
+/// its group nor others hold a write bit of it.
 pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }

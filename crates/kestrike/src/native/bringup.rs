@@ -620,8 +620,8 @@ impl<P: Platform> CallerStage<P> for () {
 /// controller is an owner's, whose environment may attach that controller,
 /// and one that records no interface gives a client no port. The bring-up
 /// holds a start whose stage brings no device to this rule, and each
-/// hosted start holds the mappings it decoded to it ahead of its own
-/// steps, so one function states the rule for every entry of the client's
+/// hosted start holds the mappings it decoded to it ahead of every native
+/// stage, so one function states the rule for every entry of the client's
 /// role.
 ///
 /// # Errors
