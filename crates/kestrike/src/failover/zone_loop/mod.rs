@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::Host;
-use crate::failover::report::status::{Builder, Class, Clock, Memory as StatusMemory, ZonePart};
+use crate::failover::report::status::{
+    Builder, Class, Clock, Memory as StatusMemory, PageReads, ZonePart,
+};
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -151,7 +153,7 @@ pub struct ZoneLoop<S, L> {
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
-    page_zero: actuate::PageZero,
+    page_zero: PageReads,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
@@ -233,7 +235,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
-            page_zero: actuate::PageZero::new(),
+            page_zero: PageReads::default(),
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,

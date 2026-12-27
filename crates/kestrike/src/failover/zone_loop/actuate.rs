@@ -623,10 +623,6 @@ pub(crate) type Sightings = BTreeMap<(VolumeId, u32), (Shard, u64)>;
 /// first attach request under a listing of its volume that cannot tell. Keyed as [`Sightings`].
 pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
 
-/// `PageZero` records the `Target` from each shard's latest [`Readiness::Unfenced`] result since survey
-/// admission.
-pub(crate) type PageZero = BTreeMap<Shard, Target>;
-
 /// Why the attach step sends no attach request for a host's entry, read from the volume record alone. The attach
 /// step refuses by it ([`Unrequestable::verdict`]), and [`ZoneLoop::stuck`] reads an entry with any of them as
 /// one that does not wait for its first attach request, so the two cannot differ on a record.
@@ -1143,7 +1139,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (surveyed_us, started_us) = admitted?;
         self.actuated = survey.status().tick;
-        self.page_zero.clear();
+        self.page_zero.unfenced.clear();
+        self.page_zero.unlisted = !survey.status().complete.volumes;
+        self.page_zero.unread = false;
         let surveyed = (self.actuated, surveyed_us);
         let marks = self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
@@ -2406,6 +2404,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let volume = records.record.active;
         let Some(listed) = self.shown(tick, volume) else {
+            self.page_zero.unlisted = true;
             return (Verdict::Wait(Reason::Unlisted), false);
         };
         if listed.iter().any(|id| id == entry.instance.as_str()) {
@@ -2426,14 +2425,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(Readiness::Ready) => {}
             Ok(Readiness::Unfenced(read)) => {
                 self.survey.slots.owner_waits(shard, host);
-                self.page_zero.insert(shard, read);
+                self.page_zero.unfenced.insert(shard, read);
                 return (Verdict::Wait(Reason::OwnerNotReady), false);
             }
             Ok(Readiness::Unjudged | Readiness::Refused) => {
                 self.survey.slots.owner_waits(shard, host);
                 return (Verdict::Wait(Reason::OwnerNotReady), false);
             }
-            Err(error) => return (self.failed(error.into()), false),
+            Err(error) => {
+                self.page_zero.unread = true;
+                return (self.failed(error.into()), false);
+            }
         }
         let unbound = peers(view.directory.hosts().iter());
         let stated = stated(&view.hosts);

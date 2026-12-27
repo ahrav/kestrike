@@ -300,9 +300,13 @@ fn a_failed_read_of_page_0_counts_nothing_and_a_tick_with_no_actuation_behind_it
     let (unread, _) = round(&mut cell);
     assert_eq!(lost_hosts(&unread.part), 1);
     assert_eq!(counts(&unread.part), (0, 0), "a failed read of page 0");
+    assert!(unread.survey.status().complete.store, "the survey's own reads");
+    assert!(!unread.part.flags.store, "the read the count lacks");
     cell.faults.borrow_mut().unread = None;
-    round(&mut cell);
-    assert_eq!(counts(&round(&mut cell).0.part), (1, 0));
+    let (behind, _) = round(&mut cell);
+    assert_eq!((counts(&behind.part), behind.part.flags.store), ((0, 0), false));
+    let (read, _) = round(&mut cell);
+    assert_eq!((counts(&read.part), read.part.flags.store), ((1, 0), true));
 }
 
 #[test]
@@ -420,6 +424,72 @@ fn a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_
         "{clear} clear statuses, enough to end a run and fewer than the row's {again}"
     );
     assert_eq!(fired_on_parts(ROW, &parts), 1, "one firing across the gap");
+}
+
+#[test]
+fn a_whole_listing_behind_an_actuation_that_listed_none_reads_the_volume_flag_false_and_ends_no_run()
+ {
+    use crate::failover::attachments::Unlisted;
+    let (mut cell, bumped) = unfenced_behind_its_bump();
+    cell.lose(bumped.owner.get());
+    let mut counted = false;
+    for _ in 0..40 {
+        counted = counts(&round(&mut cell).0.part).0 == 1;
+        if counted {
+            break;
+        }
+    }
+    assert!(counted, "the stretch behind the bump counts");
+    let mut parts = Vec::new();
+    for at in 0..2 * window_of(ROW) {
+        let unread = at % 2 == 0;
+        cell.fixture.world.faults.volumes = unread;
+        let (tick, outcomes) = round(&mut cell);
+        let listed = tick.survey.status().complete.volumes;
+        assert_eq!(listed, !unread, "tick {at}: the survey's own listing");
+        assert_eq!(waited_on_the_owner(&outcomes, 1), !unread, "tick {at}");
+        assert_eq!(lost_hosts(&tick.part), 1, "tick {at}");
+        let expected = (u32::from(unread), 0);
+        assert_eq!(
+            counts(&tick.part),
+            expected,
+            "tick {at}: the actuation behind it"
+        );
+        assert!(!tick.part.flags.volumes, "tick {at}: {listed}");
+        parts.push(tick.part);
+    }
+    assert_eq!(fired_on_parts(ROW, &parts), 1, "six counts in one run");
+    cell.fixture.world.faults.volumes = false;
+    let mut tick = surveyed(&mut cell);
+    assert_eq!(
+        (counts(&tick.part), tick.part.flags.volumes),
+        ((1, 0), true)
+    );
+    tick.survey
+        .edit()
+        .observation
+        .zone
+        .as_mut()
+        .unwrap()
+        .volumes = Err(Unlisted);
+    let outcomes = cell.actuate(&tick.survey);
+    cell.after_actuate();
+    let waited = outcomes.iter().find_map(|outcome| {
+        let recorded = matches!(outcome.step, Step::RecordAttach { shard, .. } if shard.get() == 1);
+        recorded.then_some(outcome.verdict)
+    });
+    assert_eq!(waited, Some(Verdict::Wait(Reason::Unlisted)));
+    let (behind, _) = round(&mut cell);
+    assert!(behind.survey.status().complete.volumes);
+    assert_eq!(
+        (counts(&behind.part), behind.part.flags.volumes),
+        ((0, 0), false)
+    );
+    let (whole, _) = round(&mut cell);
+    assert_eq!(
+        (counts(&whole.part), whole.part.flags.volumes),
+        ((1, 0), true)
+    );
 }
 
 pub(super) fn stamp(cell: &Cell, fence: u64) {
