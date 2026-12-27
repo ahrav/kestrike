@@ -355,7 +355,7 @@ pub(crate) struct Net<'a> {
     dead: [bool; 2],
     release: Release,
     returns: Vec<Return<'a>>,
-    /// The references a sender's `reclaim` returned, and those of them it returned while a reference the same end sent, delivered before them, stayed out.
+    /// The references a sender's `reclaim` returned, and those of them it returned while a reference the same end sent, delivered before them, stayed out. The pieces of one datagram stand in the queue in piece order, so a later piece that returns ahead of an earlier one is one of those.
     returned: (u64, u64),
     rules: Chain,
     audit: Audit,
@@ -461,7 +461,7 @@ impl<'a> Net<'a> {
             .count()
     }
 
-    /// The references a `reclaim` has returned so far, and how many of them returned out of delivery order: ahead of a reference the same end sent that was delivered before them and stayed out. A return at delivery and one [`release_tx`](Self::release_tx) forces count in neither.
+    /// The references a `reclaim` has returned so far, and how many of them returned out of delivery order: ahead of a reference the same end sent that was delivered before them and stayed out. The pieces of one datagram stand in the return queue in piece order, so a later piece that returns ahead of an earlier piece of its datagram counts as out of order. A return at delivery and one [`release_tx`](Self::release_tx) forces count in neither.
     pub(crate) fn returned(&self) -> (u64, u64) {
         self.returned
     }

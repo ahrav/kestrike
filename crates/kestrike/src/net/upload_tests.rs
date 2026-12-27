@@ -3396,7 +3396,7 @@ fn a_claimed_success_without_publication_fails_the_oracle() {
 fn early_slot_reuse_fails_the_oracle() {
     let mut started = [0; 2];
     for premature in [false, true] {
-        // Each arm restarts the round ordinals, so under a generated schedule both arms take their orders from the same ordinals and the pair differs in the release mode alone.
+        // Each arm restarts the round ordinals, so under a generated schedule both arms take their orders from the same ordinals.
         started[usize::from(premature)] = afresh(|| {
             let started = crate::sim::round::rounds();
             scene(&PRINCIPALS, |mut scene| {
