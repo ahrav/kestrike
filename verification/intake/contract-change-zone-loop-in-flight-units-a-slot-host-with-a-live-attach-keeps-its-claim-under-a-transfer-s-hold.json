@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-in-flight-units-a-slot-host-with-a-live-attach-keeps-its-claim-under-a-transfer-s-hold",
+  "kind": "contract-change",
+  "changed": "The wording of one clause of the obligation record zone-loop-in-flight-units, with no change of code. The clause said of a transfer's hold that it \"keeps no unit of the zone\". That is wider than the plan: the claim drops only a slot host that the hold keeps back and that holds no live attach of the active volume. A slot host that enrolled ahead of the hold holds a live attach and keeps its claim while the hold withholds its designation. The clause read \"so a stalled transfer keeps no unit of the zone, and it asks on the first survey behind the hold;\". It reads \"so a stalled transfer keeps no unit for a slot host with no live attach, and it asks on the first survey behind the hold, while a slot host that holds a live attach of the active volume keeps its claim under the hold, also while the hold withholds its designation;\". Every other word stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-in-flight-units",
+    "reason": "Its invariant now states the bound of the rule as the plan's per-shard loop holds it (crates/kestrike/src/failover/zone_loop/plan.rs: the claim drops a slot host where the hold keeps it back and VolumeRecord::live gives none for it). The listed cases failover::zone_loop::tests::deploy::a_reserved_host_a_transfer_s_hold_keeps_back_leaves_the_zone_s_one_enrollment_unit_to_another_shard and failover::zone_loop::tests::survey::a_reserved_host_a_transfer_s_hold_keeps_back_claims_no_unit_and_asks_for_one_behind_the_hold hold the half of a host with no live attach. LIMITS: no case plays a slot host with a live attach whose designation the hold withholds; its claim is kept by reading, and a transfer that stalls beside such a host keeps that host's unit until the transfer ends."
+  }
+}

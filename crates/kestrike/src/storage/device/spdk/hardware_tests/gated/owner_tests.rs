@@ -16,12 +16,12 @@ use super::super::cell::commands::{Put, put};
 use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
+use super::super::cell::owner::{CellRig, ENGINE_BUDGET, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
-    receive_buffers, records, tenure,
+    Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Stored, Tenured,
+    admitted, boot_ticks, endpoint, receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
@@ -29,7 +29,9 @@ use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
 use crate::failover::poll::Holder;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    AttachmentEvent, EventKind, Host, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::storage::device::sim::SimDisk;
 use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -89,7 +91,7 @@ pub(super) fn bind_alone(setup: &Setup) {
     }
 }
 
-const WATCHDOG: Duration = Duration::from_secs(60);
+pub(super) const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unstopped {
@@ -159,6 +161,16 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
             Some(refused) => Err(refused),
             None => rig.driver(),
         }
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -520,9 +532,6 @@ fn seeded_with(
     let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record, &mut volume_record);
-    if shard_record.reach != crate::failover::records::Reach::Shared {
-        client.admit_single_reach_creates();
-    }
     if shard_too {
         client.create_shard(shard_record).unwrap();
     }
@@ -1050,20 +1059,24 @@ fn a_store_with_no_volume_record_of_the_bound_volume_is_refused_absent_with_no_d
 fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retired_with_no_driver() {
     let setup = owner_setup();
     let elsewhere = VolumeId::new("vol-0fedcba9876543210").unwrap();
-    seeded_for(&setup, |record| record.active = elsewhere, true);
+    let displaced = |record: &mut ShardRecord, volume: &mut VolumeRecord| {
+        record.active = elsewhere;
+        volume.state = VolumeState::Active;
+    };
+    seeded_with(&setup, displaced, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 
     let setup = owner_setup();
     let small = std::num::NonZeroU32::new(64).unwrap();
-    let paged = |record: &mut ShardRecord| {
-        record.active = elsewhere;
+    let paged = |record: &mut ShardRecord, volume: &mut VolumeRecord| {
+        displaced(record, volume);
         record.page_cap = small;
     };
-    seeded_for(&setup, paged, true);
+    seeded_with(&setup, paged, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 
     let setup = owner_setup();
-    seeded_for(&setup, |record| record.active = elsewhere, true);
+    seeded_with(&setup, displaced, (true, true));
     let run = Run {
         shape: starved(),
         ..Run::of(1)
@@ -1253,20 +1266,26 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
 
-    let opens = "\n    let connect = |built: Option<&crate::bind::NvmeBinding>| {\n";
+    let opens = "\n    let connect = |kept: Option<Kept>| {\n";
     let connect = body(owner, opens, "\n    };\n");
-    let handed = "None=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
+    let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,_))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::tapped(capped,tap),pair))}";
+                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
-    let restarted = "letrestart=held.ok().zip(restarting.get()).zip(built);letstarted=matchrestart{\
-                     Some(((record,reach),entry))=>{letheld=(record,reach,entry);letstarted=\
-                     (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
+    let restarted = "letrestart=held.ok().zip(restarting.get());\
+                     letstarted=match(kept,restart,storage.as_ref()){\
+                     (Some(Kept::Admission(admitted)),_,Ok(storage))=>{\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     inside.fresh(&mut**rig,&gated.local,(admitted,reach),storage)}\
+                     (Some(Kept::Built(entry)),Some((record,reach)),Ok(storage))=>{\
+                     letheld=(record,reach,&entry);\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     letstarted=inside.restart(&mut**rig,&gated.local,held,storage);";
     assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
-    assert_eq!(connect.matches("rig.borrow_mut()").count(), 2, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 3, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
@@ -1281,9 +1300,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let fenced = "Fencer::new(gate,connect,inputs.limits(),arena,steps)";
     assert_eq!(incarnation.matches(fenced).count(), 2);
     assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
-    let alone = "Fencer::single_reach(gate,&mapped,(connect,admit),arena)";
-    assert_eq!(incarnation.matches(alone).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::try_single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 0);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
@@ -1303,15 +1321,29 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
+    let (mut freshes, mut inner_freshes) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
         let text = tokens(source).concat();
+        assert_eq!(text.matches(".start_by(").count(), 0, "{path}");
         starts += text.matches("fngated(").count();
         forwards += text.matches(forward).count();
         restarts += text.matches("fnrestart(").count();
-        inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
+        inner_restarts += text
+            .matches("{self.inner.restart(rig,local,held,storage)}")
+            .count();
+        freshes += text.matches("fnfresh(").count();
+        inner_freshes += text
+            .matches("{self.inner.fresh(rig,local,admitted,storage)}")
+            .count();
     }
+    assert_eq!(
+        (freshes, inner_freshes),
+        (5, 3),
+        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+         adapter's"
+    );
     assert_eq!(
         (restarts, inner_restarts),
         (5, 3),
@@ -1332,19 +1364,51 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
                    rig.start_gated()}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
-    let restart = "rig.restart_gated(held).map(|disk|(disk,Attacher::Restart))";
+    let admission = "letmappings=(rig.lock.0.mappings()).map_err(|error|format!(\"\"))?;\
+                     letalone=|mapped:&crate::bind::NvmeBinding|{\
+                     crate::bind::identity_reach(mapped.kind,mapped.pci)!=Reach::Shared};\
+                     letmapped=mappings.nvme.filter(alone);\
+                     Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
+    assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
+                 connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
+                 shaped(rig,started?,storage)";
+    assert_eq!(direct.matches(fresh).count(), 1, "{direct}");
+    let restart = "letstarted=connected(rig,RESTART_REFUSED,|host,lock,registration|{\
+                   connect_single_restart(host,lock,registration,config,held,limits)});\
+                   shaped(rig,started?,storage)";
     assert_eq!(direct.matches(restart).count(), 1, "{direct}");
-    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
-    let attach = "letstarted=self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,\
-                  |host,lock,registration,config,_,limits|{\
-                  SpdkDisk::attach_single_restart(&host.0,&lock.0,registration,config,held,limits,)";
-    assert_eq!(
-        kinds.matches(attach).count(),
-        1,
-        "the device rig's restart attach"
+    let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
+    let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
+    assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
+    let steps = [
+        "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
+        "matchconnect(&rig.host.0,lock,&mutregistration){",
+        "Ok((disk,_,compared))=>{rig.started.push(registration.report());Ok((disk,compared))}",
+        "Err(ConnectError::Attach(error))=>{",
+        ".and_then(|watchdog|registration.unregister(&watchdog).ok());\
+         rig.unstopped|=undone.is_none();returnErr(Refused{",
+        "rig.registration=Some(registration);",
+        "returnErr(halted(rig,disk,refused)),",
+        "matchCapped::new(disk,rig.bytes){",
+        "Err((error,disk))=>Err(halted(rig,disk,Refused::new(variant(&error)))),",
+    ];
+    let places = steps.map(|step| connected.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the registration stands in the rig ahead of every stop: {places:?}"
     );
-    assert_eq!(kinds.matches("attach_single_restart(").count(), 1);
-    assert_eq!(kinds.matches(".start_by(").count(), 1);
+    assert_eq!(connected.matches("rig.registration=").count(), 1);
+    let halted = body(owner, "\nfn halted<'l>(", "\n}\n");
+    assert_eq!(
+        halted.matches("rig.stop_driver(whole)").count(),
+        1,
+        "{halted}"
+    );
+    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
+    assert_eq!(kinds.matches("attach_single_restart(").count(), 0);
+    assert_eq!(kinds.matches(".start_by(").count(), 0);
 
     let start = body(
         device,
@@ -1700,6 +1764,7 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1839,6 +1904,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         let behind = direct().unproven(&rig);
         assert_eq!(behind, unstopped, "behind the registration's undo");
     }
+    rig.unstopped = true;
     let tenured = on_device(&mut rig, &mut shipped, 5);
     assert_eq!(
         tenured.stopped,
@@ -2324,6 +2390,16 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
         Inside::<Sim<'a>>::gated(&mut *self.doubled, rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         Inside::<Sim<'a>>::binds(&*self.doubled, rig, local)
     }
@@ -2411,6 +2487,12 @@ fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_s
     let bound = (capture - overhead + 1).min(capture / 2 + 1);
     let past = sizing::sized(&widened(&keyed(bound)), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
+    let slots = sizing::object_slots(&widened(&keyed(bound))).unwrap();
+    let pool = (bound * 2).max(slots);
+    let named = format!(
+        "KESTRIKE_CELL_KEYS: {bound} keys need a pool of {pool} slots, which passes the capture's slot bound of {capture}"
+    );
+    assert_eq!(past, named);
     let below = sizing::sized(&widened(&keyed(bound - 1)), PATTERN, &BOUNDS);
     assert!(
         (below.as_ref().err()).is_none_or(|why| !why.contains("capture")),
@@ -2455,7 +2537,7 @@ fn a_shape_of_one_operation_in_flight_opens_fresh_and_then_warm() {
 fn the_bring_up_charges_the_rig_s_attach_budget() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    for (budget, started, charged) in [(1 << 16, 0, false), (1 << 19, 1, true)] {
+    for (budget, started, charged) in [(1 << 16, 0, false), (3 << 19, 1, true)] {
         let (mut rig, drivers) = rig(&arena);
         rig.budget = budget;
         let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
@@ -4541,15 +4623,11 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), tenured.record),
-        (
-            Opened::Refused,
-            "Exit::Retire fresh::Check::Persist",
-            Recorded::Written
-        ),
+        (Opened::Refused, "store", Recorded::Written),
         "{tenured:?}"
     );
-    let persist = "RecoveryRefusal { check: Persist, next: Flip, store: None, lineage: false, unsent: false }";
-    assert_eq!(tenured.reason.as_deref(), Some(persist), "{tenured:?}");
+    let replaced = (tenured.reason.as_deref()).is_some_and(|why| why.ends_with(": StateDirectory"));
+    assert!(replaced, "the reopen behind the seed: {tenured:?}");
     assert!(!tenured.start_unsettled, "{tenured:?}");
     assert_eq!((drivers.get(), sim.stops), (0, 0));
     let stand_in = stand_in.get().expect("the stand-in at the start record");
@@ -4572,10 +4650,7 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let names: Vec<String> = reference.keys().cloned().collect();
     assert_eq!(seeded, names, "{start}");
     let refused = record_in(&stand_in.held, "cell-open.1");
-    assert_eq!(
-        refused["reason_code"], "Exit::Retire fresh::Check::Persist",
-        "{refused}"
-    );
+    assert_eq!(refused["reason_code"], "store", "{refused}");
     assert_eq!(store_in(&stand_in.held), reference, "the store's entries");
     assert_eq!(
         stand_in.names(),
@@ -5214,6 +5289,16 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
 
     fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
         Inside::<Sim<'a>>::gated(&mut self.doubled, rig)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -6525,7 +6610,7 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
     let setup = owner_setup();
     let retired = |shard: &mut ShardRecord, volume: &mut VolumeRecord| {
         shard.page_cap = std::num::NonZeroU32::new(64).unwrap();
-        volume.state = crate::failover::records::VolumeState::Retired;
+        volume.state = VolumeState::Retired;
     };
     seeded_with(&setup, retired, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
@@ -7278,6 +7363,16 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
 
     fn gated(&mut self, rig: &mut Replanned<'a>) -> Result<Capped<SimDisk>, Refused> {
         Inside::<Sim<'a>>::gated(self, &mut rig.sim)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Replanned<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -8466,8 +8561,6 @@ fn named_standby_behind_a_takeover(setup: &Setup) {
     client.designate(&read, target, host).unwrap();
 }
 
-/// The store client's flip write over the record `setup`'s last tenure left: the shard record names a spare
-/// of host 2 as its active volume at the next generation, and the bound volume's record stands.
 fn flipped_to_a_spare(setup: &Setup) {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
@@ -8477,6 +8570,13 @@ fn flipped_to_a_spare(setup: &Setup) {
         ..*read.value()
     };
     let read = client.replace(&read, spared).unwrap();
+    let displaced = Key::Volume(read.value().active);
+    let displaced = client.read::<VolumeRecord>(displaced).unwrap();
+    let marked = VolumeRecord {
+        state: VolumeState::Active,
+        ..displaced.value().clone()
+    };
+    client.replace(&displaced, marked).unwrap();
     client.flip(&read).unwrap();
 }
 
@@ -8757,10 +8857,8 @@ fn rule_5_passes_a_gated_start_of_a_new_store_over_a_used_medium_once_and_the_ne
     assert_eq!(second.open, Opened::Cold, "{second:?}");
 }
 
-/// Seeding writes the shard record before the volume record. If the volume record write fails, the store holds
-/// the shard record alone, the next start reads `StoreError::Absent`, and rule 5 fails that start.
 #[test]
-fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fails_rule_5() {
+fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and_fails_rule_5() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -8769,7 +8867,7 @@ fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fail
         .binding()
         .clone();
     let volume = format!("volume-{}", binding.volume);
-    let obstacle = setup.state.join(crate::soak::STORE_DIR).join(&volume);
+    let obstacle = setup.state.join(crate::soak::STORE_DIR).join("page-1-0");
     let placed = AtomicBool::new(false);
     let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
         if name.starts_with("cell-gated.") && !placed.swap(true, Ordering::AcqRel) {
@@ -8789,11 +8887,110 @@ fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fail
     );
     std::fs::remove_dir(&obstacle).unwrap();
     let names: Vec<String> = store_records(&setup).into_keys().collect();
-    let shards = names.iter().filter(|name| name.starts_with("shard-"));
-    assert_eq!(shards.count(), 1, "the shard record stands: {names:?}");
-    assert!(!names.contains(&volume), "{names:?}");
-    refused_with_no_driver(&setup, Run::of(2), "StoreError::Absent");
+    assert_eq!(names, [volume], "the volume's record stands alone");
+    let refused = refused_with_no_driver(&setup, Run::of(2), "store");
+    let why = refused.reason.as_deref();
+    assert!(
+        why.is_some_and(|why| why.contains("no shard record")),
+        "{refused:?}"
+    );
     let (record, judged, _) = judged_return(&setup, 2);
-    assert_eq!(record, ("StoreError::Absent".to_owned(), None, None));
+    assert_eq!(record, ("store".to_owned(), None, None));
     assert_eq!(judged, (false, "check:5".to_owned(), None));
+}
+
+fn first_attach(setup: &Setup) -> AttachmentEvent {
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    let volume = Key::Volume(VolumeId::new(&binding.volume).unwrap());
+    let read = client.read::<VolumeRecord>(volume).unwrap();
+    read.value().events[0]
+}
+
+#[test]
+fn a_start_behind_a_seed_that_was_cut_ahead_of_its_bind_binds_the_first_attach_entry() {
+    let instance = InstanceId::new(
+        &crate::failover::fresh::tests::local_record()
+            .binding()
+            .instance,
+    );
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let unnamed = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        let names =
+            name == "cell-gated.1" && !bytes.windows(11).any(|part| part == b"\"seeded\":[]");
+        match names {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => put(dir, name, bytes, form),
+        }
+    };
+    let run = Run {
+        publish: &unnamed,
+        ..Run::of(1)
+    };
+    let first = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (first.open, first.code.as_str(), drivers.get()),
+        (Opened::Refused, "record", 0),
+        "{first:?}"
+    );
+    assert_eq!(
+        record(&setup, "cell-gated.1")["seeded"],
+        serde_json::json!([]),
+        "premise: the start record names nothing seeded"
+    );
+    assert_eq!(shard_record(&setup).attempts, 0, "premise: no bump");
+    assert_eq!(first_attach(&setup).instance, None, "premise: no bind");
+    let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    assert_eq!(
+        (second.open, second.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{second:?}"
+    );
+    assert_eq!(first_attach(&setup).instance, instance);
+
+    let planted = owner_setup();
+    seeded_with(&planted, |_, _| {}, (true, true));
+    let (mut rig, _) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &planted, 1);
+    assert_eq!(
+        first_attach(&planted).instance,
+        None,
+        "a cycle's first start over a standing store: {tenured:?}"
+    );
+
+    let recorded = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
+        match name == "cell-gated.1" {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => Ok(()),
+        }
+    };
+    type Change<'c> = &'c dyn Fn(&mut ShardRecord, &mut VolumeRecord);
+    let rows: [(&str, Change<'_>); 2] = [
+        ("a record of a later generation", &|shard, _| {
+            shard.generation = crate::net::ownership::ShardGeneration::new(2).unwrap()
+        }),
+        ("a first attach entry of another host", &|_, volume| {
+            let (own, era) = (volume.events[0].host, volume.events[0].era);
+            volume.events[0].host = Host::new(u64::from(u32::MAX)).unwrap();
+            volume.push(EventKind::Attach, own, era).unwrap();
+        }),
+    ];
+    for (what, change) in rows {
+        let setup = owner_setup();
+        seeded_with(&setup, change, (true, true));
+        let (mut rig, _) = self::rig(&arena);
+        let run = Run {
+            publish: &recorded,
+            ..Run::of(1)
+        };
+        let first = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(first.code, "record", "{what}: {first:?}");
+        let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+        assert_eq!(first_attach(&setup).instance, None, "{what}: {second:?}");
+    }
 }

@@ -213,11 +213,12 @@ impl Supervise<'_> {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
         };
-        let words = |incarnation, ended| {
+        let words = |incarnation, ended, unsettled| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
                 ended,
+                unsettled,
             };
             words.written()
         };

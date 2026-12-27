@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::sim::round::Actor;
+use crate::sim::round::{Actor, afresh};
 use crate::storage::owner_fixture::{SimControl, arena, arena_sized, write_tokens};
 use crate::storage::{CacheVersion, EngineBudget, PoolKind};
 
@@ -455,9 +455,9 @@ fn a_full_receipt_awaits_the_result_with_its_retry_armed() {
         None,
         "full receipt is not success"
     );
-    core.tick(&mut requests, 500);
+    core.tick(&mut requests, 500, &0);
     assert!(sent(&mut core, &mut requests, 500).is_empty());
-    core.tick(&mut requests, 1_040);
+    core.tick(&mut requests, 1_040, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_040), [Kind::PutPrepare]);
     let unknown = reply(id, &requests, Kind::PutError, |reply| {
         reply.status = Status::UnknownOutcome as u16
@@ -511,7 +511,7 @@ fn an_upload_core_refuses_another_namespace() {
         attempts: 3,
     };
     let mut core = UploadCore::new(config, Box::default(), &mut ours, &mut budget).unwrap();
-    core.tick(&mut theirs, 0);
+    core.tick(&mut theirs, 0, &0);
 }
 
 /// A PUT reply names its request's key, so a late reply to an earlier request that held this wire slot under another key leaves the upload in its phase.
@@ -653,7 +653,7 @@ fn attempts_count_resends_after_the_first_send() {
     };
     assert_eq!(begins(&mut core, &mut requests, 0), [(Kind::PutBegin, 4)]);
     core.handed(&mut requests, (PeerId(0), wire), true, true);
-    core.tick(&mut requests, 1_000);
+    core.tick(&mut requests, 1_000, &0);
     assert_eq!(
         begins(&mut core, &mut requests, 1_000),
         [(Kind::PutBegin, 4)],
@@ -661,7 +661,7 @@ fn attempts_count_resends_after_the_first_send() {
     );
     core.handed(&mut requests, (PeerId(0), wire), true, true);
     assert_eq!(core.outcome(&requests, id), None);
-    core.tick(&mut requests, 2_000);
+    core.tick(&mut requests, 2_000, &0);
     assert!(sent(&mut core, &mut requests, 2_000).is_empty());
     assert_eq!(core.outcome(&requests, id), Some(UploadOutcome::Unknown));
 }
@@ -702,7 +702,7 @@ fn begin_turns(
     let mut observed = Vec::new();
     for turn in 0..=u64::from(attempts) + 2 {
         let now = turn * 1_000;
-        core.tick(&mut requests, now);
+        core.tick(&mut requests, now, &0);
         let ticked = core.outcome(&requests, id);
         let sent = sent(&mut core, &mut requests, now);
         core.handed(&mut requests, (PeerId(0), wire), !sent.is_empty(), true);
@@ -814,7 +814,7 @@ fn one_send_per_poll_rotates_across_due_uploads() {
     let mut order = Vec::new();
     for turn in 0..4u64 {
         let now = turn * 1_000;
-        core.tick(&mut requests, now);
+        core.tick(&mut requests, now, &0);
         let mut staged = Vec::new();
         core.poll(&mut requests, now, 1, |_, header| {
             staged.push(header.request);
@@ -878,9 +878,9 @@ fn every_live_upload_retries_after_one_between_them_retires() {
         .unwrap();
     assert_eq!(reused.slot(), ids[1].slot());
     assert_eq!(sent(&mut core, &mut requests, 20), [Kind::PutBegin]);
-    core.tick(&mut requests, 1_000);
+    core.tick(&mut requests, 1_000, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_000), [Kind::PutBegin; 2]);
-    core.tick(&mut requests, 1_020);
+    core.tick(&mut requests, 1_020, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_020), [Kind::PutBegin]);
     assert_eq!(core.wake(&requests), (false, Some(2_000)));
     let before = crate::instrument::allocations();
@@ -971,7 +971,7 @@ fn a_device_held_piece_below_the_receipt_keeps_its_slot() {
         "the device-held piece keeps its slot and bytes"
     );
     drop(hold);
-    core.tick(&mut requests, 50);
+    core.tick(&mut requests, 50, &0);
     assert!(core.slots()[0].piece().is_none());
 }
 
@@ -1388,7 +1388,7 @@ fn an_ack_arms_the_wake_before_the_next_tick() {
         ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
     let (mut core, id) = ready_core(slots, &mut requests, &mut budget, 8192);
     let object = payload(8192, 35);
-    core.tick(&mut requests, 100);
+    core.tick(&mut requests, 100, &0);
     assert_eq!(
         core.wake(&requests),
         (false, Some(1_030)),
@@ -1407,9 +1407,9 @@ fn an_ack_arms_the_wake_before_the_next_tick() {
         "the full receipt arms the PREPARE retry"
     );
     assert_eq!(pieces(&core), Vec::<Vec<u8>>::new());
-    core.tick(&mut requests, 1_150);
+    core.tick(&mut requests, 1_150, &0);
     assert!(sent(&mut core, &mut requests, 1_150).is_empty());
-    core.tick(&mut requests, 1_200);
+    core.tick(&mut requests, 1_200, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_200), [Kind::PutPrepare]);
 }
 
@@ -1441,7 +1441,7 @@ fn a_refused_data_send_keeps_the_staged_prefix_held() {
         Some(object[..8192].to_vec()),
         "the staged fragment keeps its slot through the send"
     );
-    core.tick(&mut requests, 100);
+    core.tick(&mut requests, 100, &0);
     assert_eq!(pieces(&core), Vec::<Vec<u8>>::new());
 }
 
@@ -1533,14 +1533,14 @@ fn retiring_an_upload_between_others_keeps_their_timers() {
         assert!(core.receive(&mut requests, SESSION, &refused, 40));
         assert!(core.close(&mut requests, id));
     }
-    core.tick(&mut requests, 1_030);
+    core.tick(&mut requests, 1_030, &0);
     assert_eq!(
         sent(&mut core, &mut requests, 1_030),
         [Kind::PutBegin; 2],
         "both remaining uploads retry"
     );
     assert_eq!(core.wake(&requests), (false, Some(2_030)));
-    core.tick(&mut requests, 5_020);
+    core.tick(&mut requests, 5_020, &0);
     assert_eq!(
         core.outcome(&requests, ids[2]),
         Some(UploadOutcome::NotStarted),
@@ -1551,7 +1551,7 @@ fn retiring_an_upload_between_others_keeps_their_timers() {
         None,
         "its deadline is 5_030"
     );
-    core.tick(&mut requests, 5_030);
+    core.tick(&mut requests, 5_030, &0);
     assert_eq!(
         core.outcome(&requests, ids[3]),
         Some(UploadOutcome::NotStarted)
@@ -1573,9 +1573,9 @@ fn retiring_an_upload_between_others_keeps_their_timers() {
         )
         .unwrap();
     assert_eq!(sent(&mut core, &mut requests, 6_000), [Kind::PutBegin]);
-    core.tick(&mut requests, 6_000);
+    core.tick(&mut requests, 6_000, &0);
     assert_eq!(core.wake(&requests), (false, Some(7_000)));
-    core.tick(&mut requests, 7_000);
+    core.tick(&mut requests, 7_000, &0);
     assert_eq!(
         core.outcome(&requests, last),
         Some(UploadOutcome::NotStarted)
@@ -1836,7 +1836,7 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         uploads.swap_remove(pick);
                     }
                 }
-                _ => core.tick(&mut requests, step),
+                _ => core.tick(&mut requests, step, &0),
             }
             for (hold, _, _, bytes) in &holds {
                 assert_eq!(hold.bytes(), &bytes[..], "seed {seed} step {step}");
@@ -3394,35 +3394,45 @@ fn a_claimed_success_without_publication_fails_the_oracle() {
 
 #[test]
 fn early_slot_reuse_fails_the_oracle() {
+    let mut started = [0; 2];
     for premature in [false, true] {
-        scene(&PRINCIPALS, |mut scene| {
-            let object = payload(6 * FRAGMENT, 81);
-            let faults = Faults {
-                duplicate: 100,
-                delay: 200,
-                ..Faults::default()
-            };
-            scene.nets[0].borrow_mut().set_faults(1, faults);
-            if premature {
-                // SAFETY: the returned sources are client 0's source slots. The one writer of a slot is `supply`, which copies initialized bytes through a slice that ends inside that call, on this thread, so every write is ordered with the link's reads and no mutable view spans one: this case calls neither `peek` nor `retain`, so the link reads a queued entry only inside a receive. A slot keeps its buffer's handle, taken under a borrow of the scene's source arena, which outlives the link, so the backing stays mapped and no device takes the buffer: no volume read acquires it and no receive posts it.
-                unsafe { scene.nets[0].borrow_mut().set_tx_release_premature() };
-            }
-            let id = upload(&mut scene, 6, &object, 30_000_000);
-            supply_all(&mut scene, id, &object, 3_000);
-            assert_eq!(
-                scene.clients[0].put_outcome(id),
-                Some(UploadOutcome::Published)
-            );
-            let mut oracle = Oracle::default();
-            oracle.record(6, &object, scene.clients[0].put_outcome(id));
-            let verdict = oracle.check(&mut scene);
-            if premature {
-                assert!(matches!(verdict, Err(Breach::Altered(_))), "{verdict:?}");
-            } else {
-                assert_eq!(verdict, Ok(()));
-            }
+        // Each arm restarts the round ordinals, so under a generated schedule both arms take their orders from the same ordinals.
+        started[usize::from(premature)] = afresh(|| {
+            let started = crate::sim::round::rounds();
+            scene(&PRINCIPALS, |mut scene| {
+                let object = payload(6 * FRAGMENT, 81);
+                let faults = Faults {
+                    duplicate: 100,
+                    delay: 200,
+                    ..Faults::default()
+                };
+                scene.nets[0].borrow_mut().set_faults(1, faults);
+                if premature {
+                    // SAFETY: the returned sources are client 0's source slots. The one writer of a slot is `supply`, which copies initialized bytes through a slice that ends inside that call, on this thread, so every write is ordered with the link's reads and no mutable view spans one: this case calls neither `peek` nor `retain`, so the link reads a queued entry only inside a receive. A slot keeps its buffer's handle, taken under a borrow of the scene's source arena, which outlives the link, so the backing stays mapped and no device takes the buffer: no volume read acquires it and no receive posts it.
+                    unsafe { scene.nets[0].borrow_mut().set_tx_release_premature() };
+                }
+                let id = upload(&mut scene, 6, &object, 30_000_000);
+                supply_all(&mut scene, id, &object, 3_000);
+                assert_eq!(
+                    scene.clients[0].put_outcome(id),
+                    Some(UploadOutcome::Published)
+                );
+                let mut oracle = Oracle::default();
+                oracle.record(6, &object, scene.clients[0].put_outcome(id));
+                let verdict = oracle.check(&mut scene);
+                if premature {
+                    assert!(matches!(verdict, Err(Breach::Altered(_))), "{verdict:?}");
+                } else {
+                    assert_eq!(verdict, Ok(()));
+                }
+            });
+            started
         });
     }
+    assert_eq!(
+        started[0], started[1],
+        "both arms start at one round ordinal"
+    );
 }
 
 #[test]
@@ -3923,7 +3933,7 @@ fn data_above_the_grant_waits_and_is_not_due() {
         ..manifest_reply(Kind::PutReady, wire, key(6), 3 * 8192)
     };
     for at in 1..6 {
-        core.tick(&mut requests, at * 1_000 + 1);
+        core.tick(&mut requests, at * 1_000 + 1, &0);
         assert!(core.receive(&mut requests, SESSION, &idle, at * 1_000 + 2));
         sent(&mut core, &mut requests, at * 1_000 + 2);
     }
@@ -3970,7 +3980,7 @@ fn ready_on_the_last_prepare_attempt_restarts_the_attempts() {
     core.prepare(&mut requests, id, 0, 3 * 8192, TTL_MS)
         .unwrap();
     for at in [0, 1_000, 2_000] {
-        core.tick(&mut requests, at);
+        core.tick(&mut requests, at, &0);
         assert_eq!(sent(&mut core, &mut requests, at), [Kind::PutPrepare]);
     }
     let ready = reply(id, &requests, Kind::PutReady, |reply| reply.grant = 3);
@@ -3979,7 +3989,7 @@ fn ready_on_the_last_prepare_attempt_restarts_the_attempts() {
     core.supply(&mut requests, id, 0, &object).unwrap();
     let wire = requests.upload(id).unwrap().wire();
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0)]);
-    core.tick(&mut requests, 3_010);
+    core.tick(&mut requests, 3_010, &0);
     assert_eq!(core.outcome(&requests, id), None);
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0)]);
     assert_eq!(sent(&mut core, &mut requests, 3_010), [Kind::PutPrepare]);
@@ -4423,7 +4433,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
                         }
                     }
                     if rng.below(2) == 0 {
-                        core.tick(&mut requests, turn);
+                        core.tick(&mut requests, turn, &0);
                     }
                 }
             }
@@ -4436,7 +4446,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
         holds.clear();
         // Each round the caller supplies the fragment each receipt base waits for, a send takes every due fragment, and the owner receipts what each upload sent with no gap. While every slot is full, the upload that took the last one holds its base fragment, so each round passes a fragment.
         for _ in 0..2 * COUNT {
-            core.tick(&mut requests, 1_000);
+            core.tick(&mut requests, 1_000, &0);
             for (upload, &(id, _)) in ids.iter().enumerate() {
                 if let Some(index) = (base[upload]..COUNT).find(|at| !held[upload].contains(at))
                     && core
@@ -4473,7 +4483,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
             assert!(core.receive(&mut requests, SESSION, &result, 1_000));
             assert_eq!(core.outcome(&requests, *id), Some(UploadOutcome::Published));
         }
-        core.tick(&mut requests, 1_001);
+        core.tick(&mut requests, 1_001, &0);
         assert!(
             core.slots().iter().all(|slot| slot.piece().is_none()),
             "seed {seed}"
@@ -5812,14 +5822,14 @@ fn a_put_timer_is_present_at_every_timestamp_and_expires_at_its_deadline() {
             .unwrap();
         assert_eq!(core.wake(&requests), (true, Some(deadline)), "{member}");
         if deadline > now {
-            core.tick(&mut requests, deadline - 1);
+            core.tick(&mut requests, deadline - 1, &0);
             assert_eq!(
                 core.outcome(&requests, id),
                 None,
                 "{member}: live before the deadline"
             );
         }
-        core.tick(&mut requests, deadline);
+        core.tick(&mut requests, deadline, &0);
         assert_eq!(
             core.outcome(&requests, id),
             Some(UploadOutcome::NotStarted),
@@ -5856,7 +5866,7 @@ fn put_resends_hold_at_zero_and_at_the_largest_limit() {
         let mut now = 1_000;
         if let Some(seed) = seed {
             UploadCore::seed_sends(&mut requests, id, seed);
-            core.tick(&mut requests, now);
+            core.tick(&mut requests, now, &0);
             assert_eq!(
                 sent(&mut core, &mut requests, now),
                 [Kind::PutBegin],
@@ -5865,7 +5875,7 @@ fn put_resends_hold_at_zero_and_at_the_largest_limit() {
             assert_eq!(UploadCore::sends(&requests, id), Some(seed + 1));
             now += 1_000;
         }
-        core.tick(&mut requests, now);
+        core.tick(&mut requests, now, &0);
         assert!(
             sent(&mut core, &mut requests, now).is_empty(),
             "{member}: no further send"
@@ -5898,7 +5908,7 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
     let wire = requests.upload(id).unwrap().wire();
     assert_eq!(sent(&mut core, &mut requests, 0), [Kind::PutBegin]);
     core.handed(&mut requests, (PeerId(0), wire), true, true);
-    core.tick(&mut requests, 1_000);
+    core.tick(&mut requests, 1_000, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_000), [Kind::PutBegin]);
     assert_eq!(UploadCore::sends(&requests, id), Some(2));
     core.handed(&mut requests, (PeerId(0), wire), true, false);
@@ -5918,7 +5928,7 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
     core.prepare(&mut requests, id, 0, 2 * 8192, TTL_MS)
         .unwrap();
     assert_eq!(sent(&mut core, &mut requests, 20), [Kind::PutPrepare]);
-    core.tick(&mut requests, 1_020);
+    core.tick(&mut requests, 1_020, &0);
     assert_eq!(sent(&mut core, &mut requests, 1_020), [Kind::PutPrepare]);
     assert_eq!(UploadCore::sends(&requests, id), Some(2));
     let ready = reply(id, &requests, Kind::PutReady, |reply| reply.grant = 2);
@@ -5936,7 +5946,7 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
     let mut now = 1_030;
     for (event, index) in [("ACK", 1), ("ACK of every fragment", 2)] {
         now += 1_001;
-        core.tick(&mut requests, now);
+        core.tick(&mut requests, now, &0);
         assert_eq!(
             sent(&mut core, &mut requests, now),
             [Kind::PutPrepare],
@@ -5955,7 +5965,7 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
         );
     }
     now += 1_001;
-    core.tick(&mut requests, now);
+    core.tick(&mut requests, now, &0);
     assert_eq!(sent(&mut core, &mut requests, now), [Kind::PutPrepare]);
     core.cancel(&mut requests, id);
     assert_eq!(
@@ -6203,7 +6213,7 @@ fn a_prepare_after_a_cancel_is_refused_and_keeps_the_cancel_budget() {
                 );
             }
             now += 1_001;
-            core.tick(&mut requests, now);
+            core.tick(&mut requests, now, &0);
         }
         assert_eq!(
             (cancels, core.outcome(&requests, id)),
@@ -6245,7 +6255,7 @@ fn a_repeated_cancel_leaves_the_cancel_resend_count() {
                 core.cancel(&mut requests, id);
             }
             now += 1_001;
-            core.tick(&mut requests, now);
+            core.tick(&mut requests, now, &0);
         }
         counts.push((cancels, core.outcome(&requests, id)));
     }
@@ -6319,7 +6329,7 @@ fn a_prepare_after_a_cancel_leaves_the_cancel_resend_count() {
                 let _ = core.prepare(&mut requests, id, 0, 8192, TTL_MS);
             }
             now += 1_001;
-            core.tick(&mut requests, now);
+            core.tick(&mut requests, now, &0);
         }
         counts.push((cancels, core.outcome(&requests, id)));
     }

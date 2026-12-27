@@ -284,10 +284,10 @@ Beside the section, three rules hold:
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs those cases on Linux for the cell's directory, the
+  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
   cases' and the spawner. Where it skips them, run the command on the
   same tree on Linux before pushing. On a host without `/proc`, macOS among
   them, the hook refuses the push, so run the command, and push, on a Linux
@@ -305,8 +305,8 @@ Beside the section, three rules hold:
   Its cases hold the tool `activation-records` to a table of fixture records,
   to a record an agent signed and to a record with a step ahead absent, and
   read the checkout's own runbook, which must mark one step by its Effect
-  item and hold none of the constructs the reader takes no runbook with
-  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  item and stand in the reader's one strict form
+  (`bash scripts/tool.sh activation-records -h` states it as a table). After a change
   to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`

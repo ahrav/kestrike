@@ -204,13 +204,14 @@ fn selectors_isolate_their_traffic_and_windows_keep_state() {
     }
     let mut other = message(Kind::Get, 1, 2);
     if let Some(header) = other.header.as_mut() {
-        header.request = 8;
+        header.request = 1 << 48 | 7;
     }
-    let cases: [(Selector, [bool; 3]); 9] = [
+    let cases: [(Selector, [bool; 3]); 10] = [
         (Selector::Any, [true, true, true]),
         (Selector::Kind(Kind::Data), [true, false, false]),
         (Selector::Toward(1), [false, true, true]),
         (Selector::Request(7), [true, true, false]),
+        (Selector::Slot(1), [false, false, true]),
         (Selector::Serial(9), [true, false, false]),
         (Selector::Session(4), [true, false, false]),
         (
@@ -759,7 +760,10 @@ fn copies_reserve_together_before_any_hold() {
 /// delivered ones keep their slots until a selected event makes one
 /// returnable, after which the sender's reclaim ends that charge and frees
 /// a slot for the next send. Unaccepted, accepted-but-undelivered and
-/// awaiting-return datagrams are each observed apart.
+/// awaiting-return datagrams are each observed apart. The link's count of
+/// returns follows each reclaim: nothing for one that returns nothing, one
+/// return out of delivery order for the second delivered while the first
+/// stays out, and one more in order for the first.
 #[test]
 fn withheld_returns_bound_acceptance_until_a_selected_return() {
     let arena = test_arena(4, 16384);
@@ -801,6 +805,11 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
         2,
         "no reclaim returns a withheld reference"
     );
+    assert_eq!(
+        net.borrow().returned(),
+        (0, 0),
+        "a reclaim that returns nothing counts nothing"
+    );
     net.borrow_mut().return_tx(1);
     assert_eq!(net.borrow().reclaimable(0), 1);
     assert_eq!(
@@ -811,9 +820,21 @@ fn withheld_returns_bound_acceptance_until_a_selected_return() {
     near.reclaim();
     assert_eq!((net.borrow().withheld(), net.borrow().nic_held()), (1, 1));
     assert_eq!(
+        net.borrow().returned(),
+        (1, 1),
+        "the second delivered returned ahead of the first, which stays out"
+    );
+    assert_eq!(
         near.send(&[datagram]),
         Ok(1),
         "the returned slot admits the next send"
+    );
+    net.borrow_mut().return_tx(0);
+    near.reclaim();
+    assert_eq!(
+        net.borrow().returned(),
+        (2, 1),
+        "the first delivered returned in delivery order, with none before it out"
     );
 }
 

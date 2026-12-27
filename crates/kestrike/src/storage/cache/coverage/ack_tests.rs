@@ -2,7 +2,9 @@
 //! success, INVALIDATEs on one page share one write, a resend after a timeout is acknowledged once its page covers
 //! the interval, and every invalidation a crashed tenure could have acknowledged is in its successor's coverage.
 
-use super::{Entry, Fencing, Interval, Progress, Withdraw, decode_entries, page_len, page_of};
+use super::{
+    Cover, Entry, Fencing, Interval, Progress, Withdraw, decode_entries, page_len, page_of,
+};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome, Refusal};
 use crate::storage::store_tests::{client, page, record, seeded, shard};
@@ -694,10 +696,18 @@ fn a_page_saturated_in_memory_answers_from_its_acknowledged_value() {
     assert!(!fencing.acknowledged_blocks((key(1), interval(3, 6))));
 
     let third = (beside.next().unwrap(), interval(7, 9));
-    assert_eq!(
-        fencing.cover_page(&mut client, &[third]),
-        Ok(Progress::Done)
+    let request = fencing.cover_begin(&[third]).unwrap().unwrap();
+    assert!(
+        fencing.index[usize::from(at)].is_none(),
+        "the request in flight carries the page's index"
     );
+    assert!(fencing.acknowledged_blocks(entry));
+    assert!(!fencing.acknowledged_blocks(absent));
+    assert!(!fencing.acknowledged_blocks(third));
+    assert!(matches!(
+        fencing.cover_end(request.run(&mut client)),
+        Ok(Cover::Done)
+    ));
     assert_eq!(
         decode_entries(&page(&store, at).entries).unwrap(),
         [entry, third],

@@ -161,6 +161,7 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
             Replaced::Recorded => "record",
             Replaced::Requested(_) => "attach",
             Replaced::Named => "name",
+            Replaced::Sealed => "seal",
             Replaced::Fenced(_) => "fence",
             Replaced::Flipped => "flip",
             Replaced::Settled(_) | Replaced::Latched | Replaced::Abandoned | Replaced::Rejected => {
@@ -400,7 +401,14 @@ fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision(shard(1), spare, layout).unwrap();
+    reconciler
+        .provision(
+            shard(1),
+            spare,
+            layout,
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -1195,6 +1203,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     reconciler_client(cell.store())
@@ -1658,7 +1667,7 @@ fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_i
 #[test]
 fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_keeps_it_silent() {
     use crate::failover::report::alarm_tests::controls::{self, Twin};
-    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    use crate::failover::report::alarm_tests::{fired_on_boots, fired_on_parts, window_of};
     let window = window_of("replacement-issued");
     let history = |rebuilt: bool| {
         let (mut cell, lost) = lost_zone();
@@ -1667,20 +1676,43 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
         cell.fixture.world.provider.volume_units = Some(held.units + 1);
         let config = cell.bounds.config();
         let settle_ticks = usize::try_from(config.create_settle_us / config.tick_us).unwrap();
-        let mut parts = Vec::new();
+        let mut boots = vec![Vec::new()];
         for tick in 0..window + 2 * settle_ticks {
             if rebuilt && tick > 0 && tick % (settle_ticks / 2) == 0 {
                 cell.restart();
+                boots.push(Vec::new());
             }
             cell.tick();
-            parts.push(part_of(&mut cell));
+            boots.last_mut().unwrap().push(part_of(&mut cell));
         }
-        (parts, receipt(&cell, 1), issued, settling_reads(&cell))
+        (boots, receipt(&cell, 1), issued, settling_reads(&cell))
     };
-    let (rebuilt, kept, issued, reads) = history(true);
+    let first = |boots: &[Vec<crate::failover::report::status::ZonePart>], statuses: usize| {
+        let mut left = statuses;
+        let mut kept = Vec::new();
+        for boot in boots {
+            let taken = left.min(boot.len());
+            kept.push(boot[..taken].to_vec());
+            left -= taken;
+        }
+        kept
+    };
+    let (boots, kept, issued, reads) = history(true);
+    assert!(boots.len() > 8, "{}", boots.len());
+    assert_eq!(
+        fired_on_boots("replacement-issued", &first(&boots, window - 1)),
+        0
+    );
+    assert_eq!(
+        fired_on_boots("replacement-issued", &first(&boots, window)),
+        1
+    );
+    assert_eq!(fired_on_boots("replacement-issued", &boots), 1);
+    let rebuilt = boots.concat();
     assert_eq!(kept, Some(issued));
     assert!(reads >= 4, "{reads}");
     let (once, kept, issued, reads) = history(false);
+    let once = once.concat();
     let reopened = Receipt {
         attempt: 2,
         phase: Phase::Open,
@@ -2597,7 +2629,7 @@ fn a_receipt_behind_one_the_provider_refuses_gets_its_create() {
 }
 
 #[test]
-fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_its_unit_to_the_next_shard()
+fn the_first_survey_over_a_receipt_the_loop_latched_under_a_refused_layout_gives_its_unit_to_the_next_shard()
  {
     let mut cell = Cell::new(4, 2);
     cell.run_until(80, Cell::designated);
@@ -2608,25 +2640,40 @@ fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_
         units: held.units - 1,
         ..held
     };
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
     assert_eq!(narrow.check_created(), Ok(()));
-    cell.fixture.world.provider.volume_units = Some(held.units + 1);
-    assert!(cell.fixture.world.admits(&held).is_err());
+    assert_eq!(wide.check_created(), Ok(()));
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    assert!(cell.fixture.world.admits(&wide).is_err());
+    assert_eq!(cell.fixture.world.admits(&held), Ok(()));
     assert_eq!(cell.fixture.world.admits(&narrow), Ok(()));
     open_with(&mut cell, &before[1], narrow, false);
     for record in &before {
         cell.fixture.world.volume(record.active, error());
     }
+    let mut opened = false;
     for _ in 0..40 {
-        cell.tick();
+        let survey = cell.survey();
+        let starts = (survey.plan().steps.iter())
+            .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1)));
+        if starts && !opened {
+            open_with(&mut cell, &before[0], wide, false);
+            opened = true;
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
         let latched = receipt(&cell, 2).is_some_and(|second| second.held);
-        if receipt(&cell, 1).is_some() && latched {
+        if receipt(&cell, 1).is_some_and(|first| first.held) && latched {
             break;
         }
     }
-    let first = receipt(&cell, 1).expect("the loop starts shard 1's receipt");
+    let first = receipt(&cell, 1).expect("the loop latches shard 1's receipt");
     assert_eq!(
         (first.phase, first.held, first.layout),
-        (Phase::Open, true, held)
+        (Phase::Open, true, wide)
     );
     for number in [1, 2] {
         let request = receipt(&cell, number).unwrap().request;
@@ -2639,8 +2686,8 @@ fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_
         read.count()
     };
     let before = cell.fixture.world.events();
-    let started = before.iter().position(|event| *event == Event::Write(key));
-    let started = started.expect("the loop's write of shard 1's receipt");
+    let started = before.iter().rposition(|event| *event == Event::Write(key));
+    let started = started.expect("the loop's latch of shard 1's receipt");
     assert_eq!(
         reads(&before[started..]),
         0,
@@ -2668,8 +2715,8 @@ fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_
     );
     let outcomes = cell.actuate(&survey);
     let clause = crate::failover::records::LayoutRefusal::TooWide {
-        units: held.units,
-        max: held.units - 1,
+        units: wide.units,
+        max: held.units,
     };
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
     let of = |number: u32| {
@@ -3307,6 +3354,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     let mut client = reconciler_client(cell.store());
@@ -3351,6 +3399,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     let mut client = reconciler_client(cell.store());
@@ -5346,12 +5395,19 @@ fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
 
 /// A healthy listed volume with a layout tag. `Some(host)` gives it a record that names shard 1 and holds
 /// `host`'s one attach event; `None` leaves it with no record.
-fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
+pub(super) fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
         let mut reconciler = peer(cell);
-        reconciler.provision(shard(1), volume, layout).unwrap();
+        reconciler
+            .provision(
+                shard(1),
+                volume,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .unwrap();
         let era = crate::failover::records::ERA;
         reconciler.record_attach(volume, host, era).unwrap();
     }
@@ -7007,7 +7063,15 @@ fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() 
     for row in rows.filter(|row| row.volume == replacement) {
         row.attachments.push(foreign.as_str().to_owned());
     }
-    let (_, outcomes) = cell.tick();
+    let attacher = record_of(&cell, replacement).events[0].host;
+    let (survey, outcomes) = cell.tick();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let read = view.hosts.iter().find(|view| view.entry.host == attacher);
+    let read = read.map(|view| view.verdict);
+    assert_eq!(
+        read,
+        Some(crate::failover::zone_loop::evidence::HostEvidence::Lost)
+    );
     assert_eq!(
         replace_verdict(&outcomes),
         Some(Verdict::Alarm(Reason::Foreign)),
@@ -7083,7 +7147,9 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
     let (mut cell, lost) = lost_zone();
     let first = lost.active;
     for _ in 0..FLIP_TICKS {
-        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
         cell.tick();
         if flipped(&cell, &lost) {
             break;
@@ -7276,7 +7342,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
         if flipped(&cell, &lost) {
             break;
         }
-        if cell.shard(1).spare.is_some() {
+        if cell.zone.fence_kept(shard(1)).is_some() {
             fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
         }
         cell.tick();
@@ -7712,7 +7778,10 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 1) {
+            if !moved(&cell, 1) && cell.zone.fence_kept(shard(1)).is_none() {
+                *cell.hook.borrow_mut() = None;
+                *cell.after.borrow_mut() = None;
+            } else if !moved(&cell, 1) {
                 let first = Some(Key::Shard(shard(1)));
                 fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
@@ -8048,7 +8117,12 @@ fn the_loop_flips_only_to_the_spare_it_verified() {
         let other = VolumeId::new("vol-0f").unwrap();
         let mut second = peer(&cell);
         second
-            .provision(shard(1), other, crate::failover::sim::layout())
+            .provision(
+                shard(1),
+                other,
+                crate::failover::sim::layout(),
+                crate::failover::records::Reach::Shared,
+            )
             .unwrap();
         second.record_attach(other, host, era).unwrap();
         let mut client = reconciler_client(cell.store());
@@ -8459,18 +8533,149 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.clean();
 }
 
+/// Gives shard `number` the layout `layout` in the directory's listing and in the record of its active volume,
+/// ahead of the zone's first tick.
+fn restate(cell: &mut Cell, number: u32, layout: Layout) {
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.shards[number as usize - 1].layout = layout;
+    plant_volume(cell, number, |record| record.layout = layout);
+}
+
+/// A zone of two shards whose second shard holds a layout of its own, twice the units of the first's, in the
+/// directory and in its volume's record. The second shard's volume is lost, and its replacement's record holds
+/// the second shard's layout. A replacement that took the first shard's layout, the zone's most common one or a
+/// layout of the loop's own would hold the smaller one.
 #[test]
 fn a_lost_volume_s_replacement_takes_the_layout_its_shard_states_in_a_directory_of_two_layouts() {
+    let mut cell = Cell::new(4, 2);
+    let common = crate::failover::sim::layout();
+    let own = Layout {
+        units: 2 * common.units,
+        ..common
+    };
+    restate(&mut cell, 2, own);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let before = cell.shard(2);
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, common);
+    assert_eq!(record_of(&cell, before.active).layout, own);
+    cell.fixture.world.volume(before.active, error());
+    let flipped = |cell: &Cell| cell.shard(2).generation > before.generation;
+    cell.run_until(FLIP_TICKS, flipped);
+    assert!(flipped(&cell));
+    assert_ne!(cell.shard(2).active, before.active);
+    assert_eq!(record_of(&cell, cell.shard(2).active).layout, own);
+}
+
+/// LOST-VOLUME-LAYOUT: a newer directory states for shard 1 another layout than its volume's record holds, and
+/// the volume is lost. Each tick's replace step raises `Reason::Step` with `ReconcileError::Layout` whose tag
+/// states the record's layout, the shard holds no receipt and the provider gets no call. Once a directory states
+/// the record's layout again, the loop replaces the volume under that layout. A step that took the directory's
+/// layout would open its receipt on the first tick.
+#[test]
+fn a_directory_that_states_another_layout_than_the_lost_volume_s_record_opens_no_receipt() {
+    use crate::failover::records::LayoutRefusal;
     let (mut cell, lost) = lost_zone();
-    let stated = record_of(&cell, lost.active).layout;
+    let held = record_of(&cell, lost.active).layout;
     let listing = cell.fixture.listing.as_mut().unwrap();
     listing.version += 1;
-    listing.shards[1].layout.units = 2 * stated.units;
-    assert_eq!(listing.shards[0].layout, stated);
+    listing.shards[0].layout.units = 2 * held.units;
+    let differs = LayoutRefusal::Tag { listed: Some(held) };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(differs)));
+    assert!(alarms(&mut cell, alarm));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm));
+    }
+    assert_eq!(receipt(&cell, 1), None);
+    assert_eq!(calls(&cell), 0);
+    assert!(!flipped(&cell, &lost));
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = held;
     cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
     assert!(flipped(&cell, &lost));
-    let replaced = record_of(&cell, cell.shard(1).active).layout;
-    assert_eq!(replaced, stated);
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
+}
+
+/// ADMIT-BEFORE-RECEIPT: the provider refuses the layout of shard 1's lost volume. Each tick's replace step
+/// raises the provider's refusal, the shard holds no receipt and the provider gets no create. Once the provider
+/// admits the layout, the loop replaces the volume. A step that wrote its receipt behind
+/// `Layout::check_created` alone would hold an open receipt on the first tick.
+#[test]
+fn a_layout_the_provider_refuses_opens_no_receipt_until_the_provider_admits_it() {
+    let (mut cell, lost) = lost_zone();
+    let held = record_of(&cell, lost.active).layout;
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    assert!(alarms(&mut cell, alarm));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm));
+    }
+    assert_eq!(receipt(&cell, 1), None);
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.provider.volume_units = None;
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
+}
+
+/// CORRELATED-HOLD ahead of the layout stops: shard 1's volume is lost beside shard 2's impaired volume while a
+/// layout stop stands, first a directory that states another layout than the volume's record and then a provider
+/// that refuses the record's layout. The step writes the held receipt under the record's layout. The peer
+/// recovers and the stop's cause is put right, and the provider gets no create until the operator's release. A
+/// step that stopped ahead of the receipt would open an unheld receipt once the peer had recovered and send its
+/// create with no release.
+#[test]
+fn a_correlated_loss_at_a_layout_stop_holds_its_receipt_and_creates_nothing_ahead_of_the_release() {
+    for refusing in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let held = record_of(&cell, lost.active).layout;
+        cell.fixture.world.volume(volume(2), warning());
+        if refusing {
+            cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        for _ in 0..10 {
+            cell.tick();
+        }
+        let latched = receipt(&cell, 1).expect("the hold latches a receipt at the stop");
+        assert!(latched.held, "refusing {refusing}: {latched:?}");
+        assert_eq!(latched.layout, held, "refusing {refusing}");
+        assert_eq!(calls(&cell), 0);
+        cell.fixture.world.volume(volume(2), in_use());
+        if refusing {
+            cell.fixture.world.provider.volume_units = None;
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout = held;
+        }
+        for _ in 0..10 {
+            cell.tick();
+        }
+        assert!(receipt(&cell, 1).unwrap().held, "refusing {refusing}");
+        assert_eq!(
+            calls(&cell),
+            0,
+            "refusing {refusing}: no create ahead of the release"
+        );
+        assert!(!flipped(&cell, &lost));
+        let mut operator = Reconciler::new(reconciler_client(cell.store()));
+        let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+        assert!(released.unwrap().value().released);
+        cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+        assert!(flipped(&cell, &lost), "refusing {refusing}");
+        assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
+    }
 }
 
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
@@ -8568,11 +8773,13 @@ mod attach_host;
 mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_foreign.rs"]
+mod foreign;
 #[path = "replace_stage.rs"]
 mod stage;
 
-/// The directory states for shard 1 a layout that passes `Layout::check_floor` and fails `Layout::check_created`.
-/// The zone starts and names a standby for each shard. Shard 1's active volume then reads lost: each tick's replace
+/// The directory and the volume's record state for shard 1 a layout that passes `Layout::check_floor` and fails
+/// `Layout::check_created`. The zone starts and names a standby for each shard. Shard 1's active volume then reads lost: each tick's replace
 /// step raises `Reason::Step` with `ReconcileError::Layout`, and the shard keeps its volume with no receipt.
 #[test]
 fn a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume_alarms_layout() {
@@ -8583,7 +8790,7 @@ fn a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume
     let stated = Layout { units, ..held };
     assert_eq!(stated.check_floor(), Ok(()));
     let clause = stated.check_created().unwrap_err();
-    cell.fixture.listing.as_mut().unwrap().shards[0].layout = stated;
+    restate(&mut cell, 1, stated);
     cell.run_until(80, Cell::designated);
     assert!(cell.designated());
     let lost = cell.shard(1);
@@ -8596,4 +8803,10 @@ fn a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume
     }
     assert!(!flipped(&cell, &lost));
     assert_eq!(receipt(&cell, 1), None);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = held;
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
 }

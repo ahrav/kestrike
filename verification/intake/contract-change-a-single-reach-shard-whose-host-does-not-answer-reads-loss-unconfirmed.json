@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-single-reach-shard-whose-host-does-not-answer-reads-loss-unconfirmed",
+  "kind": "contract-change",
+  "changed": "A single-reach shard is one whose record states Instance or Attached reach. Outside its warm-up the zone loop now gives such a shard loss-unconfirmed while the owner's last report advance is older than the fresh window or absent; before, the shard read protected, or initial at E = 0. Two records change. In single-reach-shard-names-no-second-host one clause is replaced, one is gained behind it and three gain a condition. Replaced: \"reads protected with no blocker, no exposure and no clock on every tick\", for the shard of a lost owner with its volume unlisted, reads \"reads protected with no blocker through warm-up and loss-unconfirmed with that blocker on every later tick, with no exposure and no clock on any tick\". Gained: the reading outside warm-up at E = 0 and above with the status count, the empty plan and the unwritten store, its return to protected behind the host's next report, the ticks with no whole instance listing, and the rows and steps of a Shared shard of the same host. The clauses on a single-reach shard that reads protected past E = 0, on a retained loss and on an owner entry's recorded-holder or device hold each gain \"whose owner's report is fresh\". In a-build-leaves-a-shard-alone-whose-stored-record-it-cannot-rewrite the clause on the row of a shard whose record the build cannot store names the owner's host of a single-reach record beside the volume, the receipt and the retirement request. The two standing cases the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost and an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_shard_none ask the new reading; their other assertions stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-shard-names-no-second-host",
+    "reason": "Its invariant states the new contract of the survey: outside warm-up a single-reach shard whose owner has no fresh report reads loss-unconfirmed and counts as blocked, with no step and no write."
+  }
+}

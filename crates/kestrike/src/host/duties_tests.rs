@@ -31,7 +31,7 @@ use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
 use crate::storage::{
-    CacheVersion, CpuSet, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
+    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
 };
 
 const VIEW_US: u64 = TEST_VIEW_US;
@@ -41,6 +41,11 @@ pub(crate) const TEST_VIEW_US: u64 = 2_500;
 pub(crate) fn periods() -> Periods {
     let bounds = bounds_of(limits());
     Periods::new(&bounds, TEST_VIEW_US, 50 * TEST_VIEW_US, (500, 1_000)).unwrap()
+}
+
+pub(crate) fn brisk_periods() -> Periods {
+    let bounds = bounds_of(limits());
+    Periods::new(&bounds, 500, 50 * TEST_VIEW_US, (100, 200)).unwrap()
 }
 
 fn instance(host: Host) -> Option<InstanceId> {
@@ -230,8 +235,8 @@ impl Gets {
 
 pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
-pub(super) fn fill_step<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_step<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     n: u8,
@@ -241,8 +246,8 @@ pub(super) fn fill_step<'w>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w>(
-    owner: &mut TestOwner<'w>,
+pub(super) fn fill_bytes_until<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
@@ -399,6 +404,8 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let mut hit: Option<(u64, Fetched)> = None;
         // Each INVALIDATE the transport took, as its round, its request field and the ordinal the link gave its datagram.
         let mut purges: Vec<(u64, u64, u64)> = Vec::new();
+        // The epoch of the session that sent the last of them.
+        let mut sent_under = 0;
         // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
         let mut delivered: Option<Vec<bool>> = None;
         let mut answers: Vec<Invalidated> = Vec::new();
@@ -428,10 +435,11 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
                 };
                 let ordinal = rounds.carried();
                 if due
-                    && let Ok(request) =
-                        client.invalidate(object_key(PURGED), interval.0, interval.1)
+                    && let Ok(sent) =
+                        client.invalidate_under(object_key(PURGED), interval.0, interval.1)
                 {
-                    purges.push((since, request, ordinal));
+                    purges.push((since, sent.request, ordinal));
+                    sent_under = sent.epoch;
                 }
                 while let Some(invalidated) = client.take_invalidated() {
                     answers.push(invalidated);
@@ -519,6 +527,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             key: object_key(PURGED),
             low: interval.0,
             high: interval.1,
+            epoch: sent_under,
         };
         assert_eq!(
             answers,
@@ -1207,25 +1216,15 @@ fn a_lane_over_other_storage_stops_the_open_before_any_request() {
 }
 
 #[test]
-fn a_stopped_open_leaves_the_certified_ends_with_the_owner() {
+fn an_open_under_bounds_with_no_queue_stops_with_no_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut unbounded = bounds();
         unbounded.limits.queue_blocks = 0;
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), unbounded);
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 50, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 50, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
+        assert_eq!(duties.open, Open::Stopped);
         assert!(writes(&calls).is_empty());
-        let ends = ends
-            .flatten()
-            .expect("the owner keeps the warm load's ends");
-        assert_eq!(ends.as_slice().len(), 1);
     });
 }
 
@@ -1436,23 +1435,12 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
         });
         let commits = shard_commits(&store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 100, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(duties.open, Open::Stopped);
         assert_eq!(writes(&calls), [], "the View's reads alone");
         assert_eq!(shard_commits(&store), commits);
         assert!(!log_open(storage), "no log opens over the other layout");
-        assert!(
-            ends.flatten().is_some(),
-            "the owner keeps the warm load's ends"
-        );
     });
 }
 

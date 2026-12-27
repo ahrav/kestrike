@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-tenth",
+  "kind": "contract-change",
+  "changed": "The invariant names the property by which loss-fence-late shows that no flip to tick 4 follows a witness read later than its survey behind another loop's detach.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The ghost of LfNoFlipBehindLateWitness was off at the clock of loss-fence-late, so the invariant's statement of that case rested on an argument. It is on at every clock, and the case checks the property over 4050416 distinct states; a run of the case to tick 5 violates it in 27 states."
+  }
+}

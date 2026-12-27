@@ -25,7 +25,7 @@ const LANDED: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 3), (1, 1)),
+    ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (9, 9), (9, 9)),
-    ("Report", (8, 8), (8, 8)),
+    ("Link", (10, 11), (11, 11)),
+    ("Report", (9, 10), (10, 10)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,10 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[
+    ("TakeoverFence", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (1, u32::MAX), (1, 1)),
+];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -53,7 +56,7 @@ const TABLE: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 3), (1, 1)),
+    ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
@@ -64,12 +67,14 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 10), (10, 10)),
-    ("Report", (9, 9), (9, 9)),
+    ("Link", (10, 11), (11, 11)),
+    ("Report", (9, 10), (10, 10)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
+    ("TakeoverFence", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (1, u32::MAX), (1, 1)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +134,9 @@ a host crosses the step by step 9 of RB-wave: the build that wrote the host's ma
 binding, the other build is installed and binds again, and the host is withheld where that step says so; the \
 deploy gate refuses a Start and a Rollback between the two builds; the step releases no record of an earlier \
 boot: one of format 4 is cleared first by the build that wrote it, by the item on AlreadyBound of \
-RB-bind-volume step 3, and the host then crosses with no record, while one of format 3 and a record that \
-names a network interface are withheld and escalated";
+RB-bind-volume step 3, stopped behind the read-back of the clear and ahead of that item's bind, and the \
+host then crosses with no record, while one of format 3 and a record that names a network interface are \
+withheld and escalated";
 
 const STATUS_ROAD: &str = "\
 ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
@@ -143,7 +149,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 24] = [
+const BREAKS: [Break; 28] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -206,6 +212,22 @@ const BREAKS: [Break; 24] = [
         change: "status-standby-stalled-count",
         migration: Migration::Telemetry {
             step: (7, 8),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-move-bound-counts",
+        migration: Migration::Telemetry {
+            step: (8, 9),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-gate-hold-alarm",
+        migration: Migration::Telemetry {
+            step: (9, 10),
             reader: STATUS_ROAD,
         },
     },
@@ -345,6 +367,30 @@ const BREAKS: [Break; 24] = [
         },
     },
     Break {
+        family: "Link",
+        change: "ended-exit-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(10),
+            after: Versions {
+                reads: (10, 11),
+                writes: (11, 11),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "ended-exit-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(9),
+            after: Versions {
+                reads: (9, 10),
+                writes: (10, 10),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
         family: "CheckpointUnit",
         change: "index-key-pair-in-the-checkpoint",
         migration: Migration::Owed {
@@ -428,8 +474,8 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
                 continue;
             }
         };
-        let refused = compatible(&landed_set, &current).is_err()
-            || compatible(&current, &landed_set).is_err();
+        let refused = compatible(&landed_set, &current, false).is_err()
+            || compatible(&current, &landed_set, true).is_err();
         let pair = (versions(row), current.versions(family));
         let recorded = (breaks.iter()).any(|each| each.family == name && each.rows() == Some(pair));
         if refused && !recorded {
@@ -495,13 +541,64 @@ fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
     rows[Family::Link.position()] = Versions::one(6);
     let before = FormatSet::new(rows).expect("the set of a build at link version 6");
     assert!(
-        compatible(&before, &current).is_err(),
+        compatible(&before, &current, false).is_err(),
         "a version 6 agent beside this build's owner"
     );
     assert!(
-        compatible(&current, &before).is_err(),
+        compatible(&current, &before, false).is_err(),
         "this build's agent beside a version 6 owner"
     );
+}
+
+#[test]
+fn this_build_admits_a_wave_with_the_readers_build_and_none_with_a_build_that_reads_one_form() {
+    let current = FormatSet::current();
+    let reads = |low: u32, writes: u32| Versions {
+        reads: (low, low + 1),
+        writes: (writes, writes),
+    };
+    let link = current.versions(Family::Link).writes.0;
+    assert_eq!(current.versions(Family::Link), reads(link - 1, link));
+    assert_eq!(current.versions(Family::Report), reads(9, 10));
+    let with = |link: Versions, report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Link.position()] = link;
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).unwrap()
+    };
+    let one_form = with(Versions::one(link - 1), Versions::one(9));
+    let readers = with(Versions::one(link - 1), reads(9, 9));
+    for (present, target, rollback) in [
+        (&one_form, &readers, false),
+        (&readers, &one_form, true),
+        (&readers, &current, false),
+        (&current, &readers, true),
+    ] {
+        assert_eq!(compatible(present, target, rollback), Ok(()));
+    }
+    assert_eq!(
+        compatible(&current, &readers, false),
+        Err(FormatRefusal::TargetReads(Family::Link)),
+        "a start onto the readers' build, whose agent reads no status of this build's owner"
+    );
+    assert_eq!(
+        compatible(&readers, &current, true),
+        Err(FormatRefusal::PresentReads(Family::Link)),
+        "a rollback onto this build, under the readers' agent"
+    );
+    let report = Family::Report;
+    assert_eq!(
+        compatible(&one_form, &current, false),
+        Err(FormatRefusal::PresentReads(report))
+    );
+    assert_eq!(
+        compatible(&current, &one_form, true),
+        Err(FormatRefusal::TargetReads(report))
+    );
+    let apart = with(Versions::one(link + 1), current.versions(report));
+    let neither = FormatRefusal::PresentReads(Family::Link);
+    assert_eq!(compatible(&current, &apart, false), Err(neither));
+    assert_eq!(compatible(&apart, &current, false), Err(neither));
 }
 
 #[test]
@@ -543,35 +640,38 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let now = FormatSet::current().versions(Family::Link);
+    let now = FormatSet::current().versions(Family::Report);
     let last = (BREAKS.iter()).find_map(|each| match each.migration {
-        Migration::Owed { before, after, .. } if each.family == "Link" && after == now => {
+        Migration::Owed { before, after, .. } if each.family == "Report" && after == now => {
             Some(before)
         }
         _ => None,
     });
-    let before = last.expect("the link's last step is an owed break");
+    let before = last.expect("the report's last step is an owed break");
     let (from, to) = (before.writes.1, now.writes.1);
-    assert_eq!((before, now), (Versions::one(from), Versions::one(to)));
-    assert_eq!(unrecorded(&with_row("Link", from), &BREAKS), [""; 0]);
+    assert_eq!((before, now.writes), (Versions::one(from), (to, to)));
+    assert_eq!(unrecorded(&with_row("Report", from), &BREAKS), [""; 0]);
     let unexcused = [format!(
-        "Link {from} to {to} is refused with no break that holds its two rows"
+        "Report {from} to {to} is refused with no break that holds its two rows"
     )];
     assert_eq!(
         unrecorded(
-            &with_rows("Link", (from - 1, to), (from - 1, from)),
+            &with_rows("Report", (from - 1, to), (from - 1, from)),
             &BREAKS
         ),
         unexcused
     );
     assert_eq!(
-        unrecorded(&with_rows("Link", (from - 1, from), (from, from)), &BREAKS),
+        unrecorded(
+            &with_rows("Report", (from - 1, from), (from, from)),
+            &BREAKS
+        ),
         unexcused
     );
     let without: Vec<Break> = (BREAKS.into_iter())
-        .filter(|each| !(each.family == "Link" && each.step() == (from, to)))
+        .filter(|each| !(each.family == "Report" && each.step() == (from, to)))
         .collect();
-    assert_eq!(unrecorded(&with_row("Link", from), &without), unexcused);
+    assert_eq!(unrecorded(&with_row("Report", from), &without), unexcused);
 }
 
 #[test]
@@ -707,8 +807,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 9), &BREAKS),
-        ["Status left the table at 9 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 11), &BREAKS),
+        ["Status left the table at 11 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
@@ -757,4 +857,11 @@ fn the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing(
     });
     let road = road.expect("the mappings break names a crossing");
     assert!(road.contains(crate::bind::CROSSING), "{road}");
+    let stop = "ahead of that item's bind";
+    assert!(road.contains(stop), "{road}");
+    let step = runbook.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        step.contains(stop),
+        "the wave runbook holds the road's stop behind the clear of an earlier boot's record"
+    );
 }

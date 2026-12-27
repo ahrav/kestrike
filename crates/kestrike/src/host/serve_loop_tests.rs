@@ -57,6 +57,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
     /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
@@ -93,6 +94,7 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -636,7 +638,8 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let (tenure, control) = recover(&arena, &lent, Box::new(serving));
+    let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
+    tenure.capturing(CAPTURES.get());
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -710,6 +713,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         rounds,
         store,
         storage: &storage,
+        arena: &arena,
         media,
         registry,
         clock: script,
