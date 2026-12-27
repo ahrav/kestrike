@@ -458,43 +458,75 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
 #[test]
 fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
-    let (mut gate, mut world, extra) = crowded();
-    let canary = gate.unreleased().next().copied().unwrap();
-    world.later(1);
-    world.inputs.store_alarm = true;
-    let alarmed = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&alarmed), standing);
-    world.inputs.store_alarm = false;
-    world.later(20);
-    world.complete(&canary);
-    world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
-    world.omitted.clone_from(&extra);
-    let over = tick(&mut gate, &mut world, vec![resumption()]);
-    assert_eq!(
-        (read(&over), over.decisions),
-        (standing, vec![Decision::Refused(Reason::Inventory)]),
-        "the gate refuses the tick at its bound, so it refuses the resume and keeps the store halt"
-    );
-    world.entry(1).recovery.kind = None;
-    world.omitted.clear();
-    world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
-    assert_eq!(
-        (
-            read(&resumed),
-            &resumed.decisions[..],
-            admitted_pairs(&resumed)
-        ),
-        (TAKEOVER, &[Decision::Accepted][..], vec![]),
-        "the resume that ends the store halt reads the takeover that the refused tick's report showed"
-    );
-    world.later(1);
-    let again = tick(&mut gate, &mut world, vec![resumption()]);
-    assert_eq!(
-        (again.decisions, gate.halt()),
-        (vec![Decision::Accepted], None),
-        "one further resume ends that halt"
-    );
+    for (ended, later) in [(false, false), (true, false), (true, true)] {
+        let row = format!("ended {ended}, later {later}");
+        let (mut gate, mut world, extra) = crowded();
+        let canary = gate.unreleased().next().copied().unwrap();
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&alarmed), standing, "{row}");
+        world.inputs.store_alarm = false;
+        if ended {
+            let mut reopened = Gate::succeeding(bounds(), &gate);
+            assert_eq!(
+                reopened.rebuild([], [], None, world.now_us),
+                Ok(()),
+                "{row}"
+            );
+            assert_eq!(
+                (reopened.unreleased().count(), reopened.halt()),
+                (0, Some(Reason::StoreRegression)),
+                "{row}: the rebuild ends the restart and keeps the store halt"
+            );
+            gate = reopened;
+        }
+        world.later(20);
+        world.complete(&canary);
+        world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+        world.omitted.clone_from(&extra);
+        let over = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (read(&over), over.decisions),
+            (standing, vec![Decision::Refused(Reason::Inventory)]),
+            "{row}: the gate refuses the tick at its bound, so it refuses the resume and keeps the store halt"
+        );
+        world.entry(1).recovery.kind = None;
+        world.omitted.clear();
+        if later {
+            world.later(1);
+            let fitting = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                read(&fitting),
+                standing,
+                "{row}: a fitting tick with no command keeps the store halt"
+            );
+        }
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (
+                read(&resumed),
+                &resumed.decisions[..],
+                admitted_pairs(&resumed),
+                gate.halt()
+            ),
+            (
+                TAKEOVER,
+                &[Decision::Accepted][..],
+                vec![],
+                Some(Reason::Takeover)
+            ),
+            "{row}: the resume that ends the store halt reads the takeover that the refused tick's report showed"
+        );
+        world.later(1);
+        let again = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (again.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "{row}: one further resume ends that halt"
+        );
+    }
 }
 
 #[test]
