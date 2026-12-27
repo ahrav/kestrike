@@ -295,6 +295,9 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
         relaid,
         "premise: the refused tenure left the larger prefix in the volume record"
     );
+    // A client that lives hands the next client of its directory the store it holds, as that store stands in
+    // memory. The second client ends here, so the next start opens the file store anew.
+    drop(client);
     let next = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(2));
     assert_eq!(
         (next.open, next.code.as_str(), &next.stopped),
