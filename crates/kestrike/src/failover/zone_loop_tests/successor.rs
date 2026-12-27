@@ -1,5 +1,6 @@
 use crate::failover::records::Host;
 use crate::failover::report::{RecordedRole, VolumeEntry};
+use crate::failover::standbys::Need;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
@@ -650,6 +651,10 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             if row == stalled {
                 named_at.get_or_insert(at);
             }
+            if succeeds(row) {
+                assert!(gone && named_at.is_some_and(|named_at| at > named_at));
+                break;
+            }
             let expected = if named_at.is_some() {
                 stalled
             } else {
@@ -1241,6 +1246,10 @@ fn a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_
     for at in 0..30 {
         let (survey, named, slot) = tick(&mut cell);
         let row = state_of(survey.plan(), 1);
+        if succeeds(row) {
+            assert!(named_at.is_some_and(|named_at| at > named_at), "tick {at}");
+            break;
+        }
         if row == stalled {
             named_at.get_or_insert(at);
         }
@@ -2238,10 +2247,28 @@ fn rows(cell: &mut Cell, ticks: usize) -> Vec<(ShardState, Option<Blocker>)> {
         .collect()
 }
 
-fn due_rows() -> Vec<(ShardState, Option<Blocker>)> {
-    let mut rows = vec![PROTECTED; DUE - 1];
-    rows.push(STALLED);
-    rows
+fn succeeds(row: (ShardState, Option<Blocker>)) -> bool {
+    let need = Need::Fresh;
+    matches!(row.0, ShardState::Enrolling { need: named, .. } if named == need)
+        && row.1 == Some(Blocker::StandbyStalled)
+}
+
+fn succeeded() -> (Cell, Host, Host, Host) {
+    let (mut cell, owner, first) = orphaned();
+    assert_eq!(rows(&mut cell, DUE - 1), [PROTECTED; DUE - 1]);
+    let (survey, named, slot) = tick(&mut cell);
+    let successor = slot.unwrap();
+    assert!(succeeds(state_of(survey.plan(), 1)));
+    assert_eq!(
+        (kinds(&survey), named),
+        (vec![("reserve", successor)], Some(first))
+    );
+    assert!(![owner, first].contains(&successor));
+    (cell, owner, first, successor)
+}
+
+fn designated_behind(cell: &mut Cell, successor: Host) {
+    cell.run_until(8, |cell| cell.shard(1).standby == Some(successor));
 }
 
 fn orphaned() -> (Cell, Host, Host) {
@@ -2254,18 +2281,13 @@ fn orphaned() -> (Cell, Host, Host) {
 
 #[test]
 fn a_lost_owner_s_live_standby_that_states_no_nomination_reads_stalled_past_the_bound() {
-    let (mut cell, owner, standby) = orphaned();
-    assert_eq!(rows(&mut cell, DUE), due_rows());
-    for at in 0..4 {
-        let (survey, named, _) = tick(&mut cell);
-        assert_eq!(state_of(survey.plan(), 1), STALLED, "tick {at}");
-        assert_eq!(
-            (kinds(&survey), named),
-            (vec![], Some(standby)),
-            "tick {at}"
-        );
-        assert_eq!(cell.shard(1).owner, owner, "tick {at}");
-    }
+    let (mut cell, owner, first, successor) = succeeded();
+    designated_behind(&mut cell, successor);
+    let live: Vec<Host> = cell.volume(1).live_hosts().collect();
+    assert_eq!(live, [owner, first, successor]);
+    assert!(cell.volume(1).enrolled(first).is_some());
+    assert_eq!(cell.shard(1).owner, owner);
+    cell.clean();
 }
 
 fn list(cell: &mut Cell, host: Host, state: InstanceState) {
@@ -2292,28 +2314,32 @@ fn surveyed(cell: &mut Cell) -> Survey {
 #[test]
 fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_wait_anew() {
     type Act = fn(&mut Cell, Host, Host);
-    let acts: [(&str, Act); 7] = [
-        ("nomination", |cell, _, standby| {
+    let acts: [(&str, usize, Act); 8] = [
+        ("nomination", DUE - 1, |cell, _, standby| {
             cell.ends = false;
             nominated_tick(cell, standby, FRESH_US);
             cell.tick();
         }),
-        ("returned owner", |cell, owner, _| {
+        ("returned owner", DUE - 1, |cell, owner, _| {
             list(cell, owner, InstanceState::Running);
             cell.silent.retain(|silent| *silent != owner.get());
             rows(cell, 3);
             cell.lose(owner.get());
             until_lost(cell, owner);
         }),
-        ("changed record", |cell, _, _| {
+        ("changed record", DUE - 1, |cell, _, _| {
             plant_shard(cell, 1, |record| record.attempts += 1);
             cell.tick();
         }),
-        ("new loop", |cell, owner, _| {
+        ("new loop", DUE - 1, |cell, owner, _| {
             cell.restart();
             until_lost(cell, owner);
         }),
-        ("lost standby", |cell, _, standby| {
+        ("rebooted standby", DUE - 1, |cell, _, standby| {
+            cell.fixture.reboot(standby.get());
+            cell.tick();
+        }),
+        ("lost standby", DUE - 1, |cell, _, standby| {
             cell.lose(standby.get());
             let gone = (0..40).any(|_| lost(&surveyed(cell), standby));
             assert!(gone, "the standby reads lost");
@@ -2322,14 +2348,14 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
             let back = (0..4).any(|_| reads(&cell.tick().0, standby, HostEvidence::Live));
             assert!(back, "the standby reads live");
         }),
-        ("suspecting standby", |cell, _, standby| {
+        ("suspecting standby", DUE - 13, |cell, _, standby| {
             cell.fixture.suspects.insert(standby.get(), 1);
             let suspecting = (ShardState::Protected, Some(Blocker::SelfSuspect));
             assert_eq!(rows(cell, 1), [suspecting]);
             cell.fixture.suspects.clear();
             cell.tick();
         }),
-        ("quorum unreachable", |cell, owner, standby| {
+        ("quorum unreachable", DUE - 1, |cell, owner, standby| {
             let hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
             let others: Vec<Host> = hosts
                 .filter(|host| ![owner, standby].contains(host))
@@ -2346,11 +2372,16 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
             cell.tick();
         }),
     ];
-    for (name, act) in acts {
+    for (name, quiet, act) in acts {
         let (mut cell, owner, standby) = orphaned();
         assert_eq!(rows(&mut cell, 10), [PROTECTED; 10], "{name}");
         act(&mut cell, owner, standby);
-        assert_eq!(rows(&mut cell, DUE), due_rows(), "{name}");
+        assert_eq!(rows(&mut cell, quiet), vec![PROTECTED; quiet], "{name}");
+        let (survey, named, _) = tick(&mut cell);
+        let row = state_of(survey.plan(), 1);
+        let stops = name == "quorum unreachable";
+        assert_eq!((row == STALLED, succeeds(row)), (stops, !stops), "{name}");
+        assert_eq!((kinds(&survey).is_empty(), named), (stops, Some(standby)));
     }
 }
 
@@ -2414,6 +2445,185 @@ fn a_failed_report_read_counts_no_time_and_names_no_stalled_standby() {
     cell.fixture.world.faults.reports.clear();
     until_lost(&mut cell, owner);
     assert_eq!(rows(&mut cell, 1), [STALLED]);
+}
+
+#[test]
+fn a_successor_states_its_first_nomination_inside_its_own_bound_and_no_third_host_is_named() {
+    const RETRY_TICKS: usize = 6;
+    let (mut cell, owner, _, successor) = succeeded();
+    designated_behind(&mut cell, successor);
+    for at in 1..RETRY_TICKS {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        let held = (kinds(&survey), named, slot);
+        assert_eq!(held, (vec![], Some(successor), Some(successor)), "{at}");
+    }
+    let (survey, _) = nominated_tick(&mut cell, successor, FRESH_US);
+    assert_eq!(kinds(&survey)[0], ("end", owner), "{:?}", kinds(&survey));
+}
+
+#[test]
+fn a_stalled_successor_gets_no_second_host_and_no_attach_is_taken_back_also_behind_a_new_loop() {
+    let (mut cell, owner, first, successor) = succeeded();
+    designated_behind(&mut cell, successor);
+    for restarted in [false, true] {
+        if restarted {
+            cell.restart();
+            until_lost(&mut cell, owner);
+        }
+        assert_eq!(rows(&mut cell, DUE - 2), [PROTECTED; DUE - 2]);
+        for at in 0..DUE {
+            let (survey, named, slot) = tick(&mut cell);
+            let row = state_of(survey.plan(), 1);
+            assert!([PROTECTED, STALLED].contains(&row), "{restarted} {at}");
+            let held = (kinds(&survey), named, slot);
+            let kept = (vec![], Some(successor), Some(successor));
+            assert_eq!(held, kept, "{restarted}: tick {at}");
+        }
+        assert_eq!(rows(&mut cell, 1), [STALLED], "{restarted}");
+    }
+    let live: Vec<Host> = cell.volume(1).live_hosts().collect();
+    assert_eq!(live, [owner, first, successor]);
+}
+
+#[test]
+fn a_standby_that_nominates_on_the_tick_of_the_bound_takes_its_fence_and_no_host_is_reserved() {
+    let (mut cell, owner, standby) = orphaned();
+    assert_eq!(rows(&mut cell, DUE - 1), [PROTECTED; DUE - 1]);
+    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(kinds(&survey), [("end", owner)]);
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+}
+
+#[test]
+fn a_standby_that_nominates_behind_the_reservation_keeps_its_name_and_its_fence() {
+    for ahead in [0, 2] {
+        let (mut cell, owner, first, successor) = succeeded();
+        for _ in 0..ahead {
+            tick(&mut cell);
+        }
+        let enrolled = cell.volume(1).enrolled(successor).is_some();
+        assert_eq!(enrolled, ahead == 2);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let (survey, _) = nominated_tick(&mut cell, first, FRESH_US);
+            seen.extend(kinds(&survey));
+        }
+        assert_eq!(seen[0], ("end", owner), "{ahead}: {seen:?}");
+        let enrolls = ["record", "attach", "designate"];
+        let stepped = |step: &(&str, Host)| step.1 == successor && enrolls.contains(&step.0);
+        assert!(!seen.iter().any(stepped), "{ahead}: {seen:?}");
+        assert_eq!(cell.shard(1).standby, Some(first), "{ahead}");
+    }
+}
+
+#[test]
+fn a_replaced_standby_s_nomination_ends_no_attach_and_the_successor_s_ends_the_owner_s() {
+    let (mut cell, owner, first, successor) = succeeded();
+    designated_behind(&mut cell, successor);
+    for at in 0..4 {
+        let (survey, _) = nominated_tick(&mut cell, first, FRESH_US);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        assert_eq!(kinds(&survey), [], "tick {at}");
+    }
+    let record = cell.shard(1);
+    assert_eq!((record.owner, record.standby), (owner, Some(successor)));
+    let (survey, _) = nominated_tick(&mut cell, successor, FRESH_US);
+    assert_eq!(kinds(&survey)[0], ("end", owner), "{:?}", kinds(&survey));
+}
+
+#[test]
+fn an_outage_of_the_reports_or_an_unread_record_starts_the_bound_anew_and_moves_no_standby() {
+    for whole in ["reports", "one report", "the record"] {
+        let (mut cell, owner, standby) = orphaned();
+        assert_eq!(rows(&mut cell, 10), [PROTECTED; 10], "{whole}");
+        let failing = if whole == "reports" { 1..=6 } else { 6..=6 };
+        let hosts = failing.map(crate::failover::sim::host);
+        match whole {
+            "the record" => drop(unread_round(&mut cell)),
+            _ => {
+                cell.fixture.world.faults.reports.extend(hosts);
+                assert_eq!(rows(&mut cell, 1), [PROTECTED], "{whole}");
+                cell.fixture.world.faults.reports.clear();
+            }
+        }
+        match whole {
+            "reports" => until_lost(&mut cell, owner),
+            _ => drop(cell.tick()),
+        }
+        let quiet = rows(&mut cell, DUE - 1);
+        let held = |row: &(ShardState, Option<Blocker>)| [PROTECTED, STALLED].contains(row);
+        assert!(quiet.iter().all(held), "{whole}: {quiet:?}");
+        assert_eq!(quiet[DUE - 2], STALLED, "{whole}");
+        let (survey, named, _) = tick(&mut cell);
+        assert!(succeeds(state_of(survey.plan(), 1)), "{whole}");
+        assert_eq!(named, Some(standby), "{whole}");
+    }
+}
+
+#[test]
+fn a_standby_that_reports_its_own_suspicion_through_the_bound_is_succeeded() {
+    let (mut cell, _, standby) = orphaned();
+    cell.fixture.suspects.insert(standby.get(), 1);
+    let suspecting = (ShardState::Protected, Some(Blocker::SelfSuspect));
+    assert_eq!(rows(&mut cell, DUE - 1), [suspecting; DUE - 1]);
+    let (survey, named, slot) = tick(&mut cell);
+    let (state, blocker) = state_of(survey.plan(), 1);
+    let fresh = matches!(state, ShardState::Enrolling { need, .. } if need == Need::Fresh);
+    assert!(fresh && blocker == Some(Blocker::SelfSuspect), "{state:?}");
+    assert_eq!(kinds(&survey), [("reserve", slot.unwrap())]);
+    assert_eq!(named, Some(standby));
+}
+
+#[test]
+fn a_shard_whose_standby_was_replaced_ahead_of_the_loss_gets_no_successor_on_its_full_volume() {
+    let mut cell = designated(9);
+    let record = cell.shard(1);
+    let first = record.standby.unwrap();
+    cell.fixture.stopped.insert((first.get(), 1));
+    let replaced = |cell: &Cell| cell.shard(1).standby.is_some_and(|named| named != first);
+    cell.run_until(40, replaced);
+    let second = cell.shard(1).standby.unwrap();
+    cell.lose(record.owner.get());
+    until_lost(&mut cell, record.owner);
+    assert_eq!(rows(&mut cell, DUE - 1), [PROTECTED; DUE - 1]);
+    for at in 0..4 {
+        let (survey, named, _) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), STALLED, "tick {at}");
+        assert_eq!((kinds(&survey), named), (vec![], Some(second)), "{at}");
+    }
+    let live: Vec<Host> = cell.volume(1).live_hosts().collect();
+    assert_eq!(live, [record.owner, first, second]);
+}
+
+#[test]
+fn a_row_that_reads_quorum_unreachable_on_the_tick_of_the_bound_keeps_that_blocker() {
+    let (mut cell, owner, standby) = orphaned();
+    assert_eq!(rows(&mut cell, DUE - 1), [PROTECTED; DUE - 1]);
+    let hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+    let others: Vec<Host> = hosts
+        .filter(|host| ![owner, standby].contains(host))
+        .collect();
+    direct(&mut cell, 2, &others);
+    for &other in &others {
+        list(&mut cell, other, InstanceState::Terminated);
+    }
+    let (survey, named, _) = tick(&mut cell);
+    let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
+    assert_eq!(state_of(survey.plan(), 1), unreachable);
+    assert_eq!((kinds(&survey), named), (vec![], Some(standby)));
+}
+
+#[test]
+fn a_record_with_no_room_for_the_fence_s_marks_keeps_attach_closed_past_the_bound() {
+    let (mut cell, _, standby) = orphaned();
+    super::takeover_fence::fill(&cell, super::takeover_fence::bystander(&cell));
+    let capped = (ShardState::Protected, Some(Blocker::AttachClosed));
+    for at in 0..DUE + 2 {
+        let (survey, named, _) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), capped, "tick {at}");
+        assert_eq!((kinds(&survey), named), (vec![], Some(standby)), "{at}");
+    }
 }
 
 mod kept_attach;
