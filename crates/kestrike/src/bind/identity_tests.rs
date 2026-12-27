@@ -6449,8 +6449,8 @@ fn a_loop_device_a_mount_over_the_block_listing_hides_is_not_read_as_absent() {
 }
 
 /// The kernel lists a loop device in `sys/block` as a link into `sys/devices`, and the mount table names a mount over
-/// the device's directory, or over a directory above it, by the link's target. The covered entry is judged at that
-/// target too, including when the cover hides the target itself and leaves the link dangling.
+/// the device's directory, or over a directory above it, by the link's target. The entry is judged at that target. A
+/// cover above the target leaves the link dangling, and an entry whose link does not resolve is refused as covered.
 #[test]
 fn a_loop_device_covered_at_or_above_its_link_target_is_not_read_as_unconfigured() {
     for covered in [
