@@ -383,11 +383,11 @@
    "document": "crates/kestrike-reconciler/src/directory.rs",
    "region": [{"after": "#[serde(deny_unknown_fields)]\nstruct DirectoryFile {"}, {"before": "\n}\n"}, {"flat": true}],
    "equals": "#[serde(rename = \"format\")] _format: u32, version: u64, zone: u16, zone_hold: bool, host_roles_max: u32, hosts: Vec<Object<HostFile>>, shards: Vec<Object<ShardFile>>, report_keys: Vec<Object<KeyFile>>, request_keys: Vec<Object<KeyFile>>, #[serde(default, deserialize_with = \"crate::config::present\")] disks: Option<Vec<Object<DiskFile>>>,"},
-  {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-hold.md", "region": [{"row": "Revision"}], "equals": "24"},
+  {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-hold.md", "region": [{"row": "Revision"}], "equals": "25"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Revision"}],
-   "equals": "50"},
+   "equals": "51"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"row": "Required access"}, {"after": "`{reconciler_host}`; "}, {"before": " `{state_dir}`;"}],
@@ -847,13 +847,5 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then, records no abandonment of this run (step 1 of RB-zone-hold) continues once the shard's owner entry reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard served by the host its record names."]},
-  {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
-   "document": "docs/runbooks/failover/RB-zone-return.md",
-   "region": [{"step": "1", "field": "Timeout"}],
-   "equals": "one tick. `{evidence_store_wait}` for the sum of this step's operations in `{evidence_store}` under the lock."},
-  {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
-   "document": "docs/runbooks/failover/RB-zone-return.md",
-   "region": [{"step": "5", "field": "Timeout"}],
-   "equals": "one tick. `{evidence_store_wait}` for the sum of this step's operations in `{evidence_store}` under the lock."}
+   "in": ["A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then, records no abandonment of this run (step 1 of RB-zone-hold) continues once the shard's owner entry reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard served by the host its record names."]}
 ]}

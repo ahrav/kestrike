@@ -1,10 +1,6 @@
 {"rows": [
   {"case": "a_committed_zone_hold_words_when_a_run_stops_and_who_keeps_or_clears_a_hold",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
-   "region": [{"step": "1", "field": "Timeout"}],
-   "equals": "one tick. `{evidence_store_wait}` for the sum of this step's operations in `{evidence_store}` under the lock, as the Action states, and for no wait on a document."},
-  {"case": "a_committed_zone_hold_words_when_a_run_stops_and_who_keeps_or_clears_a_hold",
-   "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "in": ["A run cannot complete the search for its claim's read-back, or cannot read back that claim through it: it stops as the Action states."]},
   {"case": "a_committed_zone_hold_words_when_a_run_stops_and_who_keeps_or_clears_a_hold",
